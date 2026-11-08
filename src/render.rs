@@ -423,6 +423,14 @@ impl Root {
                         let _ = cx.update(|cx| native::handle(call, window, &shell, cx));
                         continue;
                     }
+                    Msg::Insert { id, text } => {
+                        let _ = this.update(cx, |root, cx| {
+                            if let Some(input) = root.inputs.get(&id) {
+                                input.entity.update(cx, |input, cx| input.replace(None, &text, cx));
+                            }
+                        });
+                        continue;
+                    }
                     msg => msg,
                 };
                 let sync = matches!(msg, Msg::Sync);
@@ -730,7 +738,7 @@ impl Root {
             Msg::Frame => unreachable!("handled before it reaches the root"),
             // The window opened with these; a second `new Window` throws in JS.
             Msg::Window { .. } => {}
-            Msg::Native(_) => unreachable!("handled before it reaches the root"),
+            Msg::Native(_) | Msg::Insert { .. } => unreachable!("handled before it reaches the root"),
             // New pixels change no style or layout.
             Msg::Pixels { id, image } => {
                 match self.tree.nodes.contains_key(&id) {

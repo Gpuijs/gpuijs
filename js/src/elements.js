@@ -53,6 +53,14 @@ export const DialogNode = {
   },
 };
 
+// `form.requestSubmit()` submits as its submit button would: chat composers call it on Enter.
+// shortcut: no constraint validation (`required`...), as with a click on the submit button here.
+export const FormNode = {
+  requestSubmit(submitter) {
+    this.dom.submit(this, submitter ?? null);
+  },
+};
+
 // `<img>` and `new Image()`. The host draws an image from its file on its own; JS decodes it only
 // when something asks: load listeners, `naturalWidth`, `decode()`, a WebGL texture.
 // An <img> learns its size from the file's header. Its pixels are decoded only for one that is

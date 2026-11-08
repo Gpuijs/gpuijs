@@ -20,7 +20,7 @@ function Search() {
 
 In Vue, `v-model` works on text fields, checkboxes, radios and `<select>`. In Solid, pair `value` with `onInput`.
 
-Every `<input>` that isn't a checkbox or radio, and every `<textarea>`, becomes a native single-line text field.
+Every `<input>` that isn't a checkbox or radio becomes a native single-line text field, and every `<textarea>` a native multi-line one.
 
 ### Typing never waits on JavaScript
 
@@ -44,17 +44,41 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 | Backspace, Delete | Yes |
 | Left, Right, Home, End | Yes |
 | Shift+Left, Shift+Right selection | Yes |
-| Select all, copy, cut, paste | Cmd+A, Cmd+C, Cmd+X, Cmd+V. Pasted newlines become spaces. |
+| Enter, Up, Down, Shift+Up, Shift+Down | In a `<textarea>`: a newline, and a row up or down at the same x |
+| Select all, copy, cut, paste | Cmd+A, Cmd+C, Cmd+X, Cmd+V. In an `<input>`, pasted newlines become spaces. |
 | Mouse | Click to place the cursor, Shift+click or drag to select |
-| `placeholder` | Drawn in the text color at half opacity |
+| Long text | Clipped to the field, which scrolls to keep the cursor in view: across in an `<input>`, down in a `<textarea>`, which the wheel scrolls too |
+| `placeholder` | Drawn in the `::placeholder` color, else the text color at half opacity |
 | `disabled` | Yes, and `:disabled` matches |
 | `:placeholder-shown`, `:focus`, `:focus-visible` | Yes |
 
+### Textareas
+
+A `<textarea>` wraps its lines to its width. Unsized, it's about as big as Chrome makes it from `rows` (default 2) and `cols` (default 20). With `field-sizing: content` (Tailwind's `field-sizing-content`, which shadcn/ui's `Textarea` uses) it grows with its text.
+
+Enter inserts a newline at once, without waiting on JavaScript, unless the textarea has its own `keydown` listener (`onKeyDown`). Then the newline waits for that listener, and `preventDefault()` keeps it out. That's how chat boxes send on Enter and add a line on Shift+Enter:
+
+```tsx
+<textarea
+  value={draft}
+  onChange={(e) => setDraft(e.target.value)}
+  onKeyDown={(e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault()
+      e.currentTarget.closest("form")?.requestSubmit()
+    }
+  }}
+/>
+```
+
+Key events from fields carry `shiftKey`, `altKey`, `metaKey` and `ctrlKey`.
+
 ### Limitations
 
-- **Single line only.** `<textarea>` is the same single-line field for now.
 - **No masking.** `type="password"` isn't masked yet, and no input type gets special behaviour (`number`, `date`, `range`, `file` and `color` are plain text fields).
-- **`::placeholder` rules don't apply.** The placeholder color comes from the field's `color`.
+- **No word or line keys.** Option+arrows and Cmd+arrows do nothing, and Home and End go to the start and end of the whole text.
+- **Textareas have no resize handle.**
+- **Only the textarea's own `keydown` listener can cancel Enter's newline**, not one on an ancestor.
 - `selectionStart`, `setSelectionRange()` and `select()` aren't available.
 
 ## Checkboxes and radios
@@ -114,8 +138,9 @@ Custom select components (Radix Select, MUI Select, Base UI Select, shadcn's Sel
 
 A form is submitted when:
 
-- a submit button is clicked (a `<button>` without `type`, or with `type="submit"`), unless the button is disabled; or
-- Enter is pressed in a text field inside it.
+- a submit button is clicked (a `<button>` without `type`, or with `type="submit"`), unless the button is disabled;
+- Enter is pressed in a text field inside it (an `<input>`: in a `<textarea>` Enter is a newline); or
+- `form.requestSubmit()` is called.
 
 The form is the button's `form` attribute (a form `id`), or its nearest `<form>` ancestor. Submitting runs React `onSubmit` handlers and nothing else. Vue's `@submit` and Solid's `onSubmit` don't fire yet: handle the button's click or the field's Enter key. There's no page to navigate, so calling `preventDefault()` is harmless but not needed.
 

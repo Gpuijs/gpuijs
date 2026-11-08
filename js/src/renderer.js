@@ -17,7 +17,7 @@ import {
 } from "react-reconciler/constants.js";
 import { styleToCss } from "./style.js";
 import { createEditing, isContentEditable } from "./editing.js";
-import { DetailsNode, DialogNode, ImageNode, imageSize } from "./elements.js";
+import { DetailsNode, DialogNode, FormNode, ImageNode, imageSize } from "./elements.js";
 import { CanvasNode, MediaNode, mediaUpdate, skia } from "./media.js";
 import { decodeImage } from "./webgl.js";
 import { waitForHost } from "./transport.js";
@@ -1263,6 +1263,7 @@ export function createRenderer(send, sheets) {
       if (back && instances.has(back.hid)) back.focus();
       setTimeout(() => dom.dialogEvent(n, "close"));
     },
+    submit: (form, submitter) => submitForm(form, submitter),
     // `cancel` or `close` to React and DOM listeners; false when one cancelled it.
     dialogEvent(n, type) {
       const event = new Event(type, { cancelable: type === "cancel" });
@@ -1477,7 +1478,7 @@ export function createRenderer(send, sheets) {
       },
     });
   }
-  const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, img: ImageNode };
+  const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, form: FormNode, img: ImageNode };
   for (const [type, api] of Object.entries(kinds)) kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
   const node = (fields) => Object.assign(Object.create(kinds[fields.type] ?? Shared), fields);
   // `el.classList.add("vaul-dragging")`: imperative class edits apply over React's `className`
@@ -1633,7 +1634,7 @@ export function createRenderer(send, sheets) {
     }
     // Its size, however it was set (`canvas.width = 600` too): the host's box before CSS sizes it.
     if (inst.type === "canvas") Object.assign(out.attrs, { width: String(inst.width), height: String(inst.height) });
-    if (inst.type === "input") out.seq = inst.seq;
+    if (inst.type === "input" || inst.type === "textarea") out.seq = inst.seq;
     if (inst.isModal) out.modal = true;
     // Pointer-tracking code reads the element's rect on every move (Recharts' tooltip).
     if (inst.observers?.size || inst.measured || out.events.includes("mousemove")) out.measure = true;
@@ -1779,8 +1780,12 @@ export function createRenderer(send, sheets) {
     shouldSetTextContent: () => false,
     commitUpdate(inst, type, oldProps, newProps) {
       if (oldProps.className !== newProps.className) inst.classEdits?.clear();
-      // A new value from React replaces one a script wrote.
-      if (oldProps.value !== newProps.value) inst.written = undefined;
+      // A new value from React replaces one a script wrote, and is what `el.value` reads, as react-dom
+      // writes it to the node (a chat box cleared after sending reads "").
+      if (oldProps.value !== newProps.value) {
+        inst.written = undefined;
+        if (newProps.value != null) inst._value = String(newProps.value);
+      }
       // So does one for an attribute a script wrote; the others keep the script's value.
       if (inst.attrWrites) {
         const kept = {};
@@ -2094,7 +2099,7 @@ export function createRenderer(send, sheets) {
       if (msg.type === "keydown") fire(target, "keyup", msg);
       for (const e of dom) bubbleDomEvent(e, target);
       if (!event.defaultPrevented) submitFrom(target, msg);
-      if (msg.type === "keydown") keyDefault(msg, event.defaultPrevented || dom.some((e) => e.defaultPrevented));
+      if (msg.type === "keydown") keyDefault(msg, event.defaultPrevented || dom.some((e) => e.defaultPrevented), target);
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target);
     } finally {
       priority = prev;
@@ -2287,8 +2292,10 @@ export function createRenderer(send, sheets) {
     flush();
   }
 
-  // A key's default action once its listeners let it: Escape closes the topmost modal dialog.
-  function keyDefault(msg, prevented) {
+  // A key's default action once its listeners let it: the newline of an Enter a textarea left to
+  // its listeners (chat boxes cancel it to send), and Escape closes the topmost modal dialog.
+  function keyDefault(msg, prevented, target) {
+    if (!prevented && msg.newline && target) return void send({ t: "insert", id: target.hid, text: "\n" });
     if (prevented || editing.keydown(msg) || msg.key !== "Escape") return;
     [...instances.values()].findLast((n) => n.type === "dialog" && n.isModal)?.requestClose();
   }
@@ -2307,13 +2314,16 @@ export function createRenderer(send, sheets) {
     let form = null;
     if (formId) form = [...instances.values()].find((i) => i.type === "form" && i.props.id === formId);
     else for (let n = source.parent; n && !form; n = n.parent) if (n.type === "form") form = n;
-    if (!form) return;
+    if (form) submitForm(form, source);
+  }
+
+  // `submit`, then for `<form method="dialog">` closing its dialog, returning the submit button's value.
+  function submitForm(form, source) {
     const submitted = fire(form, "submit");
-    // `<form method="dialog">` closes its dialog instead, returning the submit button's value.
     if (submitted.defaultPrevented || String(form.props.method ?? "").toLowerCase() !== "dialog") return;
     let dialog = form.parent;
     while (dialog && dialog.type !== "dialog") dialog = dialog.parent;
-    dialog?.close(source.type === "button" ? (source.getAttribute("value") ?? undefined) : undefined);
+    dialog?.close(source?.type === "button" ? (source.getAttribute("value") ?? undefined) : undefined);
   }
 
   return {

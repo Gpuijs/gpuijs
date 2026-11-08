@@ -77,6 +77,7 @@ The reply is `"rect": null` when nothing matches. `value` is a text field's cont
 | `click` | `x`, `y` | Press and release, timed from the release |
 | `wheel` | `x`, `y`, `dy` | Scroll. Positive `dy` scrolls down. |
 | `key` | `text` | One key: its key event, then its text into the focused field |
+| `press` | `key` | A keystroke without text, in gpui's notation: `enter`, `backspace`, `shift-up`, `cmd-a` |
 
 Coordinates are window coordinates in CSS pixels.
 

@@ -8,7 +8,8 @@
 //!   injecting the input until the GPU finished the first frame drawn after JS handled it.
 //!
 //! Inputs enter where the platform's do (`Window::simulate_platform_input`); typing also inserts the text
-//! into the focused field as macOS's text input does.
+//! into the focused field as macOS's text input does, and a `press` (`enter`, `shift-up`) sends only
+//! the keystroke.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -69,6 +70,10 @@ pub enum Input {
     /// One key typed: its key event, then its text into the focused field.
     Key {
         text: String,
+    },
+    /// A keystroke without text, in gpui's notation (`enter`, `backspace`, `shift-up`, `cmd-a`).
+    Press {
+        key: String,
     },
 }
 
@@ -200,6 +205,17 @@ pub fn inject(
                 field.update(cx, |field, cx| {
                     field.replace_text_in_range(None, text, window, cx)
                 });
+            }
+        }
+        Input::Press { ref key } => {
+            if let Ok(keystroke) = Keystroke::parse(key) {
+                window.simulate_platform_input(
+                    PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke,
+                        is_held: false,
+                    }),
+                    cx,
+                );
             }
         }
     }

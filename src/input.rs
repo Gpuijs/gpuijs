@@ -10,11 +10,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, div, fill, point, prelude::*, px, relative, size,
+    ScrollWheelEvent, SharedString, Size, Style, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use serde_json::json;
 use unicode_segmentation::*;
@@ -77,6 +77,10 @@ pub struct TextInput {
     multiline: bool,
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
+    /// How far the text is scrolled in its box: across in an `<input>`, down in a `<textarea>`.
+    scroll: Point<Pixels>,
+    /// The caret moved or the text changed: the next paint scrolls the caret into view, as browsers do.
+    reveal: bool,
     is_selecting: bool,
     /// `pointer-events: none`, set by the root as it builds the field's box: presses pass through.
     pub inert: Rc<Cell<bool>>,
@@ -101,6 +105,8 @@ impl TextInput {
             multiline,
             last_layout: None,
             last_bounds: None,
+            scroll: Point::default(),
+            reveal: false,
             is_selecting: false,
             inert: Rc::default(),
             placeholder_color: Rc::default(),
@@ -131,8 +137,14 @@ impl TextInput {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        let mut newline = false;
         if self.multiline && !k.modifiers.platform && !k.modifiers.control {
             match k.key.as_str() {
+                // A keydown listener may cancel Enter (chat boxes send on Enter instead): JS inserts
+                // the newline as the default action then (`Msg::Insert`); else it goes in at once.
+                // shortcut: only the field's own listeners count, not an ancestor's; keys typed
+                // while JS decides can land before the newline.
+                "enter" if self.props.listens("keydown") => newline = true,
                 "enter" => self.replace_text_in_range(None, "\n", window, cx),
                 // A row up or down, at the same x.
                 "up" | "down" => {
@@ -155,7 +167,12 @@ impl TextInput {
             _ => return,
         };
         // Always reported: JS bubbles it, and an ancestor may listen (cmdk's list navigation).
-        self.bridge.event(self.id, "keydown", json!({ "key": key }));
+        let m = &k.modifiers;
+        self.bridge.event(
+            self.id,
+            "keydown",
+            json!({ "key": key, "shiftKey": m.shift, "altKey": m.alt, "metaKey": m.platform, "ctrlKey": m.control, "newline": newline }),
+        );
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -237,6 +254,20 @@ impl TextInput {
         }
     }
 
+    fn on_scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(layout), Some(bounds)) = (&self.last_layout, self.last_bounds) else {
+            return;
+        };
+        let max = (layout.size().height - bounds.size.height).max(px(0.0));
+        let y = (self.scroll.y - event.delta.pixel_delta(layout.line_height).y).clamp(px(0.0), max);
+        // At either end the page scrolls instead, as browsers chain scrolling.
+        if y != self.scroll.y {
+            self.scroll.y = y;
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
@@ -272,6 +303,7 @@ impl TextInput {
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
+        self.reveal = true;
         cx.notify()
     }
 
@@ -297,7 +329,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        layout.index(position - bounds.origin).min(self.content.len())
+        layout.index(position - bounds.origin + self.scroll).min(self.content.len())
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -310,7 +342,29 @@ impl TextInput {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
+        self.reveal = true;
         cx.notify()
+    }
+
+    /// Replaces the UTF-16 range (else the marked text, else the selection) with `new_text`.
+    pub fn replace(&mut self, range_utf16: Option<Range<usize>>, new_text: &str, cx: &mut Context<Self>) {
+        if self.props.disabled {
+            return;
+        }
+        let range = range_utf16
+            .as_ref()
+            .map(|range_utf16| self.range_from_utf16(range_utf16))
+            .or(self.marked_range.clone())
+            .unwrap_or(self.selected_range.clone());
+
+        self.content =
+            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+                .into();
+        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
+        self.marked_range.take();
+        self.reveal = true;
+        self.edited();
+        cx.notify();
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -361,6 +415,13 @@ impl TextInput {
             .find_map(|(idx, _)| (idx > offset).then_some(idx))
             .unwrap_or(self.content.len())
     }
+}
+
+/// A field's scroll along one axis: moved to show the caret (`caret..caret + extent`) when given,
+/// then kept within the text, so text that fits never scrolls and deleting pulls the end back in.
+fn scroll_along(scroll: Pixels, caret: Option<Pixels>, extent: Pixels, view: Pixels, text: Pixels) -> Pixels {
+    let scroll = caret.map_or(scroll, |c| scroll.max(c + extent - view).min(c));
+    scroll.clamp(px(0.0), (text - view).max(px(0.0)))
 }
 
 /// Whether a `value` prop from JS should overwrite the native text.
@@ -416,22 +477,7 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.props.disabled {
-            return;
-        }
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
-        self.marked_range.take();
-        self.edited();
-        cx.notify();
+        self.replace(range_utf16, new_text, cx)
     }
 
     fn replace_and_mark_text_in_range(
@@ -464,6 +510,7 @@ impl EntityInputHandler for TextInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .map(|new_range| new_range.start + range.start..new_range.end + range.end)
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+        self.reveal = true;
         self.edited();
         cx.notify();
     }
@@ -478,9 +525,10 @@ impl EntityInputHandler for TextInput {
         let layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         let (start, end) = (layout.position(range.start), layout.position(range.end));
+        let origin = bounds.origin - self.scroll;
         Some(Bounds::from_corners(
-            bounds.origin + start,
-            bounds.origin + point(end.x, end.y + layout.line_height),
+            origin + start,
+            origin + point(end.x, end.y + layout.line_height),
         ))
     }
 
@@ -491,7 +539,7 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let local = self.last_bounds?.localize(&point)?;
-        let utf8_index = self.last_layout.as_ref()?.index(local).min(self.content.len());
+        let utf8_index = self.last_layout.as_ref()?.index(local + self.scroll).min(self.content.len());
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -528,6 +576,13 @@ impl Layout {
         let y = (p.y - *top).clamp(px(0.0), (height - px(1.0)).max(px(0.0)));
         start + line.closest_index_for_position(point(p.x, y), self.line_height).unwrap_or_else(|ix| ix)
     }
+
+    /// The size of all the text, the caret's width included.
+    fn size(&self) -> Size<Pixels> {
+        let width = self.lines.iter().map(|(.., l)| l.size(self.line_height).width).fold(px(0.0), Pixels::max);
+        let height = self.lines.last().map_or(px(0.0), |(_, top, l)| *top + l.size(self.line_height).height.max(self.line_height));
+        size(width + px(1.0), height)
+    }
 }
 
 struct TextElement {
@@ -536,6 +591,7 @@ struct TextElement {
 
 struct PrepaintState {
     layout: Option<Layout>,
+    scroll: Point<Pixels>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
 }
@@ -690,7 +746,18 @@ impl Element for TextElement {
         }
         let layout = Layout { lines, line_height };
 
-        let at = |ix: usize| bounds.origin + layout.position(ix);
+        let mut scroll = input.scroll;
+        let (caret, text_size) = (layout.position(cursor), layout.size());
+        if input.multiline {
+            let caret = input.reveal.then_some(caret.y);
+            scroll.y = scroll_along(scroll.y, caret, line_height, bounds.size.height, text_size.height);
+        } else {
+            let caret = input.reveal.then_some(caret.x);
+            scroll.x = scroll_along(scroll.x, caret, px(1.0), bounds.size.width, text_size.width);
+        }
+
+        let origin = bounds.origin - scroll;
+        let at = |ix: usize| origin + layout.position(ix);
         let (selection, cursor) = if selected_range.is_empty() {
             let caret = Bounds::new(at(cursor), size(px(1.), line_height));
             (Vec::new(), Some(fill(caret, style.color)))
@@ -715,6 +782,7 @@ impl Element for TextElement {
         };
         PrepaintState {
             layout: Some(layout),
+            scroll,
             cursor,
             selection,
         }
@@ -736,25 +804,31 @@ impl Element for TextElement {
             ElementInputHandler::new(bounds, self.input.clone()),
             cx,
         );
-        for selection in prepaint.selection.drain(..) {
-            window.paint_quad(selection)
-        }
         let layout = prepaint.layout.take().unwrap();
-        for (_, top, line) in &layout.lines {
-            let origin = bounds.origin + point(px(0.0), *top);
-            line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx)
-                .ok();
-        }
-
-        if focus_handle.is_focused(window)
-            && let Some(cursor) = prepaint.cursor.take()
-        {
-            window.paint_quad(cursor);
-        }
+        let scroll = prepaint.scroll;
+        // shortcut: clips at the content box, where browsers clip at the padding box; matters only
+        // for scrolled text in fields with padding.
+        window.with_content_mask(Some(ContentMask { bounds, ..Default::default() }), |window| {
+            for selection in prepaint.selection.drain(..) {
+                window.paint_quad(selection)
+            }
+            for (_, top, line) in &layout.lines {
+                let origin = bounds.origin - scroll + point(px(0.0), *top);
+                line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx)
+                    .ok();
+            }
+            if focus_handle.is_focused(window)
+                && let Some(cursor) = prepaint.cursor.take()
+            {
+                window.paint_quad(cursor);
+            }
+        });
 
         self.input.update(cx, |input, _cx| {
             input.last_layout = Some(layout);
             input.last_bounds = Some(bounds);
+            input.scroll = scroll;
+            input.reveal = false;
         });
     }
 }
@@ -785,12 +859,14 @@ impl Render for TextInput {
         if self.inert.get() {
             return el.child(TextElement { input: cx.entity() });
         }
-        el.cursor(CursorStyle::IBeam)
+        let el = el
+            .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .child(TextElement { input: cx.entity() })
+            .on_mouse_move(cx.listener(Self::on_mouse_move));
+        let el = if self.multiline { el.on_scroll_wheel(cx.listener(Self::on_scroll_wheel)) } else { el };
+        el.child(TextElement { input: cx.entity() })
     }
 }
 
@@ -824,5 +900,23 @@ mod tests {
         assert!(accepts_value(&props("hello", 5), &props("", 5), 5, "hello"));
         // An unchanged defaultValue-style prop never clobbers typed text.
         assert!(!accepts_value(&props("x", 0), &props("x", 0), 3, "xyz"));
+    }
+
+    #[test]
+    fn scroll_follows_the_caret() {
+        let s = |scroll: f32, caret: Option<f32>, text: f32| {
+            f32::from(scroll_along(px(scroll), caret.map(px), px(16.0), px(48.0), px(text)))
+        };
+        // Text that fits never scrolls.
+        assert_eq!(s(0.0, Some(32.0), 48.0), 0.0);
+        // A caret on line 12 of 12 brings that line to the bottom of a 3-line box.
+        assert_eq!(s(0.0, Some(176.0), 192.0), 144.0);
+        // Back on line 1, the box scrolls to the top.
+        assert_eq!(s(144.0, Some(0.0), 192.0), 0.0);
+        // A caret already in view leaves a wheel scroll alone.
+        assert_eq!(s(40.0, Some(48.0), 192.0), 40.0);
+        // Without a caret move the scroll stays, kept within the text after a deletion.
+        assert_eq!(s(100.0, None, 192.0), 100.0);
+        assert_eq!(s(144.0, None, 64.0), 16.0);
     }
 }

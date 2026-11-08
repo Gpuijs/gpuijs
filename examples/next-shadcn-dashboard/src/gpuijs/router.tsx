@@ -79,7 +79,7 @@ export type Route = [pattern: string, build: (params: Record<string, string>, se
 
 // "/dashboard/product/:productId" and "/dashboard/profile/*" (a [[...catch-all]]).
 function match(pattern: string, pathname: string) {
-  const want = pattern.split('/');
+  const want = pattern.replace(/\/$/, '').split('/');
   const got = pathname.replace(/\/$/, '').split('/');
   const params: Record<string, string> = {};
   for (let i = 0; i < want.length; i++) {
@@ -110,6 +110,8 @@ export function App({ routes, fallback }: { routes: Route[]; fallback: () => Rea
       show();
     };
     refresh = show;
+    // A redirect thrown while the first tree was built ran before navigate could re-render (the root page's).
+    if (here().pathname !== state.url.pathname) show();
     // nuqs updates the query with history.replaceState and tells its hooks itself; only the
     // pathname picks a route, so the tree is rebuilt on back/forward.
     addEventListener('popstate', show);

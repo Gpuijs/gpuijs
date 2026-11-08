@@ -68,11 +68,11 @@ A video is letterboxed in its box (`object-fit: contain`) and is 300×150 until 
 | --- | --- |
 | `<input>` (text-like types) | A native single-line text field. Typing is handled natively and reported with `onChange`. |
 | `<input type="checkbox">`, `<input type="radio">` | A styleable box. A click toggles it and fires `onChange`, as in a browser. `:checked` matches. |
-| `<textarea>` | The same native field as `<input>`, so it's single-line for now. |
+| `<textarea>` | A native multi-line text field: lines wrap, and long text scrolls. See [Forms: textareas](forms.html#textareas). |
 | `<select>` + `<option>` / `<optgroup>` | Shows the chosen option. A click opens an option list over the window, and picking one fires `onChange`. |
 | `<button>` | A box. Submit buttons submit their form. |
 | `<label>` | Clicking it toggles its checkbox or radio, or focuses its text field. |
-| `<form>` | `onSubmit` fires for a submit button click, or Enter in a text field. |
+| `<form>` | `onSubmit` fires for a submit button click, Enter in an `<input>`, or `requestSubmit()`. |
 
 [Forms and inputs](forms.html) has the details.
 
@@ -106,7 +106,7 @@ The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are rea
 
 ## Generated content
 
-`::before` and `::after` with a string `content` generate a box, styled from the element's rules. Counters, `attr()` and image content generate nothing. Other pseudo-elements (`::placeholder`, `::selection`, `::marker`, `::-webkit-scrollbar`) have no box to style and are skipped.
+`::before` and `::after` with a string `content` generate a box, styled from the element's rules. Counters, `attr()` and image content generate nothing. `::placeholder` sets a text field's placeholder color. Other pseudo-elements (`::selection`, `::marker`, `::-webkit-scrollbar`) have no box to style and are skipped.
 
 ## Links
 

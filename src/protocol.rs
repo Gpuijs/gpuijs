@@ -42,6 +42,9 @@ pub enum Msg {
         #[serde(default)]
         value: f64,
     },
+    /// A key's default text in a field, once its `keydown` listeners let it: the newline of an
+    /// Enter the field left to JS (see `TextInput::on_key_down`).
+    Insert { id: u64, text: String },
     /// The caret and selected text in the focused editing host, which the host draws (see `editing`).
     Selection(crate::editing::Selection),
     /// A `<canvas>`'s pixels, after JS drew on it.

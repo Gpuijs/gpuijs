@@ -50,7 +50,8 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `:dir()` | Always `ltr` for now |
 | `:visited`, `:target`, `:invalid`, `:required` and other states | Never match |
 | `::before`, `::after` | Yes, with string `content` |
-| Other pseudo-elements (`::placeholder`, `::selection`, `::marker`, `::-webkit-scrollbar`, `::backdrop`) | Skipped |
+| `::placeholder` | Its `color` |
+| Other pseudo-elements (`::selection`, `::marker`, `::-webkit-scrollbar`, `::backdrop`) | Skipped |
 
 Selectors that the matcher can't evaluate are skipped whole, not misapplied: `:nth-col()`, `:nth-child(… of …)` and `&` outside a nested rule.
 
@@ -195,9 +196,8 @@ The main things missing, in rough order of how often apps hit them:
 1. `@font-face` web fonts.
 2. `position: sticky`.
 3. Changing font size or family within a paragraph's inline text.
-4. Multi-line `<textarea>`.
-5. `rowspan` in tables.
-6. `skew()`, `matrix()` and real 3D transforms.
-7. Conic and repeating gradients, and gradients with more than four stops.
-8. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
-9. `::placeholder`, `::selection` and scrollbar styling.
+4. `rowspan` in tables.
+5. `skew()`, `matrix()` and real 3D transforms.
+6. Conic and repeating gradients, and gradients with more than four stops.
+7. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
+8. `::selection` and scrollbar styling.

@@ -145,6 +145,24 @@ test("change events update target.value and the input seq", async () => {
   expect(seen).toBe("ab");
 });
 
+test("a controlled textarea's value carries the seq it saw, so clearing it after typing applies", async () => {
+  let ta, clear;
+  function App() {
+    const [v, set] = useState("");
+    clear = () => set("");
+    return h("textarea", { ref: (n) => (ta = n), value: v, onChange: (e) => set(e.target.value) });
+  }
+  const { r, sent } = setup(h(App));
+  await tick();
+  r.dispatch({ t: "event", id: ta.hid, type: "change", value: "hi", seq: 3 });
+  await tick();
+  clear();
+  await tick();
+  const set = sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === ta.hid).at(-1).set[1];
+  expect([set.value, set.seq]).toEqual(["", 3]);
+  expect(ta.value).toBe("");
+});
+
 test("a script writing a React input's value shows it in the host", async () => {
   let input;
   const { r, sent } = setup(h("input", { ref: (n) => (input = n), placeholder: "pick" }));
@@ -199,7 +217,7 @@ test("ResizeObserver asks the host to measure and reports host sizes", async () 
   expect(sent.at(-1).ops[0].set[1].measure).toBeUndefined();
 });
 
-test("submit buttons and Enter submit their form", async () => {
+test("submit buttons, Enter and requestSubmit() submit their form", async () => {
   const submits = [];
   let button, input, outside;
   const { r } = setup(
@@ -222,7 +240,23 @@ test("submit buttons and Enter submit their form", async () => {
   r.dispatch({ t: "event", type: "keydown", key: "Enter", id: input.hid });
   r.dispatch({ t: "event", type: "keydown", key: "a", id: input.hid });
   r.dispatch({ t: "event", type: "click", id: button.parent.kids[2].hid });
-  expect(submits).toEqual(["form", "form", "form", "plain"]);
+  input.closest("form").requestSubmit();
+  expect(submits).toEqual(["form", "form", "form", "plain", "form"]);
+});
+
+test("a textarea's Enter newline goes back to the host unless a listener cancels it", async () => {
+  // A chat box: Enter sends, Shift+Enter is a newline.
+  let ta;
+  const sends = [];
+  const { r, sent } = setup(
+    h("textarea", { ref: (n) => (ta = n), onKeyDown: (e) => e.key === "Enter" && !e.shiftKey && (e.preventDefault(), sends.push("send")) }),
+  );
+  await tick();
+  sent.length = 0;
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", newline: true, id: ta.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", shiftKey: true, newline: true, id: ta.hid });
+  expect(sends).toEqual(["send"]);
+  expect(sent.filter((m) => m.t === "insert")).toEqual([{ t: "insert", id: ta.hid, text: "\n" }]);
 });
 
 test("submit buttons without handlers still ask the host for clicks", async () => {
