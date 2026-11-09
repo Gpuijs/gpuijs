@@ -76,10 +76,10 @@ Key events from fields carry `shiftKey`, `altKey`, `metaKey` and `ctrlKey`.
 ### Limitations
 
 - **No masking.** `type="password"` isn't masked yet, and no input type gets special behaviour (`number`, `date`, `range`, `file` and `color` are plain text fields).
-- **No word or line keys.** Option+arrows and Cmd+arrows do nothing, and Home and End go to the start and end of the whole text.
+- **No word or line keys.** Option+arrows and Cmd+arrows do nothing (unless a key listener handles them), and Home and End go to the start and end of the whole text.
 - **Textareas have no resize handle.**
 - **Only the textarea's own `keydown` listener can cancel Enter's newline**, not one on an ancestor.
-- `selectionStart`, `setSelectionRange()` and `select()` aren't available.
+- `selectionStart`, `selectionEnd`, `setSelectionRange()` and `select()` set the selection the field shows and copies. Reading them after typing gives the end of the text, not where the caret is.
 
 ## Checkboxes and radios
 

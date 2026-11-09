@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::anyhow;
 use cocoa::appkit::CGFloat;
-use collections::HashMap;
+use collections::{HashMap, HashSet};
 use core_foundation::{
     attributed_string::CFMutableAttributedString,
     base::{CFRange, TCFType},
@@ -72,7 +72,14 @@ struct MacTextSystemState {
     /// Sized copies for shaping: a fresh copy per line rebuilds CoreText's glyph-advance cache,
     /// which dominated shaping thousands of distinct lines.
     sized_fonts: HashMap<(FontId, u32), CTFont>,
+    /// gpuijs patch: italic asked of a family with no italic face is the upright face slanted, as
+    /// browsers synthesize it: each such face's slanted copy, and the copies.
+    oblique_of: HashMap<FontId, FontId>,
+    synthetic_oblique: HashSet<FontId>,
 }
+
+/// The slant of a synthesized italic, as Chrome's (skew x by y/4).
+const SYNTHETIC_SKEW: f32 = 0.25;
 
 impl MacTextSystem {
     pub(crate) fn new() -> Self {
@@ -86,6 +93,8 @@ impl MacTextSystem {
             postscript_names_by_font_id: HashMap::default(),
             zwnjs_scratch_space: Vec::new(),
             sized_fonts: HashMap::default(),
+            oblique_of: HashMap::default(),
+            synthetic_oblique: HashSet::default(),
         }))
     }
 }
@@ -150,7 +159,12 @@ impl PlatformTextSystem for MacTextSystem {
                 },
             )?;
 
-            let font_id = candidates[ix];
+            let mut font_id = candidates[ix];
+            if font.style != FontStyle::Normal
+                && candidate_properties[ix].style == FontkitStyle::Normal
+            {
+                font_id = lock.synthetic_oblique(font_id);
+            }
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
         }
@@ -297,6 +311,21 @@ impl MacTextSystemState {
         Ok(font_ids)
     }
 
+    /// gpuijs patch: the slanted copy of an upright face (see `oblique_of`).
+    fn synthetic_oblique(&mut self, upright: FontId) -> FontId {
+        if let Some(id) = self.oblique_of.get(&upright) {
+            return *id;
+        }
+        let id = FontId(self.fonts.len());
+        self.fonts.push(self.fonts[upright.0].clone());
+        if let Some(name) = self.postscript_names_by_font_id.get(&upright).cloned() {
+            self.postscript_names_by_font_id.insert(id, name);
+        }
+        self.oblique_of.insert(upright, id);
+        self.synthetic_oblique.insert(id);
+        id
+    }
+
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
         Ok(self.fonts[font_id.0].advance(glyph_id.0)?.into())
     }
@@ -334,7 +363,7 @@ impl MacTextSystemState {
     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
         let font = &self.fonts[params.font_id.0];
         let scale = Transform2F::from_scale(params.scale_factor);
-        Ok(font
+        let bounds: Bounds<DevicePixels> = font
             .raster_bounds(
                 params.glyph_id.0,
                 params.font_size.into(),
@@ -342,7 +371,19 @@ impl MacTextSystemState {
                 HintingOptions::None,
                 font_kit::canvas::RasterizationOptions::GrayscaleAa,
             )?
-            .into())
+            .into();
+        if !self.synthetic_oblique.contains(&params.font_id) {
+            return Ok(bounds);
+        }
+        // gpuijs patch: widened by the slant, which moves each row right by its height above the
+        // baseline (y grows down here).
+        let (top, bottom) = (bounds.origin.y.0 as f32, (bounds.origin.y.0 + bounds.size.height.0) as f32);
+        let left = (bounds.origin.x.0 as f32 - SYNTHETIC_SKEW * bottom).floor() as i32;
+        let right = ((bounds.origin.x.0 + bounds.size.width.0) as f32 - SYNTHETIC_SKEW * top).ceil() as i32;
+        Ok(Bounds {
+            origin: point(DevicePixels(left), bounds.origin.y),
+            size: size(DevicePixels(right - left), bounds.size.height),
+        })
     }
 
     fn rasterize_glyph(
@@ -399,6 +440,17 @@ impl MacTextSystemState {
                 params.scale_factor as CGFloat,
                 params.scale_factor as CGFloat,
             );
+            if self.synthetic_oblique.contains(&params.font_id) {
+                // gpuijs patch: a synthesized italic, slanted right going up.
+                cx.concat_ctm(core_graphics::geometry::CGAffineTransform::new(
+                    1.0,
+                    0.0,
+                    SYNTHETIC_SKEW as CGFloat,
+                    1.0,
+                    0.0,
+                    0.0,
+                ));
+            }
 
             let subpixel_shift = params
                 .subpixel_variant
@@ -477,10 +529,16 @@ impl MacTextSystemState {
                 max_ascent = max_ascent.max(font_metrics.ascent * font_scale);
                 max_descent = max_descent.max(-font_metrics.descent * font_scale);
 
+                let oblique = self.synthetic_oblique.contains(&run.font_id);
                 let sized = self
                     .sized_fonts
                     .entry((run.font_id, font_size.0.to_bits()))
-                    .or_insert_with(|| font.native_font().clone_with_font_size(font_size.into()));
+                    .or_insert_with(|| match oblique {
+                        // gpuijs patch: a synthesized italic shapes with the slant in its font
+                        // matrix, which tells its runs apart from the upright face's below.
+                        true => skewed_copy(&font.native_font(), font_size.into()),
+                        false => font.native_font().clone_with_font_size(font_size.into()),
+                    });
                 unsafe {
                     string.set_attribute(cf_range, kCTFontAttributeName, &*sized);
                 }
@@ -499,7 +557,11 @@ impl MacTextSystemState {
                     .downcast::<CTFont>()
                     .unwrap()
             };
-            let font_id = self.id_for_native_font(font);
+            let skewed = font.get_matrix().c != 0.0;
+            let mut font_id = self.id_for_native_font(font);
+            if skewed && let Some(id) = self.oblique_of.get(&font_id) {
+                font_id = *id;
+            }
 
             let mut glyphs = match runs.last_mut() {
                 Some(run) if run.font_id == font_id => &mut run.glyphs,
@@ -854,5 +916,26 @@ mod tests {
         let layout = fonts.layout_line(text, px(16.), font_runs);
         assert_eq!(layout.len, 0);
         assert!(layout.runs.is_empty());
+    }
+}
+
+/// gpuijs patch: a sized copy of `font` whose matrix slants it (see `SYNTHETIC_SKEW`).
+fn skewed_copy(font: &CTFont, size: CGFloat) -> CTFont {
+    unsafe extern "C" {
+        fn CTFontCreateCopyWithAttributes(
+            font: core_text::font::CTFontRef,
+            size: CGFloat,
+            matrix: *const core_graphics::geometry::CGAffineTransform,
+            attributes: core_text::font_descriptor::CTFontDescriptorRef,
+        ) -> core_text::font::CTFontRef;
+    }
+    let matrix = core_graphics::geometry::CGAffineTransform::new(1.0, 0.0, SYNTHETIC_SKEW as CGFloat, 1.0, 0.0, 0.0);
+    unsafe {
+        CTFont::wrap_under_create_rule(CTFontCreateCopyWithAttributes(
+            font.as_concrete_TypeRef(),
+            size,
+            &matrix,
+            std::ptr::null(),
+        ))
     }
 }

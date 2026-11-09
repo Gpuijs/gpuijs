@@ -1,3 +1,5 @@
+// The real `process`, whatever an app does to the global one (see renderer.js).
+import process from "node:process";
 import { readFileSync } from "node:fs";
 import { createHead } from "./head.js";
 import { attachHost, hostEvent } from "./native.js";

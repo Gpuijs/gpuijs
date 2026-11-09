@@ -8,7 +8,8 @@ gpuijs is built to keep input-to-pixel latency low. Much of what's slow in a bro
 - **Transitions and animations** run in the host. No JavaScript runs per frame for CSS animations.
 - **Text fields** draw keystrokes natively, before JavaScript hears about them.
 - **Scrolling** is native, and long lists are culled to what's visible. See [Layout: long lists](layout.html#long-lists).
-- **Restyles are incremental.** A commit restyles the changed nodes (and, when the stylesheet uses `:has()` or sibling selectors, the nodes those can affect). Cascade results are memoized: nodes with the same matched rules, inline style and inherited values share one result, so a 10,000-row table computes a handful of distinct styles.
+- **Restyles are incremental.** A commit restyles the changed nodes (and, when the stylesheet uses `:has()` or sibling selectors, the nodes those can affect). A change to an element's inline style alone restyles its children only if what they inherit changed. Cascade results are memoized: nodes with the same matched rules, inline style and inherited values share one result, so a 10,000-row table computes a handful of distinct styles.
+- **Selector matching skips rules that can't apply.** Rules are looked up by id, class, tag or attribute, and a rule that needs an ancestor class (`.dark .card`, Tailwind's `.space-x-2 > * ~ *`) isn't tried under a node with no such ancestor. Browsers do the same.
 - **Commits are binary.** Each batch of changes (a React commit, or a task's worth of Vue or Solid updates) is encoded as compact binary ops, not JSON. See [Wire protocol](protocol.html).
 - **Events are opt-in.** The host reports an event for a node only if something listens for it.
 - **Frames are drawn when JavaScript settles.** After an input, the host waits for JavaScript to finish the framework's work and anything it scheduled for "now" (0 ms timers), then draws one frame with the result, instead of drawing intermediate states.
@@ -75,6 +76,7 @@ The reply is `"rect": null` when nothing matches. `value` is a text field's cont
 | --- | --- | --- |
 | `move` | `x`, `y` | Pointer move |
 | `click` | `x`, `y` | Press and release, timed from the release |
+| `down`, `up` | `x`, `y` | A press or a release alone. Moves between them carry the pressed button, as in a drag |
 | `wheel` | `x`, `y`, `dy` | Scroll. Positive `dy` scrolls down. |
 | `key` | `text` | One key: its key event, then its text into the focused field |
 | `press` | `key` | A keystroke without text, in gpui's notation: `enter`, `backspace`, `shift-up`, `cmd-a` |

@@ -2,6 +2,8 @@
 // binary, see wire.js; the rest JSON) written with blocking writes to the pipe in GPUIJS_IN, so
 // every message is out before JS blocks waiting for a layout answer on the pipe in GPUIJS_SYNC
 // (see `waitForHost`). stdout stays free for console.log.
+// The real `process`, whatever an app does to the global one (see renderer.js).
+import process from "node:process";
 import net from "node:net";
 import { openSync, readSync, writeSync } from "node:fs";
 import { encodeCommit } from "./wire.js";
@@ -17,12 +19,11 @@ export function connect(onMessage) {
   let buf = "";
   socket.on("data", (chunk) => {
     buf += chunk;
-    let i;
-    while ((i = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, i);
-      buf = buf.slice(i + 1);
-      if (line) onMessage(JSON.parse(line));
-    }
+    const end = buf.lastIndexOf("\n");
+    if (end < 0) return;
+    const lines = buf.slice(0, end).split("\n");
+    buf = buf.slice(end + 1);
+    for (const msg of coalesce(lines.filter(Boolean).map((line) => JSON.parse(line)))) onMessage(msg);
   });
   // The host owns our lifetime: when its window closes, the socket closes.
   socket.on("close", () => process.exit(0));
@@ -38,6 +39,55 @@ export function connect(onMessage) {
     new DataView(bytes.buffer, bytes.byteOffset).setUint32(1, bytes.length - HEAD, true);
     for (let at = 0; at < bytes.length; ) at += writeSync(out, bytes, at);
   };
+}
+
+// Pointer moves and wheel steps that queued up while JS was busy, as a browser coalesces them
+// for its next frame: a move only its last (an editor's scrollbar drag redraws on each), wheel
+// steps summed. One merges into the next of the same event to the same box when no other input
+// came between; what isn't input (the scroll offsets and frames the host reports while JS scrolls
+// a box) can. Of the host's notices that rects changed, the last is enough. A benchmark driver's
+// settle checks go last (they ask for a reply once JS is done).
+const NOT_INPUT = new Set(["frame", "scroll", "resize", "rects"]);
+export function coalesce(msgs) {
+  const out = [];
+  const settles = [];
+  // The kind of the last mergeable input and where it is in `out`.
+  let open = null;
+  for (const msg of msgs) {
+    if (msg.type === "benchSettle") {
+      settles.push(msg);
+      continue;
+    }
+    // One read gets every changed rect: the last notice is enough.
+    if (msg.type === "rects") {
+      const before = out.findLastIndex((m) => m?.type === "rects");
+      if (before >= 0) out[before] = null;
+    }
+    const kind = mergeable(msg);
+    if (!kind) {
+      if (!(msg.t === "event" && NOT_INPUT.has(msg.type))) open = null;
+      out.push(msg);
+      continue;
+    }
+    let next = msg;
+    if (open?.kind === kind) {
+      const last = out[open.at];
+      out[open.at] = null;
+      if (msg.type === "wheel") next = { ...msg, deltaX: last.deltaX + msg.deltaX, deltaY: last.deltaY + msg.deltaY };
+    }
+    open = { kind, at: out.length };
+    out.push(next);
+  }
+  return out.filter(Boolean).concat(settles);
+}
+
+// What a message merges with (see `coalesce`), or null when it doesn't.
+function mergeable(msg) {
+  if (msg.t !== "event") return null;
+  if (msg.type === "mousemove") return `move ${msg.id} ${msg.target}`;
+  if (msg.type === "wheel") return `wheel ${msg.id} ${msg.deltaMode}`;
+  if (msg.type === "document" && !/up|down|click/.test(msg.events)) return `document ${msg.events} ${msg.target}`;
+  return null;
 }
 
 const HEAD = 5;

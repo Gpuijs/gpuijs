@@ -35,7 +35,7 @@ use crate::input::TextInput;
 use crate::media::{self, Player};
 use crate::sticky::Sticky;
 use crate::native;
-use crate::protocol::{Msg, Op};
+use crate::protocol::{Msg, Op, Props};
 use crate::svg;
 use crate::transition::Look;
 use crate::tree::{self, BODY, HTML, IdMap, IdSet, Tree};
@@ -74,12 +74,14 @@ const SVG_HOT: Duration = Duration::from_secs(5);
 /// Writes events back to the JS side. A thread does the writing: JS stops reading the socket while
 /// it waits on a layout sync, and a full socket must not block the UI thread that answers the sync.
 #[derive(Clone)]
-pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<bool>>);
+/// The channel to JS, and when JS was sent input it hasn't reported done with (`Msg::Settled`).
+pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<Option<Instant>>>, Rc<Cell<bool>>);
 
 /// Events that aren't input: JS sends no `settled` for them (see `Msg::Settled`).
-const NOT_INPUT: [&str; 13] = [
+const NOT_INPUT: [&str; 14] = [
     "frame",
     "resize",
+    "rects",
     "scroll",
     "benchQuery",
     "benchSettle",
@@ -111,6 +113,7 @@ fn pressed_at(window: &Window, reported: &Reported) -> serde_json::Value {
     if let Some(target) = reported.down_target.get() {
         extra["target"] = json!(target);
     }
+    extra["detail"] = json!(reported.clicks.get());
     extra
 }
 
@@ -124,16 +127,37 @@ impl Bridge {
                 }
             }
         });
-        Bridge(tx, Rc::default())
+        Bridge(tx, Rc::default(), Rc::default())
     }
 
     /// JS was sent input it hasn't reported done with (`Msg::Settled`).
     fn unsettled(&self) -> bool {
-        self.1.get()
+        self.1.get().is_some()
+    }
+
+    /// While JS handles input, what it has changed so far isn't shown, as a browser paints once
+    /// the event's task is done: Hoppscotch's tab switch mounts a panel, reads layout midway, and
+    /// that half-built panel (menus not yet moved out of it) flashed on screen. Up to 500ms.
+    fn input_hold(&self) -> Option<Instant> {
+        self.1.get().map(|t| t + Duration::from_millis(500)).filter(|&t| Instant::now() < t)
     }
 
     fn settled(&self) {
-        self.1.set(false);
+        self.1.set(None);
+    }
+
+    /// Measured rects changed: JS is told once, and reads them all when it gets to it (`Msg::Rects`).
+    /// One event per rect queued thousands ahead of input while an editor scrolled (each of its
+    /// lines moves), and JS heard of a wheel seconds late.
+    fn rects_changed(&self) {
+        if !self.2.replace(true) {
+            self.event(HTML, "rects", json!({}));
+        }
+    }
+
+    /// JS has every changed rect (see `rects_changed`).
+    fn rects_read(&self) {
+        self.2.set(false);
     }
 
     fn send(&self, msg: serde_json::Value) {
@@ -161,7 +185,9 @@ impl Bridge {
         extra["id"] = json!(id);
         extra["type"] = json!(kind);
         if !NOT_INPUT.contains(&kind) {
-            self.1.set(true);
+            if self.1.get().is_none() {
+                self.1.set(Some(Instant::now()));
+            }
         }
         self.send(extra);
     }
@@ -243,6 +269,8 @@ struct Reported {
     moved: Cell<bool>,
     /// The innermost node under the current press: the target of a press no element reported.
     down_target: Cell<Option<u64>>,
+    /// The current press's click count, a DOM press's `detail` (CodeMirror selects a word on 2).
+    clicks: Cell<usize>,
     /// The press is on a native `<select>`, which toggles its own list.
     on_select: Cell<bool>,
     /// The innermost `app-region` box under the press took it (see `AppRegion`).
@@ -253,7 +281,7 @@ struct Reported {
     dblclick: Cell<bool>,
     /// The innermost `wheel` listener under the pointer reported the current wheel event.
     wheel: Cell<bool>,
-    /// The press is in editable content, which keeps the focus it takes.
+    /// The press is in a field or editable content, which keeps the focus it takes.
     editing: Cell<bool>,
     /// The last input was a key, not a press: focus shows as `:focus-visible` then, as in a
     /// browser (a menu opened by mouse shows no ring on its focused item).
@@ -410,6 +438,8 @@ impl Root {
         let shell = bridge.clone();
         cx.spawn(async move |this, cx| {
             let mut queued = None;
+            // When the current chain of present holds after forced layouts began.
+            let mut hold_since: Option<Instant> = None;
             loop {
                 let msg = match queued.take() {
                     Some(msg) => msg,
@@ -431,6 +461,14 @@ impl Root {
                         });
                         continue;
                     }
+                    Msg::Key { id, keystroke } => {
+                        let _ = this.update(cx, |root, cx| {
+                            if let Some(input) = root.inputs.get(&id) {
+                                input.entity.update(cx, |input, cx| input.key_default(&keystroke, cx));
+                            }
+                        });
+                        continue;
+                    }
                     msg => msg,
                 };
                 let sync = matches!(msg, Msg::Sync);
@@ -438,6 +476,11 @@ impl Root {
                 // JS's animation callbacks run as the display's next frame begins, as a browser
                 // runs them, whether or not anything is redrawn then; what they change is drawn in
                 // the frame after.
+                // Changed rects JS asked for: answered from the last layout, nothing drawn.
+                if matches!(msg, Msg::Rects) {
+                    let _ = this.update(cx, |root, _| root.answer_rects());
+                    continue;
+                }
                 if matches!(msg, Msg::Frame) {
                     let bridge = shell.clone();
                     let _ = cx.update_window(window, |_, window, _| {
@@ -471,13 +514,21 @@ impl Root {
                 if sync {
                     // Not shown until JS has used it (its next message, or 100ms): Radix Select
                     // places its list from this layout, which has the list where it mounted.
+                    // Holds renewed back to back (a page forcing layouts every few ms, which kept
+                    // Hoppscotch's window stale for seconds) let a frame through 250ms after the
+                    // first; a chain starts again once a frame has been presented.
                     let _ = cx.update_window(window, |_, window, cx| {
                         window.draw_settled(cx).clear();
-                        window.hold_present(Some(Instant::now() + Duration::from_millis(100)));
+                        let now = Instant::now();
+                        let since = hold_since.filter(|&s| window.last_present() < s).unwrap_or(now);
+                        hold_since = Some(since);
+                        let hold = (now - since < Duration::from_millis(250)).then(|| now + Duration::from_millis(100));
+                        window.hold_present(hold.max(shell.input_hold()));
                     });
                     continue;
                 }
-                let _ = cx.update_window(window, |_, window, _| window.hold_present(None));
+                let input_hold = shell.input_hold();
+                let _ = cx.update_window(window, |_, window, _| window.hold_present(input_hold));
                 // JS is done with an input: all it changed (and the host's own changes for it)
                 // goes to the GPU now, not at the next refresh.
                 if settled {
@@ -653,21 +704,26 @@ impl Root {
                     .find(|i| i.focus.is_focused(window))
                     .map(|i| i.entity.clone());
                 let field = focused.is_some();
-                let start = bench::inject(&input, focused, window, cx);
-                // Typed into focused editable content as the platform's input handler would.
-                if let (bench::Input::Key { text }, false) = (&input, field) {
-                    root.update(cx, |root, cx| {
-                        if root.edit.host.is_some() {
-                            gpui::EntityInputHandler::replace_text_in_range(root, None, text, window, cx);
-                        }
-                    });
-                }
-                root.update(cx, |root, _| {
-                    if let Some(bench) = &mut root.bench {
-                        bench.injected.insert(id, start);
+                let typed = match (&input, field) {
+                    (bench::Input::Key { text }, false) => Some(text.clone()),
+                    _ => None,
+                };
+                bench::inject(&input, focused, window, cx, move |start, window, cx| {
+                    // Typed into focused editable content as the platform's input handler would.
+                    if let Some(text) = typed {
+                        root.update(cx, |root, cx| {
+                            if root.edit.host.is_some() {
+                                gpui::EntityInputHandler::replace_text_in_range(root, None, &text, window, cx);
+                            }
+                        });
                     }
-                    // Sent after the events the input caused: JS answers once it has handled them.
-                    root.bridge.event(HTML, "benchSettle", json!({ "req": id }));
+                    root.update(cx, |root, _| {
+                        if let Some(bench) = &mut root.bench {
+                            bench.injected.insert(id, start);
+                        }
+                        // Sent after the events the input caused: JS answers once it has handled them.
+                        root.bridge.event(HTML, "benchSettle", json!({ "req": id }));
+                    });
                 });
             }
         }
@@ -735,10 +791,10 @@ impl Root {
             }
             Msg::Sync => {}
             Msg::Settled => self.bridge.settled(),
-            Msg::Frame => unreachable!("handled before it reaches the root"),
+            Msg::Frame | Msg::Rects => unreachable!("handled before it reaches the root"),
             // The window opened with these; a second `new Window` throws in JS.
             Msg::Window { .. } => {}
-            Msg::Native(_) | Msg::Insert { .. } => unreachable!("handled before it reaches the root"),
+            Msg::Native(_) | Msg::Insert { .. } | Msg::Key { .. } => unreachable!("handled before it reaches the root"),
             // New pixels change no style or layout.
             Msg::Pixels { id, image } => {
                 match self.tree.nodes.contains_key(&id) {
@@ -846,7 +902,14 @@ impl Root {
                                     .collect();
                             continue;
                         }
-                        Op::Set(id, _) => self.changes.props.push(*id),
+                        Op::Set(id, props) => {
+                            let old = self.tree.nodes.get(id).map(|n| &n.props);
+                            if old.is_some_and(|old| same_but_style(old, props)) {
+                                self.changes.styled.push(*id);
+                            } else {
+                                self.changes.props.push(*id);
+                            }
+                        }
                         Op::Append(parent, child) | Op::Insert(parent, child, _) => {
                             self.changes.children.push(*parent);
                             if moved_from != Some(*parent) {
@@ -1036,37 +1099,73 @@ impl Root {
             return None;
         }
         let el = self.build_box(id)?;
-        // A positioned box with a positive z-index paints over the page after it (a header's
-        // dropdown over the cards below), keeping its place in layout and its ancestors' clip.
-        // shortcut: positioned boxes without one still paint in tree order; lift them too if a page needs it.
-        Some(match c.z_index {
-            Some(z) if z > 0 && c.base.position.is_some() && !self.in_stacking_context(id) => gpui::deferred(el)
-                .with_priority(z_priority(z))
-                .clipped()
+        Some(match self.raised(id, c) {
+            Some(priority) => gpui::deferred(el)
+                .with_priority(priority)
+                .clipped_outside(self.clips_escaped(id, c))
                 .into_any_element(),
-            _ => el,
+            None => el,
         })
     }
 
-    /// Whether an ancestor groups its descendants' painting, as a CSS stacking context: a fixed
-    /// box, a positioned one with a z-index, or one see-through, transformed or animating. A
-    /// z-index inside one stacks within it, so the box isn't lifted out of it (a menu's sticky
-    /// subheaders fade and grow in with the menu). Ancestors are built first, so `animated`
-    /// already holds those animating in this frame.
-    fn in_stacking_context(&self, id: u64) -> bool {
+    /// How many clipping boxes an absolutely positioned box escapes: those between it and its
+    /// containing block (its nearest positioned or transformed ancestor), as in CSS. Tippy puts
+    /// Bruno's menus beside their trigger, in a tab row that clips its overflow.
+    /// shortcut: only raised boxes (see `raised`) escape; others stay clipped by every ancestor.
+    fn clips_escaped(&self, id: u64, c: &Computed) -> usize {
+        if c.base.position != Some(gpui::Position::Absolute) {
+            return 0;
+        }
+        let mut clips = 0;
+        for a in std::iter::successors(self.tree.get(id).parent, |&a| self.tree.get(a).parent) {
+            let Some(s) = self.styles.get(&a) else { continue };
+            let b = &s.base;
+            let transformed = b.translate.is_some() || b.rotate.is_some() || b.scale.is_some() || b.skew.is_some();
+            if a == HTML || b.position.is_some() || transformed {
+                break;
+            }
+            let clipping = |o: Option<gpui::Overflow>| o.is_some_and(|o| o != gpui::Overflow::Visible);
+            if clipping(b.overflow.x) || clipping(b.overflow.y) {
+                clips += 1;
+            }
+        }
+        clips
+    }
+
+    /// A positioned box with a positive z-index paints over the page after it (a header's
+    /// dropdown over the cards below), keeping its place in layout and its ancestors' clip: the
+    /// priority of its deferred draw. In a stacking context (an ancestor positioned with a
+    /// z-index, or a fixed layer) it is raised over that context's content but under what is
+    /// raised above the context, as CodeMirror's line numbers paint over its gutter. Not inside
+    /// a box that groups its descendants' painting (see-through, transformed or animating):
+    /// drawn later, it would escape that.
+    /// shortcut: positioned boxes without one still paint in tree order; lift them too if a page
+    /// needs it. One raised in a context at z-index 0 or below paints over content after the
+    /// context too.
+    fn raised(&self, id: u64, c: &Computed) -> Option<usize> {
+        let z = c.z_index.filter(|&z| z > 0 && c.base.position.is_some())?;
         let animated = self.animated.borrow();
-        std::iter::successors(self.tree.get(id).parent, |&a| self.tree.get(a).parent).any(|a| {
-            self.styles.get(&a).is_some_and(|s| {
-                let b = &s.base;
-                s.fixed
-                    || (s.z_index.is_some() && b.position.is_some())
-                    || b.opacity.is_some_and(|o| o < 1.0)
-                    || b.rotate.is_some()
-                    || b.scale.is_some()
-                    || b.skew.is_some()
-                    || b.translate.is_some()
-                    || animated.contains(&a)
-            })
+        let mut context = None;
+        // Ancestors are built first, so `animated` already holds those animating in this frame.
+        for a in std::iter::successors(self.tree.get(id).parent, |&a| self.tree.get(a).parent) {
+            let Some(s) = self.styles.get(&a) else { continue };
+            let b = &s.base;
+            let groups = b.opacity.is_some_and(|o| o < 1.0)
+                || b.rotate.is_some()
+                || b.scale.is_some()
+                || b.skew.is_some()
+                || b.translate.is_some()
+                || animated.contains(&a);
+            if groups {
+                return None;
+            }
+            if context.is_none() && (s.fixed || (s.z_index.is_some() && b.position.is_some())) {
+                context = Some(s.z_index.unwrap_or(0));
+            }
+        }
+        Some(match context {
+            Some(outer) => raised_priority(outer, z),
+            None => z_priority(z),
         })
     }
 
@@ -1086,12 +1185,14 @@ impl Root {
             }
             // Clicking anywhere in the box focuses the field, and shows the focus style on this press
             // rather than after gpui reports the focus change at the end of the next frame.
-            let (focus, this) = (input.focus.clone(), self.this.clone());
+            let (focus, this, reported) = (input.focus.clone(), self.this.clone(), self.reported.clone());
             let el = el.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&focus);
                 let _ = this.update(cx, |root, cx| root.set_state(id, |s| s.focused = true, cx));
-                // The root would otherwise treat this as a click outside and blur.
-                cx.stop_propagation();
+                // The root would otherwise treat this as a click outside and blur. Not by stopping
+                // propagation: the press is the field's and its ancestors' too (tippy opens its
+                // menu on a click on the box around a readonly input).
+                reported.editing.set(true);
             });
             return Some(el.into_any_element());
         }
@@ -1177,8 +1278,16 @@ impl Root {
         if !self.sync_pending.replace(false) {
             return;
         }
-        let reply = json!({ "rects": std::mem::take(&mut *self.rects.borrow_mut()) });
-        if let Err(e) = writeln!(self.sync_pipe.borrow_mut(), "{reply}") {
+        self.answer_rects();
+    }
+
+    /// Writes every measured rect that changed since JS last had them to the sync pipe.
+    fn answer_rects(&self) {
+        self.bridge.rects_read();
+        let mut reply = json!({ "rects": std::mem::take(&mut *self.rects.borrow_mut()) }).to_string();
+        reply.push('\n');
+        // One write: formatting straight into the pipe writes each piece apart, waking JS for each.
+        if let Err(e) = self.sync_pipe.borrow_mut().write_all(reply.as_bytes()) {
             eprintln!("[gpuijs] failed to answer a layout sync: {e}");
         }
     }
@@ -1790,7 +1899,7 @@ impl Root {
             _ => None,
         };
         // A browser's default replaced-element size when nothing else says.
-        let (iw, ih) = svg::intrinsic_size(&self.tree, id).unwrap_or((300.0, 150.0));
+        let (iw, ih) = svg::intrinsic_size(&self.tree, id, c.font_px).unwrap_or((300.0, 150.0));
         let (w, h) = (
             px_of(c.base.size.width).unwrap_or(iw),
             px_of(c.base.size.height).unwrap_or(ih),
@@ -1964,6 +2073,7 @@ impl Root {
             // JS hit-tests inside the drawing (a chart's bars, a map's regions) and measures it:
             // the box carries the events and the rect reports, the image fills it.
             let mut wrapper = self.boxed(id, c);
+            (wrapper.style().rotate, wrapper.style().scale) = (None, None);
             wrapper.style().size.width.get_or_insert(px(w).into());
             wrapper.style().size.height.get_or_insert(px(h).into());
             return wrapper.child(el.size_full()).into_any_element();
@@ -2223,7 +2333,8 @@ impl Root {
             let Some(root) = this.upgrade() else { return };
             let root = root.read(cx);
             if let Some((node, offset)) = root.caret_at(id, e.position) {
-                let init = json!({ "node": node, "offset": offset, "extend": e.modifiers.shift, "detail": e.click_count });
+                let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
+                let init = json!({ "node": node, "offset": offset, "extend": e.modifiers.shift, "detail": e.click_count, "x": x, "y": y });
                 root.bridge.event(id, "caret", init);
             }
         });
@@ -2239,7 +2350,8 @@ impl Root {
             if let Some((node, offset)) = point
                 && last.replace(point) != point
             {
-                root.bridge.event(id, "caret", json!({ "node": node, "offset": offset, "drag": true }));
+                let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
+                root.bridge.event(id, "caret", json!({ "node": node, "offset": offset, "drag": true, "x": x, "y": y }));
             }
         });
         if self.js_focused == Some(id) {
@@ -2263,7 +2375,7 @@ impl Root {
     /// A div carrying the node's own box: styles, state styles and events.
     fn boxed(&self, id: u64, c: &Computed) -> Stateful<Div> {
         let props = &self.tree.get(id).props;
-        let mut el = div().id(("n", id));
+        let mut el = div().id(gpui::ElementId::unique(id));
         *el.style() = visible_shadows(self.shown(id, c));
         // A `display: contents` parent has no box to pass its text style down through.
         // shortcut: text directly inside one doesn't get it; only its elements do.
@@ -2282,6 +2394,9 @@ impl Root {
             }
             el.style().text = Some(text);
         }
+        // `text-overflow` isn't inherited: it truncates this box's own text only.
+        let text = el.style().text.get_or_insert_with(Default::default);
+        text.text_overflow.get_or_insert(gpui::TextOverflow::Clip);
         // A fixed box (a modal's overlay, a drawer, a popover) takes the pointer where it is, as
         // the topmost box does in a browser: what it covers gets no hover or press. Its own
         // contents are in front of it and stay interactive; `document` listens at window level.
@@ -2423,12 +2538,17 @@ impl Root {
             });
         }
         // A DOM wheel event's deltas: positive scrolls down and right, the opposite of gpui's.
-        // shortcut: reported, not cancelable; `preventDefault` doesn't stop the host's scrolling.
+        // A listener that may cancel it (`wheelblock`) leaves the scrolling to JS, after it ran.
+        // shortcut: others can't cancel it; `preventDefault` doesn't stop the host's scrolling.
         if props.listens("wheel") && !no_pointer {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
+            let blocking = props.listens("wheelblock");
             el = el.on_scroll_wheel(move |e, window, _| {
                 if reported.wheel.replace(true) {
                     return;
+                }
+                if blocking {
+                    window.prevent_default();
                 }
                 let (dx, dy, mode) = match e.delta {
                     ScrollDelta::Pixels(p) => (-f32::from(p.x), -f32::from(p.y), 0),
@@ -2438,6 +2558,7 @@ impl Root {
                 init["deltaX"] = json!(dx);
                 init["deltaY"] = json!(dy);
                 init["deltaMode"] = json!(mode);
+                init["blocking"] = json!(blocking);
                 bridge.event(id, "wheel", init);
             });
         }
@@ -2483,17 +2604,28 @@ impl Root {
                 self.rects.clone(),
             );
             let (padding, border) = box_edges(&c.base);
+            // `getComputedStyle`'s overflow: Bruno's tables look up for the box that scrolls them.
+            // shortcut: `auto` and `scroll` both read "auto"; the cascade keeps them as one.
+            let name = |o: Option<gpui::Overflow>| match o {
+                Some(gpui::Overflow::Scroll) => "auto",
+                Some(gpui::Overflow::Hidden | gpui::Overflow::Clip) => "hidden",
+                _ => "visible",
+            };
+            let overflow = [name(c.base.overflow.x), name(c.base.overflow.y)];
+            // Out of flow: what changes inside it moves nothing outside it (JS skips forced layouts so).
+            let oof = c.fixed || c.base.position == Some(gpui::Position::Absolute);
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
             // padding box, which the borders grow to the border box JS reads.
             let probe = canvas(
                 move |bounds, _, _| {
-                    if measured.borrow_mut().insert(id, bounds) != Some(bounds) {
-                        let (o, s) = (bounds.origin, bounds.size);
-                        let [top, right, bottom, left] = border;
-                        let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border });
-                        rects.borrow_mut().insert(id, rect.clone());
-                        bridge.event(id, "resize", json!({ "rect": rect }));
-                    }
+                    // The padding box, which the borders grow to the border box JS reads.
+                    let [top, right, bottom, left] = border;
+                    let outer = Bounds::from_corners(
+                        point(bounds.left() - px(left), bounds.top() - px(top)),
+                        point(bounds.right() + px(right), bounds.bottom() + px(bottom)),
+                    );
+                    let extra = json!({ "padding": padding, "border": border, "overflow": overflow, "oof": oof });
+                    report_rect(&bridge, &measured, &rects, id, outer, extra);
                 },
                 |_, _, _, _| {},
             );
@@ -2504,6 +2636,11 @@ impl Root {
         }
         // Every box hears presses, innermost first, so `document` gets the real target of one no
         // element reports (a menu's click-outside check sees the press land inside the menu).
+        // Editable content first: JS has the text point under a press before its mousedown runs
+        // (CodeMirror asks `caretPositionFromPoint` then).
+        if self.is_editing_host(id) {
+            el = self.editing_events(id, el);
+        }
         let listens_down = props.listens("mousedown") && !props.disabled;
         let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
         el = el.on_mouse_down(MouseButton::Left, move |_, window, _| {
@@ -2514,9 +2651,6 @@ impl Root {
                 bridge.event(id, "mousedown", pressed_at(window, &reported));
             }
         });
-        if self.is_editing_host(id) {
-            el = self.editing_events(id, el);
-        }
         if props.listens("mouseup") && !props.disabled {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             el = el.on_mouse_up(MouseButton::Left, move |_, window, _| {
@@ -2769,9 +2903,32 @@ impl Root {
             let w = |l: Option<AbsoluteLength>| l.map_or(0.0, |l| f32::from(l.to_pixels(px(REM))));
             let b = &c.base.border_widths;
             let [t, r, bm, l] = [w(b.top), w(b.right), w(b.bottom), w(b.left)];
+            let radii = c.base.corner_radii.clone();
             let mut layer = canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
+                    let rad = |l: Option<AbsoluteLength>| l.map_or(px(0.0), |l| l.to_pixels(window.rem_size()));
+                    let radii = gpui::Corners {
+                        top_left: rad(radii.top_left),
+                        top_right: rad(radii.top_right),
+                        bottom_right: rad(radii.bottom_right),
+                        bottom_left: rad(radii.bottom_left),
+                    };
+                    if radii != gpui::Corners::default() {
+                        // Rounded: one quad per color, drawing that color's sides (where colors
+                        // meet at a corner the join is square rather than mitred).
+                        let mut done: Vec<gpui::Hsla> = Vec::new();
+                        for color in colors {
+                            if color.is_transparent() || done.contains(&color) {
+                                continue;
+                            }
+                            done.push(color);
+                            let side = |i: usize, w: f32| px(if colors[i] == color { w } else { 0.0 });
+                            let widths = gpui::Edges { top: side(0, t), right: side(1, r), bottom: side(2, bm), left: side(3, l) };
+                            window.paint_quad(gpui::quad(bounds, radii, gpui::transparent_black(), widths, color, gpui::BorderStyle::Solid));
+                        }
+                        return;
+                    }
                     let o = bounds.origin;
                     let (wd, ht) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                     let at = |x: f32, y: f32| o + point(px(x), px(y));
@@ -2851,7 +3008,19 @@ impl Root {
                 .get(&c)
                 .is_some_and(|s| s.base.position == Some(gpui::Position::Absolute));
             if absolute {
-                let z = self.styles.get(&c).and_then(|s| s.z_index).unwrap_or(0);
+                let s = &self.styles[&c];
+                let auto = |l: Option<Length>| matches!(l, None | Some(Length::Auto));
+                // With no vertical inset it sits where it would in flow (its static position):
+                // first, that's the top, which it keeps by staying first (CodeMirror places each
+                // line number beside its line by `left` alone). Built after the in-flow boxes, it
+                // would sit below them.
+                // shortcut: one after in-flow content still sits below all of it, and one kept
+                // first paints under the in-flow boxes after it unless it has a z-index.
+                if out.is_empty() && line.is_empty() && auto(s.base.inset.top) && auto(s.base.inset.bottom) {
+                    out.extend(self.build(c));
+                    continue;
+                }
+                let z = s.z_index.unwrap_or(0);
                 out_of_flow.extend(self.build(c).map(|el| (z, el)));
             } else if self.is_inline(c) {
                 line.push(c);
@@ -3076,7 +3245,9 @@ impl Root {
                 copy.finish()
             });
             let segments = p.segments.take();
+            let marks = std::mem::take(&mut p.marks);
             let p = p.finish()?;
+            let layout = p.layout().clone();
             let p = match (host, segments) {
                 (Some(host), Some(segments)) => self.editable_text(host, ids[0], p, segments),
                 _ => p.into_any_element(),
@@ -3089,6 +3260,7 @@ impl Root {
                 }
                 _ => p.into_any_element(),
             };
+            let p = self.marked(p, layout, marks);
             // gpui's runs share one font size, the block's; a line that is one span of its own size
             // (the 404 page's `text-[10rem]` digits) takes the span's.
             // shortcut: a span of another size among other text still shows at the block's size.
@@ -3235,7 +3407,22 @@ impl Root {
                     {
                         items.push(space());
                     }
-                    text.push(&self.cased(id, t), self.ws(id), HighlightStyle::default());
+                    // Beside inline boxes, each word of wrapping text is an item, so lines break
+                    // between words as a browser's do: one paragraph fills the row once it wraps,
+                    // and the box after it went onto a line of its own (a link ending a notice).
+                    let cased = self.cased(id, t);
+                    if spaces && self.wraps(id) && cased.split_whitespace().nth(1).is_some() {
+                        items.extend(std::mem::take(&mut text).finish().map(IntoElement::into_any_element));
+                        let mut words = cased.split_whitespace().peekable();
+                        while let Some(word) = words.next() {
+                            let spaced = words.peek().is_some() || cased.ends_with(char::is_whitespace);
+                            let word = if spaced { format!("{word} ") } else { word.to_owned() };
+                            items.push(div().flex_none().child(StyledText::new(word)).into_any_element());
+                        }
+                        trailing_space = false;
+                        continue;
+                    }
+                    text.push(&cased, self.ws(id), HighlightStyle::default());
                     trailing_space = t.ends_with(char::is_whitespace);
                 }
                 None if self.tree.get(id).tag == "br" => text.line_break(None),
@@ -3279,6 +3466,44 @@ impl Root {
         items
     }
 
+    /// `text` reporting the rects of the measured inline elements in it (`marks`), from where
+    /// their text was laid out: they have no boxes of their own (CodeMirror sizes a character
+    /// from a span of ten).
+    fn marked(&self, text: AnyElement, layout: gpui::TextLayout, marks: Vec<(u64, Range<usize>)>) -> AnyElement {
+        if marks.is_empty() {
+            return text;
+        }
+        let (bridge, measured, rects) = (self.bridge.clone(), self.measured.clone(), self.rects.clone());
+        let probe = canvas(
+            move |_, _, _| {
+                if !layout.is_prepainted() {
+                    return;
+                }
+                let (len, line) = (layout.len(), layout.line_height());
+                let all = layout.bounds();
+                for (id, range) in &marks {
+                    let at = |ix: usize| layout.position_for_index(ix.min(len));
+                    let (Some(a), Some(b)) = (at(range.start), at(range.end)) else {
+                        continue;
+                    };
+                    // Across lines: the lines' full width.
+                    let (left, right) = match a.y == b.y {
+                        true => (a.x, b.x),
+                        false => (all.left(), all.right()),
+                    };
+                    let bounds = Bounds::from_corners(point(left, a.y), point(right, b.y + line));
+                    report_rect(&bridge, &measured, &rects, *id, bounds, json!({ "overflow": ["visible", "visible"], "oof": false }));
+                }
+            },
+            |_, _, _, _| {},
+        );
+        div()
+            .relative()
+            .child(text)
+            .child(probe.absolute().top_0().left_0().size_full())
+            .into_any_element()
+    }
+
     /// Text, or a plain `display: inline` element whose content is also phrasing.
     fn is_phrasing(&self, id: u64) -> bool {
         let node = self.tree.get(id);
@@ -3310,6 +3535,13 @@ impl Root {
         parent.map_or(Ws::Collapse, |c| c.ws)
     }
 
+    /// A text node's spaces collapse and its lines wrap at them (not `nowrap` or `pre`).
+    fn wraps(&self, id: u64) -> bool {
+        let nowrap = std::iter::successors(self.tree.get(id).parent, |&n| self.tree.get(n).parent)
+            .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.white_space);
+        self.ws(id) == Ws::Collapse && nowrap != Some(gpui::WhiteSpace::Nowrap)
+    }
+
     fn runs(&self, id: u64, style: HighlightStyle, p: &mut Paragraph) {
         let node = self.tree.get(id);
         if let Some(text) = &node.text {
@@ -3331,13 +3563,20 @@ impl Root {
         {
             warn_once("font-family on inline text inside a paragraph");
         }
-        let style = c
+        let mut style = c
             .base
             .text
             .as_ref()
             .map_or(style, |t| style.highlight(highlight(t)));
+        if let Some(underline) = squiggle(c) {
+            style.underline = Some(underline);
+        }
+        let start = p.text.len();
         for child in self.kids(id) {
             self.runs(child, style, p);
+        }
+        if node.props.measure {
+            p.marks.push((id, start..p.text.len()));
         }
     }
 
@@ -3392,12 +3631,16 @@ impl Root {
             shift: f32,
             /// The spans with boxes it is in, outermost first.
             boxes: Vec<u64>,
+            /// The measured elements it is in, which get the box around their words.
+            spans: Vec<u64>,
+            /// Its whitespace is kept (`white-space: pre…`).
+            keep: bool,
         }
         fn walk(r: &Root, id: u64, parent: &Segment, out: &mut Vec<Segment>) {
             let node = r.tree.get(id);
-            let here = |text: String| Segment { text, style: parent.style.clone(), shift: parent.shift, boxes: parent.boxes.clone() };
+            let here = |text: String| Segment { text, style: parent.style.clone(), shift: parent.shift, boxes: parent.boxes.clone(), spans: parent.spans.clone(), keep: false };
             if let Some(text) = &node.text {
-                return out.push(here(r.cased(id, text).into_owned()));
+                return out.push(Segment { keep: r.ws(id) == Ws::Preserve, ..here(r.cased(id, text).into_owned()) });
             }
             let Some(c) = r.styles.get(&id) else { return };
             if c.disp == Disp::None {
@@ -3410,6 +3653,9 @@ impl Root {
             if let Some(t) = &c.base.text {
                 seg.style.refine(t);
             }
+            if let Some(underline) = squiggle(c) {
+                seg.style.underline = Some(underline);
+            }
             let parent_px = node.parent.map_or(REM, |p| r.font_of(p).0.map_or(REM, |l| f32::from(l.to_pixels(px(REM)))));
             seg.shift += match c.table.valign {
                 Some(VAlign::Sub) => 0.2 * parent_px,
@@ -3419,20 +3665,38 @@ impl Root {
             if inline_box(&c.base) {
                 seg.boxes.push(id);
             }
+            if node.props.measure {
+                seg.spans.push(id);
+            }
             for k in r.kids(id) {
                 walk(r, k, &seg, out);
             }
         }
         let mut segments = Vec::new();
-        let root = Segment { text: String::new(), style: TextStyleRefinement::default(), shift: 0.0, boxes: Vec::new() };
+        let root = Segment { text: String::new(), style: TextStyleRefinement::default(), shift: 0.0, boxes: Vec::new(), spans: Vec::new(), keep: false };
         for &id in ids {
             walk(self, id, &root, &mut segments);
         }
+        // A piece of `seg`, in its style and spans.
+        let here_of = |seg: &Segment| Segment { text: String::new(), style: seg.style.clone(), shift: seg.shift, boxes: seg.boxes.clone(), spans: seg.spans.clone(), keep: false };
         // Words with the space after them; `None` ends the row (`<br>`).
         let mut words: Vec<Option<Segment>> = Vec::new();
         for seg in segments {
             if seg.text == "\n" {
                 words.push(None);
+                continue;
+            }
+            // Preformatted (a code editor's line): every space stays, each word with the run after
+            // it (leading spaces their own item), and newlines end rows.
+            if seg.keep {
+                for (n, line) in seg.text.split('\n').enumerate() {
+                    if n > 0 {
+                        words.push(None);
+                    }
+                    for piece in preformatted_words(line) {
+                        words.push(Some(Segment { text: piece.to_owned(), keep: true, ..here_of(&seg) }));
+                    }
+                }
                 continue;
             }
             let after_word = matches!(words.last(), Some(Some(w)) if !w.text.ends_with(' '));
@@ -3441,7 +3705,7 @@ impl Root {
                     // Within the same spans, the space ends the word before; past a span's end, it
                     // is outside the span's box.
                     Some(Some(w)) if w.boxes == seg.boxes => w.text.push(' '),
-                    _ => words.push(Some(Segment { text: " ".into(), style: seg.style.clone(), shift: 0.0, boxes: Vec::new() })),
+                    _ => words.push(Some(Segment { text: " ".into(), style: seg.style.clone(), shift: 0.0, boxes: Vec::new(), spans: Vec::new(), keep: false })),
                 }
             }
             let ends_spaced = seg.text.ends_with(char::is_whitespace);
@@ -3449,9 +3713,10 @@ impl Root {
             while let Some(word) = parts.next() {
                 let spaced = parts.peek().is_some() || ends_spaced;
                 let text = if spaced { format!("{word} ") } else { word.to_owned() };
-                words.push(Some(Segment { text, style: seg.style.clone(), shift: seg.shift, boxes: seg.boxes.clone() }));
+                words.push(Some(Segment { text, ..here_of(&seg) }));
             }
         }
+        let spans: Vec<Vec<u64>> = words.iter().map(|w| w.as_ref().map_or(Vec::new(), |w| w.spans.clone())).collect();
         let (mut first, mut last) = (HashMap::new(), HashMap::new());
         for (i, w) in words.iter().enumerate() {
             for &b in w.iter().flat_map(|w| &w.boxes) {
@@ -3501,12 +3766,30 @@ impl Root {
         });
         let align = std::iter::successors(ids.first().and_then(|&i| self.tree.get(i).parent), |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.text_align);
-        let row = div().flex().flex_row().flex_wrap().items_baseline();
-        let row = match align {
+        let mut row = div().flex().flex_row().flex_wrap().items_baseline();
+        row = match align {
             Some(gpui::TextAlign::Center) => row.justify_center(),
             Some(gpui::TextAlign::Right) => row.justify_end(),
             _ => row,
         };
+        // A measured element's box: around its words (CodeMirror places its cursor by its tokens').
+        if spans.iter().any(|s| !s.is_empty()) {
+            let (bridge, measured, rects) = (self.bridge.clone(), self.measured.clone(), self.rects.clone());
+            row = row.on_children_prepainted(move |bounds, _, _| {
+                let mut around: Vec<(u64, Bounds<Pixels>)> = Vec::new();
+                for (ids, b) in spans.iter().zip(&bounds) {
+                    for &id in ids {
+                        match around.iter_mut().find(|(i, _)| *i == id) {
+                            Some((_, all)) => *all = all.union(b),
+                            None => around.push((id, *b)),
+                        }
+                    }
+                }
+                for (id, b) in around {
+                    report_rect(&bridge, &measured, &rects, id, b, json!({ "overflow": ["visible", "visible"], "oof": false }));
+                }
+            });
+        }
         row.children(items).into_any_element()
     }
 
@@ -3655,9 +3938,22 @@ impl Render for Root {
                 // or attribute flip, the theme) transitions from there, as in a browser. Elements
                 // whose props changed too: a transition can arrive with the change it animates
                 // (vaul ends a drag with `transition: none` and sets one with the new transform).
-                let changed: IdSet = changes.props.iter().copied().collect();
+                let changed: IdSet = changes.props.iter().chain(&changes.styled).copied().collect();
+                // Nodes inserted or moved since have no before-change style, as in a browser: a
+                // subtree styled outside the document (Vue's Suspense builds one) doesn't
+                // transition from that look.
+                let mut fresh = IdSet::default();
+                let mut stack = changes.attached.clone();
+                while let Some(n) = stack.pop() {
+                    if let Some(node) = self.tree.nodes.get(&n)
+                        && fresh.insert(n)
+                    {
+                        stack.extend(&node.children);
+                    }
+                }
                 let before: Vec<(u64, Look, Look)> = changed
                     .union(&self.transitioning)
+                    .filter(|id| !fresh.contains(id))
                     .filter_map(|&id| Some((id, self.styles.get(&id)?)))
                     .map(|(id, c)| {
                         (
@@ -3845,8 +4141,9 @@ impl Render for Root {
                 if let Some((focus, root)) = typing {
                     window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, root), cx);
                 }
-                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| match phase {
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| match phase {
                     DispatchPhase::Capture => {
+                        down.clicks.set(e.click_count);
                         down.keyboard.set(false);
                         down.down.set(false);
                         down.down_target.set(None);
@@ -3977,7 +4274,7 @@ fn natural_size(style: &mut StyleRefinement, (width, height): (f32, f32)) {
 }
 
 /// gpui's key name -> the DOM's `KeyboardEvent.key`.
-fn dom_key(key: &str, typed: Option<&str>) -> String {
+pub(crate) fn dom_key(key: &str, typed: Option<&str>) -> String {
     let named = match key {
         "escape" => "Escape",
         "enter" => "Enter",
@@ -4048,13 +4345,19 @@ fn fixed_order(
     }
 }
 
-/// A deferred draw's priority for a z-index, in the same order.
 /// The top layer's paint priority: over every z-index.
 // shortcut: modal dialogs stack in document order, not the order they were opened.
-const TOP_LAYER: usize = z_priority(i32::MAX) + 1;
+const TOP_LAYER: usize = usize::MAX;
 
+/// A deferred draw's priority for a z-index, in the same order.
 const fn z_priority(z: i32) -> usize {
-    (z as i64 - i32::MIN as i64) as usize
+    raised_priority(z, i32::MIN)
+}
+
+/// The priority of a box raised to z-index `inner` in a stacking context at z-index `outer`: over
+/// the context and what it contains, under boxes raised above the context.
+const fn raised_priority(outer: i32, inner: i32) -> usize {
+    ((outer as i64 - i32::MIN as i64) as usize) << 32 | (inner as i64 - i32::MIN as i64) as usize
 }
 
 /// The z-index a fixed layer stacks by. One without its own takes the nearest z-index inside it:
@@ -4104,7 +4407,7 @@ fn box_outline(
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, counter_value, data_image, decode_base64, fixed_order, layer_z, z_priority};
+    use super::{Paragraph, appended, box_outline, counter_value, data_image, decode_base64, fixed_order, layer_z, raised_priority, z_priority, TOP_LAYER};
     use crate::css::props::Ws;
     use gpui::HighlightStyle;
 
@@ -4117,6 +4420,8 @@ mod tests {
             }
             p.text
         };
+        assert_eq!(super::preformatted_words("  a  b "), ["  ", "a  ", "b "]);
+        assert_eq!(super::preformatted_words("{"), ["{"]);
         assert_eq!(text(&[(" a \n  b ", Ws::Collapse)]), "a b ");
         assert_eq!(text(&[(" a  \n  b", Ws::Lines)]), "a\nb");
         assert_eq!(text(&[("  a \n\tb", Ws::Preserve)]), "  a \n\tb");
@@ -4181,6 +4486,11 @@ mod tests {
     fn z_priorities_keep_z_order() {
         let p = [i32::MIN, -1, 0, 1, 99999, i32::MAX].map(z_priority);
         assert!(p.windows(2).all(|w| w[0] < w[1]));
+        // Raised in a z-index 0 context: over it, under what's raised over it (CodeMirror's line
+        // numbers at z-index 4 over its gutter at 3, under a z-index 1 header).
+        let inner = [3, 4].map(|z| raised_priority(0, z));
+        assert!(z_priority(0) < inner[0] && inner[0] < inner[1] && inner[1] < z_priority(1));
+        assert!(z_priority(i32::MAX) < TOP_LAYER);
     }
 
     #[test]
@@ -4254,6 +4564,32 @@ mod tests {
         let png = data_image("data:image/png;base64,YWJj").unwrap();
         assert_eq!((png.format, png.bytes.as_slice()), (gpui::ImageFormat::Png, &b"abc"[..]));
         assert!(data_image("data:text/plain,hi").is_none());
+    }
+
+    #[test]
+    fn lint_marks_tiled_along_the_text_become_wavy_underlines() {
+        use crate::protocol::{Op, Props};
+        use crate::tree::{BODY, Tree};
+        // CodeMirror's 4x3 PNG, and GraphiQL's gradients 3px tall; a tall image is no squiggle.
+        let css = format!(
+            ".png {{ background: url(\"{}\") left bottom repeat-x }}
+            .grad {{ background: linear-gradient(45deg, transparent 65%, hsl(13, 93%, 58%) 80%, transparent 90%) 0 95% / 10px 3px repeat-x }}
+            .tall {{ background: linear-gradient(red, blue) 0 0 / 10px 30px repeat-x }}",
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAYAAAC09K7GAAAAAXNSR0IArs4c6QAAAAZiS0dEAP8A/wD/oL2nkwAAAAlwSFlzAAALEwAACxMBAJqcGAAAAAd0SU1FB9sJDw4cOCW1/KIAAAAZdEVYdENvbW1lbnQAQ3JlYXRlZCB3aXRoIEdJTVBXgQ4XAAAAHElEQVQI12NggIL/DAz/GdA5/xkY/qPKMDAwAADLZwf5rvm+LQAAAABJRU5ErkJggg=="
+        );
+        let mut tree = Tree::default();
+        for (id, class) in [(2, "png"), (3, "grad"), (4, "tall")] {
+            tree.apply(Op::El(id, "span".into(), Props { class: class.into(), ..Default::default() }));
+            tree.apply(Op::Append(BODY, id));
+        }
+        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false };
+        let styles = crate::css::cascade::compute(&tree, &crate::css::Stylesheet::parse(&css).unwrap(), &env, &|_| Some(0.5));
+        let color = |id| super::squiggle(&styles[&id]).map(|u| (u.wavy, gpui::Rgba::from(u.color.unwrap())));
+        let (wavy, png) = color(2).unwrap();
+        assert!(wavy && png.r > 0.9 && png.g < 0.1 && png.a == 1.0, "{png:?}");
+        let (wavy, grad) = color(3).unwrap();
+        assert!(wavy && grad.r > 0.9 && grad.g > 0.3 && grad.g < 0.5 && grad.a == 1.0, "{grad:?}");
+        assert_eq!(color(4), None);
     }
 
     #[test]
@@ -4345,6 +4681,33 @@ fn gauge_track(height: f32) -> Div {
         .bg(gpui::rgb(0xefefef))
         .border(px(0.5))
         .border_color(gpui::rgb(0xb2b2b2))
+}
+
+/// An inline box's background image as a wavy underline in its color: text runs draw no images,
+/// and a tiny image along an inline box is a squiggle (CodeMirror's lint marks tile a 4x3 one
+/// along the bottom of the text in error; GraphiQL's draw one with gradients 3px tall).
+/// shortcut: any `data:` PNG at most 4px tall, or gradients tiled along x at most 4px tall, as their
+/// most opaque color; other images none.
+fn squiggle(c: &Computed) -> Option<gpui::UnderlineStyle> {
+    thread_local! {
+        static COLORS: RefCell<HashMap<String, Option<gpui::Hsla>>> = RefCell::default();
+    }
+    let underline = |color| gpui::UnderlineStyle { thickness: px(1.0), color: Some(color), wavy: true, offset: None };
+    let thin = |l: &crate::css::props::BgLayer| l.repeat[0] && matches!(l.size[1], Some(crate::css::props::Lp::Px(h)) if h <= 4.0);
+    if !c.bg_layers.is_empty() && c.bg_layers.iter().all(thin) {
+        let color = c.bg_layers.iter().flat_map(|l| &l.stops).map(|s| s.0).max_by(|a, b| a.a.total_cmp(&b.a))?;
+        return (color.a > 0.0).then(|| underline(gpui::Hsla { a: 1.0, ..color }));
+    }
+    let (url, _) = c.bg_image.as_ref()?;
+    let color = COLORS.with_borrow_mut(|colors| {
+        *colors.entry(url.clone()).or_insert_with(|| {
+            let body = url.strip_prefix("data:image/png;base64,")?;
+            let png = image::load_from_memory_with_format(&decode_base64(body)?, image::ImageFormat::Png).ok()?.to_rgba8();
+            let [r, g, b, a] = png.pixels().max_by_key(|p| p.0[3])?.0;
+            (png.height() <= 4 && a > 0).then(|| gpui::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }.into())
+        })
+    })?;
+    Some(underline(color))
 }
 
 /// A CSS `url()` image: a `data:` URL's, or a file's (see `css_asset`).
@@ -4441,6 +4804,8 @@ struct Paragraph {
     broke: bool,
     /// In editable content: where each node's text landed, to map caret offsets (see `editing`).
     segments: Option<Vec<Segment>>,
+    /// Measured inline elements and the text they hold, whose rects the text reports (see `marked`).
+    marks: Vec<(u64, Range<usize>)>,
 }
 
 impl Paragraph {
@@ -4516,6 +4881,16 @@ impl Paragraph {
     }
 }
 
+/// A preformatted line as word boxes: each word with the spaces after it, leading spaces apart
+/// (`"  a  b "` is `"  "`, `"a  "`, `"b "`).
+fn preformatted_words(line: &str) -> Vec<&str> {
+    let mut cuts = vec![0];
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    cuts.extend(chars.windows(2).filter(|w| w[0].1.is_whitespace() && !w[1].1.is_whitespace()).map(|w| w[1].0));
+    cuts.push(line.len());
+    cuts.windows(2).filter(|c| c[0] < c[1]).map(|c| &line[c[0]..c[1]]).collect()
+}
+
 /// An inline element that draws a box around its text: a background, padding or border.
 fn inline_box(s: &StyleRefinement) -> bool {
     let (p, b) = box_edges(s);
@@ -4562,4 +4937,39 @@ fn box_edges(s: &StyleRefinement) -> ([f32; 4], [f32; 4]) {
         [def(p.top), def(p.right), def(p.bottom), def(p.left)],
         [abs(b.top), abs(b.right), abs(b.bottom), abs(b.left)],
     )
+}
+
+/// Whether `a` and `b` differ at most in what no selector reads: inline style, listeners and the
+/// like.
+fn same_but_style(a: &Props, b: &Props) -> bool {
+    a.class == b.class
+        && a.id == b.id
+        && a.attrs == b.attrs
+        && a.value == b.value
+        && a.placeholder == b.placeholder
+        && a.disabled == b.disabled
+        && a.src == b.src
+        && a.modal == b.modal
+}
+
+/// Tells JS where measured node `id` is now (`bounds`, its border box, and `extra` details), when
+/// that changed since it last heard.
+fn report_rect(
+    bridge: &Bridge,
+    measured: &RefCell<IdMap<Bounds<Pixels>>>,
+    rects: &RefCell<IdMap<serde_json::Value>>,
+    id: u64,
+    bounds: Bounds<Pixels>,
+    mut extra: serde_json::Value,
+) {
+    if measured.borrow_mut().insert(id, bounds) == Some(bounds) {
+        return;
+    }
+    let (o, s) = (bounds.origin, bounds.size);
+    extra["x"] = json!(f32::from(o.x));
+    extra["y"] = json!(f32::from(o.y));
+    extra["width"] = json!(f32::from(s.width));
+    extra["height"] = json!(f32::from(s.height));
+    rects.borrow_mut().insert(id, extra);
+    bridge.rects_changed();
 }

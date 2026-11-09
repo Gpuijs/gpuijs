@@ -201,7 +201,10 @@ const checks = {
     d.addEventListener("scroll", (e) => heard.push(["el", e.target.scrollTop, e.bubbles]));
     await fromHost({ id: d.hid, type: "scroll", scrollLeft: 0, scrollTop: 0, init: true });
     await fromHost({ id: d.hid, type: "scroll", scrollLeft: 0, scrollTop: 30 });
+    // Scroll events fire as the next frame begins.
+    await fromHost({ id: 0, type: "frame" });
     await fromHost({ id: 0, type: "scroll", scrollLeft: 0, scrollTop: 120 });
+    await fromHost({ id: 0, type: "frame" });
     return JSON.stringify(heard) === '[["el",30,false],["window",120]]' && document.scrollingElement.scrollTop === 120;
   },
   "DOMContentLoaded and load fire once modules ran": () => document.readyState === "complete" && loaded.join() === "DOMContentLoaded,load",

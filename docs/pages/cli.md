@@ -22,6 +22,7 @@ gpuijs dev examples/shadcn-demo
 `src/main.*` is bundled with `Bun.build` into `.gpuijs/app.js`:
 
 - **Target `bun`, with the `browser` export condition.** Packages resolve to their browser builds, because the app is a client UI. Their "node" builds are often server renderers (react-resizable-panels' has no layout effects, for example).
+- **Dynamic `import()`s load real chunks,** written beside it as `.gpuijs/chunk-*.js`. They resolve to module namespaces, which Vue's async components and vue-router's lazy routes need.
 - **CSS imports are dropped from the bundle.** Step 2 compiles them instead.
 - **`*.svg?react` imports become components,** as with `vite-plugin-svgr` (see [SVG as components](assets.html#svg-files-as-components)).
 - **Development builds by default.** Set `GPUIJS_PRODUCTION=1` to bundle production builds (`NODE_ENV=production` for React, Vue and Solid) and minify, as `build` does. Use it for benchmarks.

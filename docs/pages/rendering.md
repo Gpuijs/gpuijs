@@ -73,9 +73,6 @@ A ref to an element (`<div ref={ref}>` in React or Solid, `ref="el"` in Vue) giv
 
 The full list is in [API reference: host nodes](api.html#host-nodes). Geometry reads can force a layout. See [Layout and measuring](layout.html#reading-sizes-from-javascript).
 
-> [!NOTE]
-> `scrollTop` and `scrollLeft` always read 0, and `scrollTo()` and `scrollIntoView()` do nothing. Scrolling is native and its offsets aren't reported to JavaScript yet.
-
 ## Library-built DOM
 
 Some libraries build DOM themselves, and so do Vue and Solid: ApexCharts draws its SVG with `document.createElementNS`, flatpickr builds its calendar with `document.createElement`, and tooltips get written with `innerHTML`. gpuijs supports this. `document.createElement`, `createElementNS`, `createTextNode` and `createDocumentFragment` make host nodes outside React's control. They show up once appended to a node that is in the window.

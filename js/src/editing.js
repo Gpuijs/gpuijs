@@ -292,6 +292,9 @@ class DOMRect {
 export class Selection {
   #range = null;
   #backward = false;
+  get [Symbol.toStringTag]() {
+    return "Selection";
+  }
   #anchor() {
     const r = this.#range;
     return this.#backward ? [r.endContainer, r.endOffset] : [r.startContainer, r.startOffset];
@@ -413,6 +416,14 @@ export class Selection {
 
 /** The document's selection (`getSelection()`). */
 export const selection = new Selection();
+
+// The text point the host found under the pointer at its last press or drag in editable content,
+// with where the pointer was: `document.caretPositionFromPoint` answers with it there.
+let pointed = null;
+/** The (node, offset) under (x, y) if the host mapped it at that press or drag, else null. */
+export function pointAt(x, y) {
+  return pointed && Math.abs(pointed.x - x) < 1 && Math.abs(pointed.y - y) < 1 && pointed.node.parent ? pointed : null;
+}
 let selectionNotice = null;
 // `selectionchange` fires on `document` in a later task, once for any number of changes.
 function changed() {
@@ -492,6 +503,11 @@ function deliver() {
 export class MutationObserver {
   #targets = new Map();
   #records = [];
+  // Named as a native one, so Vue doesn't make it reactive: a Proxy can't reach the #fields
+  // (CodeMirror's view, kept in a Vue ref, holds one). Selection and DataTransfer likewise.
+  get [Symbol.toStringTag]() {
+    return "MutationObserver";
+  }
   constructor(callback) {
     if (typeof callback !== "function") throw new TypeError("MutationObserver needs a callback");
     this._callback = callback;
@@ -792,6 +808,9 @@ function deletion(host, inputType) {
 
 class DataTransfer {
   #data = new Map();
+  get [Symbol.toStringTag]() {
+    return "DataTransfer";
+  }
   dropEffect = "none";
   effectAllowed = "all";
   files = [];
@@ -958,6 +977,7 @@ export function createEditing(primitives) {
         if (!n) return;
         if (dom.focused() !== host && !isInclusiveAncestor(host, dom.focused())) dom.setFocus(host);
         const [node, offset] = domPoint(n, Math.min(msg.offset, nodeLength(n)));
+        if (msg.x != null) pointed = { x: msg.x, y: msg.y, node, offset };
         if ((msg.extend || msg.drag) && selection.rangeCount) selection.extend(node, offset);
         else if (msg.detail >= 2) selectAround(host, node, offset, msg.detail);
         else selection.collapse(node, offset);

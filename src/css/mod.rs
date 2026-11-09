@@ -68,6 +68,8 @@ pub struct Entry {
     pub has: select::Has,
     /// Styles this generated box of the matching element rather than the element.
     pub pseudo: Option<Pseudo>,
+    /// What the subject's ancestors must be known by, see `select::ancestor_keys`.
+    pub ancestors: Vec<u64>,
 }
 
 /// A box CSS generates inside an element, before or after its children.
@@ -102,6 +104,8 @@ pub struct Stylesheet {
     by_id: HashMap<String, Vec<usize>>,
     by_class: HashMap<String, Vec<usize>>,
     by_tag: HashMap<String, Vec<usize>>,
+    /// By an attribute the rightmost compound requires (`[data-state]`), when it has no id, class or tag.
+    by_attr: HashMap<String, Vec<usize>>,
     universal: Vec<usize>,
     pub registered: HashMap<String, Registered>,
     layers: Vec<String>,
@@ -300,7 +304,7 @@ impl Stylesheet {
         }
         let states = select::states_in(&selector);
         let ancestor_states = select::ancestor_states(&selector);
-        let (mut id, mut class, mut tag) = (None, None, None);
+        let (mut id, mut class, mut tag, mut attr) = (None, None, None, None);
         // `iter()` walks the rightmost compound selector first; that is the one the element itself
         // matches, unless it is a pseudo-element's (`.a::after`): then the next one is.
         let mut parts = selector.iter();
@@ -313,6 +317,10 @@ impl Stylesheet {
                 Component::ID(i) => id = Some(i.0.to_string()),
                 Component::Class(c) => class = Some(c.0.to_string()),
                 Component::LocalName(n) => tag = Some(n.lower_name.0.to_string()),
+                Component::Root => tag = Some("html".to_string()),
+                // Matched by the lowercase name, as the tree is an HTML document.
+                Component::AttributeInNoNamespaceExists { local_name_lower: n, .. }
+                | Component::AttributeInNoNamespace { local_name: n, .. } => attr = Some(n.0.to_string()),
                 _ => {}
             }
         }
@@ -321,6 +329,7 @@ impl Stylesheet {
         self.reads_siblings |=
             select::reads_siblings(&selector) || (rewritten_has && select::has_reads_siblings());
         self.entries.push(Entry {
+            ancestors: select::ancestor_keys(&selector),
             specificity,
             selector,
             rule,
@@ -329,28 +338,29 @@ impl Stylesheet {
             has,
             pseudo,
         });
-        match (id, class, tag) {
-            (Some(k), _, _) => self.by_id.entry(k).or_default().push(entry),
-            (_, Some(k), _) => self.by_class.entry(k).or_default().push(entry),
-            (_, _, Some(k)) => self.by_tag.entry(k).or_default().push(entry),
+        match (id, class, tag, attr) {
+            (Some(k), ..) => self.by_id.entry(k).or_default().push(entry),
+            (_, Some(k), ..) => self.by_class.entry(k).or_default().push(entry),
+            (_, _, Some(k), _) => self.by_tag.entry(k).or_default().push(entry),
+            (.., Some(k)) => self.by_attr.entry(k).or_default().push(entry),
             _ => self.universal.push(entry),
         }
     }
 
     /// Entries whose rightmost compound could match an element with these keys.
-    pub fn candidates<'a>(
-        &'a self,
-        tag: &str,
-        id: Option<&str>,
-        classes: &[String],
-    ) -> impl Iterator<Item = &'a Entry> {
+    pub fn candidates<'a>(&'a self, node: &'a crate::tree::Node) -> impl Iterator<Item = &'a Entry> {
+        let id = node.props.id.as_deref();
         let by_id = id.and_then(|i| self.by_id.get(i));
-        let by_tag = self.by_tag.get(tag);
-        let by_class = classes.iter().filter_map(|c| self.by_class.get(c.as_str()));
+        let by_tag = self.by_tag.get(&node.tag);
+        let by_class = node.classes.iter().filter_map(|c| self.by_class.get(c.as_str()));
+        // `id` and `class` are attributes too; an element always has a class one (see `select::El::attr`).
+        let attrs = node.props.attrs.keys().map(String::as_str).chain(id.map(|_| "id")).chain(["class"]);
+        let by_attr = attrs.filter_map(|a| self.by_attr.get(a));
         by_id
             .into_iter()
             .chain(by_tag)
             .chain(by_class)
+            .chain(by_attr)
             .chain(std::iter::once(&self.universal))
             .flatten()
             .map(|&i| &self.entries[i])

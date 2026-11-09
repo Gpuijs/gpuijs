@@ -4,7 +4,7 @@
 //! - For documentation on the low-level trait-based API, see the [`traits`] module.
 
 // Submodules
-mod cache;
+pub(crate) mod cache;
 mod layout;
 mod node;
 pub mod traits;

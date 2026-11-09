@@ -436,6 +436,8 @@ pub enum TextOverflow {
     /// Truncate the text when it doesn't fit, and represent this truncation by displaying the
     /// provided string.
     Truncate(SharedString),
+    /// gpuijs patch: no truncation; CSS's `text-overflow` isn't inherited, so a box resets it.
+    Clip,
 }
 
 /// How to align text within the element

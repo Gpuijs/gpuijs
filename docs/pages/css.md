@@ -81,7 +81,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `margin-*`, `padding-*` (and logical forms) | Including `auto` margins |
 | `border-*-width`, `border-*-style`, `border-*-color` | `solid`. `dashed` and `dotted` draw dashed. `double`, `groove` and the rest draw solid. A side with `none` or `hidden` isn't drawn. |
 | `border-*-radius` (and logical forms) | Yes |
-| `box-sizing` | Always `border-box` |
+| `box-sizing` | `border-box` by default, `content-box` (also `initial`, `unset`) when set |
 | `aspect-ratio` | Yes |
 | `overflow`, `overflow-x`, `overflow-y` | `visible`, `hidden`, `clip`, `scroll`, `auto`. Clipping one axis clips both. |
 | `visibility` | `visible`, and `hidden` (`collapse` acts as `hidden`) |
@@ -98,7 +98,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `align-items`, `align-self`, `align-content`, `justify-content`, `justify-items`, `justify-self`, `place-*` | Yes |
 | `gap`, `row-gap`, `column-gap` | Yes |
 | `order` | Yes |
-| `grid-template-columns`, `grid-template-rows`, `grid-template-areas`, `grid-template` | Track sizes, `fr`, `minmax()`, `repeat()` with `auto-fill`/`auto-fit`, named lines and areas |
+| `grid-template-columns`, `grid-template-rows`, `grid-template-areas`, `grid-template` | Track sizes, `fr`, `minmax()`, `repeat()` with `auto-fill`/`auto-fit`, named lines and areas. `subgrid` takes all the parent grid's tracks, but sizes its own `auto` and `fr` tracks, so columns line up across items only when their contents fit the same widths. |
 | `grid-auto-columns`, `grid-auto-rows`, `grid-auto-flow` | Including `dense` |
 | `grid-column`, `grid-row`, `grid-area` and their longhands | Lines, spans and area names |
 | `container-type`, `container-name`, `container` | Yes |
@@ -109,13 +109,13 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | --- | --- |
 | `color` | Yes |
 | `font-family` | Installed fonts. `system-ui`, `-apple-system` and `BlinkMacSystemFont` map to the system UI font. |
-| `font-size`, `font-weight`, `font-style` | Yes |
+| `font-size`, `font-weight`, `font-style` | Yes. A font with no italic face is slanted, as browsers synthesize it. |
 | `line-height` | Numbers, lengths and percentages |
 | `text-align` | `left`, `right`, `center`, `start`, `end`. `justify` aligns left. |
 | `text-decoration-line`, `-color`, `-style`, `-thickness` | `underline` and `line-through`, with `wavy` drawn wavy. Dotted, dashed and double lines draw solid. |
 | `text-transform` | `uppercase`, `lowercase`, `capitalize` |
-| `text-overflow` | `ellipsis` and `clip` |
-| `white-space` | `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`, `break-spaces` |
+| `text-overflow` | `ellipsis` and `clip`, on the box's own text only (it isn't inherited) |
+| `white-space` | `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`, `break-spaces`. Lines break after spaces and around CJK text, never before punctuation like `?` or `)`, and not after hyphens. |
 | `overflow-wrap`, `word-wrap`, `word-break` | `overflow-wrap: break-word` and `anywhere`, `word-break: break-all` and `break-word` |
 | `letter-spacing` | Yes |
 | `-webkit-line-clamp`, `line-clamp` | Yes, with `display: -webkit-box` and `-webkit-box-orient: vertical` |
@@ -135,6 +135,8 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `outline`, `outline-width`, `outline-style`, `outline-color`, `outline-offset` | Drawn as a ring outside the border |
 
 Conic and repeating gradients aren't drawn. Radial gradients at other positions or sizes draw at the center, at farthest-corner size. `background-repeat`, `background-clip`, `background-origin` and `background-attachment` are accepted and ignored.
+
+Text doesn't draw background images. On an inline box, an image at most 4px tall tiled along the text (a `data:` PNG, or gradients sized at most 4px tall and repeated along x) draws as a wavy underline in its most opaque color. These are the squiggles under lint errors in CodeMirror and GraphiQL. Other background images on inline boxes aren't drawn.
 
 ### Effects
 
@@ -187,7 +189,7 @@ A list composes as translate, rotate, scale, then any translate that came after 
 
 These parse without a warning but change nothing. Most have no effect in gpuijs, or are always effectively on:
 
-`box-sizing`, `appearance`, `user-select`, `resize`, `vertical-align`, `text-indent`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `color-scheme`, `print-color-adjust`, `background-repeat`, `background-clip`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
+`appearance`, `user-select`, `resize`, `vertical-align`, `text-indent`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `color-scheme`, `print-color-adjust`, `background-repeat`, `background-clip`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
 
 ## Known gaps
 

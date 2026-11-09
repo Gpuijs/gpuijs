@@ -26,13 +26,19 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | `getComputedStyle(el)` | See below |
 | `requestAnimationFrame`, `cancelAnimationFrame` | Paused while the window is hidden |
 | `ResizeObserver` | Over host nodes. See [Layout](layout.html#resizeobserver). |
+| `IntersectionObserver` | Reports a node against the window when its size changes, not as the page scrolls |
+| `document.elementFromPoint(x, y)` | The innermost laid-out element at that point, else `<body>` |
+| `document.caretPositionFromPoint(x, y)` | The text position under a press in editable content (CodeMirror places its cursor so), else `null` |
+| `document.hasFocus()` | Whether the window is focused |
 | `MutationObserver` | Reports child, text and attribute changes to host nodes in a microtask |
 | `getSelection()`, `Range`, `StaticRange` | The caret and selection in editable content. See [Elements: editable content](elements.html#editable-content). |
 | `DOMParser` | Parses markup into detached host nodes |
 | `scrollTo()` | Does nothing |
+| `focus()`, `blur()` | Do nothing, as browsers mostly do for a page's calls |
 | `localStorage` | Persistent. See below. |
 | `location`, `history` | An in-memory history. See below. |
 | `navigator.language` | `"en-US"` unless something set it |
+| `navigator.userAgent` | A macOS WebKit one ending in `gpuijs`, so OS detection works; it names no browser |
 | `Image` | An `<img>` element: loads its `src`, fires `load` or `error`, and reports `naturalWidth`/`naturalHeight` |
 | `WebGLRenderingContext`, `WebGL2RenderingContext` | And the `WebGL*` object classes, for `instanceof` checks. See [Elements: canvas](elements.html#canvas). |
 
@@ -41,12 +47,13 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | Query | `matches` |
 | --- | --- |
 | `(prefers-color-scheme: dark)` / `(prefers-color-scheme: light)` | Follows the macOS appearance, and listeners hear changes |
+| `(min-width: 768px)`, `(max-height: …)`, `(width >= 40rem)` and other ranges, `(orientation: …)` | Follow the window's size, and listeners hear changes when the window is resized |
 | `(hover: hover)`, `(pointer: fine)`, and `any-` forms | `true`, because a desktop pointer is a mouse |
+| `(prefers-reduced-motion: no-preference)`, `(prefers-contrast: no-preference)` | `true` |
+| `screen`, `all`, `not`, `only`, `and` and comma-separated lists | As in CSS |
 | Anything else | `false` |
 
-Lists support `addEventListener("change", ...)`, `removeEventListener` and the deprecated `addListener`/`removeListener` (MUI still calls them). Only `prefers-color-scheme` lists ever fire.
-
-Width-based media queries in CSS respond to the window size. `matchMedia("(min-width: 768px)")` from JavaScript always reports `false`. Read `window.innerWidth` and listen for `resize` instead.
+Lists support `addEventListener("change", ...)`, `removeEventListener` and the deprecated `addListener`/`removeListener` (MUI still calls them). A list's `change` fires only when its `matches` flips.
 
 ### `getComputedStyle`
 
@@ -54,9 +61,10 @@ The cascade runs in the host, so `getComputedStyle(el)` can't report every compu
 
 - `width`, `height`: the measured size, laid out on the spot if needed (MUI X Charts sizes itself from these).
 - `paddingTop`/`Right`/`Bottom`/`Left` and `border*Width`: from the measured box.
+- `overflow`, `overflowX`, `overflowY`: `"visible"`, `"hidden"` or `"auto"` from the cascade, laid out on the spot like `width` (libraries look up for the box that scrolls them). `scroll` reads `"auto"`.
 - `position`: the element's inline `position`, else `"static"`.
 - `transform`: a `matrix(1, 0, 0, 1, x, y)` for an inline px translation (vaul reads drag offsets this way), else `"none"`.
-- Everything else gets CSS initial values: `display: "block"`, `overflow: "visible"`, `direction: "ltr"`, `filter: "none"` and so on. `getPropertyValue()` returns `""`.
+- Everything else gets CSS initial values: `display: "block"`, `direction: "ltr"`, `filter: "none"` and so on. `getPropertyValue()` returns `""`.
 
 ## `document`
 
@@ -96,7 +104,7 @@ The cascade runs in the host, so `getComputedStyle(el)` can't report every compu
 - **In development** it's in memory and starts empty each run.
 - **In a packaged app** it persists in `~/Library/Application Support/<bundle id>/localStorage.json`. Each write is saved to a temporary file and renamed, so a crash never leaves a half-written store. An unreadable file is ignored with a warning.
 
-`sessionStorage` and IndexedDB aren't provided.
+`sessionStorage` has the same API and is always in memory. IndexedDB isn't provided.
 
 ## History and location
 
@@ -127,5 +135,5 @@ Libraries test values with `instanceof`, so the environment defines these classe
 ## What isn't there
 
 - Bun already provides `fetch`, `URL`, `TextEncoder`, `crypto`, timers, `EventTarget`, `Event`, `AbortController`, `structuredClone`, `WebSocket`, `Worker` and `BroadcastChannel`, so the environment leaves them alone.
-- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter), `IntersectionObserver`, `sessionStorage`, IndexedDB, `navigator.clipboard`, or `Notification`.
+- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter), IndexedDB, `navigator.clipboard`, or `Notification`.
 - Bun's `alert()`, `confirm()` and `prompt()` read from the terminal, not the window. Use [`dialog.showMessageBox`](dialogs.html#showmessagebox) instead.

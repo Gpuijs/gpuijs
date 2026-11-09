@@ -382,9 +382,11 @@ impl TextLayout {
 
                 // gpuijs patch: measured whole, as CSS sizes text with an ellipsis; layout measures
                 // at widths that aren't the final one, so the cut happens at prepaint.
-                let truncation = text_style.text_overflow.clone().map(|overflow| {
-                    let TextOverflow::Truncate(suffix) = overflow;
-                    Truncation {
+                let truncation = text_style.text_overflow.clone().and_then(|overflow| {
+                    let TextOverflow::Truncate(suffix) = overflow else {
+                        return None;
+                    };
+                    Some(Truncation {
                         text: text.clone(),
                         runs: runs.clone(),
                         font: text_style.font(),
@@ -393,7 +395,7 @@ impl TextLayout {
                         line_clamp: text_style.line_clamp,
                         whole: Pixels::ZERO,
                         at: None,
-                    }
+                    })
                 });
 
                 if !intrinsic
@@ -717,6 +719,11 @@ impl TextLayout {
         }
 
         None
+    }
+
+    /// gpuijs patch: whether it has been laid out and prepainted, so positions can be asked of it.
+    pub fn is_prepainted(&self) -> bool {
+        self.0.borrow().as_ref().is_some_and(|s| s.bounds.is_some())
     }
 
     /// The bounds of this layout.

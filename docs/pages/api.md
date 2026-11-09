@@ -216,7 +216,7 @@ A ref to a host element, `document.body`, and nodes from `createElement` are hos
 
 ### Queries
 
-`querySelector`, `querySelectorAll`, `closest`, `matches`, `getElementsByTagName` and `getElementsByClassName`. The selector engine supports tag, `#id`, `.class`, `[attr]`, `[attr="v"]`, `:not(...)`, `:first-child`, `:last-child`, `:only-child`, escaped names (`data\:x`), the descendant, `>`, `+` and `~` combinators, and comma lists.
+`querySelector`, `querySelectorAll`, `closest`, `matches`, `getElementsByTagName` and `getElementsByClassName`. The selector engine supports tag, `#id`, `.class`, `[attr]`, `[attr="v"]`, `[attr*="v"]`, `^=`, `$=`, `~=`, `|=`, `:not(...)`, `:first-child`, `:last-child`, `:only-child`, escaped names (`data\:x`), the descendant, `>`, `+` and `~` combinators, and comma lists.
 
 These selectors run in JavaScript over host nodes, not against the stylesheet. They're separate from the host's CSS selector support, which is [much broader](css.html#selectors).
 
@@ -234,7 +234,7 @@ These selectors run in JavaScript over host nodes, not against the stylesheet. T
 
 `getBoundingClientRect()`, `getClientRects()`, `offsetWidth`, `offsetHeight`, `offsetTop`, `offsetLeft`, `offsetParent`, `clientWidth`, `clientHeight`, `clientTop`, `clientLeft`, `scrollWidth` and `scrollHeight`. SVG elements also have `getBBox()` and `getComputedTextLength()`. Reads may force a layout. See [Layout: reading sizes](layout.html#reading-sizes-from-javascript).
 
-`scrollTop` and `scrollLeft` are always 0. `scrollTo()` and `scrollIntoView()` do nothing.
+`scrollTop`, `scrollLeft`, `scrollTo()`, `scrollBy()` and `scrollIntoView()`. See [Layout: scrolling](layout.html#scrolling).
 
 ### Events, focus and forms
 

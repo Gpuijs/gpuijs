@@ -68,3 +68,28 @@ test("flush sends queued style edits now, and the queued send then has nothing t
   await tick();
   expect(sent.length).toBe(1);
 });
+
+test("rewriting a sheet with only more blank lines (CodeMirror's style-mod) sends nothing", async () => {
+  const sent = [];
+  const { head, createStyle } = createHead((msg) => sent.push(msg));
+  const mod = head.appendChild(createStyle());
+  mod.textContent = ".a{}\n\n.b{}\n";
+  await tick();
+  mod.textContent = ".a{}\n\n\n\n.b{}\n\n";
+  await tick();
+  expect(sent).toHaveLength(1);
+  mod.textContent = ".a{}\n.c{}\n";
+  await tick();
+  expect(sent.at(-1).sheets).toEqual([".a{}\n.c{}\n"]);
+});
+
+test("style-loader: replacing a <style>'s text node updates its CSS", async () => {
+  const sent = [];
+  const { head, createStyle } = createHead((msg) => sent.push(msg));
+  const style = head.appendChild(createStyle());
+  style.appendChild({ data: ".a{}" });
+  while (style.firstChild) style.removeChild(style.firstChild);
+  style.appendChild({ data: ".b{}" });
+  await tick();
+  expect(sent.at(-1).sheets).toEqual([".b{}"]);
+});

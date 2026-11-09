@@ -1,7 +1,8 @@
 //! Native text field (`<input>`, and `<textarea>` with wrapped lines), adapted from gpui's
 //! `examples/input.rs`.
 //!
-//! The native side owns the text so typing never waits on JS. Each edit sends `change` with an
+//! The native side owns the text so typing never waits on JS, unless the field has key listeners
+//! (see `TextInput::defers_keys`). Each edit sends `change` with an
 //! increasing `seq`; a `value` prop from JS is applied only when it changed and is not older than
 //! the last edit we sent, which keeps controlled inputs from losing keystrokes or the cursor.
 
@@ -11,7 +12,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent,
+    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent, Keystroke, Modifiers,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     ScrollWheelEvent, SharedString, Size, Style, TextAlign, TextRun, UTF16Selection,
     UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
@@ -88,6 +89,8 @@ pub struct TextInput {
     pub placeholder_color: Rc<Cell<Option<gpui::Hsla>>>,
     /// `field-sizing: content`, set likewise.
     pub grows: Rc<Cell<bool>>,
+    /// The modifiers of the key whose text the input method inserts next.
+    pressed: Option<Modifiers>,
 }
 
 impl TextInput {
@@ -111,16 +114,26 @@ impl TextInput {
             inert: Rc::default(),
             placeholder_color: Rc::default(),
             grows: Rc::default(),
+            pressed: None,
         }
     }
 
     pub fn set_props(&mut self, props: Props, cx: &mut Context<Self>) {
-        if accepts_value(&self.props, &props, self.seq, &self.content) {
+        let accepted = accepts_value(&self.props, &props, self.seq, &self.content);
+        if accepted {
             self.content = props.value.clone().unwrap_or_default().into();
             let end = self.content.len();
             self.selected_range =
                 self.selected_range.start.min(end)..self.selected_range.end.min(end);
             self.marked_range = None;
+            cx.notify();
+        }
+        // A selection JS set, on the text it set with it.
+        if let Some([start, end]) = props.selection
+            && (accepted || props.selection != self.props.selection)
+        {
+            self.selected_range = self.range_from_utf16(&(start as usize..end as usize));
+            self.selection_reversed = false;
             cx.notify();
         }
         self.props = props;
@@ -135,95 +148,136 @@ impl TextInput {
         );
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let k = &event.keystroke;
-        let mut newline = false;
-        if self.multiline && !k.modifiers.platform && !k.modifiers.control {
-            match k.key.as_str() {
-                // A keydown listener may cancel Enter (chat boxes send on Enter instead): JS inserts
-                // the newline as the default action then (`Msg::Insert`); else it goes in at once.
-                // shortcut: only the field's own listeners count, not an ancestor's; keys typed
-                // while JS decides can land before the newline.
-                "enter" if self.props.listens("keydown") => newline = true,
-                "enter" => self.replace_text_in_range(None, "\n", window, cx),
-                // A row up or down, at the same x.
-                "up" | "down" => {
-                    if let Some(layout) = &self.last_layout {
-                        let at = layout.position(self.cursor_offset());
-                        let dy = if k.key == "up" { -0.5 } else { 1.5 } * layout.line_height;
-                        let ix = layout.index(point(at.x, at.y + dy));
-                        if k.modifiers.shift { self.select_to(ix, cx) } else { self.move_to(ix, cx) }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let key = match event.keystroke.key.as_str() {
-            "enter" => "Enter",
-            "escape" => "Escape",
-            "tab" => "Tab",
-            "up" => "ArrowUp",
-            "down" => "ArrowDown",
-            _ => return,
-        };
-        // Always reported: JS bubbles it, and an ancestor may listen (cmdk's list navigation).
-        let m = &k.modifiers;
+    /// A field with `keydown` listeners lets them have each key first, as a browser does: what
+    /// the key does here waits for JS, which sends it back (`Msg::Key`, `Msg::Insert`) unless a
+    /// listener cancels it. CodeMirror's hidden textarea handles its own keys this way.
+    fn defers_keys(&self) -> bool {
+        self.props.listens("keydown")
+    }
+
+    fn report_key(&self, key: &str, m: &Modifiers, default: Option<&str>, insert: Option<&str>) {
         self.bridge.event(
             self.id,
             "keydown",
-            json!({ "key": key, "shiftKey": m.shift, "altKey": m.alt, "metaKey": m.platform, "ctrlKey": m.control, "newline": newline }),
+            json!({ "key": key, "shiftKey": m.shift, "altKey": m.alt, "metaKey": m.platform, "ctrlKey": m.control, "default": default, "insert": insert }),
         );
     }
 
-    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor_offset()), cx);
-        } else {
-            self.move_to(self.selected_range.start, cx)
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        let command = m.platform || m.control;
+        let typed = !command && k.key_char.as_deref().is_some_and(|c| !c.is_empty() && !c.chars().any(char::is_control));
+        let defers = self.defers_keys();
+        if typed {
+            // Reported with its text as the input method inserts it (`replace_text_in_range`).
+            self.pressed = Some(m);
+            return;
         }
+        // Keys a `<textarea>` handles here itself.
+        let local = match k.key.as_str() {
+            "enter" if self.multiline && !command => Some("enter".to_owned()),
+            "up" | "down" if self.multiline && !command => Some(format!("{}{}", if m.shift { "shift-" } else { "" }, k.key)),
+            _ => None,
+        };
+        let key = crate::render::dom_key(&k.key, k.key_char.as_deref());
+        if !defers {
+            if let Some(local) = &local {
+                self.key_default(local, cx);
+            }
+            // Always reported: JS bubbles it, and an ancestor may listen (cmdk's list navigation).
+            if matches!(k.key.as_str(), "enter" | "escape" | "tab" | "up" | "down") {
+                self.report_key(&key, &m, None, None);
+            }
+            return;
+        }
+        match local.as_deref() {
+            Some("enter") => self.report_key(&key, &m, None, Some("\n")),
+            local => self.report_key(&key, &m, local, None),
+        }
+    }
+
+    /// A key bound here: done now, or once the field's listeners let it (see `defers_keys`).
+    fn bound_key(&mut self, keystroke: &str, cx: &mut Context<Self>) {
+        if !self.defers_keys() {
+            return self.key_default(keystroke, cx);
+        }
+        if let Ok(k) = Keystroke::parse(keystroke) {
+            self.report_key(&crate::render::dom_key(&k.key, None), &k.modifiers, Some(keystroke), None);
+        }
+    }
+
+    /// What a key does to the field's text and selection (`keystroke` as gpui writes it).
+    pub fn key_default(&mut self, keystroke: &str, cx: &mut Context<Self>) {
+        let cursor = self.cursor_offset();
+        match keystroke {
+            "enter" => self.replace(None, "\n", cx),
+            // A row up or down, at the same x.
+            "up" | "down" | "shift-up" | "shift-down" => {
+                if let Some(layout) = &self.last_layout {
+                    let at = layout.position(cursor);
+                    let dy = if keystroke.ends_with("up") { -0.5 } else { 1.5 } * layout.line_height;
+                    let ix = layout.index(point(at.x, at.y + dy));
+                    if keystroke.starts_with("shift") { self.select_to(ix, cx) } else { self.move_to(ix, cx) }
+                }
+            }
+            "left" if self.selected_range.is_empty() => self.move_to(self.previous_boundary(cursor), cx),
+            "left" => self.move_to(self.selected_range.start, cx),
+            "right" if self.selected_range.is_empty() => self.move_to(self.next_boundary(self.selected_range.end), cx),
+            "right" => self.move_to(self.selected_range.end, cx),
+            "shift-left" => self.select_to(self.previous_boundary(cursor), cx),
+            "shift-right" => self.select_to(self.next_boundary(cursor), cx),
+            "cmd-a" => {
+                self.move_to(0, cx);
+                self.select_to(self.content.len(), cx)
+            }
+            "home" => self.move_to(0, cx),
+            "end" => self.move_to(self.content.len(), cx),
+            "backspace" | "delete" => {
+                if self.selected_range.is_empty() {
+                    let to = if keystroke == "backspace" { self.previous_boundary(cursor) } else { self.next_boundary(cursor) };
+                    self.select_to(to, cx)
+                }
+                self.replace(None, "", cx)
+            }
+            _ => {}
+        }
+    }
+
+    fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        self.bound_key("left", cx)
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.next_boundary(self.selected_range.end), cx);
-        } else {
-            self.move_to(self.selected_range.end, cx)
-        }
+        self.bound_key("right", cx)
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_boundary(self.cursor_offset()), cx);
+        self.bound_key("shift-left", cx)
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_boundary(self.cursor_offset()), cx);
+        self.bound_key("shift-right", cx)
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
-        self.select_to(self.content.len(), cx)
+        self.bound_key("cmd-a", cx)
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
+        self.bound_key("home", cx)
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), cx);
+        self.bound_key("end", cx)
     }
 
-    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor_offset()), cx)
-        }
-        self.replace_text_in_range(None, "", window, cx)
+    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        self.bound_key("backspace", cx)
     }
 
-    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.select_to(self.next_boundary(self.cursor_offset()), cx)
-        }
-        self.replace_text_in_range(None, "", window, cx)
+    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        self.bound_key("delete", cx)
     }
 
     fn on_mouse_down(
@@ -277,10 +331,10 @@ impl TextInput {
         window.show_character_palette();
     }
 
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = if self.multiline { text } else { text.replace('\n', " ") };
-            self.replace_text_in_range(None, &text, window, cx);
+            self.replace(None, &text, cx);
         }
     }
 
@@ -292,12 +346,12 @@ impl TextInput {
         }
     }
 
-    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+    fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
-            self.replace_text_in_range(None, "", window, cx)
+            self.replace(None, "", cx)
         }
     }
 
@@ -477,6 +531,11 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Typed text, not an input method's composition or an accent replacing the letter before.
+        if range_utf16.is_none() && self.marked_range.is_none() && self.defers_keys() && !self.props.disabled {
+            let m = self.pressed.take().unwrap_or_default();
+            return self.report_key(new_text, &m, None, Some(new_text));
+        }
         self.replace(range_utf16, new_text, cx)
     }
 

@@ -6,14 +6,14 @@ use std::rc::Rc;
 
 use gpui::{AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, black, white};
 use lightningcss::declaration::DeclarationBlock;
-use lightningcss::properties::custom::{CustomProperty, CustomPropertyName, TokenList};
+use lightningcss::properties::custom::{CustomProperty, CustomPropertyName, Token, TokenList, TokenOrValue};
 use lightningcss::properties::{Property, PropertyId};
 use lightningcss::values::string::CowArcStr;
 use lightningcss::stylesheet::{ParserOptions, StyleAttribute};
 use lightningcss::values::color::{CssColor, RGBA};
 use static_self::IntoOwned;
 
-use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, GridAreas, ListStyle, Paint, Placement, REM, TableStyle, TextCase, Ws};
+use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, GridAreas, GridTracks, ListStyle, Paint, Placement, REM, TableStyle, TextCase, Ws};
 use super::{
     ACTIVE, ContainerQuery, Entry, Env, FOCUS, FOCUS_VISIBLE, HOVER, Pseudo, States, Stylesheet, media_matches,
     select, value_text,
@@ -35,6 +35,8 @@ pub struct Computed {
     pub no_pointer: bool,
     /// The opaque color showing through behind the element, for host-drawn popups.
     pub backdrop: Hsla,
+    /// The element's font size in px: what `em` means in its SVG attributes.
+    pub font_px: f32,
     /// Full styles with the state applied; gpui refines `base` with them while the state holds.
     /// Boxed: most elements have none, and an inline one would make every node several KB.
     pub hover: Option<Box<StyleRefinement>>,
@@ -171,6 +173,10 @@ struct Inherited {
     layout: ParentLayout,
     /// The parent's `grid-template-areas`, for `grid-area: name`.
     grid_areas: Option<GridAreas>,
+    /// The parent's grid tracks, for `subgrid`.
+    grid_tracks: Option<GridTracks>,
+    /// This node's and its ancestors' names, for skipping rules that need an ancestor none has.
+    ancestry: Rc<select::Ancestry>,
 }
 
 /// Cascade results kept between restyles. A cascade depends only on the rules that matched, the
@@ -192,8 +198,10 @@ pub struct StyleCache {
 pub struct Changes {
     /// Restyle everything (new stylesheet, window or a fresh cache).
     pub all: bool,
-    /// Nodes whose class, attributes or inline style changed.
+    /// Nodes whose class or attributes changed.
     pub props: Vec<u64>,
+    /// Nodes whose inline style (and nothing selectors read) changed.
+    pub styled: Vec<u64>,
     /// Nodes that gained, lost or reordered children.
     pub children: Vec<u64>,
     /// Nodes appended or inserted (maybe moved from elsewhere); their subtrees restyle.
@@ -206,6 +214,7 @@ impl Changes {
     pub fn is_empty(&self) -> bool {
         !self.all
             && self.props.is_empty()
+            && self.styled.is_empty()
             && self.children.is_empty()
             && self.attached.is_empty()
             && self.gone.is_empty()
@@ -225,6 +234,7 @@ impl Inherited {
             && self.backdrop == other.backdrop
             && self.layout == other.layout
             && self.grid_areas == other.grid_areas
+            && self.grid_tracks.as_ref().map(Rc::as_ptr) == other.grid_tracks.as_ref().map(Rc::as_ptr)
     }
 }
 
@@ -247,6 +257,8 @@ struct MemoKey {
     layout: ParentLayout,
     /// The parent's grid areas by identity: cascades are cached, so equal areas share an `Rc`.
     grid_areas: usize,
+    /// The parent's grid tracks, likewise.
+    grid_tracks: usize,
 }
 
 /// Bound on remembered cascades; dropped wholesale when exceeded (e.g. a long animation of
@@ -306,6 +318,8 @@ pub struct Restyled {
 /// Updates `styles` for `changes`, visiting only the nodes that may restyle; returns those and
 /// the ones whose computed style (or generated boxes) changed. A node is redone when:
 /// - its own or an ancestor's props changed (descendant selectors read ancestors),
+/// - its inline style changed, for the node itself (no selector reads it); its subtree follows
+///   only if what it passes down changes,
 /// - a sibling's props or its parent's children changed (`:last-child`, `+`, `~`), for the node
 ///   itself; its subtree follows only if what it passes down changes,
 /// - with `:has()` rules in the sheet, a descendant changed,
@@ -351,6 +365,9 @@ pub fn restyle_in_place(
         }
     }
     nodes.extend(&reparented);
+    // No selector reads an inline style: below the node, only what it passes down can change
+    // (CodeMirror sets its sizer's height on every update, over a few thousand nodes).
+    nodes.extend(changes.styled.iter().filter(alive));
     if sheet.has_has {
         // A changed node's own ancestors start at its parent.
         nodes.extend(&sibling_parents);
@@ -372,6 +389,8 @@ pub fn restyle_in_place(
         backdrop: white(),
         layout: ParentLayout::Flow,
         grid_areas: None,
+        grid_tracks: None,
+        ancestry: Rc::default(),
     };
     let walk = Walk {
         tree,
@@ -642,8 +661,11 @@ impl Walk<'_> {
         let mut pseudo: [Vec<&Entry>; 4] = Default::default();
         for e in self
             .sheet
-            .candidates(&node.tag, node.props.id.as_deref(), &node.classes)
+            .candidates(node)
         {
+            if !parent.ancestry.may_have_all(&e.ancestors) {
+                continue;
+            }
             let rule = &self.sheet.rules[e.rule];
             if !media_matches(&rule.media, self.env)
                 || !self.containers_match(&rule.containers, parent)
@@ -703,6 +725,7 @@ impl Walk<'_> {
             order,
         } = self.memo_cascade(&base, &inline, parent);
         inherited.layout = ParentLayout::of(disp, &style);
+        inherited.ancestry = Rc::new(parent.ancestry.with(node));
         inherited.containers = match &container {
             Some(names) => {
                 let mut chain = (*parent.containers).clone();
@@ -766,6 +789,7 @@ impl Walk<'_> {
             ws: inherited.ws,
             no_pointer: inherited.no_pointer,
             backdrop: inherited.backdrop,
+            font_px: inherited.font_px,
             disp,
             hover,
             active: with_state(HOVER | ACTIVE).map(|c| Box::new(c.style)),
@@ -877,6 +901,7 @@ impl Walk<'_> {
             backdrop: hsla_bits(parent.backdrop),
             layout: parent.layout,
             grid_areas: parent.grid_areas.as_ref().map_or(0, |a| Rc::as_ptr(a) as usize),
+            grid_tracks: parent.grid_tracks.as_ref().map_or(0, |t| Rc::as_ptr(t) as *const () as usize),
         };
         if let Some(hit) = self.cache.cascades.borrow().get(&key) {
             return hit.clone();
@@ -943,6 +968,9 @@ impl Walk<'_> {
                 _ if non_inherited => {
                     local.insert(name.to_owned(), value);
                 }
+                // Tailwind's `*` rule sets the same variables on every element: an unchanged value
+                // keeps the parent's map, so children's cascades stay cache hits.
+                _ if vars.get(name) == Some(&value) => {}
                 _ => {
                     Rc::make_mut(&mut vars).insert(name.to_owned(), value);
                 }
@@ -974,6 +1002,7 @@ impl Walk<'_> {
         };
         let mut b = Builder::new(ctx, self.fonts);
         b.parent_areas = parent.grid_areas.clone();
+        b.parent_tracks = parent.grid_tracks.clone();
         let rest: Vec<&Property> = resolved.iter().filter(|p| !b.apply_early(p)).collect();
         for p in rest {
             b.apply(p);
@@ -1001,6 +1030,8 @@ impl Walk<'_> {
         let border_sides = b.border_sides();
         let bg_image = b.bg_url.take().map(|url| (url, b.bg_place));
         let (mut style, disp) = b.finish();
+        let grid_tracks = (style.grid_template_columns.is_some() || style.grid_template_rows.is_some())
+            .then(|| Rc::new([style.grid_template_columns.clone(), style.grid_template_rows.clone()]));
         // Keyframes resolve against this element: its variables (tw-animate-css's
         // `--tw-enter-opacity`...) and its font size and color.
         let animation = animation.and_then(|mut a| {
@@ -1056,8 +1087,9 @@ impl Walk<'_> {
             disp,
             inherited: Inherited {
                 vars,
-                // Set per node after the (shared) cascade: it names the node itself.
+                // Set per node after the (shared) cascade: they name the node itself.
                 containers: Rc::default(),
+                ancestry: Rc::default(),
                 color: ctx.color,
                 case: ctx.case,
                 ws: ctx.ws,
@@ -1067,6 +1099,7 @@ impl Walk<'_> {
                 backdrop,
                 layout: parent.layout,
                 grid_areas,
+                grid_tracks,
             },
             fit_block,
             transition,
@@ -1094,6 +1127,7 @@ fn generated(c: Cascaded) -> Computed {
         ws: c.inherited.ws,
         no_pointer: c.inherited.no_pointer,
         backdrop: c.inherited.backdrop,
+        font_px: c.inherited.font_px,
         disp: c.disp,
         hover: None,
         active: None,
@@ -1283,6 +1317,13 @@ fn resolve<'a>(
                     {
                         resolved.push(p.into_owned());
                     }
+                    // `box-sizing: initial` is content-box, not the border-box gpuijs assumes when
+                    // nothing is declared (Hoppscotch's toggles size their track so).
+                    if text.trim() != "inherit"
+                        && let PropertyId::BoxSizing(prefix) = u.property_id
+                    {
+                        resolved.push(Property::BoxSizing(lightningcss::properties::size::BoxSizing::ContentBox, prefix));
+                    }
                     continue;
                 }
                 // lightningcss leaves `box-shadow: none` unparsed; no shadows is an empty list to it
@@ -1298,6 +1339,15 @@ fn resolve<'a>(
                     (PropertyId::GridAutoFlow, "dense") => "row dense".into(),
                     _ => text,
                 };
+                // lightningcss doesn't take `subgrid`; `Builder` reads the marker.
+                if matches!(u.property_id, PropertyId::GridTemplateColumns | PropertyId::GridTemplateRows) && text.trim() == "subgrid" {
+                    let axis = if u.property_id == PropertyId::GridTemplateRows { "rows" } else { "columns" };
+                    resolved.push(Property::Custom(CustomProperty {
+                        name: CustomPropertyName::from(CowArcStr::from(SUBGRID)),
+                        value: TokenList(vec![TokenOrValue::Token(Token::Ident(axis.into()))]),
+                    }));
+                    continue;
+                }
                 if u.property_id == PropertyId::TextShadow && text.trim() == "none" {
                     resolved.push(Property::TextShadow(Default::default()));
                     continue;
@@ -1368,6 +1418,8 @@ fn without_interpolation(text: &str) -> Option<(String, bool)> {
 
 /// The marker property put before a background whose gradients interpolate in Oklab.
 pub(super) const OKLAB_GRADIENT: &str = "-gpuijs-oklab-gradient";
+/// The marker property standing for `grid-template-columns: subgrid` (value `columns`) or `-rows`.
+pub(super) const SUBGRID: &str = "-gpuijs-subgrid";
 
 /// Shorthands become longhands so the mapping only handles one spelling of each property.
 fn expand(p: Property<'static>, out: &mut Vec<Property<'static>>) {

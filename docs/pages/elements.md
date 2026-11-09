@@ -24,7 +24,7 @@ Text children are drawn by GPUI's text system, with system fonts.
 > [!WARNING]
 > Changing `font-size` or `font-family` on inline text **inside** a paragraph isn't supported yet. The run keeps the paragraph's font, and gpuijs logs a warning once. Put differently sized text in its own block, or use flex: `<p className="flex items-baseline gap-1">`.
 
-**Inline boxes.** An inline element that's more than styled text (it has a click handler, a background or `:hover` styles, or contains an input or image) makes its line a wrapping row of boxes. Inline boxes don't break across lines.
+**Inline boxes.** An inline element that's more than styled text (it has a click handler, a background or `:hover` styles, or contains an input or image) makes its line a wrapping row of boxes. Text beside them wraps word by word, so a link at the end of a long sentence stays on its last line. Inline boxes themselves don't break across lines.
 
 **White space** collapses as in CSS. `white-space: pre`, `pre-wrap`, `pre-line`, `nowrap` and `break-spaces` are honoured, along with `text-overflow: ellipsis`, `-webkit-line-clamp`, `overflow-wrap`, `word-break`, `letter-spacing`, `text-transform` and `text-align`.
 

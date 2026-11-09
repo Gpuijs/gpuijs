@@ -1,5 +1,8 @@
 // React host config that mirrors host instances into the Rust tree as op batches (one per commit).
 import { createContext } from "react";
+// The real `process`, not the global: an app's browser polyfill may replace that with an empty `env`
+// (Hoppscotch's does), which would lose GPUIJS_SYNC and turn every forced layout into a no-op.
+import process from "node:process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -52,9 +55,12 @@ const HANDLERS = {};
 for (const [prop, type] of Object.entries(EVENTS)) (HANDLERS[type] ??= []).push(prop);
 // Capture-phase props make the host report the event too.
 for (const [prop, type] of Object.entries(EVENTS)) if (!NON_BUBBLING_TYPES.includes(type)) EVENTS[prop + "Capture"] = type;
-// Key-ups come with each key-down (see `DOM_EVENTS.keydown`), so onKeyUp asks for key-downs.
+// Key-ups come with each key-down (see `DOM_EVENTS.keydown`), and key-presses with typed keys', so
+// onKeyUp and onKeyPress ask for key-downs.
 EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keydown";
+EVENTS.onKeyPress = EVENTS.onKeyPressCapture = "keydown";
 HANDLERS.keyup = ["onKeyUp"];
+HANDLERS.keypress = ["onKeyPress"];
 const EVENT_ENTRIES = Object.entries(EVENTS);
 // Not reported by the host: synthesized here when a button or Enter submits a form.
 HANDLERS.submit = ["onSubmit"];
@@ -70,7 +76,9 @@ const DOM_EVENTS = {
   mouseenter: [["pointerover", true], ["pointerenter", false], ["mouseover", true], ["mouseenter", false]],
   mouseleave: [["pointerout", true], ["pointerleave", false], ["mouseout", true], ["mouseleave", false]],
   dblclick: [["dblclick", true]],
-  wheel: [["wheel", true]],
+  // CodeMirror 5 listens for the legacy `mousewheel`, which Chrome fires too.
+  // shortcut: Chrome fires it only where no `wheel` listener is; here both run, wheel first.
+  wheel: [["wheel", true], ["mousewheel", true]],
 };
 // DOM listener type -> the host event that produces it, so DOM-only listeners get reported too.
 const WIRE_FOR_DOM = { keydown: "keydown" };
@@ -78,7 +86,7 @@ for (const [wire, types] of Object.entries(DOM_EVENTS)) for (const [type] of typ
 // Fields report these unasked, so they need no wiring. Typing is `input` (a <select> adds `change`):
 // Vue's v-model and Solid's onInput listen for it.
 // shortcut: keyup follows keydown at once; ask the host for real key-ups if timing matters.
-WIRE_FOR_DOM.keyup = "keydown";
+WIRE_FOR_DOM.keyup = WIRE_FOR_DOM.keypress = "keydown";
 // The host reports every scroll container's offset as it changes: no wiring.
 Object.assign(DOM_EVENTS, {
   scroll: [["scroll", false]],
@@ -313,8 +321,23 @@ function propagate(event, target, outerCaptured = false) {
 
 // What a ref to a host element exposes. Libraries like Radix call DOM methods on refs in effects;
 // gpuijs has no DOM, so these answer from the tree where they can and do nothing otherwise.
+// React props that are never attributes, though `getAttribute` would read them.
+const NOT_ATTRIBUTES = new Set(["children", "key", "ref", "value", "defaultValue", "checked", "defaultChecked", "dangerouslySetInnerHTML", "suppressHydrationWarning"]);
+
+// `children` and `childNodes` are arrays with HTMLCollection's and NodeList's `item(i)`
+// (react-virtuoso reads children that way).
+function item(i) {
+  return this[i] ?? null;
+}
+const collection = (list) => (list.item === item ? list : Object.defineProperty(list, "item", { value: item, configurable: true }));
+
 const HostNode = {
   nodeType: 1,
+  // `Object.prototype.toString` names an element, as in a browser: tippy.js tells an element from
+  // a selector that way, and plain-object checks (lodash's) don't take a node for one.
+  get [Symbol.toStringTag]() {
+    return this.svg || SVG_TAGS.has(this.type) ? "SVGElement" : "HTMLElement";
+  },
   get tagName() {
     // As in a browser, only HTML names are uppercased (ApexCharts walks up to `nodeName === "svg"`).
     return this.svg || SVG_TAGS.has(this.type) ? this.type : this.type.toUpperCase();
@@ -338,7 +361,34 @@ const HostNode = {
   },
   set value(v) {
     this._value = this.written = String(v);
+    this._selection = undefined;
     this.dom.touch(this);
+  },
+  // A field's selection, which the host shows and copies: CodeMirror keeps the selected text in
+  // its hidden textarea, selected, for Cmd+C. Without one set, the caret is at the end.
+  get selectionStart() {
+    return this._selection?.[0] ?? String(this.value ?? "").length;
+  },
+  set selectionStart(v) {
+    this.setSelectionRange(v, Math.max(v, this.selectionEnd));
+  },
+  get selectionEnd() {
+    return this._selection?.[1] ?? String(this.value ?? "").length;
+  },
+  set selectionEnd(v) {
+    this.setSelectionRange(Math.min(this.selectionStart, v), v);
+  },
+  get selectionDirection() {
+    return "forward";
+  },
+  setSelectionRange(start, end) {
+    const length = String(this.value ?? "").length;
+    const at = (n) => Math.max(0, Math.min(length, Number(n) || 0));
+    this._selection = [at(start), Math.max(at(start), at(end))];
+    this.dom.touch(this);
+  },
+  select() {
+    this.setSelectionRange(0, String(this.value ?? "").length);
   },
   get parentNode() {
     return this.parent;
@@ -364,7 +414,7 @@ const HostNode = {
     const capture = isCapture(options);
     const list = ((this.listeners ??= {})[type] ??= []);
     if (listener && !list.some((l) => l.listener === listener && l.capture === capture)) {
-      list.push({ listener, capture, once: options?.once });
+      list.push({ listener, capture, once: options?.once, passive: options?.passive });
       signal?.addEventListener("abort", () => this.removeEventListener(type, listener, options), { once: true });
     }
     // The host only reports events something listens for.
@@ -449,7 +499,7 @@ const HostNode = {
     this.edits = null;
   },
   get childNodes() {
-    return this.kids ?? [];
+    return collection(this.kids ?? []);
   },
   hasChildNodes() {
     return this.childNodes.length > 0;
@@ -505,7 +555,7 @@ const HostNode = {
     this.textContent = text;
   },
   get children() {
-    return (this.kids ?? []).filter((k) => k.type);
+    return collection((this.kids ?? []).filter((k) => k.type));
   },
   get firstChild() {
     return this.kids?.[0] ?? null;
@@ -675,6 +725,24 @@ const HostNode = {
   hasAttribute(name) {
     return this.getAttribute(name) != null;
   },
+  // The attributes `getAttribute` reads: Hoppscotch's tooltips copy a trigger's attributes this way.
+  getAttributeNames() {
+    const names = { className: "class", htmlFor: "for", colSpan: "colspan", tabIndex: "tabindex" };
+    return Object.keys(this.props ?? {})
+      .filter((k) => !NOT_ATTRIBUTES.has(k))
+      .map((k) => names[k] ?? k)
+      .filter((name) => this.hasAttribute(name));
+  },
+  // `el.attributes`, read afresh each time rather than live: CodeMirror clears a mark's attributes
+  // by removing the first until none are left.
+  get attributes() {
+    const list = this.getAttributeNames().map((name) => ({ nodeType: 2, name, localName: name, value: this.getAttribute(name), ownerElement: this }));
+    return Object.assign(list, { item: (i) => list[i] ?? null, getNamedItem: (name) => list.find((a) => a.name === name) ?? null });
+  },
+  removeAttributeNode(attr) {
+    this.removeAttribute(attr.name);
+    return attr;
+  },
   toggleAttribute(name, force) {
     const on = force ?? !this.hasAttribute(name);
     if (on !== this.hasAttribute(name)) on ? this.setAttribute(name, "") : this.removeAttribute(name);
@@ -700,6 +768,7 @@ const HostNode = {
     else {
       const prop = { class: "className", for: "htmlFor" }[name] ?? name;
       const old = this.props[prop];
+      if (old === String(value) && (this.imperative || this.attrWrites?.has(prop))) return;
       this.props = { ...this.props, [prop]: String(value) };
       this.dom.attributeChanged(this, name, old);
       if (!this.imperative) (this.attrWrites ??= new Set()).add(prop);
@@ -731,8 +800,23 @@ const HostNode = {
   // browser does: Radix Select places its list from nodes it has just mounted.
   // Pending style writes are laid out first too, as a browser's forced reflow does: MUI's Collapse
   // sets a px height and reads a size before setting 0, which then transitions from the px.
-  laidOut() {
-    if (!this.rect || this.dom?.stylesPending()) this.measureNow?.();
+  laidOut(extent = false) {
+    // Once a forced layout has run and nothing changed since, a node it left without a box
+    // (`display: contents`, a hidden one) has none: reading it doesn't lay out again (CodeMirror
+    // reads such nodes every frame, which kept Hoppscotch's window from presenting at launch).
+    if (this.dom?.pendingFor(this, extent) || (!this.rect && (!this.measured || this.dom?.layoutStale()))) {
+      const box = !extent && this.dom?.recallable(this);
+      if ((!box || !this.dom.recall(box, this)) && (!this.dom?.recallAll() || !this.rect)) {
+        this.measureNow?.();
+        if (box) this.dom.remember(box);
+      }
+    }
+    // A table row or row group is no box in the host's layout; as in a browser, it spans its cells
+    // (react-virtuoso sizes table rows by their offsetHeight).
+    if (!this.rect && ROW_PARTS.has(this.type)) {
+      for (const k of this.children) if (!k.rect) k.measure?.();
+      return spanning(this.children.map((k) => k.laidOut()));
+    }
     return this.rect ?? {};
   },
   getBoundingClientRect() {
@@ -744,7 +828,7 @@ const HostNode = {
       const b = rootBox(this) ?? {};
       return domRect({ x: at.x + (b.x - ox) * k, y: at.y + (b.y - oy) * k, width: b.width * k, height: b.height * k });
     }
-    return domRect(this.rect && !this.dom?.stylesPending() ? this.rect : this.laidOut());
+    return domRect(this.rect && !this.dom?.pendingFor(this) ? this.rect : this.laidOut());
   },
   closestSvg() {
     for (let n = this.parent; n?.type; n = n.parent) if (n.type === "svg") return n;
@@ -787,22 +871,22 @@ const HostNode = {
     const { height = 0, border: [t = 0, , b = 0] = [] } = this.laidOut();
     return height - t - b;
   },
+  // The box and its children, with one forced layout for all of them rather than one each
+  // (CodeMirror reads the scroll sizes of every ancestor as it mounts).
+  withKids() {
+    for (const k of this.children) if (!k.rect) k.measure?.();
+    return [this.laidOut(true), this.children.map((k) => k.laidOut())];
+  },
   get scrollWidth() {
-    const r = this.laidOut();
-    const rights = this.children.map((k) => {
-      const c = k.laidOut();
-      return (c.x ?? 0) + (c.width ?? 0) - (r.x ?? 0) + this.scrollLeft;
-    });
+    const [r, kids] = this.withKids();
+    const rights = kids.map((c) => (c.x ?? 0) + (c.width ?? 0) - (r.x ?? 0) + this.scrollLeft);
     return Math.max(r.width ?? 0, ...rights);
   },
   // The content's extent, not the box's: a collapsed (height 0, overflow hidden) panel still reports what it holds.
   // shortcut: ignores the box's bottom padding and its children's bottom margins; add them when a layout needs them.
   get scrollHeight() {
-    const r = this.laidOut();
-    const bottoms = this.children.map((k) => {
-      const c = k.laidOut();
-      return (c.y ?? 0) + (c.height ?? 0) - (r.y ?? 0) + this.scrollTop;
-    });
+    const [r, kids] = this.withKids();
+    const bottoms = kids.map((c) => (c.y ?? 0) + (c.height ?? 0) - (r.y ?? 0) + this.scrollTop);
     return Math.max(r.height ?? 0, ...bottoms);
   },
   // Scroll offsets, as the host last reported them or JS set them (`scrolled`: [left, top]).
@@ -823,11 +907,16 @@ const HostNode = {
     const r = this.laidOut();
     const max = [this.scrollWidth - (r.width ?? 0), this.scrollHeight - (r.height ?? 0)];
     const clamp = (v, i) => Math.round(Math.max(0, Math.min(Number.isFinite(+v) ? +v : (this.scrolled?.[i] ?? 0), max[i])));
-    const next = [clamp(to.left, 0), clamp(to.top, 1)];
+    this.scrollAt([clamp(to.left, 0), clamp(to.top, 1)]);
+  },
+  // Scrolls to `next`, clamped already.
+  scrollAt(next) {
+    // The host reports back only offsets that change it.
+    if (`${next}` !== `${this.scrolled}`) (this.sentScrolls ??= []).push(`${next}`) > 32 && this.sentScrolls.shift();
+    this.dom.scroll(this, next);
     // In place: `document.scrollingElement` inherits the root's.
     if (this.scrolled) this.scrolled.splice(0, 2, ...next);
     else this.scrolled = next;
-    this.dom.scroll(this, next);
   },
   scroll(x, y) {
     this.scrollTo(x, y);
@@ -938,14 +1027,22 @@ function parseComplex(text) {
 const unescape = (s) => s?.replace(/\\(.)/g, "$1");
 const IDENT = String.raw`(?:[\w-]|\\.)+`;
 const COMPOUND = new RegExp(
-  String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b`,
+  String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:([*^$~|]?)=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b`,
   "y",
 );
+const ATTR_OPS = {
+  "": (v, w) => v === w,
+  "*": (v, w) => !!w && v.includes(w),
+  "^": (v, w) => !!w && v.startsWith(w),
+  $: (v, w) => !!w && v.endsWith(w),
+  "~": (v, w) => v.split(/\s+/).includes(w),
+  "|": (v, w) => v === w || v.startsWith(w + "-"),
+};
 function parseCompound(text) {
   const tests = [];
   const re = new RegExp(COMPOUND);
   for (let m; re.lastIndex < text.length && (m = re.exec(text)); ) {
-    const [, tag, id, cls, attr, v1, v2, v3, not, child] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
+    const [, tag, id, cls, attr, op, v1, v2, v3, not, child] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
     if (tag) tag !== "*" && tests.push((n) => n.type.toLowerCase() === tag.toLowerCase());
     else if (id) tests.push((n) => n.getAttribute("id") === id);
     else if (cls) tests.push((n) => String(n.props.className ?? "").split(/\s+/).includes(cls));
@@ -953,7 +1050,8 @@ function parseCompound(text) {
       const want = v1 ?? v2 ?? v3;
       tests.push((n) => {
         const v = n.getAttribute(attr);
-        return want === undefined ? v != null : v === want;
+        if (want === undefined || v == null) return v != null;
+        return ATTR_OPS[op](v, want);
       });
     } else if (not !== undefined) {
       const inner = parseSelector(not);
@@ -992,9 +1090,12 @@ function matchComplex(node, steps, i = steps.length - 1) {
   }
 }
 
+// A wheel event's deltas, and `mousewheel`'s legacy ones (Chrome's: 120 per 100px, inverted).
+const wheelDeltas = ({ type, deltaX = 0, deltaY = 0, deltaMode = 0 }) =>
+  type === "wheel" ? { deltaX, deltaY, deltaZ: 0, deltaMode, wheelDeltaX: -1.2 * deltaX, wheelDeltaY: -1.2 * deltaY, wheelDelta: -1.2 * deltaY } : {};
 const PRESSES = new Set(["mousedown", "mouseup", "click"]);
 // Host events that aren't input; the rest get a `settled` once handled (`NOT_INPUT` in src/render.rs).
-const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "window", "app", "media"]);
+const NOT_INPUT = new Set(["frame", "resize", "rects", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "window", "app", "media"]);
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
 const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
@@ -1143,6 +1244,7 @@ function sameWire(a, b) {
     if (x === y) continue;
     if (k === "events" && y && x.length === y.length && x.every((e, i) => e === y[i])) continue;
     if (k === "attrs" && y && sameEntries(x, y)) continue;
+    if (k === "selection" && y && x[0] === y[0] && x[1] === y[1]) continue;
     return false;
   }
   for (const _ in b) keys--;
@@ -1157,6 +1259,30 @@ function sameEntries(a, b) {
   }
   for (const _ in b) keys--;
   return keys === 0;
+}
+
+const ROW_PARTS = new Set(["tr", "thead", "tbody", "tfoot"]);
+// How many of a node's neighbours a forced layout measures along with it (see `measure`).
+const MEASURE_AROUND = 512;
+// A key's legacy `keyCode`, as browsers give it on a US layout: CodeMirror 5 binds keys by it.
+const KEY_CODES = { Backspace: 8, Tab: 9, Enter: 13, Shift: 16, Control: 17, Alt: 18, CapsLock: 20, Escape: 27, " ": 32, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Insert: 45, Delete: 46, Meta: 91 };
+for (const [keys, code] of [[";:", 186], ["=+", 187], [",<", 188], ["-_", 189], [".>", 190], ["/?", 191], ["`~", 192], ["[{", 219], ["\\|", 220], ["]}", 221], ["'\"", 222]]) for (const k of keys) KEY_CODES[k] = code;
+for (const [i, k] of [..."!@#$%^&*()"].entries()) KEY_CODES[k] = "1234567890".charCodeAt(i);
+function keyCode(key) {
+  if (key == null) return 0;
+  if (/^[a-z0-9]$/i.test(key)) return key.toUpperCase().charCodeAt(0);
+  if (/^F([1-9]|1[0-2])$/.test(key)) return 111 + Number(key.slice(1));
+  return KEY_CODES[key] ?? 0;
+}
+// A DOM event's legacy codes: `which` is the key's code, or the pressed button's (1, left).
+const legacyCodes = (key) => ({ keyCode: keyCode(key), which: key == null ? 1 : keyCode(key) });
+// The smallest rect around `rects` (those laid out), or none.
+function spanning(rects) {
+  const boxes = rects.filter((r) => r.width != null);
+  if (!boxes.length) return {};
+  const x = Math.min(...boxes.map((r) => r.x)), y = Math.min(...boxes.map((r) => r.y));
+  const right = Math.max(...boxes.map((r) => r.x + r.width)), bottom = Math.max(...boxes.map((r) => r.y + r.height));
+  return { x, y, width: right - x, height: bottom - y };
 }
 
 function domRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
@@ -1197,6 +1323,154 @@ function sizeOf(bytes) {
 export function createRenderer(send, sheets) {
   let nextId = 2;
   let ops = [];
+  // Restyled nodes whose class, attributes or `position` changed: they may have joined or left the
+  // flow, which changes their parent's layout (see `pendingBounds`).
+  const reshaped = new Set();
+  let flushes = 0;
+  let boundsKey;
+  let boundsMemo;
+  const within = (n, b) => {
+    for (; n; n = n.parent) if (n === b) return true;
+    return false;
+  };
+  // The out-of-flow boxes that hold every pending change, or null when one may reach further;
+  // each mapped to whether the changes are all inside it, leaving its own box as it was.
+  function pendingBounds() {
+    const key = pendingKey();
+    if (key === boundsKey) return boundsMemo;
+    boundsKey = key;
+    const bounds = new Map();
+    // Holds a change at `n` (one inside it if `self`, as a scroll moves only what it holds).
+    const hold = (n, self) => {
+      if (!n) return false;
+      let b = null;
+      for (let p = n; p; p = p.parent) {
+        if (!b && (p.rect?.oof || (self && p === n))) b = p;
+        // Detached (not built into the page yet): nothing to lay out.
+        if (!p.parent) return p !== html || (b && bounds.set(b, (bounds.get(b) ?? true) && self && b === n));
+      }
+    };
+    const node = (hid) => instances.get(hid);
+    let held = true;
+    for (const n of restyled) held &&= hold(reshaped.has(n) ? n.parent : n, false);
+    for (const op of ops) {
+      if (!held) break;
+      const [kind, args] = Object.entries(op)[0];
+      if (kind === "el" || kind === "txt") continue;
+      if (kind === "append" || kind === "insert" || kind === "remove" || kind === "detach") held = hold(node(args[0]), false);
+      else if (kind === "settext") held = hold(node(args[0])?.parent, false);
+      // A box's scroll moves only what it holds, which JS moved already (see `dom.scroll`).
+      else if (kind === "scroll") held = node(args[0]) !== html || hold(html, true);
+      else held = false;
+    }
+    return (boundsMemo = held ? bounds : null);
+  }
+  const shift = (n, dx, dy) => {
+    if (!dx && !dy) return;
+    for (const k of n.kids ?? []) {
+      if (k.rect) k.rect = { ...k.rect, x: k.rect.x + dx, y: k.rect.y + dy };
+      shift(k, dx, dy);
+    }
+  };
+  // Out-of-flow boxes' last few layouts, by what they held (see `dom.recall`).
+  const laidOutBefore = new WeakMap();
+  // The out-of-flow box holding every pending change that could move `x`, its nodes in order and
+  // a key for what decides their layout; null when there is no such box or it holds too much.
+  function recallable(x) {
+    const bounds = pendingBounds();
+    if (!bounds) return null;
+    let at = null;
+    for (const [b, inside] of bounds) {
+      if (within(b, x) && b !== x) return null;
+      if (within(x, b) && !(inside && x === b) && (!at || within(at, b))) at = b;
+    }
+    if (!at) return null;
+    const box = contents(at, 300);
+    // Its container's width decides its layout, not where it is: the boxes are kept relative to it.
+    // shortcut: not its height (CodeMirror's grows with the lines drawn); a box placed by `bottom`
+    // or sized in percent of a container that only changed height gets its old box.
+    return box && { at, nodes: box.nodes, key: `${sheets?.version ?? 0} ${at.parent?.rect?.width} ${at.parent?.parent?.rect?.width} ${box.key}` };
+  }
+  // A box's nodes in order and a key for what decides their layout inside it; null past `limit` nodes.
+  function contents(at, limit) {
+    const nodes = [];
+    const parts = [];
+    const visit = (n) => {
+      if (nodes.push(n) > limit) return false;
+      if (!n.type) return parts.push(JSON.stringify(n.text));
+      const attrs = Object.entries(n.props ?? {}).filter(([k, v]) => k !== "children" && v != null && typeof v !== "object" && typeof v !== "function");
+      parts.push(`<${n.type} ${n.classEdits?.size ? className(n) : ""} ${JSON.stringify(attrs)} ${JSON.stringify(n.props?.style ?? null)} ${JSON.stringify(n.styleWrites ?? null)}`);
+      for (const k of n.kids ?? []) if (!visit(k)) return false;
+      return parts.push(">");
+    };
+    return visit(at) ? { nodes, key: parts.join("") } : null;
+  }
+  // What's pending, changing with every edit.
+  const pendingKey = () => `${flushes}:${restyled.writes}:${reshaped.size}:${ops.length}:${sheets?.version ?? 0}`;
+  // The outermost boxes holding every pending change on the page, each keeping its own style (a
+  // node's restyle is held by its parent); null when the page's own box changes, or the page scrolled.
+  function changedBoxes() {
+    const found = new Set();
+    for (const n of restyled) {
+      if (n === html) return null;
+      if (n.parent) found.add(n.parent);
+    }
+    for (const op of ops) {
+      const [kind, args] = Object.entries(op)[0];
+      const n = instances.get(args[0]);
+      if (kind === "el" || kind === "txt" || (kind === "scroll" && n !== html)) continue;
+      if (!n) return null;
+      if (kind === "append" || kind === "insert" || kind === "remove" || kind === "detach") found.add(n);
+      else if ((kind === "settext" || kind === "set") && n.parent) found.add(n.parent);
+      else if (kind !== "settext" && kind !== "set") return null;
+    }
+    const boxes = [];
+    for (const b of found) {
+      let root = b;
+      let inner = false;
+      for (let p = b.parent; p; p = p.parent) (inner ||= found.has(p)), (root = p);
+      // Detached (not built into the page yet): nothing to lay out.
+      if (root === html && !inner) boxes.push(b);
+    }
+    return boxes;
+  }
+  // Boxes' layouts at forced layouts, by what they held, kept relative to the box (see `dom.recallAll`).
+  const heldBefore = new WeakMap();
+  // The pending state `dom.recallAll` laid out, as `pendingKey` names it.
+  let recalledKey;
+  let sizedKey;
+  let sizedMemo;
+  // The boxes holding every pending change, as `pendingBounds` has them, when each is a scroll
+  // container that kept its size through layouts of different contents: the changes leave it as it
+  // is (CodeMirror resets its sizer's height on every refresh, then reads its scroller's width).
+  // shortcut: a box sized by its contents up to a limit (`max-height`) that shrinks below it keeps
+  // its old size until the host reports it.
+  function sizedBounds() {
+    const key = pendingKey();
+    if (key === sizedKey) return sizedMemo;
+    sizedKey = key;
+    const boxes = changedBoxes();
+    const sized = (at) => {
+      const seen = heldBefore.get(at) ?? [];
+      const { overflow = [] } = at.rect ?? {};
+      return seen.length > 1 && !overflow.includes("visible") && seen.every((s) => s.width === at.rect.width && s.height === at.rect.height);
+    };
+    return (sizedMemo = boxes?.length && boxes.every(sized) ? new Map(boxes.map((b) => [b, true])) : null);
+  }
+  function rememberHeld(boxes) {
+    for (const at of boxes ?? []) {
+      const box = at.rect && contents(at, 3000);
+      if (!box) continue;
+      const rects = box.nodes.map((n) => n.rect && { ...n.rect, x: n.rect.x - at.rect.x, y: n.rect.y - at.rect.y });
+      const measured = box.nodes.map((n) => n.measured);
+      const key = `${sheets?.version ?? 0} ${box.key}`;
+      heldBefore.set(at, [{ key, width: at.rect.width, height: at.rect.height, rects, measured }, ...(heldBefore.get(at) ?? []).filter((s) => s.key !== key)].slice(0, 8));
+    }
+  }
+  let commits = 0;
+  let laidOutAt = -1;
+  // The host has moved boxes JS hasn't read yet (see `readRects`).
+  let rectsDue = false;
   let priority = NoEventPriority;
   // The element with focus, as `document.activeElement` reports it (null means <body>).
   let focused = null;
@@ -1207,7 +1481,14 @@ export function createRenderer(send, sheets) {
   let captured = null;
   const instances = new Map();
   // Nodes whose `style` JS wrote since the last flush.
-  const restyled = new Set();
+  const restyled = new (class extends Set {
+    // Every write, a node's second one too (see `pendingKey`).
+    writes = 0;
+    add(n) {
+      this.writes++;
+      return super.add(n);
+    }
+  })();
   // Canvases drawn on in this task.
   const painted = new Set();
   // Library-built nodes (see HostNode's DOM methods): created and edited outside React commits,
@@ -1218,11 +1499,71 @@ export function createRenderer(send, sheets) {
     flushQueued = true;
     queueMicrotask(() => {
       flushQueued = false;
-      flushStyleWrites();
+      flush();
     });
   };
   const dom = {
-    stylesPending: () => restyled.size > 0,
+    // Whether style writes or DOM changes not laid out yet could change `x`'s box (with `extent`,
+    // what it holds, which its scroll size spans): reading it lays them out first. A change inside
+    // an out-of-flow box (absolute or fixed, as the host last reported it) moves nothing outside
+    // that box: CodeMirror measures text and places its cursor in such boxes between reads of its
+    // other boxes, which would otherwise each lay the whole window out.
+    pendingFor(x, extent = false) {
+      if (rectsDue) readRects(true);
+      if ((!restyled.size && !ops.length) || pendingKey() === recalledKey) return false;
+      const reaches = (bounds) => !bounds || [...bounds].some(([b, inside]) => (within(x, b) && !(inside && x === b && !extent)) || (extent && within(b, x)));
+      return reaches(pendingBounds()) && reaches(sizedBounds());
+    },
+    // A forced layout for reading `x` that one before already did: the out-of-flow box holding the
+    // pending changes around `x` holds what it held then, under the same stylesheets and in a
+    // container of the same size, so its boxes are those (CodeMirror rebuilds its measuring box
+    // with the same text on every refresh, and reads it several times). `box` is `recallable`'s;
+    // `remember` keeps what a forced layout gave it. Whether `x` got its box back.
+    recall(box, x) {
+      const seen = laidOutBefore.get(box.at)?.find((s) => s.key === box.key);
+      const origin = box.at.parent?.rect;
+      if (!seen?.rects[box.nodes.indexOf(x)] || !origin) return false;
+      box.nodes.forEach((n, i) => seen.rects[i] && (n.rect = { ...seen.rects[i], x: seen.rects[i].x + origin.x, y: seen.rects[i].y + origin.y }));
+      return true;
+    },
+    recallable,
+    // A forced layout one before already did for every pending change: each box holding them holds
+    // what it held at an earlier one, and is the size it was then, so nothing around it moves and
+    // its insides are as they were (CodeMirror redraws the lines it shows on every refresh, which
+    // Bruno runs on every scroll). Whether the boxes inside got their boxes back.
+    // shortcut: a fixed box, or an absolute one placed against a box outside the one holding it,
+    // gets its old place in that box.
+    recallAll() {
+      const boxes = changedBoxes();
+      if (!boxes?.length) return false;
+      const found = [];
+      for (const at of boxes) {
+        const box = at.rect && contents(at, 3000);
+        const seen = box && heldBefore.get(at)?.find((s) => s.key === `${sheets?.version ?? 0} ${box.key}` && s.width === at.rect.width && s.height === at.rect.height);
+        // A node with a box or measured now that had none or wasn't then would keep its old box.
+        if (!seen || box.nodes.some((n, i) => (n.rect && !seen.rects[i]) || (n.measured && !seen.measured[i]))) return false;
+        found.push([at, box.nodes, seen]);
+      }
+      for (const [at, nodes, { rects, measured }] of found) {
+        nodes.forEach((n, i) => {
+          if (rects[i]) n.rect = { ...rects[i], x: rects[i].x + at.rect.x, y: rects[i].y + at.rect.y };
+          // Measured then without a box: inline. The host tells when they move from now on.
+          if (measured[i] && !n.measured) (n.measured = true), emitProps(n);
+        });
+      }
+      recalledKey = pendingKey();
+      // As a forced layout: a node it left without a box (inline text) has none.
+      laidOutAt = commits + (sheets?.version ?? 0);
+      return true;
+    },
+    remember(box) {
+      const origin = box.at.parent?.rect;
+      if (!origin) return;
+      const rects = box.nodes.map((n) => n.rect && { ...n.rect, x: n.rect.x - origin.x, y: n.rect.y - origin.y });
+      laidOutBefore.set(box.at, [{ key: box.key, rects }, ...(laidOutBefore.get(box.at) ?? []).filter((s) => s.key !== box.key)].slice(0, 4));
+    },
+    // Commits or stylesheet updates since the last forced layout.
+    layoutStale: () => laidOutAt !== commits + (sheets?.version ?? 0),
     // The host gets a canvas's pixels once, after the task that drew on it.
     paint(n) {
       if (!painted.size) queueMicrotask(sendPixels);
@@ -1348,9 +1689,15 @@ export function createRenderer(send, sheets) {
     },
     touch(n) {
       restyled.add(n);
+      reshaped.add(n);
       later();
     },
     scroll(n, [x, y]) {
+      // What it holds moves as far, as the host will lay it out, so reading those boxes lays out
+      // nothing (CodeMirror reads its lines in its scroll listener). Not the page's: that leaves
+      // fixed boxes where they are.
+      // shortcut: a fixed box inside a scrolled box moves too, until the host reports it.
+      if (n !== html) shift(n, (n.scrolled?.[0] ?? 0) - x, (n.scrolled?.[1] ?? 0) - y);
       if (!instances.has(n.hid)) return;
       ops.push({ scroll: [n.hid, x, y] });
       later();
@@ -1428,15 +1775,34 @@ export function createRenderer(send, sheets) {
       },
       // Ancestors too: layout code measures a node's containers alongside it (a drag handle and its group).
       measure() {
-        for (let n = this; n && !n.rect && !n.measured; n = n.parent) {
+        const mark = (n) => {
           n.measured = true;
           if (instances.has(n.hid)) emitProps(n);
+        };
+        for (let n = this; n && !n.rect && !n.measured; n = n.parent) mark(n);
+        // Its siblings and their insides too, nearest first: layout code reads a node's neighbours
+        // in a loop (CodeMirror sizes each line it drew, and each line's text), and each new one
+        // read would lay the window out again.
+        const queue = this.parent?.type && this.parent !== body ? [...(this.parent.kids ?? [])] : [];
+        for (let i = 0; i < queue.length && i < MEASURE_AROUND; i++) {
+          const n = queue[i];
+          if (!n.type) continue;
+          if (!n.measured) mark(n);
+          queue.push(...(n.kids ?? []));
         }
         flush();
       },
       measureNow() {
+        const boxes = changedBoxes();
+        // All a box that changes again and again holds, so its layout is whole when it holds the same
+        // again (CodeMirror reads its lines' text after a refresh, which the refresh before never read).
+        for (const at of boxes ?? []) {
+          if (!heldBefore.has(at)) continue;
+          for (const n of contents(at, 3000)?.nodes ?? []) if (n.type && !n.measured && instances.has(n.hid)) (n.measured = true), emitProps(n);
+        }
         this.measure();
         syncLayout();
+        rememberHeld(boxes);
       },
       setPointerCapture() {
         captured = this;
@@ -1494,8 +1860,9 @@ export function createRenderer(send, sheets) {
         return n.setAttribute("class", (on ? [...list, c] : list.filter((x) => x !== c)).join(" "));
       }
       edits.set(c, on);
-      if (!restyled.size) queueMicrotask(flushStyleWrites);
+      if (!restyled.size) queueMicrotask(flush);
       restyled.add(n);
+      reshaped.add(n);
     };
     return {
       add: (...cs) => cs.forEach((c) => edit(c, true)),
@@ -1518,47 +1885,65 @@ export function createRenderer(send, sheets) {
     // Emptying a property React also sets clears React's value too, as in the DOM, where both are
     // the one inline style (Popper.js empties `left` when it places a tooltip by `right`).
     const write = (key, value, masks = true) => {
+      // Rewriting a value in place changes nothing to lay out (CodeMirror sets the same offsets on
+      // every update, between reads that would otherwise each force a layout).
+      if (value != null && value !== "" ? values[key] === String(value) : !(key in values) && n.props?.style?.[key] == null) return;
+      if (key === "position" || key === "display") reshaped.add(n);
       if (value != null && value !== "") values[key] = String(value);
       else if (masks && n.props?.style?.[key] != null) values[key] = "";
       else delete values[key];
-      if (!restyled.size) queueMicrotask(flushStyleWrites);
+      if (!restyled.size) queueMicrotask(flush);
       restyled.add(n);
     };
+    // A property JS hasn't written reads React's `style` prop: in the DOM both are the one inline
+    // style (Bruno's tables size a column from `parseInt(td.style.width)`).
+    const read = (key) => (key in values ? values[key] : styleToCss({ [key]: n.props?.style?.[key] }).split(":").slice(1).join(":"));
     const methods = {
       setProperty: (name, value) => write(camel(name), value),
       removeProperty: (name) => write(camel(name), null),
-      getPropertyValue: (name) => values[camel(name)] ?? "",
+      getPropertyValue: (name) => read(camel(name)),
     };
     // `cssText` is all of it: vaul saves it and assigns it back to undo its writes.
     const setCssText = (text) => {
-      for (const key of Object.keys(values)) write(key, null, false);
+      const next = {};
       for (const decl of String(text ?? "").split(";")) {
         const at = decl.indexOf(":");
-        if (at > 0) write(camel(decl.slice(0, at).trim()), decl.slice(at + 1).trim());
+        if (at > 0) next[camel(decl.slice(0, at).trim())] = decl.slice(at + 1).trim();
       }
+      for (const key of Object.keys(values)) if (!(key in next)) write(key, null, false);
+      for (const [key, value] of Object.entries(next)) write(key, value);
     };
     // `style["font-size"]` is `style.fontSize`, as in the DOM (MUI X Charts styles the text it
     // measures so).
     const prop = (key) => (typeof key === "string" ? camel(key) : key);
     return new Proxy(values, {
-      get: (target, key) => (key === "cssText" ? styleToCss(target) : (methods[key] ?? target[prop(key)] ?? "")),
+      // `cssText` ends each declaration with ";", as a browser's does: CodeMirror appends to it with `+=`.
+      get: (target, key) => (key === "cssText" ? styleToCss(target).replace(/.$/, "$&;") : (methods[key] ?? (typeof key === "string" ? read(prop(key)) : target[key]))),
       set: (_, key, value) => (key === "cssText" ? setCssText(value) : write(prop(key), value), true),
     });
-  }
-  function flushStyleWrites() {
-    for (const n of restyled) if (instances.has(n.hid)) emitProps(n);
-    restyled.clear();
-    flush();
   }
   // Blocks until the host has laid out everything sent so far, then takes every measured rect: a
   // browser's forced layout. Outside the host (tests) there is nothing to wait for.
   function syncLayout() {
     if (!process.env.GPUIJS_SYNC) return;
     sheets?.flush();
-    flushStyleWrites();
+    flush();
     send({ t: "sync" });
     const { rects } = waitForHost();
+    // All the host moved, as `readRects` would get.
+    rectsDue = false;
+    laidOutAt = commits + (sheets?.version ?? 0);
     for (const [id, rect] of Object.entries(rects)) dispatch({ type: "resize", id: Number(id), rect, sync: true });
+  }
+  // Measured boxes moved or resized since JS last had them (the host tells once, see
+  // `rects_changed` in src/render.rs): read all at once, from the host's last layout.
+  // `sync` when code reading a box waits for them (see `pendingFor`).
+  function readRects(sync = false) {
+    rectsDue = false;
+    if (!process.env.GPUIJS_SYNC) return;
+    send({ t: "rects" });
+    const { rects } = waitForHost();
+    for (const [id, rect] of Object.entries(rects)) dispatch({ type: "resize", id: Number(id), rect, sync });
   }
   const html = node({ hid: 0, type: "html", props: {}, parent: null, scrolled: [0, 0] });
   const body = node({ hid: 1, type: "body", props: {}, parent: html });
@@ -1584,6 +1969,9 @@ export function createRenderer(send, sheets) {
       if (!n.listeners && !n.delegated) continue;
       const handled = Object.entries(n.listeners ?? {}).filter(([, list]) => list.length);
       for (const [domType, fn] of Object.entries(n.delegated ?? {})) if (fn) handled.push([domType]);
+      // A wheel listener that may cancel the scroll (not `passive`, as Chrome takes those on
+      // elements): the host leaves scrolling to JS, once it has run (see `wheelScroll`).
+      if (handled.some(([domType, list]) => WIRE_FOR_DOM[domType] === "wheel" && list?.some((l) => !l.passive)) && !out.events.includes("wheelblock")) out.events.push("wheelblock");
       for (const [domType] of handled) {
         // Crossing into a drawing's elements fires over/out, which the host can't see: it
         // reports the moves over the drawing instead.
@@ -1634,7 +2022,10 @@ export function createRenderer(send, sheets) {
     }
     // Its size, however it was set (`canvas.width = 600` too): the host's box before CSS sizes it.
     if (inst.type === "canvas") Object.assign(out.attrs, { width: String(inst.width), height: String(inst.height) });
-    if (inst.type === "input" || inst.type === "textarea") out.seq = inst.seq;
+    if (inst.type === "input" || inst.type === "textarea") {
+      out.seq = inst.seq;
+      if (inst._selection) out.selection = inst._selection;
+    }
     if (inst.isModal) out.modal = true;
     // Pointer-tracking code reads the element's rect on every move (Recharts' tooltip).
     if (inst.observers?.size || inst.measured || out.events.includes("mousemove")) out.measure = true;
@@ -1675,6 +2066,18 @@ export function createRenderer(send, sheets) {
   function edit(parent, kind, child, before) {
     parent._kids ??= [];
     (parent.edits ??= []).push([kind, child, before]);
+    if (kind !== "remove" && ROW_PARTS.has(parent.type) && (parent.observers?.size || parent.parent?.observers?.size)) measureCells(child);
+  }
+  // The boxes a table row or row group spans report their sizes (it has no box of its own).
+  function measureCells(n) {
+    if (!ROW_PARTS.has(n.type)) {
+      if (!n.measured) {
+        n.measured = true;
+        if (instances.has(n.hid)) emitProps(n);
+      }
+      return;
+    }
+    for (const k of n.kids ?? []) if (k.type) measureCells(k);
   }
   function detach(child) {
     if (!child.parent) return;
@@ -1726,9 +2129,15 @@ export function createRenderer(send, sheets) {
     painted.clear();
   }
   function flush() {
+    // Pending attribute and style writes ride along, so a node never reaches the host without its class.
+    for (const n of restyled) if (instances.has(n.hid)) emitProps(n);
+    restyled.clear();
+    reshaped.clear();
+    flushes++;
     if (ops.length) {
       send({ t: "commit", ops });
       ops = [];
+      commits++;
     }
     editing.sync();
   }
@@ -1864,6 +2273,10 @@ export function createRenderer(send, sheets) {
   class ResizeObserver {
     #callback;
     #targets = new Set();
+    // Named as a native one, so Vue doesn't make it reactive (see MutationObserver).
+    get [Symbol.toStringTag]() {
+      return "ResizeObserver";
+    }
     constructor(callback) {
       this.#callback = callback;
     }
@@ -1873,8 +2286,13 @@ export function createRenderer(send, sheets) {
       (target.observers ??= new Set()).add(this);
       emitProps(target);
       flush();
-      // Like the DOM, an observation starts with the current size.
-      if (target.rect) queueMicrotask(() => this.#targets.has(target) && this.notify(target));
+      // Like the DOM, an observation starts with the current size. A table row or row group has
+      // none of its own: it spans its cells, measured from now on (see `measureCells`).
+      if (ROW_PARTS.has(target.type)) {
+        measureCells(target);
+        flush();
+        queueMicrotask(() => this.#targets.has(target) && target.laidOut().width != null && this.notify(target));
+      } else if (target.rect) queueMicrotask(() => this.#targets.has(target) && this.notify(target));
     }
     unobserve(target) {
       if (!this.#targets.delete(target)) return;
@@ -1888,7 +2306,7 @@ export function createRenderer(send, sheets) {
       for (const t of [...this.#targets]) this.unobserve(t);
     }
     notify(target) {
-      const rect = domRect(target.rect);
+      const rect = domRect(target.rect ?? target.laidOut());
       const box = [{ inlineSize: rect.width, blockSize: rect.height }];
       this.#callback([{ target, contentRect: rect, borderBoxSize: box, contentBoxSize: box }], this);
     }
@@ -1925,13 +2343,18 @@ export function createRenderer(send, sheets) {
   let nextFrameId = 1;
   let frameAsked = false;
   function scheduleFrame() {
-    if (frameAsked || hidden || !frameCallbacks.size) return;
+    if (frameAsked || hidden || (!frameCallbacks.size && !scrollsDue.size)) return;
     frameAsked = true;
     send({ t: "frame" });
   }
+  // Boxes whose scroll event fires as the next frame begins, before its callbacks (see `dispatchTo`).
+  const scrollsDue = new Map();
   function runFrame() {
     frameAsked = false;
     if (hidden) return;
+    const scrolled = [...scrollsDue.values()];
+    scrollsDue.clear();
+    for (const msg of scrolled) dispatchTo(msg);
     const now = performance.now();
     const callbacks = [...frameCallbacks.values()];
     frameCallbacks.clear();
@@ -1971,6 +2394,9 @@ export function createRenderer(send, sheets) {
     if (!NOT_INPUT.has(msg.type)) settleSoon();
     if (msg.type === "visibilitychange") return setHidden(msg.hidden);
     if (msg.type === "frame") return runFrame();
+    // Read once the input queued behind it has run, or as something reads a box: the host is
+    // drawing the frame that moved them, and a forced layout before then answers with them too.
+    if (msg.type === "rects") return void ((rectsDue = true), setTimeout(() => rectsDue && readRects()));
     // The system's light/dark appearance: `window` hears it for `matchMedia("(prefers-color-scheme)")`.
     if (msg.type === "appearance") {
       dark = msg.dark;
@@ -2016,6 +2442,12 @@ export function createRenderer(send, sheets) {
         // Observers hear about sizes a sync took after the code that asked has run, as in a browser.
         const notify = () => target.observers?.forEach((o) => o.notify(target));
         msg.sync ? queueMicrotask(notify) : notify();
+        // A cell's row and row group span it: their observers hear it too.
+        for (let p = target.parent; p && ROW_PARTS.has(p.type); p = p.parent) {
+          if (!p.observers?.size) continue;
+          const rows = () => p.observers?.forEach((o) => o.notify(p));
+          msg.sync ? queueMicrotask(rows) : rows();
+        }
       }
       return;
     }
@@ -2026,13 +2458,31 @@ export function createRenderer(send, sheets) {
     }
     if (msg.type === "scroll") {
       const at = [msg.scrollLeft, msg.scrollTop];
-      target.scrolled ? target.scrolled.splice(0, 2, ...at) : (target.scrolled = at);
-      // The first report only says the box scrolls; the page's scroll is `document`'s, heard by `window`.
-      if (msg.init) return;
+      // As in a browser, scrolling the host did shows to JS as the next frame begins, its offset
+      // and one scroll event for all of it: a slow listener (Bruno re-renders its response editor
+      // on each) runs once a frame rather than per wheel step, and nothing reads an offset its
+      // listeners haven't heard of yet (CodeMirror would scroll back to the one it last heard).
+      // The first report only says the box scrolls.
+      // The host reports offsets JS set too, in order: one JS has set another since is stale (a
+      // scrollbar drag sets one per move, and CodeMirror drew for an older one it heard back).
+      // `local`: JS scrolled there itself (see `wheelScroll`), and the host reports it later.
+      if (!msg.local) {
+        const sent = target.sentScrolls ?? [];
+        const echo = msg.due ? sent.indexOf(`${at}`) : -1;
+        if (echo >= 0) sent.splice(0, echo + 1);
+        if (msg.init || (msg.due && !(echo >= 0 && sent.length))) target.scrolled ? target.scrolled.splice(0, 2, ...at) : (target.scrolled = at);
+        if (msg.init) return;
+        if (!msg.due) return void (scrollsDue.set(target, { ...msg, due: true }), scheduleFrame());
+      }
+      // Listeners heard of the offset already (JS scrolled there, see `wheelScroll`).
+      if (target.heard === `${target.scrolled}`) return;
+      target.heard = `${target.scrolled}`;
+      // The page's scroll is `document`'s, heard by `window`.
       if (target === html) return void globalThis.document?.dispatchEvent?.(new Event("scroll", { bubbles: true }));
     }
     if (msg.type === "change") {
       target.seq = msg.seq;
+      target._selection = undefined;
       // The host already shows what was typed; only library-built inputs keep it as an attribute,
       // and a range, which the host draws from the value it is sent.
       if (target.imperative || target.props?.type === "range") target.value = msg.value;
@@ -2070,7 +2520,9 @@ export function createRenderer(send, sheets) {
         // from the element JS focused, as a browser targets the active element: MUI's menus close
         // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
         const { t, id, type, ...init } = msg;
-        const dom = Object.assign(new Event(type, { bubbles: true, cancelable: true }), init);
+        const dom = Object.assign(new Event(type, { bubbles: true, cancelable: true }), init, legacyCodes(init.key));
+        // A field with keydown listeners reports its keys itself (see `keyEvents`).
+        if (focused && FIELDS.has(focused.type) && focused.wired?.events?.includes("keydown")) return;
         const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.type) ? focused : null;
         if (!el) {
           propagate(dom, body);
@@ -2082,7 +2534,7 @@ export function createRenderer(send, sheets) {
         if (!event.isPropagationStopped()) bubbleDomEvent(dom, el);
         // The key's release, at once (see `DOM_EVENTS.keydown`).
         if (type === "keydown") {
-          const up = Object.assign(new Event("keyup", { bubbles: true, cancelable: true }), init);
+          const up = Object.assign(new Event("keyup", { bubbles: true, cancelable: true }), init, legacyCodes(init.key));
           captureOutside(up);
           if (!fire(el, "keyup", msg).isPropagationStopped()) bubbleDomEvent(up, el);
         }
@@ -2092,17 +2544,41 @@ export function createRenderer(send, sheets) {
       // up to `document`, all before any effect React runs for it (Radix registers outside-press
       // listeners after opening). Cancelling in capture cancels for React too: Radix Select ignores
       // the release of the press that opened it that way.
+      if (msg.type === "keydown") return void keyEvents(target, msg);
       const types = msg.type === "change" && target.type === "select" ? [...DOM_EVENTS.change, ["change", true]] : DOM_EVENTS[msg.type];
       const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
       for (const e of dom) captureOutside(e);
       const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
-      if (msg.type === "keydown") fire(target, "keyup", msg);
       for (const e of dom) bubbleDomEvent(e, target);
       if (!event.defaultPrevented) submitFrom(target, msg);
-      if (msg.type === "keydown") keyDefault(msg, event.defaultPrevented || dom.some((e) => e.defaultPrevented), target);
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target);
+      if (msg.blocking && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) wheelScroll(target, msg);
     } finally {
       priority = prev;
+    }
+  }
+
+  // A wheel the host left to JS (see `wheelblock`) scrolls once its listeners have run: CodeMirror
+  // draws the lines it brings into view first, so they never show blank. The nearest box that can
+  // move that way takes it, as the host would have.
+  // shortcut: no latching to one box for a whole gesture, as the host does.
+  function wheelScroll(from, { deltaX = 0, deltaY = 0, deltaMode = 0 }) {
+    const k = deltaMode === 1 ? 40 : 1;
+    const [dx, dy] = [deltaX * k, deltaY * k];
+    const room = (d, at, extent, size) => (d > 0 ? at < extent - size - 0.5 : d < 0 && at > 0);
+    for (let n = from; n; n = n.parent) {
+      if (!n.scrolled || !n.rect) continue;
+      // The boxes as they are, laid out or not: the changes the wheel's listeners made wait for
+      // the frame (CodeMirror's), and the host clamps the offset to what they hold.
+      const r = n.rect;
+      const [w, h] = n.children.reduce(([w, h], c) => (c.rect ? [Math.max(w, c.rect.x + c.rect.width - r.x + n.scrollLeft), Math.max(h, c.rect.y + c.rect.height - r.y + n.scrollTop)] : [w, h]), [r.width, r.height]);
+      if (!room(dy, n.scrollTop, h, r.height) && !room(dx, n.scrollLeft, w, r.width)) continue;
+      const next = [Math.round(Math.max(0, Math.min(n.scrollLeft + dx, w - r.width))), Math.round(Math.max(0, Math.min(n.scrollTop + dy, h - r.height)))];
+      n.scrollAt(next);
+      // Its scroll event, before the frame that shows the box scrolled, as Chrome runs scroll
+      // listeners before painting a scroll the page's thread did: CodeMirror draws the lines in
+      // view for the offset there.
+      return dispatchTo({ type: "scroll", id: n.hid, scrollLeft: n.scrollLeft, scrollTop: n.scrollTop, local: true });
     }
   }
 
@@ -2171,8 +2647,9 @@ export function createRenderer(send, sheets) {
     // first pointer event on.
     if (!body.measured) body.measure();
     const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
-    const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey };
+    const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false, detail = 0 } = msg;
+    // `detail`: a press's click count (CodeMirror selects a word on 2, a line on 3).
+    const init = { button: 0, buttons, ...legacyCodes(key), ...wheelDeltas(msg), isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, detail };
     const event = Object.assign(new Event(type, { bubbles, cancelable: true }), init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
@@ -2222,6 +2699,8 @@ export function createRenderer(send, sheets) {
       metaKey: msg.metaKey ?? false,
       shiftKey: msg.shiftKey ?? false,
       altKey: msg.altKey ?? false,
+      detail: msg.detail ?? 0,
+      ...wheelDeltas(msg),
       defaultPrevented: prevented,
       preventDefault() {
         event.defaultPrevented = true;
@@ -2292,10 +2771,34 @@ export function createRenderer(send, sheets) {
     flush();
   }
 
-  // A key's default action once its listeners let it: the newline of an Enter a textarea left to
-  // its listeners (chat boxes cancel it to send), and Escape closes the topmost modal dialog.
+  // A key in an element, in a browser's order: keydown, keypress for one that types, then keyup,
+  // each through `document`'s capture listeners, React's handlers and the DOM's. CodeMirror binds
+  // its keys on keydown, and its typed ones (closing brackets) on keypress.
+  function keyEvents(target, msg) {
+    const dispatch = (type, init) => {
+      const dom = Object.assign(newDomEvent(type, target, msg, true), init);
+      captureOutside(dom);
+      const event = fire(target, type, msg, dom.defaultPrevented);
+      if (event.defaultPrevented) dom.preventDefault();
+      if (!event.isPropagationStopped()) bubbleDomEvent(dom, target);
+      return dom.defaultPrevented;
+    };
+    let prevented = dispatch("keydown");
+    if (!prevented && msg.insert) {
+      const code = msg.insert === "\n" ? 13 : msg.insert.codePointAt(0);
+      prevented = dispatch("keypress", { charCode: code, keyCode: code, which: code });
+    }
+    dispatch("keyup");
+    if (!prevented) submitFrom(target, msg);
+    keyDefault(msg, prevented, target);
+  }
+
+  // A key's default action once its listeners let it. In a field that leaves its keys to them (see
+  // `TextInput::defers_keys`), the host types, deletes or moves then: chat boxes cancel Enter to
+  // send instead. Escape closes the topmost modal dialog.
   function keyDefault(msg, prevented, target) {
-    if (!prevented && msg.newline && target) return void send({ t: "insert", id: target.hid, text: "\n" });
+    if (!prevented && target && msg.insert != null) return void send({ t: "insert", id: target.hid, text: msg.insert });
+    if (!prevented && target && msg.default) return void send({ t: "key", id: target.hid, keystroke: msg.default });
     if (prevented || editing.keydown(msg) || msg.key !== "Escape") return;
     [...instances.values()].findLast((n) => n.type === "dialog" && n.isModal)?.requestClose();
   }
@@ -2366,3 +2869,4 @@ export function createRenderer(send, sheets) {
     createDocumentFragment: () => dom.createFragment(),
   };
 }
+

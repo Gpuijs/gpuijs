@@ -54,24 +54,8 @@ fn stops(layer: &BgLayer, line: f32) -> (Vec<LinearColorStop>, f32) {
     }
     fill_positions(&mut at);
     let color = |i: usize| layer.stops[i.min(layer.stops.len() - 1)].0;
-    let mut out = Vec::new();
-    for (i, at) in at.iter().enumerate() {
-        let (c, at) = (color(i), at.unwrap_or(0.0));
-        if c.a > 0.0 {
-            out.push(linear_color_stop(c, at));
-            continue;
-        }
-        let clear = |n: Hsla| Hsla { a: 0.0, ..n };
-        if i > 0 {
-            out.push(linear_color_stop(clear(color(i - 1)), at));
-        }
-        if i + 1 < layer.stops.len() {
-            out.push(linear_color_stop(clear(color(i + 1)), at));
-        }
-        if out.is_empty() {
-            out.push(linear_color_stop(c, at));
-        }
-    }
+    let stops: Vec<_> = at.iter().enumerate().map(|(i, at)| (color(i), at.unwrap_or(0.0))).collect();
+    let mut out = see_through(&stops);
     let (first, last) = (out[0].percentage, out[out.len() - 1].percentage);
     let period = last - first;
     if !layer.repeating || period <= 1e-4 {
@@ -82,6 +66,29 @@ fn stops(layer: &BgLayer, line: f32) -> (Vec<LinearColorStop>, f32) {
         s.percentage = (s.percentage - first) / period;
     }
     (out, period)
+}
+
+/// Stops for gpui, which interpolates straight alpha: fully transparent ones take their neighbors'
+/// color, so a fade goes the way premultiplied CSS does instead of through gray.
+pub fn see_through(stops: &[(Hsla, f32)]) -> Vec<LinearColorStop> {
+    let mut out = Vec::new();
+    for (i, &(c, at)) in stops.iter().enumerate() {
+        if c.a > 0.0 {
+            out.push(linear_color_stop(c, at));
+            continue;
+        }
+        let clear = |n: Hsla| Hsla { a: 0.0, ..n };
+        if i > 0 {
+            out.push(linear_color_stop(clear(stops[i - 1].0), at));
+        }
+        if i + 1 < stops.len() {
+            out.push(linear_color_stop(clear(stops[i + 1].0), at));
+        }
+        if out.is_empty() {
+            out.push(linear_color_stop(c, at));
+        }
+    }
+    out
 }
 
 /// The quad to paint over a `tile` and its gradient (the tile clips it).

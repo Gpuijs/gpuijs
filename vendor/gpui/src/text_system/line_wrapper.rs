@@ -58,17 +58,14 @@ impl LineWrapper {
                             continue;
                         }
 
-                        if Self::is_word_char(c) {
-                            if prev_c == ' ' && c != ' ' && first_non_whitespace_ix.is_some() {
-                                last_candidate_ix = ix;
-                                last_candidate_width = width;
-                            }
-                        } else {
-                            // CJK may not be space separated, e.g.: `Hello world你好世界`
-                            if c != ' ' && first_non_whitespace_ix.is_some() {
-                                last_candidate_ix = ix;
-                                last_candidate_width = width;
-                            }
+                        // gpuijs patch: as in CSS, ASCII punctuation (`?`, `)`, `!`) never starts a
+                        // line; breaks come after spaces, or around CJK, which may not be space
+                        // separated, e.g.: `Hello world你好世界`.
+                        let after_space = prev_c == ' ' && c != ' ';
+                        let cjk = c != ' ' && !c.is_ascii() && !Self::is_word_char(c);
+                        if (after_space || cjk) && first_non_whitespace_ix.is_some() {
+                            last_candidate_ix = ix;
+                            last_candidate_width = width;
                         }
 
                         if c != ' ' && first_non_whitespace_ix.is_none() {

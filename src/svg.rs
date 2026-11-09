@@ -218,9 +218,16 @@ fn css_rgba(color: Hsla) -> String {
 }
 
 /// Width and height from the element's attributes, falling back to its viewBox like a browser does.
-pub fn intrinsic_size(tree: &Tree, id: u64) -> Option<(f32, f32)> {
+/// `em`: the element's font size (unplugin-icons size icons `width="1.2em"`).
+pub fn intrinsic_size(tree: &Tree, id: u64, em: f32) -> Option<(f32, f32)> {
     let attrs = &tree.get(id).props.attrs;
-    let num = |k: &str| attrs.get(k)?.trim_end_matches("px").parse::<f32>().ok();
+    let num = |k: &str| {
+        let v = attrs.get(k)?.trim();
+        match v.strip_suffix("em") {
+            Some(n) => n.parse::<f32>().ok().map(|n| n * em),
+            None => v.trim_end_matches("px").parse().ok(),
+        }
+    };
     let view_box: Option<Vec<f32>> = attrs
         .get("viewBox")
         .map(|v| v.split([' ', ',']).filter_map(|n| n.parse().ok()).collect());
@@ -543,10 +550,13 @@ mod tests {
             Op::Append(2, 3),
             Op::Append(2, 5),
             Op::Append(5, 4),
+            el(6, "svg", &[("width", "1.5em"), ("viewBox", "0 0 24 12")]),
+            Op::Append(BODY, 6),
         ] {
             tree.apply(op);
         }
-        assert_eq!(intrinsic_size(&tree, 2), Some((24.0, 24.0)));
+        assert_eq!(intrinsic_size(&tree, 2, 16.0), Some((24.0, 24.0)));
+        assert_eq!(intrinsic_size(&tree, 6, 12.0), Some((18.0, 9.0)));
         let red = Rgba {
             r: 1.0,
             g: 0.0,

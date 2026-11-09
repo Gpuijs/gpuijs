@@ -6,7 +6,7 @@ use gpui::{
     GridPlacement, GridTrack, Hsla, JustifyContent, Length, ObjectFit, Overflow, Point, Position, Rgba,
     SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
     LinearColorStop, TextStyleRefinement, UnderlineStyle, Visibility, WhiteSpace, WordBreak,
-    linear_color_stop, linear_gradient_stops, point, px, radial_gradient,
+    linear_gradient_stops, point, px, radial_gradient,
 };
 use lightningcss::properties::Property;
 use lightningcss::properties::align::{
@@ -227,6 +227,8 @@ pub struct Builder<'f> {
     pub grid_areas: Option<GridAreas>,
     /// The parent's, which `grid-area: name` places this element in.
     pub parent_areas: Option<GridAreas>,
+    /// The parent's tracks, for `grid-template-columns: subgrid`.
+    pub parent_tracks: Option<GridTracks>,
     /// An `<img>`'s `object-fit` and `object-position`.
     pub image: Placement,
     pub list: ListStyle,
@@ -251,6 +253,8 @@ pub struct Builder<'f> {
 }
 
 pub type GridAreas = std::rc::Rc<Vec<(String, [i16; 4])>>;
+/// A grid's `grid-template-columns` and `-rows`, which a `subgrid` child takes.
+pub type GridTracks = std::rc::Rc<[Option<Vec<GridTrack>>; 2]>;
 
 /// Where an image sits in its box: how it is fitted, and its position as fractions of the room
 /// left around it (`object-fit`/`-position`, or `background-size`/`-position`).
@@ -624,6 +628,7 @@ impl<'f> Builder<'f> {
             animation: AnimationParts::default(),
             grid_areas: None,
             parent_areas: None,
+            parent_tracks: None,
             image: Placement { fit: ObjectFit::Fill, at: (0.5, 0.5) },
             list: ListStyle::default(),
             table: TableStyle::default(),
@@ -886,6 +891,16 @@ impl<'f> Builder<'f> {
             P::ColumnGap(g) => self.s.gap.width = self.gap(g),
 
             P::GridTemplateColumns(t) => self.s.grid_template_columns = self.grid_template(t),
+            // shortcut: `subgrid` takes all the parent's tracks, as if the item spanned them all
+            // (a menu's rows, `grid-column: 1 / -1`); each subgrid sizes its own `auto` tracks.
+            P::Custom(c) if c.name.as_ref() == super::cascade::SUBGRID => {
+                let axis = usize::from(super::value_text(p).trim() == "rows");
+                let tracks = self.parent_tracks.as_ref().and_then(|t| t[axis].clone());
+                match axis {
+                    0 => self.s.grid_template_columns = tracks,
+                    _ => self.s.grid_template_rows = tracks,
+                }
+            }
             P::GridTemplateRows(t) => self.s.grid_template_rows = self.grid_template(t),
             P::GridAutoColumns(l) => self.s.grid_auto_columns = Some(l.0.iter().map(|t| self.track(t)).collect()),
             P::GridAutoRows(l) => self.s.grid_auto_rows = Some(l.0.iter().map(|t| self.track(t)).collect()),
@@ -2052,7 +2067,8 @@ impl<'f> Builder<'f> {
                 // The one-`Fill` drawing, which `bg_layers` keeps when it is exact.
                 let stops: Vec<LinearColorStop> = self.flat_stops(&l.stops);
                 if let (Some(first), Some(last)) = (stops.first(), stops.last()) {
-                    self.gradient_mid = Some(midpoint(first.color, last.color));
+                    let flat = |c| over(c, self.ctx.backdrop);
+                    self.gradient_mid = Some(midpoint(flat(first.color), flat(last.color)));
                     self.s.background = match l.shape {
                         BgShape::Linear(angle) => Some(linear_gradient_stops(angle, &stops).color_space(space).into()),
                         BgShape::Radial { circle, .. } => Some(radial_gradient(circle, &stops).color_space(space).into()),
@@ -2152,9 +2168,11 @@ impl<'f> Builder<'f> {
 
     /// A gradient's stops for one gpui `Fill`, at the positions CSS gives them. gpui interpolates
     /// straight alpha, so a faint stop (`from-primary/5`) would gray the middle; browsers
-    /// premultiply. Composited over what is behind, the stops are opaque and both agree.
-    // shortcut: assumes the backdrop is one color; see-through to an image differs.
+    /// premultiply. Fully transparent stops have an exact fix (see `see_through`), which keeps a
+    /// fade over text see-through; faint ones are composited over what is behind, so both agree.
+    // shortcut: a faint stop assumes the backdrop is one color; see-through to an image differs.
     fn flat_stops(&self, stops: &[(Hsla, Option<Lp>)]) -> Vec<LinearColorStop> {
+        let faint = stops.iter().any(|(c, _)| c.a > 0.0 && c.a < 1.0);
         let mut stops: Vec<(Hsla, Option<f32>)> = stops
             .iter()
             .map(|&(c, at)| {
@@ -2163,7 +2181,7 @@ impl<'f> Builder<'f> {
                     // px positions need the gradient line's length: `bg_layers` paints those.
                     _ => None,
                 };
-                (over(c, self.ctx.backdrop), at)
+                (if faint { over(c, self.ctx.backdrop) } else { c }, at)
             })
             .collect();
         if let [only] = stops[..] {
@@ -2171,16 +2189,12 @@ impl<'f> Builder<'f> {
         }
         let mut at: Vec<Option<f32>> = stops.iter().map(|s| s.1).collect();
         fill_positions(&mut at);
-        stops
-            .iter()
-            .zip(at)
-            .map(|(&(c, _), at)| linear_color_stop(c, at.unwrap_or(0.0)))
-            .collect()
+        let stops: Vec<(Hsla, f32)> = stops.iter().zip(at).map(|(&(c, _), at)| (c, at.unwrap_or(0.0))).collect();
+        crate::background::see_through(&stops)
     }
 
     /// Each side's border color (top, right, bottom, left; clear where it doesn't draw) when the
     /// sides that draw differ, which gpui's one border color can't show: `render` paints them.
-    // shortcut: rounded boxes keep one color.
     pub fn border_sides(&mut self) -> Option<[Hsla; 4]> {
         let draws = |i: usize| !self.border_none[i] && self.widths[i].is_some_and(|w| w > 0.0);
         let mut sides = [None; 4];
@@ -2192,12 +2206,8 @@ impl<'f> Builder<'f> {
             false => gpui::transparent_black(),
         });
         let drawn: Vec<Hsla> = (0..4).filter(|&i| draws(i)).map(|i| sides[i]).collect();
-        let r = &self.s.corner_radii;
-        let rounded = [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
-            .iter()
-            .any(|r| r.is_some_and(|r| r.to_pixels(px(REM)) > px(0.0)));
         // A box drawing only some sides in one color is a plain border (`border-b`).
-        self.split_border = !rounded && drawn.windows(2).any(|w| w[0] != w[1]);
+        self.split_border = drawn.windows(2).any(|w| w[0] != w[1]);
         self.split_border.then_some(sides)
     }
 

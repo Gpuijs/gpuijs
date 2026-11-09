@@ -1,6 +1,8 @@
 // Electron's app shell API, for the one native window gpuijs draws into: `Window` (Electron's
 // `BrowserWindow`), `Menu`, `MenuItem`, `app` and `dialog`, with Electron's names and shapes.
 // The host carries them out (src/native.rs); what it reports back arrives through `hostEvent`.
+// The real `process`, whatever an app does to the global one (see renderer.js).
+import process from "node:process";
 import { EventEmitter } from "node:events";
 
 // Set by index.js: opens the window, renders into it, and sends to the host.

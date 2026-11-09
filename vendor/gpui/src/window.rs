@@ -855,6 +855,9 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
+    /// gpuijs patch: a mouse event placed the pointer over the window and it hasn't left since;
+    /// until then, as in a browser, nothing is hovered without the pointer moving.
+    pub(crate) pointer_inside: bool,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -871,8 +874,12 @@ pub struct Window {
     redraw_before_present: Cell<bool>,
     /// gpuijs patch: when `draw_and_present_now` last presented.
     last_eager_present: Cell<Option<Instant>>,
+    /// gpuijs patch: how long the last draw took (see `draw_and_present_now`).
+    last_draw_time: Cell<Duration>,
     /// gpuijs patch: no frames are drawn or presented until then (see `hold_present`).
     hold_present_until: Cell<Option<Instant>>,
+    /// gpuijs patch: when a frame was last presented (see `last_present`).
+    last_present: Cell<Instant>,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
@@ -1268,6 +1275,7 @@ impl Window {
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
+            pointer_inside: false,
             modifiers,
             capslock,
             scale_factor,
@@ -1280,7 +1288,9 @@ impl Window {
             needs_present,
             redraw_before_present: Cell::new(false),
             last_eager_present: Cell::new(None),
+            last_draw_time: Cell::new(Duration::ZERO),
             hold_present_until: Cell::new(None),
+            last_present: Cell::new(Instant::now()),
             last_input_timestamp,
             refreshing: false,
             activation_observers: SubscriberSet::new(),
@@ -1452,14 +1462,16 @@ impl Window {
 
     /// gpuijs patch: draws and presents now, outside the display link, so a frame answering input
     /// reaches the GPU at once rather than at the next refresh (and is shown at the one after).
-    /// Only when something changed, and at most once per 8 ms: faster input waits for the display
-    /// link as usual.
+    /// Only when something changed, and at most once per 8 ms, or per twice the last draw's time
+    /// when drawing is slower: faster input (a trackpad's wheel steps) waits for the display link
+    /// as usual, which keeps the thread free for the rest (JS's frames, its layout reads).
     pub fn draw_and_present_now(&mut self, cx: &mut App) {
+        let spacing = Duration::from_millis(8).max(self.last_draw_time.get() * 2);
         if !self.invalidator.is_dirty()
             || self
                 .last_eager_present
                 .get()
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(8))
+                .is_some_and(|t| t.elapsed() < spacing)
         {
             return;
         }
@@ -1467,6 +1479,11 @@ impl Window {
         let arena_clear_needed = self.draw_settled(cx);
         self.present();
         arena_clear_needed.clear();
+    }
+
+    /// gpuijs patch: when a frame was last presented, so holds renewed back to back can be capped.
+    pub fn last_present(&self) -> Instant {
+        self.last_present.get()
     }
 
     /// gpuijs patch: this draw will be redone before it is presented (see `redraw_before_present`).
@@ -1956,7 +1973,7 @@ impl Window {
         f: impl FnOnce(&GlobalElementId, &mut Self) -> R,
     ) -> R {
         self.element_id_stack.push(element_id);
-        let global_id = GlobalElementId(self.element_id_stack.clone());
+        let global_id = GlobalElementId::of_stack(&self.element_id_stack);
         let result = f(&global_id, self);
         self.element_id_stack.pop();
         result
@@ -2051,15 +2068,17 @@ impl Window {
                 .set_input_handler(input_handler.unwrap());
         }
 
-        self.layout_engine.as_mut().unwrap().clear();
-        self.text_system().finish_frame();
+        crate::profile::time("clear", || {
+            self.layout_engine.as_mut().unwrap().clear();
+            self.text_system().finish_frame();
+        });
         crate::profile::time("scene", || self.next_frame.finish(&mut self.rendered_frame));
 
         self.invalidator.set_phase(DrawPhase::Focus);
         let previous_focus_path = self.rendered_frame.focus_path();
         let previous_window_active = self.rendered_frame.window_active;
         mem::swap(&mut self.rendered_frame, &mut self.next_frame);
-        self.next_frame.clear();
+        crate::profile::time("clear", || self.next_frame.clear());
         let current_focus_path = self.rendered_frame.focus_path();
         let current_window_active = self.rendered_frame.window_active;
 
@@ -2095,6 +2114,7 @@ impl Window {
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
         self.needs_present.set(true);
+        self.last_draw_time.set(draw_start.elapsed());
         crate::profile::end_frame("draw", draw_start.elapsed());
 
         ArenaClearNeeded
@@ -2127,6 +2147,7 @@ impl Window {
     fn present(&self) {
         let present_start = std::time::Instant::now();
         self.platform_window.draw(&self.rendered_frame.scene);
+        self.last_present.set(present_start);
         crate::profile::end_frame("present", present_start.elapsed());
         self.needs_present.set(false);
         profiling::finish_frame!();
@@ -3926,21 +3947,25 @@ impl Window {
             // API for the mouse position can only occur on the main thread.
             PlatformInput::MouseMove(mouse_move) => {
                 self.mouse_position = mouse_move.position;
+                self.pointer_inside = true;
                 self.modifiers = mouse_move.modifiers;
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
                 self.mouse_position = mouse_down.position;
+                self.pointer_inside = true;
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)
             }
             PlatformInput::MouseUp(mouse_up) => {
                 self.mouse_position = mouse_up.position;
+                self.pointer_inside = true;
                 self.modifiers = mouse_up.modifiers;
                 PlatformInput::MouseUp(mouse_up)
             }
             PlatformInput::MouseExited(mouse_exited) => {
                 self.modifiers = mouse_exited.modifiers;
+                self.pointer_inside = false;
                 PlatformInput::MouseExited(mouse_exited)
             }
             PlatformInput::ModifiersChanged(modifiers_changed) => {
@@ -5218,7 +5243,21 @@ pub enum ElementId {
     NamedChild(Box<ElementId>, SharedString),
 }
 
+/// gpuijs patch: the name of ids unique in their window (see `ElementId::unique`).
+const UNIQUE_ID: &str = "\0unique";
+
 impl ElementId {
+    /// gpuijs patch: an id no other element in the window has, so the element's state is keyed by
+    /// it alone rather than by the ids of all its ancestors (see `GlobalElementId::of_stack`).
+    pub fn unique(id: u64) -> ElementId {
+        Self::NamedInteger(SharedString::new_static(UNIQUE_ID), id)
+    }
+
+    /// gpuijs patch: made by `ElementId::unique`.
+    pub fn is_unique(&self) -> bool {
+        matches!(self, Self::NamedInteger(name, _) if name.as_ref() == UNIQUE_ID)
+    }
+
     /// Constructs an `ElementId::NamedInteger` from a name and `usize`.
     pub fn named_usize(name: impl Into<SharedString>, integer: usize) -> ElementId {
         Self::NamedInteger(name.into(), integer as u64)

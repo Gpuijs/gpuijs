@@ -253,10 +253,39 @@ test("a textarea's Enter newline goes back to the host unless a listener cancels
   );
   await tick();
   sent.length = 0;
-  r.dispatch({ t: "event", type: "keydown", key: "Enter", newline: true, id: ta.hid });
-  r.dispatch({ t: "event", type: "keydown", key: "Enter", shiftKey: true, newline: true, id: ta.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", insert: "\n", id: ta.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", shiftKey: true, insert: "\n", id: ta.hid });
   expect(sends).toEqual(["send"]);
   expect(sent.filter((m) => m.t === "insert")).toEqual([{ t: "insert", id: ta.hid, text: "\n" }]);
+});
+
+test("a field's keys reach its listeners as keydown, keypress and keyup before the host types or deletes", async () => {
+  // CodeMirror: bindings on keydown, typed ones (closing brackets) on keypress.
+  let ta;
+  const heard = [];
+  const { r, sent } = setup(h("textarea", { ref: (n) => (ta = n) }));
+  await tick();
+  ta.addEventListener("keydown", (e) => (heard.push(`down ${e.key} ${e.keyCode}`), e.key === "z" && e.metaKey && e.preventDefault()));
+  ta.addEventListener("keypress", (e) => (heard.push(`press ${String.fromCharCode(e.charCode)}`), e.key === "{" && e.preventDefault()));
+  ta.addEventListener("keyup", (e) => heard.push(`up ${e.key}`));
+  await tick();
+  sent.length = 0;
+  r.dispatch({ t: "event", type: "keydown", key: "a", insert: "a", id: ta.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "{", shiftKey: true, insert: "{", id: ta.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Backspace", default: "backspace", id: ta.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "z", metaKey: true, id: ta.hid });
+  expect(heard).toEqual(["down a 65", "press a", "up a", "down { 219", "press {", "up {", "down Backspace 8", "up Backspace", "down z 90", "up z"]);
+  expect(sent.filter((m) => m.t === "insert" || m.t === "key")).toEqual([
+    { t: "insert", id: ta.hid, text: "a" },
+    { t: "key", id: ta.hid, keystroke: "backspace" },
+  ]);
+  // The window's report of the same key goes nowhere: the field reported it already.
+  ta.focus();
+  const outside = [];
+  r.body.addEventListener("keydown", (e) => outside.push(e.key));
+  r.dispatch({ t: "event", type: "keydown", key: "s", metaKey: true, id: 0 });
+  r.dispatch({ t: "event", type: "keydown", key: "s", metaKey: true, id: ta.hid });
+  expect(outside).toEqual(["s"]);
 });
 
 test("submit buttons without handlers still ask the host for clicks", async () => {
@@ -313,6 +342,10 @@ test("host nodes answer querySelectorAll, matches and closest", async () => {
   expect(root.querySelector("[cmdk-group]>*")).toBe(item);
   expect(root.querySelector("[data\\:missing] > *")).toBeNull();
   expect(root.querySelector('span[data-value="a b"], #nope')?.type).toBe("span");
+  expect(root.querySelectorAll('[class*=" x"]')).toEqual([root.children[0]]);
+  expect(root.querySelectorAll("[class^=g], [class$=x], [class~=x], [class|=g]")).toEqual([root.children[0]]);
+  expect(root.querySelector("[class|=x]")).toBeNull();
+  expect(root.querySelector("[class*='']")).toBeNull();
   expect(item.matches("#one")).toBe(true);
   expect(item.closest("[cmdk-root]")).toBe(root);
 });
@@ -353,6 +386,13 @@ test("page coordinates follow the scrolled page, as <body>'s rect reports it", a
   expect(seen).toEqual([[40, 540]]);
 });
 
+test("children and childNodes have item(), as HTMLCollection and NodeList do", async () => {
+  let box;
+  setup(h("div", { ref: (n) => (box = n) }, h("span"), "text"));
+  await tick();
+  expect([box.children.item(0).nodeName, box.children.item(1), box.childNodes.item(1) === box.childNodes[1]]).toEqual(["SPAN", null, true]);
+});
+
 test("innerHTML on a React node clears what a library drew there, keeping React's children", async () => {
   let box;
   const { r } = setup(h("div", { ref: (n) => (box = n) }, h("span")));
@@ -360,6 +400,19 @@ test("innerHTML on a React node clears what a library drew there, keeping React'
   box.appendChild(r.createElement("svg", true));
   box.innerHTML = "";
   expect(box.childNodes.map((n) => n.nodeName)).toEqual(["SPAN"]);
+});
+
+test("a script-built node reaches the host with its class, even when another's listener flushes first", async () => {
+  const { r, sent } = setup(h("div"));
+  await tick();
+  sent.length = 0;
+  // Vue's order: the wrapper and its class, then the input and its listeners (which flush).
+  const wrap = r.createElement("div");
+  wrap.className = "dark";
+  r.createElement("input").addEventListener("click", () => {});
+  const ops = sent[0].ops;
+  const wired = ops.find((op) => op.set?.[0] === wrap.hid)?.set[1] ?? ops.find((op) => op.el?.[0] === wrap.hid).el[2];
+  expect(wired.class).toBe("dark");
 });
 
 test("nodes under a removed one are forgotten: writes to them after send nothing", async () => {
@@ -476,6 +529,28 @@ test("remote image sources are downloaded and handed to the host as local files"
   }
 });
 
+test("a table row, which has no box of its own, spans its cells", async () => {
+  let row;
+  const { r } = setup(h("table", null, h("tbody", null, h("tr", { ref: (n) => (row = n) }, h("td"), h("td")))));
+  await tick();
+  const [a, b] = row.children;
+  r.dispatch({ t: "event", type: "resize", id: a.hid, rect: { x: 10, y: 20, width: 40, height: 30 } });
+  r.dispatch({ t: "event", type: "resize", id: b.hid, rect: { x: 50, y: 20, width: 60, height: 35 } });
+  expect([row.offsetHeight, row.getBoundingClientRect().width, row.parent.offsetHeight]).toEqual([35, 100, 35]);
+});
+
+test("a ResizeObserver on a row group hears its cells resize (react-virtuoso's table)", async () => {
+  let body;
+  const { r } = setup(h("table", null, h("tbody", { ref: (n) => (body = n) }, h("tr", null, h("td")))));
+  await tick();
+  const heard = [];
+  new r.ResizeObserver((entries) => heard.push(entries[0].contentRect.height)).observe(body);
+  const cell = body.children[0].children[0];
+  expect(cell.measured).toBe(true);
+  r.dispatch({ t: "event", type: "resize", id: cell.hid, rect: { x: 0, y: 0, width: 40, height: 30 } });
+  expect(heard).toEqual([30]);
+});
+
 test("imperative style writes reach the host over React's style, and offsets come from rects", async () => {
   let outer, inner;
   const { r, sent } = setup(
@@ -531,7 +606,7 @@ test("style.cssText reads and replaces the imperative style, as vaul saves and r
   await tick();
   const saved = el.style.cssText;
   Object.assign(el.style, { transform: "translate3d(10px, 0, 0)", transition: "none" });
-  expect(el.style.cssText).toBe("transform:translate3d(10px, 0, 0);transition:none");
+  expect(el.style.cssText).toBe("transform:translate3d(10px, 0, 0);transition:none;");
   await tick();
   const last = () => sent.flatMap((m) => m.ops ?? []).findLast((op) => op.set?.[0] === el.hid).set[1];
   expect(last().style).toBe("transform:translate3d(10px, 0, 0);transition:none");
@@ -539,6 +614,10 @@ test("style.cssText reads and replaces the imperative style, as vaul saves and r
   expect(el.style.transform).toBe("");
   await tick();
   expect(last().style).toBeUndefined();
+  // CodeMirror hides its gutter's sizing spacer by appending to cssText.
+  el.style.height = "0px";
+  el.style.cssText += "visibility: hidden; pointer-events: none";
+  expect([el.style.height, el.style.visibility, el.style.pointerEvents]).toEqual(["0px", "hidden", "none"]);
 });
 
 test("classList edits apply over className until React sets a new one", async () => {
@@ -924,6 +1003,19 @@ test("a window key reaches the focused element's handlers, then document", async
   delete globalThis.document;
 });
 
+test("DOM key and mouse events carry legacy keyCode and which, as CodeMirror 5 reads them", async () => {
+  const heard = [];
+  const doc = new EventTarget();
+  globalThis.document = doc;
+  for (const type of ["keydown", "mousedown"]) doc.addEventListener(type, (e) => heard.push(`${e.key ?? type} ${e.keyCode} ${e.which}`));
+  const { r } = setup(h("div"));
+  await tick();
+  for (const key of ["a", "Z", "7", "Backspace", "ArrowDown", "?", ")", "F5", "Dead"]) r.dispatch({ t: "event", type: "keydown", id: 0, key });
+  r.dispatch({ t: "event", type: "mousedown", id: 0, clientX: 1, clientY: 1 });
+  expect(heard).toEqual(["a 65 65", "Z 90 90", "7 55 55", "Backspace 8 8", "ArrowDown 40 40", "? 191 191", ") 48 48", "F5 116 116", "Dead 0 0", "mousedown 0 1"]);
+  delete globalThis.document;
+});
+
 test("a style written by its CSS name reads back by its property name", async () => {
   let el;
   setup(h("div", { ref: (n) => (el = n) }));
@@ -964,6 +1056,18 @@ test("emptying a style property clears React's inline value for it too", async (
   const style = sent.flatMap((m) => m.ops ?? []).filter((op) => op.set).at(-1).set[1].style;
   expect(style).toContain("right:0");
   expect(style).not.toContain("left");
+});
+
+test("el.style reads React's inline style until JS writes over it", async () => {
+  let el;
+  setup(h("td", { ref: (n) => (el = n), style: { width: "57px", height: 30, opacity: 0.5 } }));
+  await tick();
+  expect([el.style.width, el.style.height, el.style.opacity, el.style.left]).toEqual(["57px", "30px", "0.5", ""]);
+  expect(parseInt(el.style.width)).toBe(57); // Bruno's tables size a column so
+  el.style.width = "80px";
+  expect(el.style.getPropertyValue("width")).toBe("80px");
+  el.style.height = "";
+  expect(el.style.height).toBe("");
 });
 
 test("<html> keeps its class and attributes apart, and hears the system appearance", async () => {
@@ -1081,10 +1185,16 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   await tick();
   const [id, , wired] = sent[0].ops.find((op) => op.el?.[1] === "div").el;
   expect(wired.events.sort()).toEqual(["dblclick", "keydown", "scroll", "wheel"]);
-  for (const msg of [{ type: "dblclick" }, { type: "wheel", deltaY: 3 }, { type: "keydown", key: "a" }, { type: "scroll", scrollLeft: 0, scrollTop: 0, init: true }, { type: "scroll", scrollLeft: 0, scrollTop: 40 }])
+  for (const msg of [{ type: "dblclick" }, { type: "wheel", deltaY: 3 }, { type: "keydown", key: "a" }, { type: "scroll", scrollLeft: 0, scrollTop: 0, init: true }, { type: "scroll", scrollLeft: 0, scrollTop: 20 }])
     r.dispatch({ t: "event", id, ...msg });
-  expect(seen).toEqual(["dbl", "wheel wheel", "up a", "scroll"]);
   const node = r.body.kids[0];
+  // The scrolling shows as the next frame begins, one scroll event for all reported since.
+  r.dispatch({ t: "event", id, type: "scroll", scrollLeft: 0, scrollTop: 40 });
+  expect(seen).toEqual(["dbl", "wheel wheel", "up a"]);
+  expect(node.scrollTop).toBe(0);
+  expect(sent.some((m) => m.t === "frame")).toBe(true);
+  r.dispatch({ t: "event", type: "frame", id: 0 });
+  expect(seen).toEqual(["dbl", "wheel wheel", "up a", "scroll"]);
   expect(node.scrollTop).toBe(40);
   r.dispatch({ t: "event", type: "resize", id, rect: { x: 0, y: 0, width: 100, height: 50 } });
   node.measured = true;
@@ -1094,6 +1204,39 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   await tick();
   expect(node.scrollTop).toBe(0);
   expect(sent.flatMap((m) => m.ops ?? [])).toEqual([{ scroll: [id, 0, 0] }]);
+});
+
+test("a wheel a listener may cancel scrolls once its listeners ran, and the box's listeners hear it at once", async () => {
+  let box, content;
+  const seen = [];
+  const { r, sent } = setup(h("div", { ref: (n) => (box = n), onWheel: (e) => seen.push(`react ${e.deltaY}`) }, h("div", { ref: (n) => (content = n) })));
+  await tick();
+  // CodeMirror listens for the legacy `mousewheel`, which may cancel scrolling.
+  box.addEventListener("mousewheel", (e) => seen.push(`mousewheel ${e.deltaY} ${e.wheelDeltaY}`));
+  // What it holds moved as far already, with no layout.
+  box.addEventListener("scroll", () => seen.push(`scroll ${box.scrollTop} ${content.getBoundingClientRect().y}`));
+  await tick();
+  const wired = opsOf(sent).filter((op) => (op.el ?? op.set)?.[0] === box.hid).at(-1);
+  expect((wired.el?.[2] ?? wired.set[1]).events.sort()).toEqual(["wheel", "wheelblock"]);
+  r.dispatch({ t: "event", type: "resize", id: box.hid, rect: { x: 0, y: 0, width: 100, height: 100 } });
+  r.dispatch({ t: "event", type: "resize", id: content.hid, rect: { x: 0, y: 0, width: 100, height: 300 } });
+  box.measured = content.measured = true;
+  r.dispatch({ t: "event", type: "scroll", id: box.hid, scrollLeft: 0, scrollTop: 0, init: true });
+  sent.length = 0;
+  r.dispatch({ t: "event", type: "wheel", id: box.hid, deltaX: 0, deltaY: 30, deltaMode: 0, blocking: true });
+  expect(seen).toEqual(["react 30", "mousewheel 30 -36", "scroll 30 -30"]);
+  await tick();
+  expect(opsOf(sent)).toContainEqual({ scroll: [box.hid, 0, 30] });
+  // Scrolled on by JS before the host's report of 30 comes back: that report is stale.
+  box.scrollTop = 80;
+  r.dispatch({ t: "event", type: "scroll", id: box.hid, scrollLeft: 0, scrollTop: 30 });
+  r.dispatch({ t: "event", type: "frame", id: 0 });
+  expect(box.scrollTop).toBe(80);
+  expect(seen.slice(3)).toEqual(["scroll 80 -80"]);
+  // Cancelled, it scrolls nothing.
+  box.addEventListener("wheel", (e) => e.preventDefault());
+  r.dispatch({ t: "event", type: "wheel", id: box.hid, deltaX: 0, deltaY: 30, deltaMode: 0, blocking: true });
+  expect(box.scrollTop).toBe(80);
 });
 
 test("Solid's delegated handlers (`el.$$click`) make the host report the element's events", async () => {

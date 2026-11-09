@@ -1910,13 +1910,16 @@ impl Interactivity {
                                                 );
                                             }
 
+                                            // gpuijs patch: bubbling listeners run last-registered
+                                            // first, so the element's own wheel listeners hear a
+                                            // wheel before its scrolling stops it.
+                                            self.paint_scroll_listener(hitbox, &style, window, cx);
                                             self.paint_mouse_listeners(
                                                 hitbox,
                                                 element_state.as_mut(),
                                                 window,
                                                 cx,
                                             );
-                                            self.paint_scroll_listener(hitbox, &style, window, cx);
                                         }
 
                                         self.paint_keyboard_listeners(window, cx);
@@ -2306,6 +2309,7 @@ impl Interactivity {
             }
 
             if let Some(hover_listener) = self.hover_listener.take() {
+                let hover_listener = Rc::new(hover_listener);
                 let hitbox = hitbox.clone();
                 let was_hovered = element_state
                     .hover_state
@@ -2315,6 +2319,23 @@ impl Interactivity {
                     .pending_mouse_down
                     .get_or_insert_with(Default::default)
                     .clone();
+
+                // gpuijs patch: as in browsers, hover follows the layout, so an element that moves
+                // under a still pointer (a tab opening where the mouse is) becomes hovered.
+                if window.pointer_inside
+                    && !cx.has_active_drag()
+                    && hitbox.is_hovered(window) != *was_hovered.borrow()
+                {
+                    let (hitbox, was_hovered, hover_listener) =
+                        (hitbox.clone(), was_hovered.clone(), hover_listener.clone());
+                    window.defer(cx, move |window, cx| {
+                        let is_hovered = !cx.has_active_drag() && hitbox.is_hovered(window);
+                        if is_hovered != *was_hovered.borrow() {
+                            *was_hovered.borrow_mut() = is_hovered;
+                            hover_listener(&is_hovered, window, cx);
+                        }
+                    });
+                }
 
                 window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble {
@@ -2378,14 +2399,18 @@ impl Interactivity {
                 .clicked_state
                 .get_or_insert_with(Default::default)
                 .clone();
-            if active_state.borrow().is_clicked() {
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _cx| {
-                    if phase == DispatchPhase::Capture {
+            // gpuijs patch: the release is heard even when it comes before a frame painted the
+            // press (a quick click or a tap), or the element would stay `:active`.
+            window.on_mouse_event({
+                let active_state = active_state.clone();
+                move |_: &MouseUpEvent, phase, window, _cx| {
+                    if phase == DispatchPhase::Capture && active_state.borrow().is_clicked() {
                         *active_state.borrow_mut() = ElementClickedState::default();
                         window.refresh();
                     }
-                });
-            } else {
+                }
+            });
+            if !active_state.borrow().is_clicked() {
                 let active_group_hitbox = self
                     .group_active_style
                     .as_ref()
@@ -2479,7 +2504,9 @@ impl Interactivity {
             // moves the other axis, and each event moves one axis unless both may move together.
             let me = Rc::as_ptr(&scroll_offset) as usize;
             window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble {
+                // gpuijs patch: a wheel a listener prevented the default of scrolls nothing here
+                // (gpuijs's page scrolls it once its wheel listeners have run).
+                if phase != DispatchPhase::Bubble || window.default_prevented() {
                     return;
                 }
                 let latched = SCROLL_LATCH

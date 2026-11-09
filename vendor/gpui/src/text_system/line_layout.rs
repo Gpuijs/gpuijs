@@ -165,16 +165,13 @@ impl LineLayout {
 
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
-            if LineWrapper::is_word_char(ch) {
-                if prev_ch == ' ' && ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
-            } else {
-                if ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
+            // gpuijs patch: as in CSS, ASCII punctuation (`?`, `)`, `/`) never starts a line;
+            // breaks come after spaces, or around CJK, which may not be space separated.
+            let after_space = prev_ch == ' ' && ch != ' ';
+            let cjk = ch != ' ' && !ch.is_ascii() && !LineWrapper::is_word_char(ch);
+            if (after_space || cjk) && first_non_whitespace_ix.is_some() {
+                last_candidate_ix = Some(boundary);
+                last_candidate_x = x;
             }
 
             if ch != ' ' && first_non_whitespace_ix.is_none() {

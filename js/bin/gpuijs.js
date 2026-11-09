@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // `gpuijs dev <app-dir>`: bundle src/main.*, compile the CSS it imports (Tailwind included), launch the native host.
 // `gpuijs build <app-dir> [--sign <identity>]`: the same, packaged as a macOS app in <app-dir>/.gpuijs.
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { cssImportsOf, importedCss } from "../src/css-imports.js";
 import { vueModule } from "../src/sfc.js";
@@ -38,10 +38,16 @@ if (!entry) {
   process.exit(1);
 }
 const production = Boolean(build || process.env.GPUIJS_PRODUCTION);
+// Last build's chunks, which have other hashes.
+for (const f of existsSync(out) ? readdirSync(out) : []) if (f.startsWith("chunk-")) rmSync(path.join(out, f));
 const result = await Bun.build({
   entrypoints: [entry],
   outdir: out,
-  naming: "app.js",
+  // Dynamic imports load real chunks: inlined, `import()` gives a plain object instead of a module
+  // namespace, and Vue's async components and vue-router's lazy routes miss its `default`.
+  splitting: true,
+  // Beside app.js: a chunk's `require` resolves from its own directory (Skia's addon is here).
+  naming: { entry: "app.js", chunk: "chunk-[name]-[hash].[ext]" },
   target: "bun",
   // The app is a client UI, so packages resolve to their browser builds; "node" ones are server
   // renderers (react-resizable-panels' has no layout effects).
@@ -200,7 +206,7 @@ async function packageApp() {
   mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
   mkdirSync(resources, { recursive: true });
   cpSync(host, path.join(app, "Contents/MacOS", name));
-  run([process.execPath, "build", "--compile", path.join(out, "app.js"), "--outfile", path.join(resources, "app")]);
+  run([process.execPath, "build", "--compile", "--splitting", path.join(out, "app.js"), "--outfile", path.join(resources, "app")]);
   // Native addons the bundle loads (Skia, for <canvas>) aren't embedded by this second compile: they
   // ship beside it, and js/src/media.js finds Skia's there.
   const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));

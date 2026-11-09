@@ -80,6 +80,65 @@ pub fn ancestor_states(selector: &Selector) -> States {
     })
 }
 
+/// The tags, ids, classes and attributes a selector requires of the subject's ancestors, as `key`s: those of
+/// each compound left of a descendant or child combinator (`.a > .b ~ .c` requires `.a`, the
+/// parent of both `.b` and `.c`). Checked against an `Ancestry` before matching.
+pub fn ancestor_keys(selector: &Selector) -> Vec<u64> {
+    use parcel_selectors::parser::{Combinator, Component};
+    let mut ancestor = false;
+    let mut keys = Vec::new();
+    for c in selector.iter_raw_match_order() {
+        match c {
+            Component::Combinator(c) => ancestor = matches!(c, Combinator::Child | Combinator::Descendant),
+            _ if !ancestor => {}
+            Component::ID(i) => keys.push(key(b'#', &i.0)),
+            Component::Class(c) => keys.push(key(b'.', &c.0)),
+            // A camelCase SVG name matches as written; the tree's tags are lowercase for HTML only.
+            Component::LocalName(n) if n.name == n.lower_name => keys.push(key(b't', &n.lower_name.0)),
+            Component::AttributeInNoNamespaceExists { local_name_lower: n, .. }
+            | Component::AttributeInNoNamespace { local_name: n, .. } => keys.push(key(b'[', &n.0)),
+            _ => {}
+        }
+    }
+    keys
+}
+
+/// A tag (`t`), id (`#`), class (`.`) or attribute (`[`) name hashed for `Ancestry` (FNV-1a).
+pub fn key(kind: u8, name: &str) -> u64 {
+    std::iter::once(kind).chain(name.bytes()).fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+/// The tags, ids, classes and attribute names of a node and its ancestors, as a Bloom filter (browsers keep one too):
+/// a selector requiring an ancestor key the filter lacks can't match, so it skips the matcher.
+/// False positives just cost a full match.
+#[derive(Clone, Default)]
+pub struct Ancestry([u64; 32]);
+
+impl Ancestry {
+    /// This filter plus a node's own keys: what its children's selectors see.
+    pub fn with(&self, node: &Node) -> Ancestry {
+        let mut out = self.clone();
+        let id = node.props.id.as_deref().map(|i| key(b'#', i));
+        let classes = node.classes.iter().map(|c| key(b'.', c));
+        // As `El::attr` reads them: `class` always, `id` when set.
+        let attrs = node.props.attrs.keys().map(|a| key(b'[', a)).chain(id.map(|_| key(b'[', "id"))).chain([key(b'[', "class")]);
+        for k in std::iter::once(key(b't', &node.tag)).chain(id).chain(classes).chain(attrs) {
+            for bit in Self::bits(k) {
+                out.0[bit / 64] |= 1 << (bit % 64);
+            }
+        }
+        out
+    }
+
+    pub fn may_have_all(&self, keys: &[u64]) -> bool {
+        keys.iter().all(|&k| Self::bits(k).iter().all(|&bit| self.0[bit / 64] & (1 << (bit % 64)) != 0))
+    }
+
+    fn bits(k: u64) -> [usize; 2] {
+        [(k & 2047) as usize, ((k >> 32) & 2047) as usize]
+    }
+}
+
 /// `states_in` for one component.
 fn states_in_component(c: &parcel_selectors::parser::Component<Selectors>) -> States {
     use parcel_selectors::parser::Component;

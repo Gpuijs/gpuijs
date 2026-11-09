@@ -278,6 +278,22 @@ fn media_queries_follow_the_window() {
     assert_eq!(narrow.base.display, Some(Display::Block));
 }
 
+/// `box-sizing: initial` is content-box, over Tailwind's border-box for everything.
+#[test]
+fn box_sizing_initial_is_content_box() {
+    let css = "*, :before, :after { box-sizing: border-box } .t { box-sizing: initial }";
+    assert_eq!(inner(css, "t").base.content_box, Some(true));
+    assert_eq!(inner(css, "u").base.content_box, Some(false));
+}
+
+#[test]
+fn minified_media_queries_follow_the_window() {
+    // Hoppscotch's Vite build (Tailwind v3, minified): `md:flex` and `md:hidden`.
+    let css = ".m{display:none}@media(min-width:768px){.m{display:flex}}.h{display:flex}@media(min-width:768px){.h{display:none}}";
+    assert_eq!(styles(css, "", "m", None, WIDE).remove(&3).unwrap().disp, Disp::Flex);
+    assert_eq!(styles(css, "", "h", None, WIDE).remove(&3).unwrap().disp, Disp::None);
+}
+
 #[test]
 fn hover_rules_keep_svg_paints() {
     // TailAdmin's map regions: the highlight comes from CSS `:hover` over an `!important` fill.
@@ -1177,6 +1193,50 @@ fn incremental_restyle_without_sibling_selectors() {
 }
 
 #[test]
+fn an_inline_style_change_restyles_below_only_what_it_passes_down() {
+    use super::cascade::{Changes, StyleCache, restyle_in_place};
+    let sheet = Stylesheet::parse(".a .b { padding-top: 3px }").unwrap();
+    let el = |id, class: &str, style: &str| {
+        Op::El(
+            id,
+            "div".into(),
+            Props {
+                class: class.into(),
+                style: Some(style.into()),
+                ..Default::default()
+            },
+        )
+    };
+    let mut tree = Tree::default();
+    // body > a#2 > b#3
+    tree.apply(el(2, "a", ""));
+    tree.apply(el(3, "b", ""));
+    tree.apply(Op::Append(BODY, 2));
+    tree.apply(Op::Append(2, 3));
+    let (cache, sizes, fonts) = (StyleCache::default(), IdMap::default(), |_: &str| Some(0.5));
+    let mut styles = IdMap::default();
+    let all = Changes {
+        all: true,
+        ..Default::default()
+    };
+    restyle_in_place(&tree, &sheet, &WIDE, &fonts, &cache, &sizes, &mut styles, &all);
+    let mut step = |style: &str| {
+        tree.apply(Op::Set(2, Props { class: "a".into(), style: Some(style.into()), ..Default::default() }));
+        let changes = Changes {
+            styled: vec![2],
+            ..Default::default()
+        };
+        let done = restyle_in_place(&tree, &sheet, &WIDE, &fonts, &cache, &sizes, &mut styles, &changes);
+        assert_eq!(styles, compute(&tree, &sheet, &WIDE, &|_| Some(0.5)));
+        done.visited
+    };
+    // CodeMirror's sizer: its height alone.
+    assert!(!step("min-height: 40px").contains(&3));
+    // What its children inherit.
+    assert!(step("min-height: 40px; color: red").contains(&3));
+}
+
+#[test]
 fn keyframes_resolve_through_the_elements_variables() {
     // tw-animate-css: `.animate-in` runs `enter`, whose `from` reads variables set by other classes.
     let css = "
@@ -1702,8 +1762,10 @@ fn border_sides_of_different_colors_are_split() {
     assert!(c.base.border_color.is_some_and(|c| c.is_transparent()), "the box's own border is clear");
     let c = inner(".c { border-bottom: 1px solid red }", "c");
     assert!(c.border_sides.is_none(), "one side, one color");
-    let c = inner(".c { border: 2px solid; border-color: red blue; border-radius: 4px }", "c");
-    assert!(c.border_sides.is_none(), "rounded boxes keep one color");
+    // An active tab: open at the bottom into the page's background.
+    let c = inner(".c { border: 1px solid red; border-bottom-color: blue; border-radius: 8px 8px 0 0 }", "c");
+    let sides = c.border_sides.expect("rounded boxes split too");
+    assert_eq!((sides[0], sides[2]), (gpui::red(), gpui::blue()));
 }
 
 #[test]
@@ -1908,4 +1970,44 @@ fn modal_dialogs_match_modal_and_carry_their_backdrop() {
     assert_eq!((out[&2].order, out[&3].order), (2, 2));
     let backdrop = out[&2].backdrop_box.as_ref().expect("::backdrop");
     assert_eq!(fill_color(&backdrop.base.background), rgb(0.0, 0.0, 1.0));
+}
+
+#[test]
+fn rules_skipped_by_ancestry_or_bucketed_by_attribute_still_match() {
+    // `.o .i` and `.p > *` are rejected early unless an ancestor has the class; `[data-x]` and
+    // `:root` are looked up by attribute and tag instead of tried on every node.
+    let css = ".o .i { display: flex } .p > * { display: grid } [data-x] .k { display: none } :root { color: red }";
+    let disp = |outer: &str, inner: &str| styles(css, outer, inner, None, WIDE).remove(&3).unwrap().disp;
+    assert_eq!(disp("o", "i"), Disp::Flex);
+    assert_eq!(disp("", "i"), Disp::Block);
+    assert_eq!(disp("p", ""), Disp::Grid);
+    assert_eq!(disp("q", ""), Disp::Block);
+
+    let mut tree = Tree::default();
+    let attrs = HashMap::from([("data-x".to_string(), String::new())]);
+    tree.apply(Op::El(2, "div".into(), Props { attrs, ..Default::default() }));
+    tree.apply(Op::El(3, "div".into(), Props { class: "k".into(), ..Default::default() }));
+    tree.apply(Op::Append(BODY, 2));
+    tree.apply(Op::Append(2, 3));
+    let out = compute(&tree, &Stylesheet::parse(css).unwrap(), &WIDE, &|_| Some(0.5));
+    assert_eq!(out[&3].disp, Disp::None);
+    assert_eq!(Rgba::from(out[&crate::tree::HTML].color), Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 });
+}
+
+#[test]
+fn transparent_gradient_stops_stay_see_through() {
+    // A fade over text (Bruno's tab close button): the clear end must not become the backdrop color.
+    let bg = format!("{:?}", inner(".g { background-image: linear-gradient(90deg, transparent 0%, red 40%) }", "g").base.background);
+    assert!(bg.contains("a: 0.0"), "{bg}");
+    assert!(!bg.contains("l: 1.0"), "{bg}");
+}
+
+/// A subgrid takes its parent's tracks (Bruno's menus line their items' icons, labels and
+/// shortcuts up so).
+#[test]
+fn a_subgrid_takes_its_parents_tracks() {
+    let css = ".menu { display: grid; grid-template-columns: auto 1fr auto } .item { display: grid; grid-template-columns: subgrid }";
+    let styles = styles(css, "menu", "item", None, WIDE);
+    assert_eq!(styles[&3].base.grid_template_columns, styles[&2].base.grid_template_columns);
+    assert_eq!(styles[&3].base.grid_template_columns.as_ref().map(Vec::len), Some(3));
 }

@@ -273,7 +273,17 @@ impl<C: RenderOnce> IntoElement for Component<C> {
 
 /// A globally unique identifier for an element, used to track state across frames.
 #[derive(Deref, DerefMut, Default, Debug, Eq, PartialEq, Hash)]
-pub struct GlobalElementId(pub(crate) SmallVec<[ElementId; 32]>);
+pub struct GlobalElementId(pub(crate) SmallVec<[ElementId; 4]>);
+
+impl GlobalElementId {
+    /// gpuijs patch: the id path for the element on top of `stack`: from the innermost id unique in
+    /// the window (`ElementId::unique`), else all of it. A short path is cheap to clone, hash and
+    /// move, which every element with an id does each frame.
+    pub(crate) fn of_stack(stack: &[ElementId]) -> Self {
+        let start = stack.iter().rposition(ElementId::is_unique).unwrap_or(0);
+        GlobalElementId(stack[start..].iter().cloned().collect())
+    }
+}
 
 impl Display for GlobalElementId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -353,7 +363,7 @@ impl<E: Element> Drawable<E> {
             ElementDrawPhase::Start => {
                 let global_id = self.element.id().map(|element_id| {
                     window.element_id_stack.push(element_id);
-                    GlobalElementId(window.element_id_stack.clone())
+                    GlobalElementId::of_stack(&window.element_id_stack)
                 });
 
                 let inspector_id;
@@ -361,7 +371,7 @@ impl<E: Element> Drawable<E> {
                 {
                     inspector_id = self.element.source_location().map(|source| {
                         let path = crate::InspectorElementPath {
-                            global_id: GlobalElementId(window.element_id_stack.clone()),
+                            global_id: GlobalElementId::of_stack(&window.element_id_stack),
                             source_location: source,
                         };
                         window.build_inspector_element_id(path)
@@ -412,7 +422,7 @@ impl<E: Element> Drawable<E> {
             } => {
                 if let Some(element_id) = self.element.id() {
                     window.element_id_stack.push(element_id);
-                    debug_assert_eq!(global_id.as_ref().unwrap().0, window.element_id_stack);
+                    debug_assert_eq!(global_id.as_ref().unwrap().0, GlobalElementId::of_stack(&window.element_id_stack).0);
                 }
 
                 let bounds = window.layout_bounds(layout_id);
@@ -461,7 +471,7 @@ impl<E: Element> Drawable<E> {
             } => {
                 if let Some(element_id) = self.element.id() {
                     window.element_id_stack.push(element_id);
-                    debug_assert_eq!(global_id.as_ref().unwrap().0, window.element_id_stack);
+                    debug_assert_eq!(global_id.as_ref().unwrap().0, GlobalElementId::of_stack(&window.element_id_stack).0);
                 }
 
                 window.next_frame.dispatch_tree.set_active_node(node_id);
@@ -493,7 +503,8 @@ impl<E: Element> Drawable<E> {
         cx: &mut App,
     ) -> Size<Pixels> {
         if matches!(&self.phase, ElementDrawPhase::Start) {
-            self.request_layout(window, cx);
+            // gpuijs patch: timed with `GPUIJS_PROFILE` set.
+            crate::profile::time("request", || self.request_layout(window, cx));
         }
 
         let layout_id = match mem::take(&mut self.phase) {

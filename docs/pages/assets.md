@@ -76,6 +76,8 @@ The SVG is drawn as one image, but CSS still applies to its elements:
 - `:hover` on an individual shape works. JavaScript finds the shape under the pointer (see below) and tells the host to match it.
 - `transform` and `transform-origin` on SVG elements: rotation and scale turn about the element's center.
 
+An `<svg>`'s `width` and `height` attributes can be in px or `em`, which follows its font size (unplugin-icons sizes icons `width="1.2em"`). Without them it takes its `viewBox`'s size, and CSS sizes override both.
+
 In React, camelCase SVG props become SVG attributes as react-dom writes them (`strokeWidth` becomes `stroke-width`, and `viewBox` stays as is).
 
 ### Events inside SVG

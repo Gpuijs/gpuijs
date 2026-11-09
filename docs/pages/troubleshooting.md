@@ -79,7 +79,7 @@ Scroll offsets aren't reported to JavaScript, so virtualizers never see the list
 - An element under a `position: fixed` overlay doesn't get clicks. Make sure modals and their backdrops unmount when closed.
 - Inside a custom title bar, buttons need `app-region: no-drag`.
 
-### `onScroll`, `onWheel`, `onKeyUp` or `onDoubleClick` never fire
+### `onKeyPress`, `onDrop` or `onTouchStart` never fire
 
 These events aren't supported yet. See [Events](events.html#not-supported-yet).
 

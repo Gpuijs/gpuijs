@@ -88,7 +88,7 @@ Libraries not listed here may well work. Try them, and watch the terminal for er
 Libraries that need these don't work yet:
 
 - **Scroll position**: virtualizers that compute their window from `scrollTop` (react-window, react-virtuoso, TanStack Virtual). gpuijs culls long lists natively, so render the list directly. See [Layout: long lists](layout.html#long-lists).
-- **`IntersectionObserver`**: infinite-scroll triggers and lazy-loading wrappers.
+- **`IntersectionObserver` on scroll**: infinite-scroll triggers and lazy-loading wrappers. The observer reports size changes against the window, not scrolling.
 - **Full DOM queries**: `document.querySelector` across the page returns `null`. Query from `document.body` instead.
 - **iframes**.
 

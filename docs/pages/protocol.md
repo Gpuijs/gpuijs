@@ -28,6 +28,7 @@ Each is an object tagged by `t`.
 | `css` | `text` | Replaces the app's stylesheet (the compiled `app.css`) |
 | `styles` | `sheets: string[]` | Replaces the runtime `<style>` sheets, in document order |
 | `sync` | | The app is blocked until the host writes the next layout's rects to `GPUIJS_SYNC` |
+| `rects` | | The app is blocked until the host writes the rects that changed since it last had them to `GPUIJS_SYNC`, from the last layout, at once |
 | `settled` | | JavaScript has finished handling the input events it was sent |
 | `bench` | `req`, `rect?` | Answers a benchmark query or settle request |
 | `menu` | `items` | Sets the application menu |
@@ -104,11 +105,12 @@ All other messages are events with a node `id` (0 is `<html>`) and a `type`:
 | `type` | Extra fields | Meaning |
 | --- | --- | --- |
 | `click`, `mousedown`, `mouseup`, `mousemove`, `mouseenter`, `mouseleave`, `contextmenu` | `clientX`, `clientY`, `target?` | Pointer events on a node that listens. `target` is the innermost box under the pointer. |
+| `wheel` | `clientX`, `clientY`, `deltaX`, `deltaY`, `deltaMode`, `blocking` | The wheel over a node that listens. With `blocking`, the host didn't scroll: the app does, unless a listener cancels it. |
 | `document` | `events`, `clientX`, `clientY`, `target?` | Pointer events no node reported, for `document` listeners |
 | `keydown` | `key`, `metaKey`, `ctrlKey`, `shiftKey`, `altKey` | A key press. On `<html>` for the window, or on a text field for its own keys. |
 | `change` | `value`, `seq?` | A text field edit (with its sequence number) or a `<select>` pick |
 | `focus`, `blur` | | A native field gained or lost focus |
-| `resize` | `rect` | A measured node's new rect: `{ x, y, width, height, padding, border }` |
+| `rects` | | On `<html>`: measured nodes' rects changed. Sent once until the app reads them with `rects` (once the input queued behind it has run, or when code reads a box) or a forced layout. |
 | `visibilitychange` | `hidden` | The window was hidden or shown |
 | `appearance` | `dark` | The system appearance changed |
 | `window` | `name`, `focused`, `maximized`, `fullScreen`, `bounds` | A window event (`ready-to-show`, `focus`, `blur`, `resize`, `close`) with the window's state |
@@ -126,7 +128,7 @@ When the app sends `sync`, the host applies everything before it, lays out, and 
 {"rects": {"42": {"x": 0, "y": 64, "width": 320, "height": 48, "padding": [0, 0, 0, 0], "border": [0, 0, 1, 0]}}}
 ```
 
-It holds the rect of every measured node that changed. The app applies them as `resize` events before returning from the geometry read that forced the layout.
+It holds the rect of every measured node that changed, `{ x, y, width, height, padding, border }` by node id. The app applies them before returning from the geometry read that forced the layout. A `rects` request is answered the same way, without laying out again.
 
 ## Input sequence numbers
 

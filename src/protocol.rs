@@ -18,6 +18,9 @@ pub enum Msg {
     Commit { ops: Vec<Op> },
     /// JS is blocked until the next layout's measured rects reach it through the sync pipe.
     Sync,
+    /// JS is blocked until the measured rects that changed since it last had them reach it through
+    /// the sync pipe, at once (it was told of them by a `rects` event).
+    Rects,
     /// JS has done all it does for the input events it was sent (their commits came before this).
     Settled,
     /// JS has `requestAnimationFrame` callbacks: it hears `frame` as the display's next frame begins.
@@ -42,9 +45,11 @@ pub enum Msg {
         #[serde(default)]
         value: f64,
     },
-    /// A key's default text in a field, once its `keydown` listeners let it: the newline of an
-    /// Enter the field left to JS (see `TextInput::on_key_down`).
+    /// A key's default text in a field, once its `keydown` listeners let it: what was typed, or
+    /// the newline of an Enter (see `TextInput::defers_keys`).
     Insert { id: u64, text: String },
+    /// Any other key's default in such a field (`backspace`, `shift-left`), as gpui writes it.
+    Key { id: u64, keystroke: String },
     /// The caret and selected text in the focused editing host, which the host draws (see `editing`).
     Selection(crate::editing::Selection),
     /// A `<canvas>`'s pixels, after JS drew on it.
@@ -100,6 +105,8 @@ pub struct Props {
     pub measure: bool,
     /// A `<dialog>` opened with `showModal()`: it shows in the top layer.
     pub modal: bool,
+    /// A field's selected range in UTF-16 units, as `select()` or `setSelectionRange` left it.
+    pub selection: Option<[u32; 2]>,
 }
 
 impl Props {
@@ -214,6 +221,9 @@ impl<'a> Reader<'a> {
         }
         p.measure = has(10);
         p.modal = has(11);
+        if has(12) {
+            p.selection = Some([self.u32()?, self.u32()?]);
+        }
         Ok(p)
     }
 
@@ -264,7 +274,7 @@ mod tests {
     #[test]
     fn decodes_the_binary_commit_wire_js_writes() {
         // The bytes `js/src/wire.test.js` checks the encoder writes.
-        let hex = "0b000000010200000003000000646976ff0f03000000612062010000007809000000636f6c6f723a7265640105000000636c69636b010006000000646174612d6b02000000c3a90100000076010000007005000000732e706e6703000000020300000002000000686903020000000000040300000002000000796f0501000000020000000602000000030000000400000007010000000200000008020000000300000009000a01050000000b020000000a0000002c010000";
+        let hex = "0b000000010200000003000000646976ff1f03000000612062010000007809000000636f6c6f723a7265640105000000636c69636b010006000000646174612d6b02000000c3a90100000076010000007005000000732e706e67030000000100000002000000020300000002000000686903020000000000040300000002000000796f0501000000020000000602000000030000000400000007010000000200000008020000000300000009000a01050000000b020000000a0000002c010000";
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
@@ -283,6 +293,7 @@ mod tests {
             seq: Some(3),
             measure: true,
             modal: true,
+            selection: Some([1, 2]),
         };
         assert_eq!(
             ops,

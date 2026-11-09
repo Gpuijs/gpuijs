@@ -3,9 +3,11 @@
 // browser. Elements themselves are gpuijs host nodes; this file only fills in the globals around them.
 // shortcut: a fixed desktop pointer media query and no real focus; replace as gpuijs grows window APIs.
 import path from "node:path";
+import process from "node:process";
 import {
   ResizeObserver,
   Window,
+  assetPath,
   activeElement,
   body,
   cancelAnimationFrame,
@@ -24,7 +26,7 @@ import {
 } from "./index.js";
 import { createStorage } from "./storage.js";
 import * as webgl from "./webgl.js";
-import { DataTransfer, MutationObserver, Range, Selection, StaticRange, selection } from "./editing.js";
+import { DataTransfer, MutationObserver, Range, Selection, StaticRange, pointAt, selection } from "./editing.js";
 
 const g = globalThis;
 // `document` and `window` are event targets: Radix listens on and dispatches to them.
@@ -76,38 +78,97 @@ function phased(obj, base = obj) {
 
 g.window = g.self = globalThis;
 phased(g, new EventTarget());
-Object.defineProperty(g, "innerWidth", { get: () => html().rect?.width ?? 1024 });
-Object.defineProperty(g, "innerHeight", { get: () => html().rect?.height ?? 768 });
+Object.defineProperty(g, "innerWidth", { get: () => html().rect?.width ?? 1024, configurable: true });
+Object.defineProperty(g, "innerHeight", { get: () => html().rect?.height ?? 768, configurable: true });
 // How far the page is scrolled (Popper.js adds these to a tooltip's viewport): <html> is the
 // window's scroll container.
 for (const [names, axis] of [[["scrollX", "pageXOffset"], "scrollLeft"], [["scrollY", "pageYOffset"], "scrollTop"]]) {
   for (const name of names) Object.defineProperty(g, name, { get: () => html()[axis] });
 }
 for (const m of ["scrollTo", "scroll", "scrollBy"]) g[m] = (...a) => html()[m](...a);
+// CodeMirror 5 calls `window.focus()` on each press in an editor, the window already focused.
+// Browsers mostly ignore it from a page too.
+g.focus = g.blur = () => {};
 g.ResizeObserver = ResizeObserver;
 // Real ones over host nodes, for editors that watch their DOM (editing.js).
 Object.assign(g, { MutationObserver, Range, Selection, StaticRange, DataTransfer });
-// addListener/removeListener: the deprecated pair MUI's color-scheme provider still calls.
-// A desktop's pointer is a mouse, which hovers: MUI X Charts places its tooltip for one.
-// `prefers-color-scheme` follows the system appearance, and its lists hear when that changes.
-const mouse = /^(@media\s*)?\((any-)?(pointer:\s*fine|hover:\s*hover)\)$/;
-const scheme = /^(@media\s*)?\(prefers-color-scheme:\s*(dark|light)\)$/;
+// Media queries against the window, as CSS's are: sizes (VueUse's breakpoints and MUI's
+// useMediaQuery pick a layout with them), a desktop's pointer (a mouse, which hovers: MUI X Charts
+// places its tooltip for one), and the system appearance.
+// shortcut: unknown features don't match; add one when a library asks for it.
+const lengthPx = (v) => {
+  const [, n, unit = "px"] = v.trim().match(/^(-?[\d.]+)([a-z]*)$/) ?? [];
+  return n === undefined ? NaN : Number(n) * ({ px: 1, em: 16, rem: 16 }[unit] ?? NaN);
+};
+const compare = (a, op, b) => ({ "<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b, "=": a === b })[op];
+const flip = { "<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "=" };
+function featureMatches(feature) {
+  const size = { width: g.innerWidth, height: g.innerHeight };
+  // Range syntax: (width >= 48rem), (48rem <= width), (400px < width <= 700px).
+  const range = feature.match(/^(?:([^<>=]+?)\s*([<>]=?|=)\s*)?(width|height)(?:\s*([<>]=?|=)\s*([^<>=]+))?$/);
+  if (range && (range[1] || range[5])) {
+    const [, lo, loOp, name, hiOp, hi] = range;
+    return (!lo || compare(size[name], flip[loOp], lengthPx(lo))) && (!hi || compare(size[name], hiOp, lengthPx(hi)));
+  }
+  const [name, value = ""] = feature.split(":").map((s) => s.trim());
+  const [, bound, dim] = name.match(/^(min|max)-(width|height)$/) ?? [];
+  if (dim) return compare(size[dim], bound === "min" ? ">=" : "<=", lengthPx(value));
+  switch (name) {
+    case "orientation":
+      return value === (size.width >= size.height ? "landscape" : "portrait");
+    case "hover":
+    case "any-hover":
+      return value === "hover" || value === "";
+    case "pointer":
+    case "any-pointer":
+      return value === "fine" || value === "";
+    case "prefers-color-scheme":
+      return value === (prefersDark() ? "dark" : "light");
+    case "prefers-reduced-motion":
+    case "prefers-contrast":
+    case "prefers-reduced-transparency":
+      return value === "no-preference";
+    default:
+      return false;
+  }
+}
+export function mediaMatches(media) {
+  return media
+    .replace(/^\s*@media\s*/, "")
+    .split(",")
+    .some((query) => {
+      let q = query.trim().toLowerCase();
+      const not = q.startsWith("not ");
+      q = q.replace(/^(not|only)\s+/, "");
+      const parts = q.split(/\s+and\s+/);
+      const ok = parts.every((p) => (/^(all|screen)$/.test(p) ? true : /^\(.*\)$/.test(p) ? featureMatches(p.slice(1, -1).trim()) : false));
+      return q !== "" && ok !== not;
+    });
+}
+// Lists hear `change` when a resize or the appearance flips the answer. addListener/removeListener:
+// the deprecated pair MUI's color-scheme provider still calls.
 g.matchMedia = (media) => {
-  const want = media.trim().match(scheme)?.[2];
   const listeners = new Map();
   const list = {
     media,
     get matches() {
-      return want ? (want === "dark") === prefersDark() : mouse.test(media.trim());
+      return mediaMatches(media);
     },
     addEventListener(_type, f) {
-      if (!want || listeners.has(f)) return;
-      const heard = () => f({ media, matches: list.matches });
+      if (listeners.has(f)) return;
+      let last = list.matches;
+      const heard = () => {
+        if (list.matches === last) return;
+        last = list.matches;
+        f.call(list, { type: "change", media, matches: last });
+      };
       listeners.set(f, heard);
       g.addEventListener("appearance", heard);
+      g.addEventListener("resize", heard);
     },
     removeEventListener(_type, f) {
       g.removeEventListener("appearance", listeners.get(f));
+      g.removeEventListener("resize", listeners.get(f));
       listeners.delete(f);
     },
     addListener: (f) => list.addEventListener("change", f),
@@ -135,7 +196,18 @@ g.getComputedStyle = (el) => ({
   // shortcut: an inline `position` only (Popper.js checks for a fixed tooltip); stylesheets' read 'static'.
   position: el?.style?.position || el?.props?.style?.position || "static",
   ...{ display: "block", direction: "ltr", willChange: "auto", contain: "none" },
-  ...{ overflow: "visible", overflowX: "visible", overflowY: "visible", containerType: "normal" },
+  ...{ containerType: "normal" },
+  // From the host's layout, laid out on the spot like `width`.
+  get overflowX() {
+    return el?.laidOut?.().overflow?.[0] ?? el?.rect?.overflow?.[0] ?? "visible";
+  },
+  get overflowY() {
+    return el?.laidOut?.().overflow?.[1] ?? el?.rect?.overflow?.[1] ?? "visible";
+  },
+  get overflow() {
+    const [x, y] = [this.overflowX, this.overflowY];
+    return x === y ? x : `${x} ${y}`;
+  },
   ...{ translate: "none", scale: "none", rotate: "none", perspective: "none" },
   transform: matrix(el?.style?.transform || el?.props?.style?.transform),
   ...{ filter: "none", backdropFilter: "none", animationName: "none" },
@@ -189,8 +261,34 @@ g.CSS ??= {
 // Visibility from the host's layout: an observed element intersects when its box overlaps the
 // window. Entries come when it is first observed and each time its box changes.
 // shortcut: the window is the only root and margins/thresholds are ignored; scrolling alone doesn't report.
+// A worker by URL, as bundlers emit them (Monaco's `new Worker("/assets/ts.worker-x.js")`), loads
+// from public/ as a dev server would serve it.
+const BunWorker = g.Worker;
+g.Worker = class Worker extends BunWorker {
+  constructor(url, options) {
+    super(url instanceof URL || /^(\/|\.|https?:)/.test(url) ? assetPath(String(url)) : url, options);
+  }
+};
+
+// An error no code caught (in a timer, a listener, a promise) is reported and the app goes on, as a
+// page does; Bun would otherwise exit and close the window. `window` hears it as `error` or
+// `unhandledrejection`, which error trackers listen for.
+process.on("uncaughtException", (error) => {
+  console.error(error);
+  g.dispatchEvent?.(new ErrorEvent("error", { error, message: String(error?.message ?? error) }));
+});
+process.on("unhandledRejection", (reason, promise) => {
+  console.error(reason);
+  const event = new Event("unhandledrejection");
+  g.dispatchEvent?.(Object.assign(event, { reason, promise }));
+});
+
 g.IntersectionObserver = class {
   #observer;
+  // Named as a native one, so Vue doesn't make it reactive (see MutationObserver).
+  get [Symbol.toStringTag]() {
+    return "IntersectionObserver";
+  }
   constructor(callback, options = {}) {
     this.root = options.root ?? null;
     this.rootMargin = options.rootMargin ?? "0px";
@@ -311,6 +409,11 @@ for (const [name, types] of [
 ]) {
   g[name] ??= eventClass(types);
 }
+// Key and pointer events' modifiers by name (CodeMirror asks for AltGraph on every key). The host's
+// events are plain `Event`s, so it's on `Event`; CapsLock, AltGraph and the rest read as up.
+Event.prototype.getModifierState ??= function (key) {
+  return Boolean({ Shift: this.shiftKey, Control: this.ctrlKey, Alt: this.altKey, Meta: this.metaKey }[key]);
+};
 // Lexical edits through `beforeinput` where it can, which it learns from this method being there.
 g.InputEvent.prototype.getTargetRanges ??= () => [];
 // Markup parsed into detached host nodes (TipTap reads its HTML content through one).
@@ -416,8 +519,13 @@ function createTreeWalker(root, _show, filter) {
   };
 }
 
-// Everything in the document a selector matches: <html>, <body> and what is under it.
-const queryAll = (selector) => [html(), body()].filter((n) => n.matches(selector)).concat(body().querySelectorAll(selector));
+// Everything in the document a selector matches: <html>, <body> and what is under it, and <head>
+// for `"head"` (style-loader finds where to add its <style>s that way).
+// shortcut: <head> matches only that bare selector; widen it if a library queries head's children.
+const queryAll = (selector) =>
+  String(selector).trim() === "head"
+    ? [head()]
+    : [html(), body()].filter((n) => n.matches(selector)).concat(body().querySelectorAll(selector));
 const createRange = () => new Range();
 // "loading" while the app's modules run, then DOMContentLoaded and load, as a page's scripts see it.
 let readyState = "loading";
@@ -512,6 +620,34 @@ g.document = target({
   },
   getElementsByClassName: (names) => queryAll(names.trim().split(/\s+/).map((c) => "." + CSS.escape(c)).join("")),
   getElementsByName: (name) => queryAll(`[name="${name}"]`),
+  // What's under a point, as CodeMirror places a click: the host's own text point from the press or
+  // drag there; elsewhere, the last element in document order whose measured box holds it.
+  // shortcut: boxes never measured are skipped and stacking is document order; ask the host to
+  // hit-test if a library needs exactness away from presses.
+  elementFromPoint: (x, y) => {
+    const at = pointAt(x, y);
+    if (at) return at.node.type ? at.node : at.node.parent;
+    let hit = null;
+    const visit = (n) => {
+      for (const k of n.kids ?? []) {
+        if (!k.type) continue;
+        const r = k.rect;
+        if (r && x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) hit = k;
+        visit(k);
+      }
+    };
+    visit(body());
+    return hit ?? body();
+  },
+  caretPositionFromPoint: (x, y) => {
+    const at = pointAt(x, y);
+    return at && { offsetNode: at.node, offset: at.offset, getClientRect: () => null };
+  },
+  // Whether the window has focus: CodeMirror draws its selection only then.
+  hasFocus: () => Window.getAllWindows()[0]?.isFocused() ?? true,
+  // No editing commands: Monaco checks for `cut` as it loads, and falls back to its own handling.
+  queryCommandSupported: () => false,
+  execCommand: () => false,
   get cookie() {
     return [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
   },
@@ -550,8 +686,20 @@ setTimeout(() => {
 });
 
 g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
+// Per window run, in memory, as a browser tab's.
+g.sessionStorage ??= createStorage();
+// VueUse's useStorage listens for `storage` events when its store is `instanceof Storage`.
+g.Storage ??= class Storage {
+  static [Symbol.hasInstance] = (v) => v === g.localStorage || v === g.sessionStorage;
+};
 g.navigator ??= {};
 g.navigator.language ??= "en-US";
+// Bun's is "Bun/1.x", which OS sniffing (platform.js, Mac shortcut labels) can't read: a macOS
+// WebKit one, like a desktop browser's, without claiming to be Chrome or Safari.
+Object.defineProperty(g.navigator, "userAgent", {
+  value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) gpuijs",
+  configurable: true,
+});
 
 // gpuijs has no address bar: history is a list of entries; ROUTE=/calendar opens a page directly.
 const entries = [{ state: null, url: process.env.ROUTE ?? "/" }];

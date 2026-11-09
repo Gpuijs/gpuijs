@@ -9,6 +9,7 @@ pub fn deferred(child: impl IntoElement) -> Deferred {
         child: Some(child.into_any_element()),
         priority: 0,
         clipped: false,
+        skipped_clips: 0,
     }
 }
 
@@ -18,6 +19,7 @@ pub struct Deferred {
     child: Option<AnyElement>,
     priority: usize,
     clipped: bool,
+    skipped_clips: usize,
 }
 
 impl Deferred {
@@ -33,6 +35,14 @@ impl Deferred {
     /// CSS clips a raised (z-indexed) box; popups that should escape it leave this off.
     pub fn clipped(mut self) -> Self {
         self.clipped = true;
+        self
+    }
+
+    /// gpuijs patch: `clipped`, but by the clip `levels` clips further out: an absolutely positioned
+    /// box escapes the clipping boxes between it and its containing block, as in CSS.
+    pub fn clipped_outside(mut self, levels: usize) -> Self {
+        self.clipped = true;
+        self.skipped_clips = levels;
         self
     }
 }
@@ -73,7 +83,12 @@ impl Element for Deferred {
         let element_offset = window.element_offset();
         window.defer_draw(child, element_offset, self.priority);
         if self.clipped {
-            let mask = window.content_mask();
+            let stack = &window.content_mask_stack;
+            let mask = match stack.len().checked_sub(self.skipped_clips + 1) {
+                Some(i) => stack[i].clone(),
+                // Fewer clips than that here (it is inside another deferred draw): the outermost.
+                None => stack.first().cloned().unwrap_or_else(|| window.content_mask()),
+            };
             window.next_frame.deferred_draws.last_mut().unwrap().content_mask = Some(mask);
         }
     }

@@ -18,6 +18,7 @@ const SRC = 1 << 8;
 const SEQ = 1 << 9;
 const MEASURE = 1 << 10;
 const MODAL = 1 << 11;
+const SELECTION = 1 << 12;
 
 const text = new TextEncoder();
 let buf = new Uint8Array(1 << 16);
@@ -79,6 +80,7 @@ function props(p) {
   if (p.seq != null) mask |= SEQ;
   if (p.measure) mask |= MEASURE;
   if (p.modal) mask |= MODAL;
+  if (p.selection) mask |= SELECTION;
   u16(mask);
   if (mask & CLASS) str(p.class);
   if (mask & ID) str(p.id);
@@ -98,6 +100,10 @@ function props(p) {
   if (mask & PLACEHOLDER) str(p.placeholder);
   if (mask & SRC) str(p.src);
   if (mask & SEQ) u32(p.seq);
+  if (mask & SELECTION) {
+    u32(p.selection[0]);
+    u32(p.selection[1]);
+  }
 }
 function maybe(id) {
   u8(id == null ? 0 : 1);

@@ -74,7 +74,7 @@ After JavaScript has handled an input event (React's work, microtasks, and 0 ms 
 
 ### Forced layout
 
-When code reads a geometry property of a node without a fresh rect, the renderer flushes pending ops, sends `sync`, and blocks on a synchronous read of the `GPUIJS_SYNC` pipe. The host applies everything, lays out, and writes every measured rect as one JSON line. This is a browser's forced reflow, done across processes.
+When code reads a geometry property of a node without a fresh rect, the renderer flushes pending ops, sends `sync`, and blocks on a synchronous read of the `GPUIJS_SYNC` pipe. The host applies everything, lays out, and writes every measured rect as one JSON line. This is a browser's forced reflow, done across processes. Reads that pending changes can't affect skip it: changes confined to out-of-flow boxes the node isn't in, a box's scroll (JavaScript moves what it holds itself), or changes inside a scroll container that keeps its size. So do reads inside a box that holds the same content as at an earlier forced layout, which reuse that layout's rects.
 
 ## The host side
 

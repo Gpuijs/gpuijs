@@ -8,8 +8,8 @@
 //!   injecting the input until the GPU finished the first frame drawn after JS handled it.
 //!
 //! Inputs enter where the platform's do (`Window::simulate_platform_input`); typing also inserts the text
-//! into the focused field as macOS's text input does, and a `press` (`enter`, `shift-up`) sends only
-//! the keystroke.
+//! into the focused field as macOS's text input does, a `press` (`enter`, `shift-up`) sends only
+//! the keystroke, and `down`, `move`s and `up` drag.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -58,6 +58,15 @@ pub enum Input {
     },
     /// A press and release; timed from the release, when `click` fires.
     Click {
+        x: f32,
+        y: f32,
+    },
+    /// A press alone: moves until the `up` carry the pressed button (a drag).
+    Down {
+        x: f32,
+        y: f32,
+    },
+    Up {
         x: f32,
         y: f32,
     },
@@ -132,23 +141,55 @@ pub fn listen() -> Option<(UnboundedReceiver<Command>, Replies)> {
     Some((rx, replies))
 }
 
+thread_local! {
+    /// A `down` hasn't been released yet.
+    static PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Sends `input` into the window as the platform would; `focused` is the text field typing goes
-/// into. Returns when its timing starts: a click's at the release, as a browser's `click` event.
+/// into. `then` runs once the input has been dispatched, with when its timing started: a click's
+/// at the release, as a browser's `click` event.
 pub fn inject(
     input: &Input,
     focused: Option<gpui::Entity<TextInput>>,
     window: &mut Window,
     cx: &mut App,
-) -> Instant {
+    then: impl FnOnce(Instant, &mut Window, &mut App) + 'static,
+) {
     let modifiers = Modifiers::default();
-    let mut start = Instant::now();
+    let start = Instant::now();
     match *input {
         Input::Move { x, y } => {
             window.simulate_platform_input(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position: point(px(x), px(y)),
-                    pressed_button: None,
+                    pressed_button: PRESSED.get().then_some(MouseButton::Left),
                     modifiers,
+                }),
+                cx,
+            );
+        }
+        Input::Down { x, y } => {
+            PRESSED.set(true);
+            window.simulate_platform_input(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(x), px(y)),
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        }
+        Input::Up { x, y } => {
+            PRESSED.set(false);
+            window.simulate_platform_input(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(x), px(y)),
+                    modifiers,
+                    click_count: 1,
                 }),
                 cx,
             );
@@ -165,16 +206,22 @@ pub fn inject(
                 }),
                 cx,
             );
-            start = Instant::now();
-            window.simulate_platform_input(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
-                    position,
-                    modifiers,
-                    click_count: 1,
-                }),
-                cx,
-            );
+            // The release in a later effect cycle, as the platform sends it: what the press
+            // deferred (`document`'s pointerdown) goes first, and a click never precedes it.
+            window.defer(cx, move |window, cx| {
+                let start = Instant::now();
+                window.simulate_platform_input(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position,
+                        modifiers,
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+                window.defer(cx, move |window, cx| then(start, window, cx));
+            });
+            return;
         }
         Input::Wheel { x, y, dy } => {
             window.simulate_platform_input(
@@ -219,5 +266,5 @@ pub fn inject(
             }
         }
     }
-    start
+    then(start, window, cx);
 }

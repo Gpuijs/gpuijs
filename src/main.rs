@@ -147,7 +147,11 @@ fn main() -> Result<()> {
             let (w, h) = s.split_once('x')?;
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
         });
-        let options = spec.options(app.map(|a| a.name), fixed_size, cx);
+        let mut options = spec.options(app.map(|a| a.name), fixed_size, cx);
+        // A benchmarked window floats over the others: covered, it would draw no frames to time.
+        if std::env::var_os("GPUIJS_BENCH_SOCKET").is_some() {
+            options.kind = gpui::WindowKind::PopUp;
+        }
         cx.open_window(options, |window, cx| {
             let handle = window.window_handle();
             cx.new(|cx| {

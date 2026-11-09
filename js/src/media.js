@@ -2,6 +2,8 @@
 // A canvas draws with @napi-rs/canvas (Skia) in this process, or with OpenGL for WebGL (webgl.js),
 // and the host shows its pixels after each task that drew. Media plays in the host (AVPlayer, src/media.rs), which reports progress
 // back as `media` events (the renderer's `mediaEvent`).
+// The real `process`, whatever an app does to the global one (see renderer.js).
+import process from "node:process";
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { createWebGLContext } from "./webgl.js";
