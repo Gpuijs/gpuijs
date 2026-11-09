@@ -88,7 +88,7 @@ DOM events have `clientX`/`clientY`, `pageX`/`pageY` (relative to `<body>`, so t
 
 Adding a DOM listener for one of the pointer types (or `keydown`) on a host node tells the host to start reporting that event for the node, just as a React prop would. Fields report edits and focus changes without being asked. Form submission (a submit button, or Enter in a text field) reaches React's `onSubmit` only; Vue and Solid apps handle the button's click or the field's Enter key instead.
 
-A `wheel` or `mousewheel` listener can cancel scrolling, as in Chrome. When a node has one that wasn't added with `{ passive: true }`, the host leaves the scrolling to JavaScript. After the listeners run, the nearest box that can scroll that way scrolls, unless one called `preventDefault()`. Its `scroll` event fires right away, before the frame shows the new offset, so an editor that draws only the lines in view (CodeMirror) never shows blank ones. React's `onWheel` is passive, as in React 17+, and can't cancel.
+A `wheel` or `mousewheel` listener can cancel scrolling, as in Chrome. When a node has one that wasn't added with `{ passive: true }`, the host leaves the scrolling to JavaScript. After the listeners run, the nearest box that can scroll that way scrolls, unless one called `preventDefault()`. Its `scroll` event fires as the next frame begins, once for all the ticks before it, as a browser fires it. That frame shows the new offset together with what the listeners drew for it, so an editor that draws only the lines in view (CodeMirror) never shows blank ones. React's `onWheel` is passive, as in React 17+, and can't cancel.
 
 Pointer moves and wheel ticks that arrive while JavaScript is busy are merged, as a browser merges them per frame. The moves become the last one, and the wheel ticks become one with their deltas added up. A scrollbar drag in a slow editor follows the pointer instead of replaying every move.
 
@@ -128,7 +128,7 @@ Named keys use DOM names: `Escape`, `Enter`, `Tab`, `Backspace`, `Delete`, `" "`
 
 ## Focus
 
-Text fields take focus when clicked. Any host node can be focused from JavaScript with `el.focus()`, and `document.activeElement` (or [`activeElement()`](api.html#activeelement)) reports it. When focus changes, `onBlur` fires on the old element and `onFocus` on the new one.
+Text fields take focus when clicked. A press anywhere else takes focus away, unless a `mousedown` listener calls `preventDefault()`, as in a browser (CodeMirror keeps its hidden field focused that way). Any host node can be focused from JavaScript with `el.focus()`, and `document.activeElement` (or [`activeElement()`](api.html#activeelement)) reports it. When focus changes, `onBlur` fires on the old element and `onFocus` on the new one.
 
 The host matches `:focus`, `:focus-within` and `:focus-visible`. `:focus-visible` matches for text fields, and for other elements after keyboard use, as browsers decide.
 

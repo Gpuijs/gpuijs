@@ -2355,6 +2355,7 @@ export function createRenderer(send, sheets) {
     const scrolled = [...scrollsDue.values()];
     scrollsDue.clear();
     for (const msg of scrolled) dispatchTo(msg);
+    if (settleAfterFrame) (settleAfterFrame = false), settleSoon();
     const now = performance.now();
     const callbacks = [...frameCallbacks.values()];
     frameCallbacks.clear();
@@ -2372,12 +2373,16 @@ export function createRenderer(send, sheets) {
   // The host draws an input's frame as soon as JS is done with it (see `Msg::Settled`): after
   // React's work for the event (microtasks) and anything it set off for "now" (0 ms timers).
   let settling = false;
+  // An input whose scroll event waits for the frame (a wheel step, see `wheelScroll`) is done once
+  // its listeners have run there: the host shows the scroll with what they drew for it, in one frame.
+  let settleAfterFrame = false;
   function settleSoon() {
     if (settling) return;
     settling = true;
     setTimeout(() => {
       settling = false;
-      send({ t: "settled" });
+      if (frameAsked && scrollsDue.size) settleAfterFrame = true;
+      else send({ t: "settled" });
     }, 0);
   }
   function setHidden(next) {
@@ -2552,6 +2557,10 @@ export function createRenderer(send, sheets) {
       for (const e of dom) bubbleDomEvent(e, target);
       if (!event.defaultPrevented) submitFrom(target, msg);
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target);
+      // A press outside what has focus blurs it unless a mousedown listener cancelled it, which the
+      // host leaves to JS once an element reported the press (CodeMirror keeps its textarea focused).
+      const missed = (n) => !FIELDS.has(n.type) && !isContentEditable(n) && (!n.parent || missed(n.parent));
+      if (msg.type === "mousedown" && focused && !within(target, focused) && missed(target) && !event.defaultPrevented && !dom.some((e) => e.type === "mousedown" && e.defaultPrevented)) setFocus(null);
       if (msg.blocking && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) wheelScroll(target, msg);
     } finally {
       priority = prev;
@@ -2575,10 +2584,12 @@ export function createRenderer(send, sheets) {
       if (!room(dy, n.scrollTop, h, r.height) && !room(dx, n.scrollLeft, w, r.width)) continue;
       const next = [Math.round(Math.max(0, Math.min(n.scrollLeft + dx, w - r.width))), Math.round(Math.max(0, Math.min(n.scrollTop + dy, h - r.height)))];
       n.scrollAt(next);
-      // Its scroll event, before the frame that shows the box scrolled, as Chrome runs scroll
-      // listeners before painting a scroll the page's thread did: CodeMirror draws the lines in
-      // view for the offset there.
-      return dispatchTo({ type: "scroll", id: n.hid, scrollLeft: n.scrollLeft, scrollTop: n.scrollTop, local: true });
+      // Its scroll event as the next frame begins, one for all the wheel steps before it, as a
+      // browser fires them: Bruno re-renders and refreshes its response editor on each, which
+      // per step (a trackpad sends one every few ms) queued the steps up behind it.
+      scrollsDue.set(n, { type: "scroll", id: n.hid, local: true });
+      scheduleFrame();
+      return true;
     }
   }
 

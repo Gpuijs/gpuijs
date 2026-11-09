@@ -1466,6 +1466,10 @@ impl Window {
     /// when drawing is slower: faster input (a trackpad's wheel steps) waits for the display link
     /// as usual, which keeps the thread free for the rest (JS's frames, its layout reads).
     pub fn draw_and_present_now(&mut self, cx: &mut App) {
+        // Drawn already and not shown (a layout JS waited for, with nothing changed since): shown now.
+        if !self.invalidator.is_dirty() && self.needs_present.get() {
+            return self.present();
+        }
         let spacing = Duration::from_millis(8).max(self.last_draw_time.get() * 2);
         if !self.invalidator.is_dirty()
             || self

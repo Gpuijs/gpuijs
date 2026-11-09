@@ -97,7 +97,7 @@ Typing, Backspace, Delete (with Option for a word, ⌘ for the line), Enter (a n
 The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are real, and work for nodes a library made as well as React's. The window draws the caret and the selected text.
 
 - The clipboard is the system's for plain text. HTML copied in the app is pasted back as HTML, but text pasted from elsewhere arrives as `text/plain` only, and the default paste inserts plain text.
-- `range.getBoundingClientRect()` returns the box of the element containing the range's start, not the text's own lines. A toolbar that floats over the selected words sits over its block instead.
+- `range.getBoundingClientRect()` returns the box of the characters a range covers inside one text node, which is how code editors place their cursor. Any other range gets the box of the element containing its start, not the text's own lines. A toolbar that floats over the selected words sits over its block instead.
 - The caret doesn't blink. Text in an inline element with padding, a border or a background (an inline `<code>` chip) can't take the caret.
 
 ## Tables

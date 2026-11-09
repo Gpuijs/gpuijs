@@ -231,6 +231,18 @@ const checks = {
     r.selectNodeContents(p);
     return getSelection().toString() === "ell" && r.toString() === "hello" && r instanceof Range && getSelection().type === "Range";
   },
+  "a range in a text node has its characters' box, where the host placed them": () => {
+    const s = document.createElement("span");
+    s.append(document.createTextNode("ab"), document.createTextNode("cd"));
+    document.body.appendChild(s);
+    // Each character's start, x then y, and one past the end (see `marked` in src/render.rs).
+    s.rect = { x: 10, y: 5, width: 40, height: 20, chars: [10, 5, 20, 5, 30, 5, 40, 5, 50, 5] };
+    const r = document.createRange();
+    r.setStart(s.lastChild, 1);
+    r.setEnd(s.lastChild, 2);
+    const box = r.getBoundingClientRect();
+    return box.left === 40 && box.right === 50 && box.top === 5 && box.height === 20;
+  },
   "MutationObserver hears appended children": async () => {
     const d = document.createElement("div");
     const seen = [];

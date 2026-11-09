@@ -1206,7 +1206,24 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   expect(sent.flatMap((m) => m.ops ?? [])).toEqual([{ scroll: [id, 0, 0] }]);
 });
 
-test("a wheel a listener may cancel scrolls once its listeners ran, and the box's listeners hear it at once", async () => {
+test("a press an element heard blurs the focused field unless a mousedown listener cancels it", async () => {
+  let field, keep, other;
+  const { r, sent } = setup(
+    h("div", null, h("textarea", { ref: (n) => (field = n) }), h("div", { ref: (n) => (keep = n), onMouseDown: (e) => e.preventDefault() }), h("div", { ref: (n) => (other = n), onMouseDown: () => {} })),
+  );
+  await tick();
+  r.dispatch({ t: "event", id: field.hid, type: "focus" });
+  sent.length = 0;
+  // CodeMirror cancels presses on its lines to keep its textarea focused.
+  r.dispatch({ t: "event", id: keep.hid, type: "mousedown", clientX: 1, clientY: 1 });
+  expect(r.activeElement()).toBe(field);
+  expect(opsOf(sent)).not.toContainEqual({ focus: null });
+  r.dispatch({ t: "event", id: other.hid, type: "mousedown", clientX: 1, clientY: 1 });
+  expect(r.activeElement()).toBe(r.body);
+  expect(opsOf(sent)).toContainEqual({ focus: null });
+});
+
+test("a wheel a listener may cancel scrolls once its listeners ran, and the box's listeners hear it as the next frame begins", async () => {
   let box, content;
   const seen = [];
   const { r, sent } = setup(h("div", { ref: (n) => (box = n), onWheel: (e) => seen.push(`react ${e.deltaY}`) }, h("div", { ref: (n) => (content = n) })));
@@ -1224,15 +1241,20 @@ test("a wheel a listener may cancel scrolls once its listeners ran, and the box'
   r.dispatch({ t: "event", type: "scroll", id: box.hid, scrollLeft: 0, scrollTop: 0, init: true });
   sent.length = 0;
   r.dispatch({ t: "event", type: "wheel", id: box.hid, deltaX: 0, deltaY: 30, deltaMode: 0, blocking: true });
-  expect(seen).toEqual(["react 30", "mousewheel 30 -36", "scroll 30 -30"]);
+  expect(seen).toEqual(["react 30", "mousewheel 30 -36"]);
+  expect(box.scrollTop).toBe(30);
+  // One scroll event for every wheel step before the frame, as a browser fires them.
+  r.dispatch({ t: "event", type: "wheel", id: box.hid, deltaX: 0, deltaY: 10, deltaMode: 0, blocking: true });
+  r.dispatch({ t: "event", type: "frame", id: 0 });
+  expect(seen.slice(2)).toEqual(["react 10", "mousewheel 10 -12", "scroll 40 -40"]);
   await tick();
-  expect(opsOf(sent)).toContainEqual({ scroll: [box.hid, 0, 30] });
+  expect(opsOf(sent)).toContainEqual({ scroll: [box.hid, 0, 40] });
   // Scrolled on by JS before the host's report of 30 comes back: that report is stale.
   box.scrollTop = 80;
-  r.dispatch({ t: "event", type: "scroll", id: box.hid, scrollLeft: 0, scrollTop: 30 });
+  r.dispatch({ t: "event", type: "scroll", id: box.hid, scrollLeft: 0, scrollTop: 40 });
   r.dispatch({ t: "event", type: "frame", id: 0 });
   expect(box.scrollTop).toBe(80);
-  expect(seen.slice(3)).toEqual(["scroll 80 -80"]);
+  expect(seen.slice(5)).toEqual(["scroll 80 -80"]);
   // Cancelled, it scrolls nothing.
   box.addEventListener("wheel", (e) => e.preventDefault());
   r.dispatch({ t: "event", type: "wheel", id: box.hid, deltaX: 0, deltaY: 30, deltaMode: 0, blocking: true });

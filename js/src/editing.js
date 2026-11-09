@@ -252,10 +252,29 @@ export class Range {
     this.insertNode(n);
     this.selectNode(n);
   }
-  // shortcut: the box of the element holding the start, not the text's own lines; ask the host for line boxes when a toolbar must sit on the selected words.
+  // shortcut: the box of the element holding the start, not the text's own lines, unless the range
+  // is inside one text node of an inline element the host placed each character of (`chars`, see
+  // `marked` in src/render.rs); ask the host for line boxes when a toolbar must sit on the selected words.
   getBoundingClientRect() {
-    const el = isText(this.startContainer) ? this.startContainer.parent : this.startContainer;
-    return el?.getBoundingClientRect?.() ?? new DOMRect();
+    const { startContainer: t, startOffset: s, endContainer, endOffset: e } = this;
+    const el = isText(t) ? t.parent : t;
+    const box = el?.getBoundingClientRect?.() ?? new DOMRect();
+    const chars = el?.rect?.chars;
+    if (!chars?.length || endContainer !== t || !isText(t)) return box;
+    // Where `t` starts in the element's text.
+    let base = 0;
+    for (const n of preorder(el)) {
+      if (n === t) break;
+      if (isText(n)) base += n.text.length;
+    }
+    const at = (i) => (2 * (base + i) + 1 < chars.length ? [chars[2 * (base + i)], chars[2 * (base + i) + 1]] : null);
+    const [a, b] = [at(s), at(e)];
+    if (!a || !b) return box;
+    // One line's height: the gap between rows if the text wraps.
+    let line = box.height;
+    for (let i = 3; i < chars.length; i += 2) if (chars[i] > chars[1]) line = Math.min(line, chars[i] - chars[1]);
+    const right = b[1] === a[1] ? b[0] : box.right;
+    return Object.assign(new DOMRect(), { x: a[0], y: a[1], left: a[0], top: a[1], width: right - a[0], height: line, right, bottom: a[1] + line });
   }
   getClientRects() {
     return [this.getBoundingClientRect()];

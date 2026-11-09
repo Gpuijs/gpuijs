@@ -3481,6 +3481,7 @@ impl Root {
                 }
                 let (len, line) = (layout.len(), layout.line_height());
                 let all = layout.bounds();
+                let mut text = None;
                 for (id, range) in &marks {
                     let at = |ix: usize| layout.position_for_index(ix.min(len));
                     let (Some(a), Some(b)) = (at(range.start), at(range.end)) else {
@@ -3492,7 +3493,26 @@ impl Root {
                         false => (all.left(), all.right()),
                     };
                     let bounds = Bounds::from_corners(point(left, a.y), point(right, b.y + line));
-                    report_rect(&bridge, &measured, &rects, *id, bounds, json!({ "overflow": ["visible", "visible"], "oof": false }));
+                    if measured.borrow().get(id) == Some(&bounds) {
+                        continue;
+                    }
+                    // Where each character starts, x and y in turn per UTF-16 unit and one past the
+                    // end: a DOM Range's box inside the text (CodeMirror's cursor inside a token).
+                    // shortcut: one x per laid-out character, so collapsed whitespace shifts the
+                    // offsets after it; map through the paragraph's segments if that text needs it.
+                    let text = text.get_or_insert_with(|| layout.text());
+                    let mut chars = Vec::new();
+                    if range.len() <= 4096 && let Some(s) = text.get(range.clone()) {
+                        let round = |v: Pixels| (f32::from(v) * 100.).round() / 100.;
+                        for (i, c) in s.char_indices().map(|(i, c)| (range.start + i, c)).chain([(range.end, ' ')]) {
+                            let Some(p) = at(i) else { break };
+                            let units = if i == range.end { 1 } else { c.len_utf16() };
+                            for _ in 0..units {
+                                chars.extend([round(p.x), round(p.y)]);
+                            }
+                        }
+                    }
+                    report_rect(&bridge, &measured, &rects, *id, bounds, json!({ "overflow": ["visible", "visible"], "oof": false, "chars": chars }));
                 }
             },
             |_, _, _, _| {},
@@ -3724,12 +3744,17 @@ impl Root {
                 last.insert(b, i);
             }
         }
+        // Each word's layout, for where its characters landed (see `marked`).
+        let mut layouts: Vec<Option<gpui::TextLayout>> = Vec::new();
         let items = words.into_iter().enumerate().map(|(i, w)| {
             // A full-width empty box ends the row.
             let Some(w) = w else {
+                layouts.push(None);
                 return div().w_full().h_0().into_any_element();
             };
-            let mut el = div().flex_none().relative().child(StyledText::new(w.text));
+            let text = StyledText::new(w.text.clone());
+            layouts.push(Some(text.layout().clone()));
+            let mut el = div().flex_none().relative().child(text);
             let s = el.style();
             s.text = Some(w.style);
             if w.shift != 0.0 {
@@ -3764,6 +3789,7 @@ impl Root {
             }
             el.into_any_element()
         });
+        let items: Vec<AnyElement> = items.collect();
         let align = std::iter::successors(ids.first().and_then(|&i| self.tree.get(i).parent), |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.text_align);
         let mut row = div().flex().flex_row().flex_wrap().items_baseline();
@@ -3786,7 +3812,31 @@ impl Root {
                     }
                 }
                 for (id, b) in around {
-                    report_rect(&bridge, &measured, &rects, id, b, json!({ "overflow": ["visible", "visible"], "oof": false }));
+                    if measured.borrow().get(&id) == Some(&b) {
+                        continue;
+                    }
+                    // Where each character starts, as `marked` gives them, from its words' layouts.
+                    let round = |v: Pixels| (f32::from(v) * 100.).round() / 100.;
+                    let mut chars = Vec::new();
+                    let mut end = None;
+                    for (ids, l) in spans.iter().zip(&layouts) {
+                        let Some(layout) = l.as_ref().filter(|_| ids.contains(&id)) else { continue };
+                        if !layout.is_prepainted() || chars.len() > 8192 {
+                            continue;
+                        }
+                        let text = layout.text();
+                        for (i, c) in text.char_indices() {
+                            let Some(p) = layout.position_for_index(i) else { break };
+                            for _ in 0..c.len_utf16() {
+                                chars.extend([round(p.x), round(p.y)]);
+                            }
+                        }
+                        end = layout.position_for_index(layout.len());
+                    }
+                    if let Some(p) = end {
+                        chars.extend([round(p.x), round(p.y)]);
+                    }
+                    report_rect(&bridge, &measured, &rects, id, b, json!({ "overflow": ["visible", "visible"], "oof": false, "chars": chars }));
                 }
             });
         }
@@ -4162,16 +4212,23 @@ impl Render for Root {
                             }
                         });
                     }
-                    // A press that gets here missed every input: blur, as a browser does.
+                    // A press that gets here missed every input: blur, as a browser does. One an
+                    // element's mousedown listener heard blurs once JS's listeners let it: CodeMirror
+                    // cancels its presses to keep its textarea focused.
                     DispatchPhase::Bubble => {
                         if pressed.editing.get() {
                             return;
                         }
-                        window.blur();
+                        let blur = !pressed.down.get();
+                        if blur {
+                            window.blur();
+                        }
                         let _ = this.update(cx, |root, cx| {
-                            root.blur_inputs(cx);
+                            if blur {
+                                root.blur_inputs(cx);
+                            }
                             // Editable content loses focus to a press outside it; JS hears it.
-                            if let Some(host) = root.js_focused.filter(|&id| root.is_editing_host(id)) {
+                            if let Some(host) = root.js_focused.filter(|&id| blur && root.is_editing_host(id)) {
                                 root.js_focused = None;
                                 root.bridge.event(host, "blur", json!({}));
                             }
@@ -4895,7 +4952,9 @@ fn preformatted_words(line: &str) -> Vec<&str> {
 fn inline_box(s: &StyleRefinement) -> bool {
     let (p, b) = box_edges(s);
     let painted = s.background.as_ref().is_some_and(|f| f.color().is_none_or(|c| !c.is_transparent()));
-    painted || p.iter().chain(&b).any(|&e| e > 0.0)
+    // Under half a pixel of padding moves nothing: CodeMirror gives each line's span `.1px` on
+    // WebKit, which made every line a box per word.
+    painted || p.iter().any(|&e| e >= 0.5) || b.iter().any(|&e| e > 0.0)
 }
 
 /// `-l`, for a padding that must not move the line.
