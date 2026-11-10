@@ -61,6 +61,12 @@ pub fn time<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Time since the first profile line, to line frames up with what JS logs.
+pub fn clock() -> Duration {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.
 }
@@ -83,7 +89,8 @@ pub(crate) fn end_frame(what: &str, total: Duration) {
         .map(|(name, d)| format!("{name} {:.2}", ms(*d)))
         .collect();
     eprintln!(
-        "[gpuijs profile] {what} {:.2} ms: {}, other {:.2}",
+        "[gpuijs profile] {:>9.1} {what} {:.2} ms: {}, other {:.2}",
+        ms(clock()),
         ms(total),
         parts.join(", "),
         ms(total.saturating_sub(covered)),
@@ -137,5 +144,5 @@ pub(crate) fn frame_completed(frame: u64) {
 
 /// Prints how long the GPU took on a frame.
 pub(crate) fn gpu_frame(duration_secs: f64) {
-    eprintln!("[gpuijs profile] gpu {:.2} ms", duration_secs * 1000.);
+    eprintln!("[gpuijs profile] {:>9.1} gpu {:.2} ms", ms(clock()), duration_secs * 1000.);
 }

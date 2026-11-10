@@ -1,6 +1,5 @@
 //! Inline `<svg>` subtrees -> SVG markup, which gpui rasterizes like an image file.
 
-use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -19,7 +18,7 @@ pub struct Paints {
     pub fill: Option<Paint>,
     pub stroke: Option<Paint>,
     /// Custom properties in scope, for `var()`s in attributes (`stop-color="var(--color-desktop)"`).
-    pub vars: Rc<HashMap<String, String>>,
+    pub vars: Rc<crate::css::cascade::Vars>,
     /// CSS `opacity`, which wins over the attribute (ApexCharts hides crosshairs with it).
     pub opacity: Option<f32>,
     /// Other presentation properties from CSS (`stroke-dasharray`...), which win over attributes.
@@ -292,7 +291,7 @@ fn write_open<'t>(
         .map(|(k, v)| {
             let v = match (&paints, &color) {
                 (_, Some(c)) if v.eq_ignore_ascii_case("currentColor") => c.clone(),
-                (Some(p), _) => attr_value(k, v, &|n: &str| p.vars.get(n).map(String::as_str)),
+                (Some(p), _) => attr_value(k, v, &|n: &str| p.vars.get(n).map(|v| &**v)),
                 _ => v.clone(),
             };
             (k.as_str(), v)
@@ -451,7 +450,7 @@ mod tests {
     fn mixed_case_tags_and_var_colors_reach_resvg() {
         assert_eq!(svg_tag("lineargradient"), "linearGradient");
         assert_eq!(svg_tag("fecolormatrix"), "feColorMatrix");
-        let vars = HashMap::from([
+        let vars = std::collections::HashMap::from([
             ("--color-desktop", "var(--primary)"),
             ("--primary", "oklch(0% 0 0)"),
         ]);

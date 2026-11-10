@@ -383,6 +383,8 @@ pub struct Root {
     rects: Rc<RefCell<IdMap<serde_json::Value>>>,
     /// JS is blocked until the next layout's rects come through `sync_pipe`.
     sync_pending: Rc<Cell<bool>>,
+    /// Boxes built this frame (`GPUIJS_PROFILE`).
+    built: Cell<usize>,
     sync_pipe: Rc<RefCell<std::fs::File>>,
     /// Query containers' laid-out sizes, which `@container` rules read.
     container_sizes: Rc<RefCell<IdMap<(f32, f32)>>>,
@@ -473,6 +475,18 @@ impl Root {
                 };
                 let sync = matches!(msg, Msg::Sync);
                 let settled = matches!(msg, Msg::Settled);
+                if gpui::profile::enabled() {
+                    let kind = match &msg {
+                        Msg::Commit { ops } => format!("commit ({} ops)", ops.len()),
+                        Msg::Sync => "sync".into(),
+                        Msg::Rects => "rects".into(),
+                        Msg::Settled => "settled".into(),
+                        Msg::Frame => "frame".into(),
+                        Msg::Styles { .. } | Msg::Css { .. } => "styles".into(),
+                        _ => "other".into(),
+                    };
+                    eprintln!("[gpuijs profile] {:>9.1} msg {kind}", gpui::profile::clock().as_secs_f64() * 1000.);
+                }
                 // JS's animation callbacks run as the display's next frame begins, as a browser
                 // runs them, whether or not anything is redrawn then; what they change is drawn in
                 // the frame after.
@@ -488,6 +502,12 @@ impl Root {
                     });
                     continue;
                 }
+                // Only messages that can change what is shown are drawn for below: a bench reply or
+                // a settle redrew the whole window for nothing.
+                let redraws = matches!(
+                    msg,
+                    Msg::Commit { .. } | Msg::Css { .. } | Msg::Styles { .. } | Msg::Pixels { .. } | Msg::Selection(_) | Msg::Media { .. }
+                );
                 let alive = this.update(cx, |root, cx| {
                     if sync {
                         root.sync_pending.set(true);
@@ -533,6 +553,9 @@ impl Root {
                 // goes to the GPU now, not at the next refresh.
                 if settled {
                     let _ = cx.update_window(window, |_, window, cx| window.draw_and_present_now(cx));
+                    continue;
+                }
+                if !redraws {
                     continue;
                 }
                 // JS often reads layout right after a commit. A display refresh drawing the commit
@@ -644,6 +667,7 @@ impl Root {
             scrolls: Rc::default(),
             rects: Rc::default(),
             sync_pending: Rc::default(),
+            built: Cell::default(),
             sync_pipe: Rc::new(RefCell::new(sync_pipe)),
             container_sizes: Rc::default(),
             containing_blocks: Rc::default(),
@@ -2374,6 +2398,7 @@ impl Root {
 
     /// A div carrying the node's own box: styles, state styles and events.
     fn boxed(&self, id: u64, c: &Computed) -> Stateful<Div> {
+        self.built.set(self.built.get() + 1);
         let props = &self.tree.get(id).props;
         let mut el = div().id(gpui::ElementId::unique(id));
         *el.style() = visible_shadows(self.shown(id, c));
@@ -4123,9 +4148,13 @@ impl Render for Root {
             }
         }
         self.editables.borrow_mut().clear();
+        self.built.set(0);
         let page = gpui::profile::time("build", || self.build(HTML))
             .unwrap_or_else(|| div().into_any_element());
         let layers = gpui::profile::time("build", || self.fixed_layers());
+        if gpui::profile::enabled() {
+            eprintln!("[gpuijs profile] nodes: {} in the tree, {} boxes built", self.tree.nodes.len(), self.built.get());
+        }
         // Images this frame didn't draw (an animation's past frames) give back their GPU memory.
         let frame = self.frame.get();
         self.svgs.borrow_mut().retain(|_, (image, drawn)| {

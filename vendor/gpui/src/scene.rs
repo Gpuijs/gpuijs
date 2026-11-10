@@ -59,6 +59,11 @@ impl Scene {
         self.surfaces.clear();
     }
 
+    /// gpuijs patch: how many groups the frame composites offscreen (`GPUIJS_PROFILE`).
+    pub(crate) fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+
     pub fn len(&self) -> usize {
         self.paint_operations.len()
     }
@@ -306,6 +311,7 @@ impl Scene {
         self.backdrops.sort_by_key(|backdrop| backdrop.order);
         self.shadows.sort_by_key(|shadow| shadow.order);
         self.quads.sort_by_key(|quad| quad.order);
+        self.drop_hidden_quads();
         self.paths.sort_by_key(|path| path.order);
         self.underlines.sort_by_key(|underline| underline.order);
         self.monochrome_sprites
@@ -313,6 +319,44 @@ impl Scene {
         self.polychrome_sprites
             .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
         self.surfaces.sort_by_key(|surface| surface.order);
+    }
+
+    /// gpuijs patch: a quad under a later opaque quad covering all of it is never seen, and a
+    /// page's nested full-size backgrounds (html, body, the app's root, its panels) each shaded
+    /// every pixel. Not with groups or backdrops, which composite what lies under them.
+    fn drop_hidden_quads(&mut self) {
+        if !self.groups.is_empty() || !self.backdrops.is_empty() {
+            return;
+        }
+        let visible = |q: &Quad| q.bounds.intersect(&q.content_mask.bounds);
+        let opaque = |q: &Quad| {
+            q.background.tag == crate::color::BackgroundTag::Solid
+                && q.background.solid.is_opaque()
+                && q.corner_radii == Corners::default()
+                && (q.border_widths == Edges::default()
+                    || (q.border_color.is_opaque() && q.border_style == BorderStyle::Solid))
+        };
+        // Small quads cover little: only ones the size of a panel are worth checking against.
+        let covers: Vec<(DrawOrder, Bounds<ScaledPixels>)> = self
+            .quads
+            .iter()
+            .filter(|q| opaque(q))
+            .map(|q| (q.order, visible(q)))
+            .filter(|(_, b)| b.size.width.0 * b.size.height.0 >= 65536.)
+            .collect();
+        if covers.is_empty() {
+            return;
+        }
+        self.quads.retain(|q| {
+            let b = visible(q);
+            !covers.iter().any(|(order, c)| {
+                *order > q.order
+                    && c.origin.x <= b.origin.x
+                    && c.origin.y <= b.origin.y
+                    && c.right() >= b.right()
+                    && c.bottom() >= b.bottom()
+            })
+        });
     }
 
     #[cfg_attr(

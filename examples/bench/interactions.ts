@@ -1,6 +1,7 @@
-// Input-to-pixels latency on real pages: TailAdmin in gpuijs and in Chrome (a visible window), at a
-// 1440×900 viewport, production builds (`--dev` for development ones). Each sample runs from an
-// input entering the app to the frame showing its result being drawn:
+// Input-to-pixels latency on real pages: TailAdmin in gpuijs and in Chrome (a visible window), or
+// with `--app bruno` Bruno (test_apps/bruno) in gpuijs and in Electron, at a 1440×900 viewport,
+// production builds (`--dev` for development ones). Each sample runs from an input entering the app
+// to the frame showing its result being drawn:
 // - gpuijs: injected where macOS input enters gpui; until the GPU finished the first frame drawn
 //   after JS handled it (the host's `bench`).
 // - Chrome: injected with DevTools' `Input.dispatch*`, the browser's own input path; until the GPU
@@ -11,20 +12,24 @@
 //   `requestAnimationFrame` after the event) is shown alongside: it fires as the frame after the
 //   one with the result begins, so it runs up to a frame late.
 //
-//   bun examples/bench/interactions.ts [--only gpuijs|chrome] [--scenario hover] [--dev] [--rounds 3]
+//   bun examples/bench/interactions.ts [--app bruno] [--only gpuijs|chrome] [--scenario hover] [--dev] [--rounds 3]
+//
+// Bruno runs from its own data folders (test_apps/bruno/user-data*): the sample collection gets 60
+// generated requests, and Electron's saved window bounds are set to the viewport.
 //
 // Keep both windows uncovered, the screen unlocked and the mouse still while it runs: a hidden
 // window draws nothing (it stops with an error then), and real input would mix in. The display is
 // kept awake for the run.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 
 type Input =
   | { kind: "move" | "click"; selector: string; index?: number }
-  | { kind: "wheel"; dy: number }
+  | { kind: "wheel"; dy: number; x?: number; y?: number }
   | { kind: "key"; text: string }
+  | { kind: "press"; key: string }
 type Rect = { x: number; y: number; width: number; height: number; value: string | null }
 type Scenario = {
   name: string
@@ -37,7 +42,7 @@ type Scenario = {
 type Target = {
   rect(selector: string, index?: number): Promise<Rect | null>
   /** Injects an input at window coordinates and returns its latency in ms (`raf`: Chrome's next paint). */
-  send(input: { kind: string; x?: number; y?: number; dy?: number; text?: string }): Promise<{ ms: number | null; raf?: number | null }>
+  send(input: { kind: string; x?: number; y?: number; dy?: number; text?: string; key?: string }): Promise<{ ms: number | null; raf?: number | null }>
   close(): Promise<void>
 }
 
@@ -50,7 +55,11 @@ const only = args.includes("--only") ? option("--only") : null
 const picked = args.includes("--scenario") ? option("--scenario") : null
 const [width, height] = [1440, 900]
 const root = path.resolve(import.meta.dir, "../..")
-const app = path.join(root, "examples/tailadmin")
+const appName = option("--app") ?? "tailadmin"
+const bruno = appName === "bruno"
+const brunoDir = path.join(root, "test_apps/bruno")
+const app = bruno ? path.join(brunoDir, "app") : path.join(root, "examples/tailadmin")
+const browserName = bruno ? "Electron" : "Chrome"
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 // The display asleep hides every window; keep it awake until this process ends.
 spawn("caffeinate", ["-d", "-i", "-w", `${process.pid}`], { stdio: "ignore" }).unref()
@@ -58,7 +67,7 @@ spawn("caffeinate", ["-d", "-i", "-w", `${process.pid}`], { stdio: "ignore" }).u
 const menuItems = Array.from({ length: 8 }, (_, index) => ({ kind: "move" as const, selector: "aside .menu-item", index }))
 const repeat = <T,>(items: T[], n: number) => Array.from({ length: n }, () => items).flat()
 const typed = "the quick brown fox jumps"
-const scenarios: Scenario[] = [
+const tailadmin: Scenario[] = [
   // Hover styles on the sidebar's items, as the pointer passes over them.
   { name: "hover sidebar", route: "/", setup: [], steps: repeat(menuItems, rounds * 2) },
   // A controlled field (React state per key) in the calendar's modal, over its blurred backdrop.
@@ -106,10 +115,67 @@ const scenarios: Scenario[] = [
   },
 ]
 
+// Bruno: its sample collection with 60 generated requests ("Bench 01".."Bench 60") in the sidebar.
+const row = ".collection-item-name"
+const rows = Array.from({ length: 8 }, (_, index) => ({ kind: "move" as const, selector: row, index: index + 1 }))
+// Wheels over the sidebar, whose list scrolls.
+const sidebarWheel = (dy: number) => ({ kind: "wheel" as const, dy, x: 125, y: 500 })
+const brunoScenarios: Scenario[] = [
+  { name: "hover sidebar", route: "/", setup: [], steps: repeat(rows, rounds * 2) },
+  // The request's URL field: a CodeMirror editor, with Bruno's variable highlighting.
+  {
+    name: "type url",
+    route: "/",
+    setup: [{ kind: "click", selector: "[data-testid=request-url] .CodeMirror-line" }, { kind: "press", key: "cmd-right" }],
+    steps: repeat([..."/path?q=1"].map((text) => ({ kind: "key" as const, text })), rounds),
+  },
+  {
+    name: "scroll sidebar",
+    route: "/",
+    setup: [],
+    steps: repeat([...Array(10).fill(sidebarWheel(120)), ...Array(10).fill(sidebarWheel(-120))], rounds),
+    async check(target) {
+      const before = (await target.rect(row, 1))?.y ?? 0
+      await run(target, sidebarWheel(300))
+      await sleep(300)
+      const after = (await target.rect(row, 1))?.y ?? 0
+      return after < before - 100 ? null : `the sidebar didn't scroll (a row at ${before} → ${after})`
+    },
+  },
+  // Opening requests from the sidebar, one after another, until the request pane shows the next.
+  {
+    name: "open requests",
+    route: "/",
+    setup: [],
+    steps: repeat([{ kind: "click", selector: row, index: 1 }, { kind: "click", selector: row, index: 2 }], rounds * 10),
+    check: async (target) => ((await target.rect(".tab-container", 1)) ? null : "no request tab is open"),
+  },
+]
+const scenarios = bruno ? brunoScenarios : tailadmin
+
+/** Bruno's data folders: the generated requests in the sample collection, and Electron's window at the viewport. */
+function prepareBruno() {
+  const template = readFileSync(path.join(brunoDir, "user-data/Documents/bruno/Sample API Collection/Get Users.yml"), "utf8")
+  for (const data of ["user-data", "user-data-electron"]) {
+    const collection = path.join(brunoDir, data, "Documents/bruno/Sample API Collection")
+    for (let i = 1; i <= 60; i++) {
+      const name = `Bench ${String(i).padStart(2, "0")}`
+      const file = path.join(collection, `${name}.yml`)
+      if (!existsSync(file)) writeFileSync(file, template.replace("name: Get Users", `name: ${name}`).replace("seq: 1", `seq: ${i + 1}`))
+    }
+  }
+  const prefsPath = path.join(brunoDir, "user-data-electron/preferences.json")
+  const prefs = JSON.parse(readFileSync(prefsPath, "utf8"))
+  // Its title bar is hidden, so the window is the viewport.
+  prefs["window-bounds"] = { ...prefs["window-bounds"], width, height }
+  prefs.maximized = false
+  writeFileSync(prefsPath, JSON.stringify(prefs, null, "\t"))
+}
+
 /** Resolves an input's target to window coordinates, then sends it. */
 async function run(target: Target, input: Input): ReturnType<Target["send"]> {
-  if (input.kind === "wheel") return target.send({ kind: "wheel", x: width / 2, y: height / 2, dy: input.dy })
-  if (input.kind === "key") return target.send(input)
+  if (input.kind === "wheel") return target.send({ kind: "wheel", x: width / 2, y: height / 2, ...input })
+  if (input.kind === "key" || input.kind === "press") return target.send(input)
   const rect = await target.rect(input.selector, input.index)
   if (!rect) throw new Error(`nothing matches ${input.selector} [${input.index ?? 0}]`)
   return target.send({ kind: input.kind, x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 })
@@ -122,6 +188,9 @@ async function gpuijs(route: string): Promise<Target> {
   const socketPath = path.join(dir, "bench.sock")
   const env = { ...process.env, GPUIJS_BENCH_SOCKET: socketPath, GPUIJS_WINDOW_SIZE: `${width}x${height}`, ROUTE: route }
   if (!dev) env.GPUIJS_PRODUCTION = "1"
+  // The release host (the CLI's default is the debug build), as a packaged app ships.
+  const release = path.join(root, "target/release/gpuijs")
+  if (!env.GPUIJS_HOST && existsSync(release)) env.GPUIJS_HOST = release
   const proc = spawn("bun", [path.join(root, "js/bin/gpuijs.js"), "dev", app], { env, stdio: ["ignore", "ignore", "inherit"] })
   const waiting = new Map<number, (reply: any) => void>()
   let buffer = ""
@@ -181,7 +250,12 @@ const harness = `({
     }, { capture: true, once: true, passive: true }))
   },
 })`
-const domEvent: Record<string, string> = { move: "pointermove", click: "click", wheel: "wheel", key: "keydown" }
+const domEvent: Record<string, string> = { move: "pointermove", click: "click", wheel: "wheel", key: "keydown", press: "keydown" }
+// The `press` keystrokes the scenarios use, as `Input.dispatchKeyEvent` takes them.
+const keystrokes: Record<string, object> = {
+  backspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 },
+  "cmd-right": { key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39, modifiers: 4 },
+}
 
 async function chrome(url: string, chromeRoute: string): Promise<Target> {
   const profile = mkdtempSync(path.join(tmpdir(), "gpuijs-bench-chrome-"))
@@ -203,13 +277,48 @@ async function chrome(url: string, chromeRoute: string): Promise<Target> {
     ],
     { stdio: "ignore" },
   )
+  return attach("chrome", port, url, proc, () => rmSync(profile, { recursive: true, force: true }))
+}
+
+/** Bruno in Electron, as test_apps/bruno/run-electron.sh opens it, with remote debugging on. */
+async function electron(url: string): Promise<Target> {
+  const source = path.join(brunoDir, "source")
+  const data = path.join(brunoDir, "user-data-electron")
+  const port = 9300 + Math.floor(Math.random() * 600)
+  const proc = spawn(
+    path.join(source, "node_modules/.bin/electron"),
+    [
+      ".",
+      `--user-data-dir=${data}`,
+      `--remote-debugging-port=${port}`,
+      // A visible window, measured as one (Chromium's switches, as for Chrome above).
+      "--disable-backgrounding-occluded-windows",
+      "--disable-renderer-backgrounding",
+      "--disable-background-timer-throttling",
+    ],
+    {
+      cwd: path.join(source, "packages/bruno-electron"),
+      env: {
+        ...process.env,
+        BRUNO_DEV_PORT: new URL(url).port,
+        ELECTRON_USER_DATA_PATH: data,
+        NODE_OPTIONS: `--require ${path.join(brunoDir, "electron-paths.cjs")}`,
+      },
+      stdio: "ignore",
+    },
+  )
+  return attach("electron", port, url, proc, () => {})
+}
+
+/** Drives the page at `url` in the browser debuggable on `port`, through the DevTools protocol. */
+async function attach(name: string, port: number, url: string, proc: ChildProcess, cleanup: () => void): Promise<Target> {
   let ws: string | undefined
-  for (let i = 0; i < 100 && !ws; i++) {
+  for (let i = 0; i < 300 && !ws; i++) {
     await sleep(100)
     const pages = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json()).catch(() => [])
-    ws = pages.find((p: any) => p.type === "page")?.webSocketDebuggerUrl
+    ws = pages.find((p: any) => p.type === "page" && p.url.startsWith(url))?.webSocketDebuggerUrl
   }
-  if (!ws) throw new Error("chrome: no page to attach to")
+  if (!ws) throw new Error(`${name}: no page to attach to`)
   const page = await devtools(ws)
   const cdp = page.cdp
   // Traces are browser-wide (the GPU process's swaps included), so they go to the browser target.
@@ -217,17 +326,22 @@ async function chrome(url: string, chromeRoute: string): Promise<Target> {
   const browser = await devtools(browserWs)
   const evaluate = async (expression: string, awaitPromise = false) => {
     const { result, exceptionDetails } = await cdp("Runtime.evaluate", { expression, awaitPromise, returnByValue: true })
-    if (exceptionDetails) throw new Error(`chrome: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`)
+    if (exceptionDetails) throw new Error(`${name}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`)
     return result.value
   }
-  // The viewport, not the window, is 1440×900: grow the window by what the frame takes.
   await sleep(500)
-  const { windowId, bounds } = await cdp("Browser.getWindowForTarget")
   const inner = await evaluate("[innerWidth, innerHeight]")
-  await cdp("Browser.setWindowBounds", {
-    windowId,
-    bounds: { width: bounds.width + width - inner[0], height: bounds.height + height - inner[1] },
-  })
+  if (name === "chrome") {
+    // The viewport, not the window, is 1440×900: grow the window by what the frame takes.
+    const { windowId, bounds } = await cdp("Browser.getWindowForTarget")
+    await cdp("Browser.setWindowBounds", {
+      windowId,
+      bounds: { width: bounds.width + width - inner[0], height: bounds.height + height - inner[1] },
+    })
+  } else if (inner[0] !== width || inner[1] !== height) {
+    // Electron has no `Browser.setWindowBounds`; the app's saved bounds set its size.
+    failures.push(`${name}: the viewport is ${inner[0]}×${inner[1]}, not ${width}×${height}`)
+  }
   return {
     rect: (selector, index = 0) =>
       evaluate(`(() => {
@@ -236,7 +350,7 @@ async function chrome(url: string, chromeRoute: string): Promise<Target> {
         return r ? { x: r.x, y: r.y, width: r.width, height: r.height, value: el.value ?? null } : null
       })()`),
     async send(input) {
-      if ((await evaluate("document.visibilityState")) !== "visible") throw new Error("chrome: the window is hidden")
+      if ((await evaluate("document.visibilityState")) !== "visible") throw new Error(`${name}: the window is hidden`)
       await evaluate(`(window.__bench ??= ${harness}).arm(${JSON.stringify(domEvent[input.kind])})`)
       const events: any[] = []
       const collect = browser.on("Tracing.dataCollected", (p) => events.push(...p.value))
@@ -256,6 +370,11 @@ async function chrome(url: string, chromeRoute: string): Promise<Target> {
         await cdp("Input.dispatchKeyEvent", { type: "keyDown", key: text, text, unmodifiedText: text })
         await cdp("Input.dispatchKeyEvent", { type: "keyUp", key: text })
       }
+      if (input.kind === "press") {
+        const keystroke = keystrokes[input.key!] ?? (() => { throw new Error(`${name}: no keystroke for ${input.key}`) })()
+        await cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", ...keystroke })
+        await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...keystroke })
+      }
       // No frames come if the window got hidden meanwhile.
       const raf = await evaluate("Promise.race([__bench.result, new Promise((r) => setTimeout(() => r(null), 3000))])", true)
       // The swap is recorded when its presentation is reported, a frame or two later.
@@ -271,7 +390,7 @@ async function chrome(url: string, chromeRoute: string): Promise<Target> {
       browser.close()
       proc.kill()
       await new Promise((r) => proc.once("exit", r))
-      rmSync(profile, { recursive: true, force: true })
+      cleanup()
     },
   }
 }
@@ -356,20 +475,32 @@ function swapLatency(events: any[], kind: string): number | null {
   return frames.length ? ms(Math.min(...frames.map((t) => swap(t)!))) : null
 }
 
-/** Serves TailAdmin's web build (or its dev server with `--dev`); returns its URL and a stop. */
+/** Serves the app's web build (or its dev server with `--dev`); returns its URL and a stop. */
 async function serveWeb(): Promise<{ url: string; stop: () => void }> {
-  const vite = path.join(app, "node_modules/.bin/vite")
   const port = 4300 + Math.floor(Math.random() * 600)
   let out: string | undefined
-  if (!dev) {
-    out = mkdtempSync(path.join(tmpdir(), "gpuijs-bench-web-"))
-    const built = spawnSync(vite, ["build", "--outDir", out, "--logLevel", "error"], { cwd: app, stdio: "inherit" })
-    if (built.status) throw new Error("vite build failed")
+  let server: ChildProcess
+  if (bruno) {
+    // Bruno's own rsbuild setup, as its `npm run dev` and `npm run build` use it.
+    const web = path.join(brunoDir, "source/packages/bruno-app")
+    const rsbuild = path.join(brunoDir, "source/node_modules/.bin/rsbuild")
+    if (!dev && !existsSync(path.join(web, "dist/index.html"))) {
+      const built = spawnSync(rsbuild, ["build", "-m", "production"], { cwd: web, stdio: "inherit" })
+      if (built.status) throw new Error("rsbuild build failed")
+    }
+    server = spawn(rsbuild, [dev ? "dev" : "preview", "--port", `${port}`], { cwd: web, stdio: "ignore" })
+  } else {
+    const vite = path.join(app, "node_modules/.bin/vite")
+    if (!dev) {
+      out = mkdtempSync(path.join(tmpdir(), "gpuijs-bench-web-"))
+      const built = spawnSync(vite, ["build", "--outDir", out, "--logLevel", "error"], { cwd: app, stdio: "inherit" })
+      if (built.status) throw new Error("vite build failed")
+    }
+    const serveArgs = dev ? ["--port", `${port}`, "--strictPort"] : ["preview", "--outDir", out!, "--port", `${port}`, "--strictPort"]
+    server = spawn(vite, serveArgs, { cwd: app, stdio: "ignore" })
   }
-  const serveArgs = dev ? ["--port", `${port}`, "--strictPort"] : ["preview", "--outDir", out!, "--port", `${port}`, "--strictPort"]
-  const server = spawn(vite, serveArgs, { cwd: app, stdio: "ignore" })
   const url = `http://localhost:${port}`
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 600; i++) {
     if (await fetch(url).then((r) => r.ok).catch(() => false)) break
     await sleep(100)
   }
@@ -394,7 +525,7 @@ async function measure(
 ): Promise<{ times: number[]; raf: number[] }> {
   const target = await open(scenario.route)
   try {
-    for (let i = 0; i < 300 && !(await target.rect("aside .menu-item")); i++) await sleep(100)
+    for (let i = 0; i < 300 && !(await target.rect(bruno ? row : "aside .menu-item")); i++) await sleep(100)
     // Charts, fonts and images settle.
     await sleep(2500)
     for (const input of scenario.setup) {
@@ -436,12 +567,15 @@ async function attempt<T>(f: () => Promise<T>, name: string): Promise<T | null> 
 
 const chosen = scenarios.filter((s) => !picked || s.name.includes(picked))
 const results: Record<string, Record<string, number[]>> = {}
+if (bruno) prepareBruno()
 if (only !== "gpuijs") {
   const web = await serveWeb()
+  const browser = browserName.toLowerCase()
   try {
     for (const s of chosen) {
-      console.error(`chrome: ${s.name}`)
-      const r = await attempt(() => measure((route) => chrome(web.url, route), s, "chrome"), `chrome, ${s.name}`)
+      console.error(`${browser}: ${s.name}`)
+      const open = (route: string) => (bruno ? electron(web.url) : chrome(web.url, route))
+      const r = await attempt(() => measure(open, s, browser), `${browser}, ${s.name}`)
       if (r) Object.assign((results[s.name] ??= {}), { chrome: r.times, chromeRaf: r.raf })
     }
   } finally {
@@ -462,7 +596,7 @@ const cell = (times?: number[]) => {
   return `${median.toFixed(1)} / ${p95.toFixed(1)} ms (${n})`.padStart(22)
 }
 console.log(`\nInput to pixels, ${dev ? "development" : "production"} builds, ${width}×${height}: median / p95 (samples)\n`)
-console.log(`${"scenario".padEnd(18)}${"Chrome (next paint)".padStart(22)}${"Chrome".padStart(22)}${"gpuijs".padStart(22)}${"gpuijs vs Chrome".padStart(18)}`)
+console.log(`${"scenario".padEnd(18)}${`${browserName} (next paint)`.padStart(22)}${browserName.padStart(22)}${"gpuijs".padStart(22)}${`gpuijs vs ${browserName}`.padStart(18)}`)
 for (const [name, r] of Object.entries(results)) {
   const ratio = r.chrome?.length && r.gpuijs?.length ? stats(r.gpuijs).median / stats(r.chrome).median : null
   const verdict = ratio == null ? "" : ratio < 1 ? `${(1 / ratio).toFixed(2)}x faster` : `${ratio.toFixed(2)}x slower`

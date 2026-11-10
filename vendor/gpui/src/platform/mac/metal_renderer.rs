@@ -418,6 +418,25 @@ impl MetalRenderer {
         if layer.framebuffer_only() == readable {
             layer.set_framebuffer_only(!readable);
         }
+        // gpuijs patch: what the frame draws, with `GPUIJS_PROFILE` set.
+        if crate::profile::enabled() {
+            let area = |b: &Bounds<ScaledPixels>| b.size.width.0.max(0.) * b.size.height.0.max(0.);
+            let screen = (viewport_size.width.0 * viewport_size.height.0) as f32;
+            let overdraw: f32 = scene.quads.iter().map(|q| area(&q.bounds.intersect(&q.content_mask.bounds))).sum::<f32>() / screen;
+            eprintln!("[gpuijs profile] quads cover {overdraw:.1}x the window");
+            eprintln!(
+                "[gpuijs profile] scene: {} quads, {} shadows, {} paths, {} underlines, {} mono sprites, {} poly sprites, {} surfaces, {} groups, {} backdrops",
+                scene.quads.len(),
+                scene.shadows.len(),
+                scene.paths.len(),
+                scene.underlines.len(),
+                scene.monochrome_sprites.len(),
+                scene.polychrome_sprites.len(),
+                scene.surfaces.len(),
+                scene.group_count(),
+                scene.backdrops.len(),
+            );
+        }
         let drawable = if let Some(drawable) =
             crate::profile::time("drawable wait", || layer.next_drawable())
         {

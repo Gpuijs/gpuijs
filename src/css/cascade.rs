@@ -21,6 +21,11 @@ use super::{
 use crate::transition::{Animation, Look, Transition};
 use crate::tree::{HTML, IdMap, IdSet, Tree};
 
+/// Custom properties in scope. The text is shared: an element that sets one copies its parent's
+/// map (MUI's components each set a few, under a theme of hundreds), and a copy that copied every
+/// name and value cost megabytes.
+pub type Vars = HashMap<Rc<str>, Rc<str>>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computed {
     pub disp: Disp,
@@ -67,7 +72,7 @@ pub struct Computed {
     /// `fill` and `stroke` while hovered: an SVG shape's `:hover` (a map region's highlight).
     pub hover_paints: Option<(Option<Paint>, Option<Paint>)>,
     /// Custom properties in scope, for `var()`s in SVG attributes.
-    pub vars: Rc<HashMap<String, String>>,
+    pub vars: Rc<Vars>,
     /// A query container: the renderer reports its size for `@container` rules.
     pub container: bool,
     /// A `::before`/`::after` box's text (see `pseudo_id`).
@@ -158,7 +163,7 @@ struct Cascaded {
 
 #[derive(Clone)]
 struct Inherited {
-    vars: Rc<HashMap<String, String>>,
+    vars: Rc<Vars>,
     /// Ancestor query containers, innermost last, with their names.
     containers: Rc<Vec<(u64, Vec<String>)>>,
     color: Hsla,
@@ -186,11 +191,15 @@ struct Inherited {
 #[derive(Default)]
 pub struct StyleCache {
     /// Kept so the root's variables, and so every key built on them, stay the same between restyles.
-    root_vars: Rc<HashMap<String, String>>,
+    root_vars: Rc<Vars>,
     cascades: RefCell<HashMap<MemoKey, Cascaded>>,
     inline: RefCell<HashMap<String, Rc<DeclarationBlock<'static>>>>,
     /// What each node passed down to its children last time, so an unchanged node can be skipped.
     passed: RefCell<IdMap<Inherited>>,
+    /// Styles by a hash of what they were cascaded from (see `Walk::interned`), and the count
+    /// past which the ones no node uses are dropped.
+    shared: RefCell<HashMap<u64, Rc<Computed>>>,
+    shared_limit: Cell<usize>,
 }
 
 /// What changed in the tree since the last restyle, as reported by the ops that changed it.
@@ -339,6 +348,13 @@ pub fn restyle_in_place(
         cache.cascades.borrow_mut().clear();
         cache.inline.borrow_mut().clear();
         cache.passed.borrow_mut().clear();
+    }
+    {
+        let mut shared = cache.shared.borrow_mut();
+        if shared.len() > cache.shared_limit.get() {
+            shared.retain(|_, c| Rc::strong_count(c) > 1);
+            cache.shared_limit.set((shared.len() * 2).max(1024));
+        }
     }
     let mut subtrees = IdSet::default();
     let mut nodes = IdSet::default();
@@ -841,7 +857,7 @@ impl Walk<'_> {
         let backdrop = &pseudo[Pseudo::Backdrop as usize];
         computed.backdrop_box = (node.tag == "dialog" && !backdrop.is_empty())
             .then(|| Rc::new(generated(self.memo_cascade(backdrop, &None, &inherited))));
-        out.insert(id, Rc::new(computed));
+        out.insert(id, self.interned(computed, &base, &stateful, &inline, parent));
         // Generated boxes inherit from the element, so they cascade after it.
         for (kind, entries) in [Pseudo::Before, Pseudo::After].into_iter().zip(&pseudo) {
             if entries.is_empty() {
@@ -854,6 +870,40 @@ impl Walk<'_> {
             out.insert(pseudo_id(id, kind), Rc::new(generated(c)));
         }
         inherited
+    }
+
+    /// The style as an `Rc` shared by every node cascaded from the same rules, inline style and
+    /// parent that came out equal. A data grid's cells aren't `twin`s (their `data-` attributes
+    /// differ) but repeat a few styles, each 2 KB.
+    fn interned(
+        &self,
+        computed: Computed,
+        base: &[&Entry],
+        stateful: &[&Entry],
+        inline: &Option<Rc<DeclarationBlock<'static>>>,
+        parent: &Inherited,
+    ) -> Rc<Computed> {
+        let mut hasher = std::hash::DefaultHasher::new();
+        for entries in [base, stateful] {
+            entries.len().hash(&mut hasher);
+            for &e in entries {
+                std::ptr::from_ref(e).hash(&mut hasher);
+            }
+        }
+        inline.as_ref().map(Rc::as_ptr).hash(&mut hasher);
+        Rc::as_ptr(&parent.vars).hash(&mut hasher);
+        hsla_bits(parent.color).hash(&mut hasher);
+        parent.font_px.to_bits().hash(&mut hasher);
+        let key = hasher.finish();
+        let mut shared = self.cache.shared.borrow_mut();
+        // The hash only finds a candidate: states, groups and the rest of the parent's values
+        // also shape a style, so it is shared only if it is equal.
+        if let Some(c) = shared.get(&key).filter(|c| ***c == computed) {
+            return c.clone();
+        }
+        let c = Rc::new(computed);
+        shared.insert(key, c.clone());
+        c
     }
 
     /// `@container` conditions, each against the nearest ancestor container it names, at its size
@@ -970,17 +1020,17 @@ impl Walk<'_> {
                 }
                 // Tailwind's `*` rule sets the same variables on every element: an unchanged value
                 // keeps the parent's map, so children's cascades stay cache hits.
-                _ if vars.get(name) == Some(&value) => {}
+                _ if vars.get(name).map(|v| &**v) == Some(value.as_str()) => {}
                 _ => {
-                    Rc::make_mut(&mut vars).insert(name.to_owned(), value);
+                    Rc::make_mut(&mut vars).insert(name.into(), value.into());
                 }
             }
         }
         let lookup = |name: &str| {
             local
                 .get(name)
-                .or_else(|| vars.get(name))
                 .map(String::as_str)
+                .or_else(|| vars.get(name).map(|v| &**v))
                 .or_else(|| self.sheet.registered.get(name)?.initial.as_deref())
         };
 

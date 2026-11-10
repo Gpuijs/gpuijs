@@ -1940,6 +1940,7 @@ export function createRenderer(send, sheets) {
     if (!process.env.GPUIJS_SYNC) return;
     sheets?.flush();
     flush();
+    if (process.env.GPUIJS_TRACE_SYNC) process.stderr.write(`[gpuijs sync] ${performance.now().toFixed(1)} ${new Error().stack.split("\n").slice(2, 7).join(" <- ")}\n`);
     send({ t: "sync" });
     const { rects } = waitForHost();
     // All the host moved, as `readRects` would get.
