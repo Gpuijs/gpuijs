@@ -54,7 +54,7 @@ stdout and stderr stay free for your `console.log`. [Wire protocol](protocol.htm
 
 `js/src/renderer.js` is a host config for `react-reconciler`, React's renderer-building package, with a concurrent root. Host instances are plain JavaScript objects (host nodes) that keep their props, children and a fiber reference. They have no DOM behind them.
 
-As React commits, the renderer records **ops**: `el` (create an element), `txt` (create a text node), `set` (new props), `settext`, `append`, `insert`, `remove` and `detach`. At the end of each commit, it encodes the batch in binary (`js/src/wire.js`) and writes it to the pipe. Imperative edits (`setAttribute`, `el.style`, `innerHTML`) join the same batching. That's how Vue and Solid apps run: their DOM runtimes create and edit host nodes through `document`, without React rendering anything, and their edits are sent once per task.
+As React commits, the renderer records **ops**: `el` (create an element), `txt` (create a text node), `set` (new props), `settext`, `append`, `insert` and `remove`. At the end of each commit, it encodes the batch in binary (`js/src/wire.js`) and writes it to the pipe. Imperative edits (`setAttribute`, `el.style`, `innerHTML`) join the same batching. That's how Vue and Solid apps run: their DOM runtimes create and edit host nodes through `document`, without React rendering anything, and their edits are sent once per task.
 
 Props are turned into what the host needs:
 

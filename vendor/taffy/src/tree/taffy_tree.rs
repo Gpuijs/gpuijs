@@ -662,6 +662,63 @@ impl<NodeContext> TaffyTree<NodeContext> {
         Ok(node)
     }
 
+    /// gpuijs patch: drops `node` alone, leaving its relatives' links as they are: for nodes a tree
+    /// kept between passes no longer reaches (see `renew`), whose links nothing follows.
+    pub fn remove_unreached(&mut self, node: NodeId) {
+        let key = node.into();
+        let _ = self.children.remove(key);
+        let _ = self.parents.remove(key);
+        let _ = self.nodes.remove(key);
+        self.node_context_data.remove(key);
+    }
+
+    /// gpuijs patch: gives a node of a tree kept between layout passes its style, children and
+    /// context for this pass, and clears its cached layouts if any changed or `dirty` says what it
+    /// holds did (the caller passes that up, rebuilding the tree from the leaves; ancestors aren't
+    /// walked). Its children's parent is set to it, wherever they were. Whether it must be laid out
+    /// again.
+    pub fn renew(&mut self, node: NodeId, style: Style, children: &[NodeId], context: Option<NodeContext>, mut dirty: bool) -> bool {
+        let key = node.into();
+        let data = &mut self.nodes[key];
+        if data.style != style {
+            data.style = style;
+            dirty = true;
+        }
+        if data.has_context != context.is_some() {
+            data.has_context = context.is_some();
+            dirty = true;
+        }
+        match context {
+            Some(context) => drop(self.node_context_data.insert(key, context)),
+            None => drop(self.node_context_data.remove(key)),
+        }
+        if self.children[key].as_slice() != children {
+            let kids = &mut self.children[key];
+            kids.clear();
+            kids.extend(children.iter().copied());
+            dirty = true;
+        }
+        for &child in children {
+            self.parents[child.into()] = Some(node);
+        }
+        if dirty {
+            self.nodes[key].cache.clear();
+        }
+        dirty
+    }
+
+    /// gpuijs patch: clears every node's cached layouts (for checking incremental layout).
+    pub fn clear_caches(&mut self) {
+        for (_, data) in self.nodes.iter_mut() {
+            data.cache.clear();
+        }
+    }
+
+    /// gpuijs patch: makes `node` a root, laid out where it is (see `renew`).
+    pub fn unparent(&mut self, node: NodeId) {
+        self.parents[node.into()] = None;
+    }
+
     /// Sets the context data associated with the node
     #[inline]
     pub fn set_node_context(&mut self, node: NodeId, measure: Option<NodeContext>) -> TaffyResult<()> {

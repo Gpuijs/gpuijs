@@ -30,6 +30,12 @@ opt-level = 3
 [profile.dev]
 opt-level = 1
 
+# Every forced layout JS waits on is a whole frame on the host: whole-program optimization makes
+# each about a tenth faster.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [dev-dependencies]
 taffy = "=0.9.0"
 
@@ -43,7 +49,9 @@ taffy = "=0.9.0"
 #   only for the same known size and drop it once the node is measured again, keep cached sizes
 #   per input rather than per kind of input, and answer a block's measuring layouts of its
 #   children from earlier final layouts (src/tree/cache.rs, src/compute/block.rs);
-#   a grid item's % size behaves as auto while its tracks are sized (src/compute/grid/types/grid_item.rs).
+#   a grid item's % size behaves as auto while its tracks are sized (src/compute/grid/types/grid_item.rs);
+#   `renew`, `remove_unreached`, `unparent` and `clear_caches`, for a tree kept between layout passes
+#   (src/tree/taffy_tree.rs).
 # - gpui: grid track lists, grid-auto-*, justify-self/justify-items on Style (src/geometry.rs, style.rs, taffy.rs);
 #   SVG images converted to BGRA like other formats (src/platform.rs); translate (with a px part
 #   for mixed calc()), rotate, scale, translate_after and transform_origin on Style (style.rs,
@@ -83,7 +91,11 @@ taffy = "=0.9.0"
 #   window.rs); eager presents spaced by the last draw's time (window.rs); an element's wheel
 #   listeners run before its own scrolling, which a prevented wheel skips (elements/div.rs); a
 #   deferred element clipped by the masks outside the innermost few, for a box that escapes its
-#   overflow clips (elements/deferred.rs).
+#   overflow clips (elements/deferred.rs); the layout tree kept from frame to frame, so unchanged
+#   nodes keep taffy's cached layouts, text measurements keyed by what they depend on
+#   (`Window::request_measured_layout_keyed`), and `GPUIJS_CHECK_LAYOUT` to compare with a layout
+#   from scratch (taffy.rs, window.rs, elements/text.rs); `Window::layout_settled`, a draw that lays
+#   out and prepaints but doesn't paint, for layouts JS waits on (window.rs).
 [patch.crates-io]
 taffy = { path = "vendor/taffy" }
 gpui = { path = "vendor/gpui" }

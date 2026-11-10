@@ -9,6 +9,8 @@ gpuijs is built to keep input-to-pixel latency low. Much of what's slow in a bro
 - **Text fields** draw keystrokes natively, before JavaScript hears about them.
 - **Scrolling** is native, and long lists are culled to what's visible. See [Layout: long lists](layout.html#long-lists).
 - **Restyles are incremental.** A commit restyles the changed nodes (and, when the stylesheet uses `:has()` or sibling selectors, the nodes those can affect). A change to an element's inline style alone restyles its children only if what they inherit changed. Cascade results are memoized: nodes with the same matched rules, inline style and inherited values share one result, so a 10,000-row table computes a handful of distinct styles.
+- **Layout is incremental.** The host keeps its layout tree from frame to frame. A box whose style, children and text didn't change, holding nothing that did, keeps its layout from the last frame, so a change lays out only the boxes around it.
+- **Forced layouts aren't painted.** When JavaScript reads geometry after a change (`offsetTop`, `getBoundingClientRect()`), the host lays the window out and answers, without painting a frame nobody will see. An editor's keystroke can force dozens of these.
 - **Selector matching skips rules that can't apply.** Rules are looked up by id, class, tag or attribute, and a rule that needs an ancestor class (`.dark .card`, Tailwind's `.space-x-2 > * ~ *`) isn't tried under a node with no such ancestor. Browsers do the same.
 - **Commits are binary.** Each batch of changes (a React commit, or a task's worth of Vue or Solid updates) is encoded as compact binary ops, not JSON. See [Wire protocol](protocol.html).
 - **Events are opt-in.** The host reports an event for a node only if something listens for it.
@@ -38,11 +40,18 @@ GPUIJS_PROFILE=1 GPUIJS_PRODUCTION=1 bun js/bin/gpuijs.js dev examples/mui-dashb
 ```
 
 - A **draw** line covers a frame's work on the main thread: `restyle` (the cascade over changed nodes), `build` (styles to GPUI elements), `layout`, `prepaint` and `paint`.
+- A **sync** line covers a forced layout that JavaScript waited on: the same spans as a draw, without `paint`.
 - A **present** line covers handing the scene to the GPU: `scene`, `drawable wait` and `encode`.
 - A **gpu** line is printed when the GPU finishes a frame.
 - Spans with a trailing `*`, like `apply*` (applying commits to the tree), ran between frames and aren't counted in the line's total.
 
 The numbers above are illustrative, and a span only appears when the frame did that work. `other` is time not covered by a named span.
+
+Set `GPUIJS_CHECK_LAYOUT` to check incremental layout: every layout is done again from scratch, and any box that comes out in a different place or size is reported on stderr as `[gpuijs] layout check: ...`. It makes each layout several times slower, so use it to look for layout bugs, not to measure.
+
+## Heap snapshots
+
+With `GPUIJS_HEAP=/path/prefix` set, `kill -USR2 <bun pid>` makes the JavaScript process collect garbage, then write `prefix.stats.json` (heap size, object count, the most common object types) and `prefix.snapshot.json` (a JavaScriptCore Inspector heap snapshot) for finding what holds memory.
 
 ## Benchmark driver
 

@@ -904,6 +904,10 @@ const HostNode = {
   },
   scrollTo(x, y) {
     const to = typeof x === "object" && x ? x : { left: x, top: y };
+    const want = [to.left, to.top].map((v, i) => (Number.isFinite(+v) ? +v : (this.scrolled?.[i] ?? 0)));
+    // Back to the start needs no layout to clamp: CodeMirror zeroes its hidden scrollbars on every
+    // update, between reads that would each lay the window out again.
+    if (want[0] <= 0 && want[1] <= 0) return this.scrollAt([0, 0]);
     const r = this.laidOut();
     const max = [this.scrollWidth - (r.width ?? 0), this.scrollHeight - (r.height ?? 0)];
     const clamp = (v, i) => Math.round(Math.max(0, Math.min(Number.isFinite(+v) ? +v : (this.scrolled?.[i] ?? 0), max[i])));
@@ -1110,8 +1114,25 @@ function outermostSvg(n) {
   return svg;
 }
 
-const REFLECTED = ["type", "value", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
+const REFLECTED = ["value", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
 const BOOLEAN = new Set(["checked", "disabled"]);
+// Library-built elements' DOM properties reflect attributes (`input.placeholder = "..."`), shared by
+// all of them through their prototype. Boolean ones are the attribute's presence: `checked = true`
+// writes `checked=""`.
+const reflected = Object.fromEntries(
+  REFLECTED.map((prop) => [
+    prop,
+    {
+      get() {
+        return BOOLEAN.has(prop) ? this.hasAttribute(prop) : this.props[prop];
+      },
+      set(v) {
+        if (typeof v === "boolean") v ? this.setAttribute(prop, "") : this.removeAttribute(prop);
+        else this.setAttribute(prop, v);
+      },
+    },
+  ]),
+);
 // A boolean prop or attribute is on: React's `true`, or a script's `disabled=""`.
 const on = (v) => v === "" || Boolean(v);
 
@@ -1419,7 +1440,8 @@ export function createRenderer(send, sheets) {
       const [kind, args] = Object.entries(op)[0];
       const n = instances.get(args[0]);
       if (kind === "el" || kind === "txt" || (kind === "scroll" && n !== html)) continue;
-      if (!n) return null;
+      // Freed since (removed with its parent): nothing of it is on the page.
+      if (!n) continue;
       if (kind === "append" || kind === "insert" || kind === "remove" || kind === "detach") found.add(n);
       else if ((kind === "settext" || kind === "set") && n.parent) found.add(n.parent);
       else if (kind !== "settext" && kind !== "set") return null;
@@ -1680,11 +1702,13 @@ export function createRenderer(send, sheets) {
       later();
     },
     remove(parent, child) {
-      // Detached, not freed: libraries attach removed nodes again (ApexCharts' measuring text).
-      // shortcut: never freed in the host either; free them once something reports them garbage.
+      // Freed in the host and forgotten: attached again (ApexCharts' measuring text), it's revealed anew.
       detach(child);
       child.parent = null;
-      if (owned(parent) && live(parent) && live(child)) ops.push({ detach: [parent.hid, child.hid] });
+      if (owned(parent) && live(parent) && live(child)) {
+        ops.push({ remove: [parent.hid, child.hid] });
+        forget(child);
+      }
       later();
     },
     touch(n) {
@@ -1711,27 +1735,13 @@ export function createRenderer(send, sheets) {
     },
     createElement(tag, svg = false) {
       const type = svg ? tag : tag.toLowerCase();
-      const inst = node({ hid: nextId++, type, props: {}, fiber: null, parent: null, seq: 0, imperative: true, svg });
-      // DOM properties reflect attributes (`input.type = "number"`); `type` stays the tag.
-      for (const prop of REFLECTED) {
-        Object.defineProperty(inst, prop, {
-          // Boolean ones are the attribute's presence: `checked = true` writes `checked=""`.
-          get: () => (prop === "type" ? type : BOOLEAN.has(prop) ? inst.hasAttribute(prop) : inst.props[prop]),
-          set: (v) => (typeof v === "boolean" ? (v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop)) : inst.setAttribute(prop, v)),
-        });
-      }
-      instances.set(inst.hid, inst);
-      inst.wired = wire(inst);
-      ops.push({ el: [inst.hid, type, inst.wired] });
-      later();
+      const inst = libraryNode({ hid: nextId++, type, props: {}, fiber: null, parent: null, seq: 0, imperative: true, svg });
+      // `input.type = "number"` writes the attribute; `type` stays the tag.
+      Object.defineProperty(inst, "type", { get: () => type, set: (v) => inst.setAttribute("type", v) });
       return inst;
     },
     createText(text) {
-      const inst = Object.assign(Object.create(TextNode), { dom, hid: nextId++, text: String(text), parent: null });
-      instances.set(inst.hid, inst);
-      ops.push({ txt: [inst.hid, inst.text] });
-      later();
-      return inst;
+      return Object.assign(Object.create(TextNode), { dom, hid: nextId++, text: String(text), parent: null });
     },
     createComment(data) {
       return Object.assign(Object.create(CommentNode), { dom, comment: String(data ?? ""), parent: null });
@@ -1847,6 +1857,8 @@ export function createRenderer(send, sheets) {
   const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, form: FormNode, img: ImageNode };
   for (const [type, api] of Object.entries(kinds)) kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
   const node = (fields) => Object.assign(Object.create(kinds[fields.type] ?? Shared), fields);
+  const libraryKinds = {};
+  const libraryNode = (fields) => Object.assign(Object.create((libraryKinds[fields.type] ??= Object.create(kinds[fields.type] ?? Shared, reflected))), fields);
   // `el.classList.add("vaul-dragging")`: imperative class edits apply over React's `className`
   // until React sets a new one, as in a browser.
   function writableClassList(n) {
@@ -2008,13 +2020,7 @@ export function createRenderer(send, sheets) {
     if (editable != null) out.attrs.contenteditable = String(editable);
     // The host matches `:checked` on it (`.radio:checked ~ .box`).
     if (inst.type === "input" && inst.checked) out.attrs.checked = "";
-    // An <img> with a new source loads it for its listeners (`new Image()` preloaders, Three's ImageLoader).
-    if (inst.type === "img" && inst.wiredSrc !== props.src) {
-      inst.wiredSrc = props.src;
-      inst._image = inst._size = undefined;
-      const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
-      if (props.src != null && heard) dom.loadImage(inst).catch(noop);
-    }
+    loadSrc(inst);
     if (props.src != null) {
       out.src = assetPath(String(props.src));
       // Not downloaded yet: show it once it is. Media streams from the URL instead.
@@ -2046,10 +2052,20 @@ export function createRenderer(send, sheets) {
     inst.sheet.textContent = html?.__html ?? (typeof children === "string" ? children : "");
   }
 
+  // An <img> with a new source loads it for its listeners (`new Image()` preloaders, Three's
+  // ImageLoader), in the page or not.
+  function loadSrc(inst) {
+    const { props } = inst;
+    if (inst.type !== "img" || inst.wiredSrc === props.src) return;
+    inst.wiredSrc = props.src;
+    inst._image = inst._size = undefined;
+    const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
+    if (props.src != null && heard) dom.loadImage(inst).catch(noop);
+  }
   function emitProps(inst) {
-    // Deleted by React and freed in the host: a library may still write to it (FullCalendar's
-    // resize handling after the calendar unmounts).
-    if (!instances.has(inst.hid)) return;
+    // Not in the host: deleted by React (a library may still write to it, FullCalendar's resize
+    // handling after the calendar unmounts), or library-built and not attached yet.
+    if (!instances.has(inst.hid)) return loadSrc(inst);
     const next = wire(inst);
     if (!sameWire(next, inst.wired)) {
       inst.wired = next;
@@ -2090,7 +2106,9 @@ export function createRenderer(send, sheets) {
     child.parent = parent;
     edit(parent, "append", child);
     editing.inserted(parent, child);
-    if (owned(parent) && live(parent) && live(child)) ops.push({ append: [parent.hid, child.hid] });
+    if (!owned(parent) || !live(parent) || child.nodeType === 8) return;
+    if (!live(child)) reveal(child);
+    ops.push({ append: [parent.hid, child.hid] });
   }
   function insert(parent, child, before) {
     if (child.sheet) sheets.head.appendChild(child.sheet);
@@ -2098,7 +2116,8 @@ export function createRenderer(send, sheets) {
     child.parent = parent;
     edit(parent, "insert", child, before);
     editing.inserted(parent, child);
-    if (!owned(parent) || !live(parent) || !live(child)) return;
+    if (!owned(parent) || !live(parent) || child.nodeType === 8) return;
+    if (!live(child)) reveal(child);
     if (live(before)) return void ops.push({ insert: [parent.hid, child.hid, before.hid] });
     // Before a comment (the host doesn't have it): before the next node it has, else last.
     const kin = parent.kids;
@@ -2119,6 +2138,22 @@ export function createRenderer(send, sheets) {
     instances.delete(n.hid);
     for (const k of n.kids ?? []) forget(k);
   }
+  // A library-built node reaches the host when it's inserted under a node the host has, with what
+  // it holds by then; built and dropped, or removed, it's only JS for the garbage collector. A new
+  // id each time: the host may still be freeing the old one.
+  function reveal(n) {
+    n.hid = nextId++;
+    instances.set(n.hid, n);
+    if (n.type) {
+      ops.push({ el: [n.hid, n.type, (n.wired = wire(n))] });
+      if (n.type === "canvas") painted.add(n);
+    } else ops.push({ txt: [n.hid, n.text] });
+    for (const k of n.kids ?? []) {
+      if (k.nodeType === 8) continue;
+      if (!live(k)) reveal(k);
+      ops.push({ append: [n.hid, k.hid] });
+    }
+  }
   function sendPixels() {
     flush();
     for (const n of painted) {
@@ -2130,7 +2165,7 @@ export function createRenderer(send, sheets) {
   }
   function flush() {
     // Pending attribute and style writes ride along, so a node never reaches the host without its class.
-    for (const n of restyled) if (instances.has(n.hid)) emitProps(n);
+    for (const n of restyled) emitProps(n);
     restyled.clear();
     reshaped.clear();
     flushes++;

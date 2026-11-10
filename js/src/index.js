@@ -149,3 +149,17 @@ export function createComment(data) {
 export function createDocumentFragment() {
   return instance().createDocumentFragment();
 }
+
+// Memory diagnostics (docs/pages/performance.md): `kill -USR2 <bun pid>` writes heap stats and a
+// snapshot to the path GPUIJS_HEAP names.
+if (process.env.GPUIJS_HEAP) {
+  process.on("SIGUSR2", async () => {
+    const jsc = await import("bun:jsc");
+    const { writeFileSync } = await import("node:fs");
+    Bun.gc(true);
+    const s = jsc.heapStats();
+    const types = Object.entries(s.objectTypeCounts).sort((a, b) => b[1] - a[1]).slice(0, 40);
+    writeFileSync(process.env.GPUIJS_HEAP + ".stats.json", JSON.stringify({ heapSize: s.heapSize, heapCapacity: s.heapCapacity, extraMemorySize: s.extraMemorySize, objectCount: s.objectCount, rss: process.memoryUsage(), types }, null, 1));
+    const snap = Bun.generateHeapSnapshot(); writeFileSync(process.env.GPUIJS_HEAP + ".snapshot.json", typeof snap === "string" ? snap : JSON.stringify(snap));
+  });
+}

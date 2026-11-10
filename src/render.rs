@@ -509,8 +509,8 @@ impl Root {
                 if alive.is_err() {
                     return;
                 }
-                // JS waits for this layout: draw it now, not at the next display refresh (it is
-                // presented then, as usual).
+                // JS waits for this layout: laid out now, not at the next display refresh, and not
+                // painted (the next draw paints what JS does with it).
                 if sync {
                     // Not shown until JS has used it (its next message, or 100ms): Radix Select
                     // places its list from this layout, which has the list where it mounted.
@@ -518,7 +518,7 @@ impl Root {
                     // Hoppscotch's window stale for seconds) let a frame through 250ms after the
                     // first; a chain starts again once a frame has been presented.
                     let _ = cx.update_window(window, |_, window, cx| {
-                        window.draw_settled(cx).clear();
+                        window.layout_settled(cx).clear();
                         let now = Instant::now();
                         let since = hold_since.filter(|&s| window.last_present() < s).unwrap_or(now);
                         hold_since = Some(since);

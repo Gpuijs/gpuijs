@@ -10,6 +10,8 @@ gpuijs is configured by convention. Environment variables cover the rest: overri
 | `GPUIJS_PRODUCTION` | CLI | With `dev`: bundle production builds of the framework and libraries, and minify, as `build` does. Use it for benchmarks. |
 | `GPUIJS_WINDOW_SIZE` | Host | `WIDTHxHEIGHT`, like `1440x900`. Opens the window at that size, overriding `new Window()`'s `width` and `height`. |
 | `GPUIJS_PROFILE` | Host | Prints a per-frame timing breakdown to stderr. See [Performance](performance.html#frame-profiling). |
+| `GPUIJS_CHECK_LAYOUT` | Host | Lays every frame out again from scratch and reports boxes the incremental layout placed differently. Slow; for finding layout bugs. See [Performance](performance.html#frame-profiling). |
+| `GPUIJS_HEAP` | JS | A path prefix; `kill -USR2` on the JavaScript process then writes heap statistics and a heap snapshot there. See [Performance](performance.html#heap-snapshots). |
 | `GPUIJS_BENCH_SOCKET` | Host | A Unix socket path where the host listens for a benchmark driver. See [Performance](performance.html#benchmark-driver). |
 | `ROUTE` | App | The initial URL path, like `/settings`, for apps with a client-side router |
 

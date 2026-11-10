@@ -1446,13 +1446,25 @@ impl Window {
     /// gpuijs patch: draws, and draws again (at most twice) while a draw found it showed stale
     /// content (see `redraw_before_present`); still stale after that, the next frame redraws.
     pub fn draw_settled(&mut self, cx: &mut App) -> ArenaClearNeeded {
-        let mut arena_clear_needed = self.draw(cx);
+        self.draw_settled_inner(cx, false)
+    }
+
+    /// gpuijs patch: `draw_settled` without painting, for a layout JS waits on: elements are laid
+    /// out and prepainted (where their bounds are read), and the window keeps showing (and hit
+    /// testing) the frame painted last, which stays dirty for the next draw to replace: an editor's
+    /// keystroke forces dozens of layouts, and only the frame after them is shown.
+    pub fn layout_settled(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        self.draw_settled_inner(cx, true)
+    }
+
+    fn draw_settled_inner(&mut self, cx: &mut App, layout_only: bool) -> ArenaClearNeeded {
+        let mut arena_clear_needed = self.draw_inner(cx, layout_only);
         for _ in 0..2 {
             if !self.redraw_before_present.take() {
                 break;
             }
             arena_clear_needed.clear();
-            arena_clear_needed = self.draw(cx);
+            arena_clear_needed = self.draw_inner(cx, layout_only);
         }
         if self.redraw_before_present.take() {
             self.refresh();
@@ -2050,6 +2062,10 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        self.draw_inner(cx, false)
+    }
+
+    fn draw_inner(&mut self, cx: &mut App, layout_only: bool) -> ArenaClearNeeded {
         // gpuijs patch: the draw's timings, with `GPUIJS_PROFILE` set.
         let draw_start = std::time::Instant::now();
         self.invalidate_entities();
@@ -2058,11 +2074,26 @@ impl Window {
         self.invalidator.set_dirty(false);
         self.requested_autoscroll = None;
 
+        // gpuijs patch: a layout-only draw (see `layout_settled`) keeps the painted frame's input
+        // handler, element states and views to redraw, and leaves the window dirty.
+        if layout_only {
+            self.draw_roots(cx, true);
+            self.layout_engine.as_mut().unwrap().clear();
+            let states = mem::take(&mut self.next_frame.element_states);
+            self.rendered_frame.element_states.extend(states);
+            self.next_frame.clear();
+            debug_assert!(self.rendered_entity_stack.is_empty());
+            self.invalidator.set_phase(DrawPhase::None);
+            self.invalidator.set_dirty(true);
+            crate::profile::end_frame("sync", draw_start.elapsed());
+            return ArenaClearNeeded;
+        }
+
         // Restore the previously-used input handler.
         if let Some(input_handler) = self.platform_window.take_input_handler() {
             self.rendered_frame.input_handlers.push(Some(input_handler));
         }
-        self.draw_roots(cx);
+        self.draw_roots(cx, false);
         self.dirty_views.clear();
         self.next_frame.window_active = self.active.get();
 
@@ -2157,7 +2188,7 @@ impl Window {
         profiling::finish_frame!();
     }
 
-    fn draw_roots(&mut self, cx: &mut App) {
+    fn draw_roots(&mut self, cx: &mut App, layout_only: bool) {
         self.invalidator.set_phase(DrawPhase::Prepaint);
         self.tooltip_bounds.take();
 
@@ -2190,6 +2221,9 @@ impl Window {
             (0..self.next_frame.deferred_draws.len()).collect::<SmallVec<[_; 8]>>();
         sorted_deferred_draws.sort_by_key(|ix| self.next_frame.deferred_draws[*ix].priority);
         let sorted_deferred_draws = self.prepaint_deferred_draws(&sorted_deferred_draws, cx);
+        if layout_only {
+            return;
+        }
 
         let mut prompt_element = None;
         let mut active_drag_element = None;
@@ -3572,12 +3606,24 @@ impl Window {
         let rem_size = self.rem_size();
         let scale_factor = self.scale_factor();
 
+        let place = self.layout_place();
         self.layout_engine.as_mut().unwrap().request_layout(
             style,
             rem_size,
             scale_factor,
             &cx.layout_id_buffer,
+            place,
         )
+    }
+
+    /// gpuijs patch: where a layout request is made, which finds the node last frame's request
+    /// there made (see `TaffyLayoutEngine::node`): the element id path, as `GlobalElementId` has it.
+    fn layout_place(&self) -> u64 {
+        let stack = &self.element_id_stack;
+        let start = stack.iter().rposition(ElementId::is_unique).unwrap_or(0);
+        let mut hasher = collections::FxHasher::default();
+        stack[start..].hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Add a node to the layout tree for the current frame. Instead of taking a `Style` and children,
@@ -3596,14 +3642,30 @@ impl Window {
         style: Style,
         measure: F,
     ) -> LayoutId {
+        self.request_measured_layout_keyed(style, None, measure)
+    }
+
+    /// gpuijs patch: `request_measured_layout` with `key`, a hash of everything the measured size
+    /// depends on: while it stays the same, the node keeps its cached sizes from earlier frames
+    /// (and `measure` may then run only once, after layout, at the size it got).
+    pub fn request_measured_layout_keyed<
+        F: FnMut(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>
+            + 'static,
+    >(
+        &mut self,
+        style: Style,
+        key: Option<u64>,
+        measure: F,
+    ) -> LayoutId {
         self.invalidator.debug_assert_prepaint();
 
         let rem_size = self.rem_size();
         let scale_factor = self.scale_factor();
+        let place = self.layout_place();
         self.layout_engine
             .as_mut()
             .unwrap()
-            .request_measured_layout(style, rem_size, scale_factor, measure)
+            .request_measured_layout(style, rem_size, scale_factor, measure, place, key)
     }
 
     /// Compute the layout for the given id within the given available space.

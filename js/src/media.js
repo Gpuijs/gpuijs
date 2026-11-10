@@ -5,11 +5,13 @@
 // The real `process`, whatever an app does to the global one (see renderer.js).
 import process from "node:process";
 import { readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { createWebGLContext } from "./webgl.js";
 
 // Context methods that don't draw; the rest send the canvas's pixels after the task.
 const READS = /^(get|is|measure|create)/;
+const TEXT = /^(fillText|strokeText|measureText)$/;
 const dimension = (n, k, initial) => {
   const v = n.dims?.[k] ?? Number.parseInt(n.props[k]);
   return Number.isInteger(v) && v >= 0 ? v : initial;
@@ -86,7 +88,20 @@ export function skia() {
   const dir = path.dirname(process.execPath);
   const addon = readdirSync(dir).find((f) => /^skia\..*\.node$/.test(f));
   if (addon) process.env.NAPI_RS_NATIVE_LIBRARY_PATH ??= path.join(dir, addon);
+  // Installed fonts are found once text is drawn (`systemFonts`): scanning them on load took ~200ms
+  // of launch for apps that only make a canvas (xterm.js parses colors with one as it loads).
+  if (fonts === "unscanned") {
+    fonts = "deferred";
+    process.env.DISABLE_SYSTEM_FONTS_LOAD ??= "1";
+  }
   return require("@napi-rs/canvas");
+}
+// "unscanned" until Skia loads, "deferred" until text is drawn, then "found".
+let fonts = process.env.DISABLE_SYSTEM_FONTS_LOAD ? "found" : "unscanned";
+function systemFonts() {
+  if (fonts !== "deferred") return;
+  fonts = "found";
+  skia().GlobalFonts.enableSystemFonts(["/Library/Fonts", path.join(homedir(), "Library/Fonts")]);
 }
 
 function context2d(node) {
@@ -105,7 +120,9 @@ function context2d(node) {
       let method = methods.get(key);
       if (!method) {
         const draws = typeof key === "string" && !READS.test(key);
+        const text = typeof key === "string" && TEXT.test(key);
         method = (...args) => {
+          if (text) systemFonts();
           if (draws) {
             // React re-rendered it at a new `width`/`height`: drawing starts on a canvas that size.
             if (backing.width !== node.width) backing.width = node.width;

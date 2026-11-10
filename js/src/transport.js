@@ -9,6 +9,7 @@ import { openSync, readSync, writeSync } from "node:fs";
 import { encodeCommit } from "./wire.js";
 
 let answers = null;
+let chunk = null;
 
 export function connect(onMessage) {
   const path = process.env.GPUIJS_SOCKET;
@@ -112,7 +113,7 @@ function pixels({ id, width, height, data }) {
 export function waitForHost() {
   answers ??= openSync(process.env.GPUIJS_SYNC, "r");
   const chunks = [];
-  const chunk = Buffer.alloc(64 * 1024);
+  chunk ??= Buffer.allocUnsafe(64 * 1024);
   for (;;) {
     const n = readSync(answers, chunk, 0, chunk.length, null);
     const end = chunk.subarray(0, n).indexOf(10);

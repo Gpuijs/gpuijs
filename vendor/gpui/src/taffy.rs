@@ -5,7 +5,7 @@ use crate::{
 use collections::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use stacksafe::{StackSafe, stacksafe};
-use std::{fmt::Debug, ops::Range};
+use std::{fmt::Debug, mem, ops::Range};
 use taffy::{
     TaffyTree, TraversePartialTree as _,
     geometry::{Point as TaffyPoint, Rect as TaffyRect, Size as TaffySize},
@@ -26,13 +26,31 @@ type NodeMeasureFn = StackSafe<
 
 struct NodeContext {
     measure: NodeMeasureFn,
+    /// gpuijs patch: what the measured size depends on, if the element knows (see
+    /// `request_measured_layout`), and whether `measure` ran this frame.
+    key: Option<u64>,
+    ran: bool,
 }
+
 pub struct TaffyLayoutEngine {
     taffy: TaffyTree<NodeContext>,
     absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
     computed_layouts: FxHashSet<LayoutId>,
     /// `Style::translate` per node, lengths already in pixels, and `Style::translate_px` (gpuijs patch).
     translations: FxHashMap<LayoutId, (Point<DefiniteLength>, Point<Pixels>)>,
+    /// gpuijs patch: the tree is kept from frame to frame, so taffy's caches skip what didn't
+    /// change: each node is the one requested at the same place last frame (the element id path,
+    /// and how many were requested there before it), given this frame's style and children. Those
+    /// unchanged, holding nothing that changed, keep their cached layouts. Last frame's nodes by
+    /// place, this frame's, and how many were requested at each place.
+    last_nodes: FxHashMap<(u64, u32), NodeId>,
+    nodes: FxHashMap<(u64, u32), NodeId>,
+    requests: FxHashMap<u64, u32>,
+    /// This frame's nodes that changed or hold one that did: they are laid out again.
+    changed: FxHashSet<NodeId>,
+    /// Measured leaves kept with their cached sizes: measured again at their size after layout if
+    /// it didn't, since their elements keep what measuring found (text its lines).
+    unmeasured: Vec<NodeId>,
 }
 
 const EXPECT_MESSAGE: &str = "we should avoid taffy layout errors by construction if possible";
@@ -46,14 +64,68 @@ impl TaffyLayoutEngine {
             absolute_layout_bounds: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
             translations: FxHashMap::default(),
+            last_nodes: FxHashMap::default(),
+            nodes: FxHashMap::default(),
+            requests: FxHashMap::default(),
+            changed: FxHashSet::default(),
+            unmeasured: Vec::new(),
         }
     }
 
+    /// Ends the frame: last frame's nodes this one didn't request are dropped (see `last_nodes`).
     pub fn clear(&mut self) {
-        self.taffy.clear();
+        for (_, node) in self.last_nodes.drain() {
+            self.taffy.remove_unreached(node);
+        }
+        mem::swap(&mut self.last_nodes, &mut self.nodes);
+        self.requests.clear();
+        self.changed.clear();
+        self.unmeasured.clear();
         self.absolute_layout_bounds.clear();
         self.computed_layouts.clear();
         self.translations.clear();
+    }
+
+    /// gpuijs patch: the node for a request at `place` (see `last_nodes`): last frame's, renewed,
+    /// or a new one.
+    fn node(
+        &mut self,
+        place: u64,
+        style: taffy::Style,
+        children: &[LayoutId],
+        context: Option<NodeContext>,
+    ) -> LayoutId {
+        let count = self.requests.entry(place).or_default();
+        let key = (place, *count);
+        *count += 1;
+        // This is safe because LayoutId is repr(transparent) to taffy::tree::NodeId.
+        let children = LayoutId::to_taffy_slice(children);
+        let node = match self.last_nodes.remove(&key) {
+            Some(node) => {
+                let old_key = self.taffy.get_node_context(node).and_then(|c| c.key);
+                let measured = context.as_ref().map(|c| c.key);
+                let dirty = children.iter().any(|c| self.changed.contains(c))
+                    || measured.is_some_and(|key| key.is_none() || key != old_key);
+                if self.taffy.renew(node, style, children, context, dirty) {
+                    self.changed.insert(node);
+                } else if measured.is_some() {
+                    self.unmeasured.push(node);
+                }
+                node
+            }
+            None => {
+                let node = match context {
+                    Some(context) => self.taffy.new_leaf_with_context(style, context),
+                    None if children.is_empty() => self.taffy.new_leaf(style),
+                    None => self.taffy.new_with_children(style, children),
+                }
+                .expect(EXPECT_MESSAGE);
+                self.changed.insert(node);
+                node
+            }
+        };
+        self.nodes.insert(key, node);
+        node.into()
     }
 
     pub fn request_layout(
@@ -62,21 +134,10 @@ impl TaffyLayoutEngine {
         rem_size: Pixels,
         scale_factor: f32,
         children: &[LayoutId],
+        place: u64,
     ) -> LayoutId {
         let taffy_style = style.to_taffy(rem_size, scale_factor);
-
-        let id = if children.is_empty() {
-            self.taffy
-                .new_leaf(taffy_style)
-                .expect(EXPECT_MESSAGE)
-                .into()
-        } else {
-            self.taffy
-                // This is safe because LayoutId is repr(transparent) to taffy::tree::NodeId.
-                .new_with_children(taffy_style, LayoutId::to_taffy_slice(children))
-                .expect(EXPECT_MESSAGE)
-                .into()
-        };
+        let id = self.node(place, taffy_style, children, None);
         self.record_translate(id, &style, rem_size);
         id
     }
@@ -95,6 +156,8 @@ impl TaffyLayoutEngine {
         }
     }
 
+    /// `key` (gpuijs patch): a hash of all the measured size depends on, so an unchanged node keeps
+    /// its cached sizes; with none it is measured again each frame.
     pub fn request_measured_layout(
         &mut self,
         style: Style,
@@ -107,19 +170,16 @@ impl TaffyLayoutEngine {
             &mut App,
         ) -> Size<Pixels>
         + 'static,
+        place: u64,
+        key: Option<u64>,
     ) -> LayoutId {
         let taffy_style = style.to_taffy(rem_size, scale_factor);
-
-        let id: LayoutId = self
-            .taffy
-            .new_leaf_with_context(
-                taffy_style,
-                NodeContext {
-                    measure: StackSafe::new(Box::new(measure)),
-                },
-            )
-            .expect(EXPECT_MESSAGE)
-            .into();
+        let context = NodeContext {
+            measure: StackSafe::new(Box::new(measure)),
+            key: key.map(|k| k ^ scale_factor.to_bits() as u64),
+            ran: false,
+        };
+        let id = self.node(place, taffy_style, &[], Some(context));
         self.record_translate(id, &style, rem_size);
         id
     }
@@ -190,6 +250,8 @@ impl TaffyLayoutEngine {
         // }
         //
 
+        // gpuijs patch: a node kept from last frame (see `last_nodes`) may have been a child then.
+        self.taffy.unparent(id.into());
         if !self.computed_layouts.insert(id) {
             let mut stack = SmallVec::<[LayoutId; 64]>::new();
             stack.push(id);
@@ -227,6 +289,7 @@ impl TaffyLayoutEngine {
                     let Some(node_context) = node_context else {
                         return taffy::geometry::Size::default();
                     };
+                    node_context.ran = true;
 
                     let known_dimensions = Size {
                         width: known_dimensions.width.map(|e| Pixels(e / scale_factor)),
@@ -252,6 +315,71 @@ impl TaffyLayoutEngine {
                 },
             )
             .expect(EXPECT_MESSAGE);
+
+        // gpuijs patch: with `GPUIJS_CHECK_LAYOUT` set, the layout is done again from scratch
+        // and any node that comes out elsewhere is reported (the second layout is kept).
+        if std::env::var_os("GPUIJS_CHECK_LAYOUT").is_some() {
+            let mut stack = vec![NodeId::from(id)];
+            let mut before = Vec::new();
+            while let Some(n) = stack.pop() {
+                before.push((n, *self.taffy.layout(n).expect(EXPECT_MESSAGE)));
+                stack.extend(self.taffy.children(n).expect(EXPECT_MESSAGE));
+            }
+            self.taffy.clear_caches();
+            let measure = |known_dimensions: TaffySize<Option<f32>>, available_space: TaffySize<TaffyAvailableSpace>, _id, node_context: Option<&mut NodeContext>, _style: &taffy::Style| {
+                let Some(node_context) = node_context else {
+                    return taffy::geometry::Size::default();
+                };
+                node_context.ran = true;
+                let known_dimensions = Size {
+                    width: known_dimensions.width.map(|e| Pixels(e / scale_factor)),
+                    height: known_dimensions.height.map(|e| Pixels(e / scale_factor)),
+                };
+                let untransform = |ev: TaffyAvailableSpace| match ev {
+                    TaffyAvailableSpace::Definite(pixels) => AvailableSpace::Definite(Pixels(pixels / scale_factor)),
+                    TaffyAvailableSpace::MinContent => AvailableSpace::MinContent,
+                    TaffyAvailableSpace::MaxContent => AvailableSpace::MaxContent,
+                };
+                let available_space = size(untransform(available_space.width), untransform(available_space.height));
+                let a: Size<Pixels> = (node_context.measure)(known_dimensions, available_space, window, cx);
+                size(a.width.0 * scale_factor, a.height.0 * scale_factor).into()
+            };
+            self.taffy
+                .compute_layout_with_measure(id.into(), available_space.into(), measure)
+                .expect(EXPECT_MESSAGE);
+            let mut wrong = 0;
+            for (n, old) in before {
+                let new = *self.taffy.layout(n).expect(EXPECT_MESSAGE);
+                if (old.location, old.size) != (new.location, new.size) {
+                    if wrong < 5 {
+                        eprintln!("[gpuijs] layout check: {n:?} {:?} {:?} was at {:?} {:?}, from scratch {:?} {:?}", self.taffy.style(n).map(|s| (s.display, s.position)), self.changed.contains(&n), old.location, old.size, new.location, new.size);
+                    }
+                    wrong += 1;
+                }
+            }
+            if wrong > 0 {
+                eprintln!("[gpuijs] layout check: {wrong} nodes laid out differently");
+            }
+        }
+
+        // gpuijs patch: measured leaves whose cached sizes taffy used, measured at their size.
+        for node in mem::take(&mut self.unmeasured) {
+            let laid_out = self.taffy.unrounded_layout(node).size;
+            let Some(context) = self.taffy.get_node_context_mut(node).filter(|c| !c.ran) else {
+                continue;
+            };
+            context.ran = true;
+            let size = size(
+                Pixels(laid_out.width / scale_factor),
+                Pixels(laid_out.height / scale_factor),
+            );
+            (context.measure)(
+                size.map(Some),
+                size.map(AvailableSpace::Definite),
+                window,
+                cx,
+            );
+        }
     }
 
     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {

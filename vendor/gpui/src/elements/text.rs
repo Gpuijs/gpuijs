@@ -307,6 +307,34 @@ impl IntoElement for StyledText {
     }
 }
 
+/// gpuijs patch: a hash of all a text's measured size depends on (see
+/// `Window::request_measured_layout_keyed`): the text, its runs but their colors and decorations,
+/// and the style the measuring reads.
+fn measure_key(
+    text: &str,
+    runs: &[TextRun],
+    style: &TextStyle,
+    font_size: Pixels,
+    line_height: Pixels,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = collections::FxHasher::default();
+    text.hash(&mut h);
+    for run in runs {
+        (run.len, &run.font, run.letter_spacing.0.to_bits(), run.break_words).hash(&mut h);
+    }
+    style.font().hash(&mut h);
+    (font_size.0.to_bits(), line_height.0.to_bits(), style.letter_spacing.0.to_bits()).hash(&mut h);
+    (mem::discriminant(&style.white_space), mem::discriminant(&style.word_break)).hash(&mut h);
+    (style.line_clamp, style.balance).hash(&mut h);
+    match &style.text_overflow {
+        Some(TextOverflow::Truncate(suffix)) => (1u8, suffix.as_ref()).hash(&mut h),
+        Some(other) => (2u8, mem::discriminant(other)).hash(&mut h),
+        None => 0u8.hash(&mut h),
+    }
+    h.finish()
+}
+
 /// The Layout for TextElement. This can be used to map indices to pixels and vice versa.
 #[derive(Default, Clone)]
 pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
@@ -357,7 +385,8 @@ impl TextLayout {
             vec![text_style.to_run(text.len())]
         };
 
-        window.request_measured_layout(Default::default(), {
+        let key = measure_key(&text, &runs, &text_style, font_size, line_height);
+        window.request_measured_layout_keyed(Default::default(), Some(key), {
             let element_state = self.clone();
 
             move |known_dimensions, available_space, window, _cx| {

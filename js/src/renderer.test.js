@@ -408,8 +408,11 @@ test("a script-built node reaches the host with its class, even when another's l
   sent.length = 0;
   // Vue's order: the wrapper and its class, then the input and its listeners (which flush).
   const wrap = r.createElement("div");
+  r.body.appendChild(wrap);
   wrap.className = "dark";
-  r.createElement("input").addEventListener("click", () => {});
+  const input = r.createElement("input");
+  r.body.appendChild(input);
+  input.addEventListener("click", () => {});
   const ops = sent[0].ops;
   const wired = ops.find((op) => op.set?.[0] === wrap.hid)?.set[1] ?? ops.find((op) => op.el?.[0] === wrap.hid).el[2];
   expect(wired.class).toBe("dark");
@@ -726,7 +729,7 @@ test("svg elements keep their tag's case in nodeName, html ones are uppercased",
   expect(r.createElement("div").nodeName).toBe("DIV");
 });
 
-test("library-built DOM reaches the host once attached, and detaches without being freed", async () => {
+test("library-built DOM reaches the host once attached, with its attributes, and is freed once removed", async () => {
   let box;
   const { r, sent } = setup(h("div", { ref: (n) => (box = n) }));
   await tick();
@@ -742,12 +745,19 @@ test("library-built DOM reaches the host once attached, and detaches without bei
   await tick();
   const ops = sent.flatMap((m) => m.ops ?? []);
   expect(ops).toContainEqual({ append: [box.hid, svg.hid] });
-  expect(ops.findLast((op) => op.set?.[0] === text.hid).set[1].attrs).toEqual({ "font-size": "10px", "stroke-width": "2" });
+  expect(ops.find((op) => op.el?.[0] === text.hid).el[2].attrs).toEqual({ "font-size": "10px", "stroke-width": "2" });
   expect(box.querySelector("text")).toBe(text);
   expect(text.getBBox().width).toBeGreaterThan(0);
   box.removeChild(svg);
   await tick();
-  expect(sent.flatMap((m) => m.ops ?? [])).toContainEqual({ detach: [box.hid, svg.hid] });
+  expect(sent.flatMap((m) => m.ops ?? [])).toContainEqual({ remove: [box.hid, svg.hid] });
+  const freed = svg.hid;
+  box.appendChild(svg); // attached again: created anew in the host
+  await tick();
+  expect(svg.hid).not.toBe(freed);
+  expect(sent.flatMap((m) => m.ops ?? [])).toContainEqual({ append: [box.hid, svg.hid] });
+  box.removeChild(svg);
+  await tick();
   box.innerHTML = "<b>x</b>"; // React's node: left to React
   expect(box.childNodes).toEqual([]);
   svg.innerHTML = '<g class="a"><rect width="4" height="3"/></g>';
