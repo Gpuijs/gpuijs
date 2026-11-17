@@ -371,7 +371,11 @@ fn paint_line(
                 };
 
                 let content_mask = window.content_mask();
-                if max_glyph_bounds.intersects(&content_mask.bounds) {
+                // gpuijs patch: a glyph left out is recorded as cut, as the scene records the
+                // primitives it cuts: a moved replay must not uncover it (see `Scene::movable`).
+                if !max_glyph_bounds.intersects(&content_mask.bounds) {
+                    window.next_frame.scene.culled(max_glyph_bounds.scale(window.scale_factor()));
+                } else {
                     if glyph.is_emoji {
                         window.paint_emoji(
                             glyph_origin + baseline_offset,

@@ -690,8 +690,10 @@ pub(crate) struct Frame {
     pub(crate) tab_stops: TabStopMap,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct PrepaintStateIndex {
+/// Where an element's prepaint begins or ends in a frame's buffers (gpuijs patch: public, for
+/// `Window::replay_prepaint`).
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct PrepaintStateIndex {
     hitboxes_index: usize,
     tooltips_index: usize,
     deferred_draws_index: usize,
@@ -700,8 +702,10 @@ pub(crate) struct PrepaintStateIndex {
     line_layout_index: LineLayoutIndex,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct PaintIndex {
+/// Where an element's paint begins or ends in a frame's buffers (gpuijs patch: public, for
+/// `Window::replay_paint`).
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct PaintIndex {
     scene_index: usize,
     mouse_listeners_index: usize,
     input_handlers_index: usize,
@@ -709,6 +713,83 @@ pub(crate) struct PaintIndex {
     accessed_element_states_index: usize,
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
+}
+
+// gpuijs patch: a replay copies a range's entries in order, so an index recorded inside a range
+// that started at `from` is, in the replay started at `to`, this index moved along with it.
+impl PrepaintStateIndex {
+    /// This index, inside a range recorded from `from`, in that range's replay from `to`.
+    pub fn rebase(&self, from: &Self, to: &Self) -> Self {
+        Self {
+            hitboxes_index: self.hitboxes_index - from.hitboxes_index + to.hitboxes_index,
+            tooltips_index: self.tooltips_index - from.tooltips_index + to.tooltips_index,
+            deferred_draws_index: self.deferred_draws_index - from.deferred_draws_index
+                + to.deferred_draws_index,
+            dispatch_tree_index: self.dispatch_tree_index - from.dispatch_tree_index
+                + to.dispatch_tree_index,
+            accessed_element_states_index: self.accessed_element_states_index
+                - from.accessed_element_states_index
+                + to.accessed_element_states_index,
+            line_layout_index: self
+                .line_layout_index
+                .rebase(&from.line_layout_index, &to.line_layout_index),
+        }
+    }
+
+    /// Whether this index lies within `range` (its ends included) in every buffer.
+    pub fn within(&self, range: &Range<Self>) -> bool {
+        let (a, b) = (&range.start, &range.end);
+        let within = |x: usize, a: usize, b: usize| (a..=b).contains(&x);
+        within(self.hitboxes_index, a.hitboxes_index, b.hitboxes_index)
+            && within(self.tooltips_index, a.tooltips_index, b.tooltips_index)
+            && within(self.deferred_draws_index, a.deferred_draws_index, b.deferred_draws_index)
+            && within(self.dispatch_tree_index, a.dispatch_tree_index, b.dispatch_tree_index)
+            && within(
+                self.accessed_element_states_index,
+                a.accessed_element_states_index,
+                b.accessed_element_states_index,
+            )
+            && self.line_layout_index.within(&(a.line_layout_index.clone()..b.line_layout_index.clone()))
+    }
+}
+
+impl PaintIndex {
+    /// This index, inside a range recorded from `from`, in that range's replay from `to`.
+    pub fn rebase(&self, from: &Self, to: &Self) -> Self {
+        Self {
+            scene_index: self.scene_index - from.scene_index + to.scene_index,
+            mouse_listeners_index: self.mouse_listeners_index - from.mouse_listeners_index
+                + to.mouse_listeners_index,
+            input_handlers_index: self.input_handlers_index - from.input_handlers_index
+                + to.input_handlers_index,
+            cursor_styles_index: self.cursor_styles_index - from.cursor_styles_index
+                + to.cursor_styles_index,
+            accessed_element_states_index: self.accessed_element_states_index
+                - from.accessed_element_states_index
+                + to.accessed_element_states_index,
+            tab_handle_index: self.tab_handle_index - from.tab_handle_index + to.tab_handle_index,
+            line_layout_index: self
+                .line_layout_index
+                .rebase(&from.line_layout_index, &to.line_layout_index),
+        }
+    }
+
+    /// Whether this index lies within `range` (its ends included) in every buffer.
+    pub fn within(&self, range: &Range<Self>) -> bool {
+        let (a, b) = (&range.start, &range.end);
+        let within = |x: usize, a: usize, b: usize| (a..=b).contains(&x);
+        within(self.scene_index, a.scene_index, b.scene_index)
+            && within(self.mouse_listeners_index, a.mouse_listeners_index, b.mouse_listeners_index)
+            && within(self.input_handlers_index, a.input_handlers_index, b.input_handlers_index)
+            && within(self.cursor_styles_index, a.cursor_styles_index, b.cursor_styles_index)
+            && within(
+                self.accessed_element_states_index,
+                a.accessed_element_states_index,
+                b.accessed_element_states_index,
+            )
+            && within(self.tab_handle_index, a.tab_handle_index, b.tab_handle_index)
+            && self.line_layout_index.within(&(a.line_layout_index.clone()..b.line_layout_index.clone()))
+    }
 }
 
 impl Frame {
@@ -872,6 +953,7 @@ pub struct Window {
     pub(crate) needs_present: Rc<Cell<bool>>,
     /// gpuijs patch: the frame just drawn showed stale content; draw it again before presenting.
     redraw_before_present: Cell<bool>,
+    pressed_changed: Cell<bool>,
     /// gpuijs patch: the draw underway lays out without painting (see `layout_settled`).
     layout_only: Cell<bool>,
     /// gpuijs patch: when `draw_and_present_now` last presented.
@@ -880,6 +962,8 @@ pub struct Window {
     last_draw_time: Cell<Duration>,
     /// gpuijs patch: no frames are drawn or presented until then (see `hold_present`).
     hold_present_until: Cell<Option<Instant>>,
+    /// gpuijs patch: the app's own hold, set where `hold_present` can't be (see `set_present_gate`).
+    present_gate: Option<Rc<Cell<Option<Instant>>>>,
     /// gpuijs patch: when a frame was last presented (see `last_present`).
     last_present: Cell<Instant>,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
@@ -1062,7 +1146,9 @@ impl Window {
 
                 let held = handle
                     .update(&mut cx, |_, window, _| {
-                        window.hold_present_until.get().is_some_and(|t| Instant::now() < t)
+                        let now = Instant::now();
+                        window.hold_present_until.get().is_some_and(|t| now < t)
+                            || window.present_gate.as_ref().and_then(|g| g.get()).is_some_and(|t| now < t)
                     })
                     .unwrap_or(false);
                 if held {
@@ -1289,10 +1375,12 @@ impl Window {
             hovered,
             needs_present,
             redraw_before_present: Cell::new(false),
+            pressed_changed: Cell::new(false),
             layout_only: Cell::new(false),
             last_eager_present: Cell::new(None),
             last_draw_time: Cell::new(Duration::ZERO),
             hold_present_until: Cell::new(None),
+            present_gate: None,
             last_present: Cell::new(Instant::now()),
             last_input_timestamp,
             refreshing: false,
@@ -1435,6 +1523,12 @@ impl Window {
         self.hold_present_until.set(until);
     }
 
+    /// gpuijs patch: display refreshes also neither draw nor present until the time `gate` holds,
+    /// which the app sets as it hands input to code that will change the window for it.
+    pub fn set_present_gate(&mut self, gate: Rc<Cell<Option<Instant>>>) {
+        self.present_gate = Some(gate);
+    }
+
     /// gpuijs patch: called while drawing, when what this draw laid out turns out to be stale (an
     /// element measured last frame came into view as a placeholder): the frame is drawn again
     /// before it is presented. Outside a draw it is the same as `refresh`.
@@ -1505,6 +1599,62 @@ impl Window {
         self.last_present.get()
     }
 
+    /// gpuijs patch: the drawn frame's paint operations and hitboxes as text, to check a frame
+    /// drawn with replays (`replay_paint`) against the same frame drawn from scratch.
+    pub fn frame_digest(&self) -> Vec<String> {
+        let frame = &self.rendered_frame;
+        // Clips as what they cut of each thing: a moved replay keeps them in another form. What
+        // shows nothing is left out: a moved replay still draws what moved out of its clip, which
+        // a fresh draw cuts.
+        let ops = frame.scene.paint_operations.iter().filter_map(|op| match op {
+            crate::scene::PaintOperation::Primitive(p) => {
+                if p.bounds().intersect(&p.content_mask().bounds).is_empty() {
+                    return None;
+                }
+                let mut p = p.clone();
+                p.clip_to_bounds();
+                Some(format!("{:?}", crate::scene::PaintOperation::Primitive(p)))
+            }
+            // What layers do shows in the orders of what they hold.
+            crate::scene::PaintOperation::Culled(_)
+            | crate::scene::PaintOperation::StartLayer(_)
+            | crate::scene::PaintOperation::EndLayer => None,
+            op => Some(format!("{op:?}")),
+        });
+        let hitboxes = frame.hitboxes.iter().map(|h| {
+            let hit = h.bounds.intersect(&h.content_mask.bounds);
+            let hit = if hit.is_empty() { None } else { Some(hit) };
+            format!("hitbox {:?} {hit:?} {:?}", h.bounds, h.behavior)
+        });
+        ops.chain(hitboxes).collect()
+    }
+
+    /// gpuijs patch: something changed since the last draw, which the next frame draws.
+    pub fn is_dirty(&self) -> bool {
+        self.invalidator.is_dirty()
+    }
+
+    /// gpuijs patch: a press changed what elements show (`active` styles, pending clicks): the
+    /// window redraws without invalidating replays, and the app rebuilds what the press is over
+    /// (`take_pressed`).
+    pub fn refresh_pressed(&mut self) {
+        if self.invalidator.not_drawing() {
+            self.pressed_changed.set(true);
+            self.invalidator.set_dirty(true);
+        }
+    }
+
+    /// gpuijs patch: whether a press changed what elements show since this was last asked.
+    pub fn take_pressed(&self) -> bool {
+        self.pressed_changed.take()
+    }
+
+    /// gpuijs patch: the whole window is being drawn again (`refresh`), so nothing drawn last
+    /// frame may be replayed: element state (a press) may have changed what it shows.
+    pub fn is_refreshing(&self) -> bool {
+        self.refreshing
+    }
+
     /// gpuijs patch: this draw will be redone before it is presented (see `redraw_before_present`).
     pub fn redraw_pending(&self) -> bool {
         self.redraw_before_present.get()
@@ -1542,7 +1692,8 @@ impl Window {
 
     /// Remove focus from all elements within this context's window.
     pub fn blur(&mut self) {
-        if !self.focus_enabled {
+        // gpuijs patch: blurring nothing changes nothing (a press outside every field blurs).
+        if !self.focus_enabled || self.focus.is_none() {
             return;
         }
 
@@ -2065,7 +2216,13 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
-        self.draw_inner(cx, false)
+        let arena_clear_needed = self.draw_inner(cx, false);
+        // gpuijs patch: a draw found stale (see `redraw_before_present`) is drawn again before
+        // anything presents it.
+        if self.redraw_before_present.take() {
+            self.invalidator.set_dirty(true);
+        }
+        arena_clear_needed
     }
 
     fn draw_inner(&mut self, cx: &mut App, layout_only: bool) -> ArenaClearNeeded {
@@ -2352,44 +2509,50 @@ impl Window {
     ) -> SmallVec<[usize; 8]> {
         assert_eq!(self.element_id_stack.len(), 0);
 
-        let mut deferred_draws = mem::take(&mut self.next_frame.deferred_draws);
+        // gpuijs patch: nested deferred draws are added to the frame's list as they are made, not
+        // to a list of their own appended after, so prepaint ranges recorded inside a deferred
+        // draw index the frame's list (see `Window::replay_prepaint`).
         let mut order = SmallVec::<[usize; 8]>::from_slice(deferred_draw_indices);
         let mut position = 0;
         while position < order.len() {
-            let deferred_draw = &mut deferred_draws[order[position]];
+            let ix = order[position];
+            let deferred_draw = &mut self.next_frame.deferred_draws[ix];
+            let mut element = deferred_draw.element.take();
+            let parent_node = deferred_draw.parent_node;
+            let current_view = deferred_draw.current_view;
+            let content_mask = deferred_draw.content_mask.clone();
+            let absolute_offset = deferred_draw.absolute_offset;
+            let reused_range = deferred_draw.prepaint_range.clone();
             self.element_id_stack
                 .clone_from(&deferred_draw.element_id_stack);
             self.text_style_stack
                 .clone_from(&deferred_draw.text_style_stack);
-            self.next_frame
-                .dispatch_tree
-                .set_active_node(deferred_draw.parent_node);
+            self.next_frame.dispatch_tree.set_active_node(parent_node);
 
+            let first = self.next_frame.deferred_draws.len();
             let prepaint_start = self.prepaint_index();
-            if let Some(element) = deferred_draw.element.as_mut() {
-                self.with_rendered_view(deferred_draw.current_view, |window| {
-                    window.with_content_mask(deferred_draw.content_mask.clone(), |window| {
-                        window
-                            .with_absolute_element_offset(deferred_draw.absolute_offset, |window| {
-                                element.prepaint(window, cx)
-                            })
+            if let Some(element) = element.as_mut() {
+                self.with_rendered_view(current_view, |window| {
+                    window.with_content_mask(content_mask, |window| {
+                        window.with_absolute_element_offset(absolute_offset, |window| {
+                            element.prepaint(window, cx)
+                        })
                     });
                 })
             } else {
-                self.reuse_prepaint(deferred_draw.prepaint_range.clone());
+                self.reuse_prepaint(reused_range);
             }
             let prepaint_end = self.prepaint_index();
+            let deferred_draw = &mut self.next_frame.deferred_draws[ix];
+            deferred_draw.element = element;
             deferred_draw.prepaint_range = prepaint_start..prepaint_end;
 
-            let nested = mem::take(&mut self.next_frame.deferred_draws);
-            let first = deferred_draws.len();
-            let mut nested_order: SmallVec<[usize; 8]> = (first..first + nested.len()).collect();
-            nested_order.sort_by_key(|ix| nested[ix - first].priority);
-            deferred_draws.extend(nested);
+            let deferred_draws = &self.next_frame.deferred_draws;
+            let mut nested_order: SmallVec<[usize; 8]> = (first..deferred_draws.len()).collect();
+            nested_order.sort_by_key(|ix| deferred_draws[*ix].priority);
             position += 1;
             order.insert_many(position, nested_order);
         }
-        self.next_frame.deferred_draws = deferred_draws;
         self.element_id_stack.clear();
         self.text_style_stack.clear();
         order
@@ -2424,7 +2587,8 @@ impl Window {
         self.element_id_stack.clear();
     }
 
-    pub(crate) fn prepaint_index(&self) -> PrepaintStateIndex {
+    /// Where the next prepaint begins (gpuijs patch: public, for `replay_prepaint`).
+    pub fn prepaint_index(&self) -> PrepaintStateIndex {
         PrepaintStateIndex {
             hitboxes_index: self.next_frame.hitboxes.len(),
             tooltips_index: self.next_frame.tooltip_requests.len(),
@@ -2433,6 +2597,12 @@ impl Window {
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             line_layout_index: self.text_system.layout_index(),
         }
+    }
+
+    /// gpuijs patch: what the last frame's elements added in `range` as they prepainted, added to
+    /// this frame unchanged, as cached views reuse theirs.
+    pub fn replay_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        self.reuse_prepaint(range)
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
@@ -2485,7 +2655,8 @@ impl Window {
         );
     }
 
-    pub(crate) fn paint_index(&self) -> PaintIndex {
+    /// Where the next paint begins (gpuijs patch: public, for `replay_paint`).
+    pub fn paint_index(&self) -> PaintIndex {
         PaintIndex {
             scene_index: self.next_frame.scene.len(),
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
@@ -2497,7 +2668,85 @@ impl Window {
         }
     }
 
+    /// gpuijs patch: what the last frame's elements painted in `range`, painted again unchanged.
+    pub fn replay_paint(&mut self, range: Range<PaintIndex>) {
+        self.reuse_paint(range)
+    }
+
+    /// gpuijs patch: whether `replay_prepaint_moved` and `replay_paint_moved` can move what
+    /// `prepaint` and `paint` (ranges of the frame drawn last) drew inside the clip `from` by
+    /// `offset`: nothing in it is drawn deferred or takes text input, its hitboxes' clips move
+    /// exactly, and so does its painting (see `Scene::movable`), with what it left out as cut
+    /// entirely `culled_ok`.
+    pub fn movable(
+        &self,
+        prepaint: &Range<PrepaintStateIndex>,
+        paint: &Range<PaintIndex>,
+        from: &ContentMask<Pixels>,
+        offset: Point<Pixels>,
+        culled_ok: impl Fn(Bounds<Pixels>) -> bool,
+    ) -> bool {
+        let culled_ok = &culled_ok;
+        if prepaint.end.deferred_draws_index != prepaint.start.deferred_draws_index
+            || paint.end.input_handlers_index != paint.start.input_handlers_index
+        {
+            return false;
+        }
+        let scale = self.scale_factor();
+        // A hitbox cut entirely is as a primitive left out: it must stay out of view.
+        self.rendered_frame.hitboxes[prepaint.start.hitboxes_index..prepaint.end.hitboxes_index]
+            .iter()
+            .all(|h| match h.bounds.intersect(&h.content_mask.bounds).is_empty() {
+                true => culled_ok(h.bounds),
+                false => crate::scene::moved_clip_exact(&h.content_mask, from, &offset),
+            })
+            && self.rendered_frame.scene.movable(paint.start.scene_index..paint.end.scene_index, &from.scale(scale), offset.scale(scale), |b| {
+                culled_ok(Bounds::new(
+                    point(px(b.origin.x.0 / scale), px(b.origin.y.0 / scale)),
+                    size(px(b.size.width.0 / scale), px(b.size.height.0 / scale)),
+                ))
+            })
+    }
+
+    /// gpuijs patch: `replay_prepaint`, moved by `offset` (whole device pixels), for an element
+    /// that moved since (scrolled), from inside the clip `from` to inside `to`. Only for ranges
+    /// `movable_extent` accepted.
+    pub fn replay_prepaint_moved(
+        &mut self,
+        range: Range<PrepaintStateIndex>,
+        offset: Point<Pixels>,
+        from: &ContentMask<Pixels>,
+        to: &ContentMask<Pixels>,
+    ) {
+        let start = self.next_frame.hitboxes.len();
+        self.reuse_prepaint(range);
+        for h in &mut self.next_frame.hitboxes[start..] {
+            h.bounds.origin = h.bounds.origin + offset;
+            h.content_mask = crate::scene::moved_mask(&h.content_mask, offset, from, to);
+        }
+    }
+
+    /// gpuijs patch: `replay_paint`, moved (see `replay_prepaint_moved`).
+    pub fn replay_paint_moved(
+        &mut self,
+        range: Range<PaintIndex>,
+        offset: Point<Pixels>,
+        from: &ContentMask<Pixels>,
+        to: &ContentMask<Pixels>,
+    ) {
+        let scale = self.scale_factor();
+        self.reuse_paint_at(range, Some((offset.scale(scale), from.scale(scale), to.scale(scale))))
+    }
+
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
+        self.reuse_paint_at(range, None)
+    }
+
+    fn reuse_paint_at(
+        &mut self,
+        range: Range<PaintIndex>,
+        moved: Option<(Point<ScaledPixels>, ContentMask<ScaledPixels>, ContentMask<ScaledPixels>)>,
+    ) {
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
@@ -2529,10 +2778,13 @@ impl Window {
 
         self.text_system
             .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
-        self.next_frame.scene.replay(
-            range.start.scene_index..range.end.scene_index,
-            &self.rendered_frame.scene,
-        );
+        let ops = range.start.scene_index..range.end.scene_index;
+        match moved {
+            Some((offset, from, to)) => {
+                self.next_frame.scene.replay_moved(ops, &self.rendered_frame.scene, offset, &from, &to)
+            }
+            None => self.next_frame.scene.replay(ops, &self.rendered_frame.scene),
+        }
     }
 
     /// Push a text style onto the stack, and call a function with that style active.
@@ -2762,6 +3014,7 @@ impl Window {
                     let task = task.clone();
                     async move |cx| {
                         task.await;
+                        ASSETS_LOADED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
                         cx.on_next_frame(move |_, cx| {
                             cx.notify(entity_id);
@@ -5613,6 +5866,14 @@ fn css_transform(
         rotation_scale: a,
         translation: [origin.0 - ao.0 + aa.0, origin.1 - ao.1 + aa.1],
     })
+}
+
+static ASSETS_LOADED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// gpuijs patch: how many assets `use_asset` has finished loading, so what was painted while one
+/// was loading (an image) isn't replayed once it has.
+pub fn assets_loaded() -> u64 {
+    ASSETS_LOADED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// gpuijs patch: the layout place of a unique element id alone (see `Window::reuse_layout`).

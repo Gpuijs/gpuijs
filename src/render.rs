@@ -36,6 +36,7 @@ use crate::media::{self, Player};
 use crate::sticky::Sticky;
 use crate::native;
 use crate::protocol::{Msg, Op, Props};
+use crate::retain::{Records, Recorder, Retained};
 use crate::svg;
 use crate::transition::Look;
 use crate::tree::{self, BODY, HTML, IdMap, IdSet, Tree};
@@ -74,8 +75,19 @@ const SVG_HOT: Duration = Duration::from_secs(5);
 /// Writes events back to the JS side. A thread does the writing: JS stops reading the socket while
 /// it waits on a layout sync, and a full socket must not block the UI thread that answers the sync.
 #[derive(Clone)]
-/// The channel to JS, and when JS was sent input it hasn't reported done with (`Msg::Settled`).
-pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<Option<Instant>>>, Rc<Cell<bool>>);
+/// The channel to JS, when JS was sent input it hasn't reported done with (`Msg::Settled`), how
+/// many input events it was sent, until when display refreshes wait for it (`gate`), the number of
+/// the last one that wasn't the host carrying out what JS asked (`Msg::Insert`, `Msg::Key`), and
+/// whether the host is doing that now.
+pub struct Bridge(
+    std::sync::mpsc::Sender<String>,
+    Rc<Cell<Option<Instant>>>,
+    Rc<Cell<bool>>,
+    Rc<Cell<u64>>,
+    Rc<Cell<Option<Instant>>>,
+    Rc<Cell<u64>>,
+    Rc<Cell<bool>>,
+);
 
 /// Events that aren't input: JS sends no `settled` for them (see `Msg::Settled`).
 const NOT_INPUT: [&str; 14] = [
@@ -127,7 +139,7 @@ impl Bridge {
                 }
             }
         });
-        Bridge(tx, Rc::default(), Rc::default())
+        Bridge(tx, Rc::default(), Rc::default(), Rc::default(), Rc::default(), Rc::default(), Rc::default())
     }
 
     /// JS was sent input it hasn't reported done with (`Msg::Settled`).
@@ -144,6 +156,14 @@ impl Bridge {
 
     fn settled(&self) {
         self.1.set(None);
+        self.4.set(None);
+    }
+
+    /// While JS handles input (but a wheel step, which the host scrolls at once), display
+    /// refreshes draw nothing: the frame wouldn't be shown before JS is done (`input_hold`), and
+    /// drawing it held up JS's forced layouts behind it. Up to 500ms.
+    fn gate(&self) -> Rc<Cell<Option<Instant>>> {
+        self.4.clone()
     }
 
     /// Measured rects changed: JS is told once, and reads them all when it gets to it (`Msg::Rects`).
@@ -184,13 +204,42 @@ impl Bridge {
         extra["t"] = json!("event");
         extra["id"] = json!(id);
         extra["type"] = json!(kind);
-        if !NOT_INPUT.contains(&kind) {
+        // A wheel step the host scrolls at once (see `wheel_blocks`) shows without waiting for JS.
+        if !NOT_INPUT.contains(&kind) && !(kind == "wheel" && extra["blocking"] == json!(false)) {
             if self.1.get().is_none() {
                 self.1.set(Some(Instant::now()));
+            }
+            self.3.set(self.3.get() + 1);
+            extra["input"] = json!(self.3.get());
+            if !self.6.get() {
+                self.5.set(self.3.get());
+            }
+            if kind != "wheel" && self.4.get().is_none_or(|t| t < Instant::now()) {
+                self.4.set(Some(Instant::now() + Duration::from_millis(500)));
             }
         }
         self.send(extra);
     }
+}
+
+thread_local! {
+    /// The wheel gesture under way: when its last step came, and whether JS cancelled its first
+    /// (`None` until JS says, see `Msg::Wheeled`).
+    static WHEEL_GESTURE: Cell<Option<(Instant, Option<bool>)>> = const { Cell::new(None) };
+}
+
+/// Whether a wheel step over a listener that may cancel it waits for JS before anything scrolls.
+/// As in Chrome, only a gesture's first does, and the rest if that one was cancelled (or JS hasn't
+/// said yet): the others scroll at once, and JS hears them as it gets to them, uncancellable.
+/// CodeMirror's listener redraws its lines, and a trackpad scroll waited on that every step.
+fn wheel_blocks(phase: gpui::TouchPhase) -> bool {
+    WHEEL_GESTURE.with(|g| {
+        let now = Instant::now();
+        let ongoing = g.get().filter(|&(at, _)| !matches!(phase, gpui::TouchPhase::Started) && now - at < Duration::from_millis(300));
+        let prevented = ongoing.and_then(|(_, p)| p);
+        g.set(Some((now, prevented)));
+        prevented != Some(false)
+    })
 }
 
 /// An SVG's markup drawn to pixels, or none (warned about once) if it can't be.
@@ -304,7 +353,7 @@ struct Input {
     inert: Rc<Cell<bool>>,
     placeholder_color: Rc<Cell<Option<gpui::Hsla>>>,
     grows: Rc<Cell<bool>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 pub struct Root {
@@ -394,8 +443,10 @@ pub struct Root {
     /// changed the text, children or scroll of (what `changes` doesn't carry).
     state_changed: IdSet,
     layout_touched: IdSet,
-    /// Measured boxes under each of their ancestors, for `reused`.
+    /// Measured boxes under each topmost box nothing changed under, for `reused`, and each
+    /// unchanged box's topmost one.
     measured_under: RefCell<IdMap<Vec<u64>>>,
+    measured_top: RefCell<IdMap<u64>>,
     sync_pipe: Rc<RefCell<std::fs::File>>,
     /// Query containers' laid-out sizes, which `@container` rules read.
     container_sizes: Rc<RefCell<IdMap<(f32, f32)>>>,
@@ -436,6 +487,51 @@ pub struct Root {
     keep: IdSet,
     /// The list being built and the child before the one being built in it, for that child's probe.
     in_list: Cell<Option<(u64, u64)>>,
+    /// Boxes' prepaint and paint as last drawn, replayed where nothing under a box changed (see
+    /// `retain`): whether this draw records them, and whether it may replay them.
+    records: Rc<Records>,
+    record: Cell<bool>,
+    replay: Cell<bool>,
+    /// What changed (as `stale_seed` in `render`) since the last full draw: layouts JS waits on
+    /// come between them.
+    unpainted: IdSet,
+    /// SVG pictures this build showed, which a box's record keeps for its replays.
+    frame_svgs: RefCell<Vec<String>>,
+    /// Counts what this build made that must be built every draw (a field, a video), and images
+    /// (which load): a box whose build changed the first isn't recorded.
+    unretainable: Cell<u64>,
+    images: Cell<u64>,
+    /// Measured boxes this build drew, which a record keeps to report where they moved, and what
+    /// was built that can't be drawn moved (see `Record::movable`).
+    frame_measured: RefCell<Vec<(u64, Measure)>>,
+    unmovable: Cell<u64>,
+    /// Boxes drawn from where they are (see `built_unmovable`), and the box being built.
+    unmovable_boxes: RefCell<IdSet>,
+    building: Cell<u64>,
+    /// A layout JS waited on restyled everything: the next full draw replays nothing.
+    repaint_all: bool,
+    /// Boxes replayed this draw.
+    replayed: Cell<usize>,
+    /// The page's fixed boxes in paint order with their z-index (see `fixed_order`), and every
+    /// styled fixed box, until the next commit or restyle.
+    fixed_cache: RefCell<Option<Vec<(u64, i32)>>>,
+    fixed_styled: RefCell<Option<Vec<u64>>>,
+    /// The innermost box under the last press, rebuilt as the press starts and ends.
+    pressed: Option<u64>,
+    /// The field focused when last drawn (see the stale set).
+    focused_input: Option<u64>,
+    /// `GPUIJS_CHECK_RETAIN`: a draw that replayed boxes is drawn again from scratch and the two
+    /// frames compared; the first's digest while the second draws.
+    check: Option<Option<Vec<String>>>,
+    replayed_ids: RefCell<Vec<u64>>,
+    check_replayed: RefCell<Vec<u64>>,
+    /// Messages from JS applied so far: a check compares only frames with none between them.
+    applied: u64,
+    /// Commits and stylesheet updates applied so far, and as many as the last layout had: JS
+    /// counts the ones it sent, and needs no forced layout when that one had them all.
+    layout_changes: u64,
+    laid_out: u64,
+    check_at: (u64, u64),
 }
 
 impl Root {
@@ -467,31 +563,48 @@ impl Root {
                         continue;
                     }
                     Msg::Insert { id, text } => {
+                        shell.6.set(true);
                         let _ = this.update(cx, |root, cx| {
                             if let Some(input) = root.inputs.get(&id) {
                                 input.entity.update(cx, |input, cx| input.replace(None, &text, cx));
                             }
                         });
+                        shell.6.set(false);
                         continue;
                     }
                     Msg::Key { id, keystroke } => {
+                        shell.6.set(true);
                         let _ = this.update(cx, |root, cx| {
                             if let Some(input) = root.inputs.get(&id) {
                                 input.entity.update(cx, |input, cx| input.key_default(&keystroke, cx));
                             }
                         });
+                        shell.6.set(false);
                         continue;
                     }
                     msg => msg,
                 };
                 let sync = matches!(msg, Msg::Sync);
-                let settled = matches!(msg, Msg::Settled);
+                // A `settled` sent before JS got what the host did for it since (a key's text,
+                // typed once its keydown listeners let it) waits for that: its draw would hold up
+                // JS's work on it (CodeMirror's forced layouts waited behind it). Newer input from
+                // the user (a scroll's next wheel steps) doesn't: each settle is shown.
+                if let Msg::Settled { input: Some(n) } = msg
+                    && n < shell.3.get()
+                    && n >= shell.5.get()
+                {
+                    continue;
+                }
+                // A wheel step nothing cancelled shows as soon as its listeners have run, as Chrome
+                // scrolls then: CodeMirror's has drawn the lines it brings into view.
+                let settled = matches!(msg, Msg::Settled { .. } | Msg::Wheeled { prevented: false });
+                let bench_reply = matches!(msg, Msg::Bench { .. });
                 if gpui::profile::enabled() {
                     let kind = match &msg {
                         Msg::Commit { ops } => format!("commit ({} ops)", ops.len()),
                         Msg::Sync => "sync".into(),
                         Msg::Rects => "rects".into(),
-                        Msg::Settled => "settled".into(),
+                        Msg::Settled { .. } => "settled".into(),
                         Msg::Frame => "frame".into(),
                         Msg::Styles { .. } | Msg::Css { .. } => "styles".into(),
                         _ => "other".into(),
@@ -558,12 +671,23 @@ impl Root {
                     });
                     continue;
                 }
+                // JS can answer a bench input after it settled (see `answer_bench`).
+                if bench_reply {
+                    let _ = cx.update_window(window, |_, window, cx| {
+                        let idle = !window.is_dirty() && !shell.unsettled();
+                        let _ = this.update(cx, |root, cx| root.answer_bench(idle, cx));
+                    });
+                }
                 let input_hold = shell.input_hold();
                 let _ = cx.update_window(window, |_, window, _| window.hold_present(input_hold));
                 // JS is done with an input: all it changed (and the host's own changes for it)
                 // goes to the GPU now, not at the next refresh.
                 if settled {
                     let _ = cx.update_window(window, |_, window, cx| window.draw_and_present_now(cx));
+                    let _ = cx.update_window(window, |_, window, cx| {
+                        let idle = !window.is_dirty();
+                        let _ = this.update(cx, |root, cx| root.answer_bench(idle, cx));
+                    });
                     continue;
                 }
                 if !redraws {
@@ -685,6 +809,7 @@ impl Root {
             state_changed: IdSet::default(),
             layout_touched: IdSet::default(),
             measured_under: RefCell::default(),
+            measured_top: RefCell::default(),
             sync_pipe: Rc::new(RefCell::new(sync_pipe)),
             container_sizes: Rc::default(),
             containing_blocks: Rc::default(),
@@ -708,6 +833,30 @@ impl Root {
             animated: RefCell::default(),
             keep: IdSet::default(),
             in_list: Cell::new(None),
+            records: Rc::default(),
+            record: Cell::new(false),
+            replay: Cell::new(false),
+            unpainted: IdSet::default(),
+            frame_svgs: RefCell::default(),
+            unretainable: Cell::new(0),
+            images: Cell::new(0),
+            frame_measured: RefCell::default(),
+            unmovable: Cell::new(0),
+            unmovable_boxes: RefCell::default(),
+            building: Cell::new(0),
+            repaint_all: false,
+            replayed: Cell::new(0),
+            fixed_cache: RefCell::default(),
+            fixed_styled: RefCell::default(),
+            pressed: None,
+            focused_input: None,
+            check: None,
+            applied: 0,
+            layout_changes: 0,
+            laid_out: 0,
+            replayed_ids: RefCell::default(),
+            check_replayed: RefCell::default(),
+            check_at: (0, 0),
         }
     }
 
@@ -749,6 +898,9 @@ impl Root {
                     (bench::Input::Key { text }, false) => Some(text.clone()),
                     _ => None,
                 };
+                if gpui::profile::enabled() {
+                    eprintln!("[gpuijs profile] {:>9.1} inject {input:?}", gpui::profile::clock().as_secs_f64() * 1000.);
+                }
                 bench::inject(&input, focused, window, cx, move |start, window, cx| {
                     // Typed into focused editable content as the platform's input handler would.
                     if let Some(text) = typed {
@@ -773,6 +925,42 @@ impl Root {
     /// The window was shown or hidden (minimised, covered, another Space). Hidden, it gets no
     /// frames, so CSS animations wait; JS hears it to pause `requestAnimationFrame`, as browsers
     /// do for background tabs.
+    /// Replies to the benchmark driver for inputs JS has handled, once a frame with what they
+    /// changed has been drawn: when the GPU finishes it. `settled`: JS is done and the window has
+    /// nothing more to draw, so the last frame drawn already shows them.
+    fn answer_bench(&mut self, settled: bool, cx: &mut Context<Self>) {
+        let Some(bench) = &mut self.bench else { return };
+        for (id, start, effects) in std::mem::take(&mut bench.handled) {
+            let drawn = bench.draws.iter().find(|(drawn, _)| *drawn >= effects);
+            let Some(&(_, frame)) = drawn.or(bench.draws.back().filter(|_| settled)) else {
+                bench.handled.push((id, start, effects));
+                continue;
+            };
+            // Nothing drawn since the input: it changed nothing to show.
+            if bench.draws.back().is_some_and(|(drawn, _)| *drawn < start) {
+                bench.replies.send(json!({ "id": id, "ms": start.elapsed().as_secs_f64() * 1000. }));
+                continue;
+            }
+            let replies = bench.replies.clone();
+            cx.spawn(async move |_, cx| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let ms = loop {
+                    if let Some(done) = gpui::profile::frame_completed_at(frame) {
+                        break Some(done.duration_since(start).as_secs_f64() * 1000.);
+                    }
+                    if Instant::now() > deadline {
+                        break None;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_micros(250))
+                        .await;
+                };
+                replies.send(json!({ "id": id, "ms": ms }));
+            })
+            .detach();
+        }
+    }
+
     pub fn visibility_changed(&mut self, window: &Window) {
         let visible = window.is_window_visible();
         if visible != self.visible {
@@ -808,6 +996,7 @@ impl Root {
     }
 
     fn handle(&mut self, msg: Msg) {
+        self.applied += 1;
         match msg {
             Msg::Css { text } => match Stylesheet::parse(&text) {
                 Ok(sheet) => {
@@ -817,6 +1006,7 @@ impl Root {
                 Err(e) => eprintln!("[gpuijs] stylesheet rejected: {e:#}"),
             },
             Msg::Styles { sheets } => {
+                self.layout_changes += 1;
                 // Libraries like Emotion append rules as new styles render: when only the end grew,
                 // only what was added is parsed, after the rest as in source order.
                 let added = appended(&self.injected, &sheets);
@@ -831,7 +1021,17 @@ impl Root {
                 }
             }
             Msg::Sync => {}
-            Msg::Settled => self.bridge.settled(),
+            Msg::Settled { .. } => self.bridge.settled(),
+            Msg::Wheeled { prevented } => {
+                WHEEL_GESTURE.with(|g| {
+                    if let Some((at, None)) = g.get() {
+                        g.set(Some((at, Some(prevented))));
+                    }
+                });
+                if !prevented {
+                    self.bridge.settled();
+                }
+            }
             Msg::Frame | Msg::Rects => unreachable!("handled before it reaches the root"),
             // The window opened with these; a second `new Window` throws in JS.
             Msg::Window { .. } => {}
@@ -880,6 +1080,7 @@ impl Root {
                 }
             }
             Msg::Commit { ops } => {
+                self.layout_changes += 1;
                 if let Some(bench) = &mut self.bench {
                     bench.last_commit = Some(Instant::now());
                 }
@@ -938,10 +1139,13 @@ impl Root {
                             continue;
                         }
                         Op::Hover(target) => {
-                            self.svg_hover =
+                            let hover: Vec<u64> =
                                 std::iter::successors(*target, |&n| self.tree.get(n).parent)
                                     .take_while(|&n| self.tree.get(n).tag != "svg")
                                     .collect();
+                            // The shapes it leaves and enters repaint.
+                            self.state_changed.extend(self.svg_hover.iter().chain(&hover).copied());
+                            self.svg_hover = hover;
                             continue;
                         }
                         Op::Set(id, props) => {
@@ -1119,6 +1323,11 @@ impl Root {
                             root.bridge.event(id, "blur", json!({}));
                             root.set_state(id, |s| s.focused = false, cx)
                         }),
+                        // Drawn again as it changes (scrolled, edited), not replayed (see `retain`).
+                        cx.observe(&entity, move |root, _, cx| {
+                            root.state_changed.insert(id);
+                            cx.notify();
+                        }),
                     ];
                     self.inputs.insert(
                         id,
@@ -1219,7 +1428,15 @@ impl Root {
         let scrolls = self.scrolls.borrow();
         let under = self.measured_under.borrow();
         let own = self.tree.get(id).props.measure.then_some(id);
-        for &m in under.get(&id).into_iter().flatten().chain(&own) {
+        // Not a topmost unchanged box (one above it couldn't be reused): those of its top
+        // that are inside it.
+        let inside = |m: u64| std::iter::successors(Some(m), |&a| self.tree.get(a).parent).any(|a| a == id);
+        let listed: Vec<u64> = match (under.get(&id), self.measured_top.borrow().get(&id)) {
+            (Some(list), _) => list.clone(),
+            (None, Some(t)) => under.get(t).into_iter().flatten().copied().filter(|&m| m != id && inside(m)).collect(),
+            (None, None) => Vec::new(),
+        };
+        for &m in listed.iter().chain(&own) {
             let Some(c) = self.styles.get(&m).filter(|c| c.disp != Disp::None) else { continue };
             // The scroll containers between the box and it, whose offsets move it.
             let mut handles = Vec::new();
@@ -1239,7 +1456,6 @@ impl Root {
     }
 
     fn build_box(&self, id: u64) -> Option<AnyElement> {
-        let node = self.tree.get(id);
         let c = self.styles.get(&id)?;
         if c.disp == Disp::None {
             return None;
@@ -1252,7 +1468,87 @@ impl Root {
             self.in_list.take();
             return Some(gpui::profile::time("reused", || self.reused(id)).into_any_element());
         }
+        if let Some(el) = self.retained(id) {
+            return Some(el);
+        }
+        let marks = (
+            self.unretainable.get(),
+            self.images.get(),
+            self.frame_svgs.borrow().len(),
+            self.editables.borrow().len(),
+            self.frame_measured.borrow().len(),
+            self.unmovable.get(),
+        );
+        let outer = self.building.replace(id);
+        let el = self.fresh_box(id, c);
+        self.building.set(outer);
+        let el = el?;
+        if !self.record.get() || self.unretainable.get() != marks.0 {
+            return Some(el);
+        }
+        Some(
+            Recorder {
+                id,
+                inner: el,
+                records: self.records.clone(),
+                svgs: self.frame_svgs.borrow()[marks.2..].into(),
+                editables: self.editables.borrow()[marks.3..].iter().map(|p| p.clone()).collect(),
+                assets: (self.images.get() != marks.1).then(gpui::assets_loaded),
+                measured: self.frame_measured.borrow()[marks.4..].into(),
+                movable: self.unmovable.get() == marks.5,
+            }
+            .into_any_element(),
+        )
+    }
+
+    /// Marks the box being built, and those around it, as drawn from where they are: never
+    /// replayed moved, and built again when a scroller above them scrolls.
+    fn built_unmovable(&self) {
+        self.unmovable.set(self.unmovable.get() + 1);
+        self.unmovable_boxes.borrow_mut().insert(self.building.get());
+    }
+
+    /// Marks the box being built, and those around it, as built every draw: never replayed.
+    fn every_draw(&self) {
+        self.unretainable.set(self.unretainable.get() + 1);
+    }
+
+    /// `id` drawn again as last drawn (see `retain`), if nothing under it changed since.
+    fn retained(&self, id: u64) -> Option<AnyElement> {
+        // A pseudo-element is stale with its box (see the stale set).
+        if !self.replay.get() || self.stale.borrow().contains(&(id & (PSEUDO_TEXT - 1))) {
+            return None;
+        }
+        let record = self.records.replayable(id)?;
+        if record.assets.is_some_and(|a| a != gpui::assets_loaded())
+            || !self.reusable.borrow().contains(&gpui::layout_place_for(&gpui::ElementId::unique(id)))
+        {
+            return None;
+        }
+        // What its build added to this frame's lists, its replay adds.
+        self.editables.borrow_mut().extend(record.editables.iter().map(|p| p.clone()));
+        let svgs = self.svgs.borrow();
+        for m in record.svgs.iter() {
+            if let Some((_, drawn)) = svgs.get(m) {
+                drawn.set(self.frame.get());
+            }
+        }
+        self.frame_svgs.borrow_mut().extend(record.svgs.iter().cloned());
+        self.frame_measured.borrow_mut().extend(record.measured.iter().copied());
+        if !record.movable {
+            self.unmovable.set(self.unmovable.get() + 1);
+        }
+        self.in_list.take();
+        self.replayed.set(self.replayed.get() + 1);
+        self.replayed_ids.borrow_mut().push(id);
+        Some(Retained { id, records: self.records.clone() }.into_any_element())
+    }
+
+    fn fresh_box(&self, id: u64, c: &Computed) -> Option<AnyElement> {
+        let node = self.tree.get(id);
         if let Some(input) = self.inputs.get(&id) {
+            // It keeps where it was painted, for the pointer and IME (see `TextInput::paint`).
+            self.built_unmovable();
             input.inert.set(c.no_pointer);
             input.placeholder_color.set(c.placeholder);
             input.grows.set(c.field_grows);
@@ -1272,6 +1568,12 @@ impl Root {
                 reported.editing.set(true);
             });
             return Some(el.into_any_element());
+        }
+        // Controls and pictures that change without a commit are built every draw.
+        let control = matches!(node.tag.as_str(), "select" | "progress" | "meter" | "canvas" | "video" | "audio")
+            || (node.tag == "input" && node.props.attrs.get("type").is_some_and(|t| t == "range"));
+        if control {
+            self.every_draw();
         }
         if node.tag == "select" {
             return Some(self.select(id, c));
@@ -1298,6 +1600,7 @@ impl Root {
             let Some(src) = &node.props.src else {
                 return None;
             };
+            self.images.set(self.images.get() + 1);
             // shortcut: local file paths and data: URLs only; URLs need an http client registered with gpui.
             let source = data_image(src).map_or_else(|| PathBuf::from(src).into(), ImageSource::from);
             let mut image = img(source)
@@ -1326,6 +1629,10 @@ impl Root {
         let mut el = self.boxed(id, c);
         // Sticky boxes aren't offset in flow; `Sticky` moves them while scrolled.
         let sticky_top = c.sticky.then(|| el.style().inset.top.take()).flatten();
+        // A sticky box moves as its scroller scrolls, and list markers count their siblings.
+        if c.sticky || self.marker(id).is_some() {
+            self.every_draw();
+        }
         let el = match self.marker(id) {
             // An inside marker leads the item's content, which keeps to its right.
             // shortcut: wrapped lines hang under the content, not back under the marker.
@@ -1341,6 +1648,8 @@ impl Root {
         let el = el.into_any_element();
         Some(match sticky_top {
             Some(Length::Definite(DefiniteLength::Absolute(top))) => {
+                // It is placed from where its scroller's clip is, not where it was drawn.
+                self.built_unmovable();
                 Sticky::new(el, top.to_pixels(px(REM))).into_any_element()
             }
             // shortcut: only `top` sticks; percent, `bottom`, `left` and `right` are ignored.
@@ -1350,6 +1659,18 @@ impl Root {
 
     /// `position: fixed` boxes, lifted out of the scrolling page into layers that fill the window
     /// (their containing block). Each layer carries the text style the box inherits where it sits.
+    /// Tells JS where the measured boxes inside boxes drawn moved (see `retain`) are now.
+    fn report_moved(&self) {
+        let moved = std::mem::take(&mut *self.records.moved.borrow_mut());
+        for (boxes, offset) in moved {
+            for &(id, measure) in boxes.iter() {
+                let Some(mut bounds) = self.measured.borrow().get(&id).copied() else { continue };
+                bounds.origin = bounds.origin + offset;
+                report_rect(&self.bridge, &self.measured, &self.rects, id, bounds, || measure.json());
+            }
+        }
+    }
+
     /// Unblocks JS waiting on a sync with every rect measured so far, once per request.
     fn answer_sync(&self) {
         if !self.sync_pending.replace(false) {
@@ -1361,7 +1682,8 @@ impl Root {
     /// Writes every measured rect that changed since JS last had them to the sync pipe.
     fn answer_rects(&self) {
         self.bridge.rects_read();
-        let mut reply = json!({ "rects": std::mem::take(&mut *self.rects.borrow_mut()) }).to_string();
+        let rects = std::mem::take(&mut *self.rects.borrow_mut());
+        let mut reply = json!({ "rects": rects, "laid": self.laid_out }).to_string();
         reply.push('\n');
         // One write: formatting straight into the pipe writes each piece apart, waking JS for each.
         if let Err(e) = self.sync_pipe.borrow_mut().write_all(reply.as_bytes()) {
@@ -1411,8 +1733,12 @@ impl Root {
         };
         let z_of = |id: u64| self.styles.get(&id).and_then(|c| c.z_index);
         let children_of = |id: u64| self.tree.get(id).children.clone();
-        let mut order = Vec::new();
-        fixed_order(HTML, None, &fixed, &z_of, &children_of, &mut order);
+        // A walk of the whole page: done again only after a commit or restyle.
+        let order = self.fixed_cache.borrow_mut().get_or_insert_with(|| {
+            let mut order = Vec::new();
+            fixed_order(HTML, None, &fixed, &z_of, &children_of, &mut order);
+            order
+        }).clone();
         let ids: IdSet = order.iter().map(|&(id, _)| id).collect();
         *self.fixed_wrappers.borrow_mut() = order
             .iter()
@@ -1708,6 +2034,7 @@ impl Root {
         let mut el = self.boxed(id, c);
         // The UA sheet's chevron, unless `appearance: none` took it away.
         if let Some(layer) = bg_image(c) {
+            self.images.set(self.images.get() + 1);
             el = el.child(layer);
         }
         let mut el = el.child(StyledText::new(chosen));
@@ -2059,8 +2386,10 @@ impl Root {
         }
         if !self.svg_fonts_ready && layers.iter().any(|m| m.contains("<text")) {
             // Holds the space until the font database is loaded; then the window redraws.
+            self.every_draw();
             return div().w(px(w)).h(px(h)).into_any_element();
         }
+        self.frame_svgs.borrow_mut().extend(layers.iter().cloned());
         let frame = self.frame.get();
         let mut svgs = self.svgs.borrow_mut();
         let mut shown = self.svg_shown.borrow_mut();
@@ -2096,6 +2425,9 @@ impl Root {
         }
         let showing = match previous {
             Some(previous) => {
+                // Its new picture shows when drawn, in a draw that builds it.
+                self.every_draw();
+                self.frame_svgs.borrow_mut().extend(previous.iter().cloned());
                 self.svg_jobs.borrow_mut().push((id, slow, layers.clone()));
                 previous.clone()
             }
@@ -2621,11 +2953,12 @@ impl Root {
         // shortcut: others can't cancel it; `preventDefault` doesn't stop the host's scrolling.
         if props.listens("wheel") && !no_pointer {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
-            let blocking = props.listens("wheelblock");
+            let blocks = props.listens("wheelblock");
             el = el.on_scroll_wheel(move |e, window, _| {
                 if reported.wheel.replace(true) {
                     return;
                 }
+                let blocking = blocks && wheel_blocks(e.touch_phase);
                 if blocking {
                     window.prevent_default();
                 }
@@ -2683,6 +3016,7 @@ impl Root {
                 self.rects.clone(),
             );
             let measure = Measure::of(c);
+            self.frame_measured.borrow_mut().push((id, measure));
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
             // padding box, which the borders grow to the border box JS reads.
             let probe = canvas(
@@ -3052,9 +3386,14 @@ impl Root {
             el = el.child(layer.absolute().top_0().left_0().size_full());
         }
         if let Some(layer) = self.styles.get(&id).and_then(|c| bg_image(c)) {
+            self.images.set(self.images.get() + 1);
             el = el.child(layer);
         }
         let runs = self.list_runs(&mut el, id, disp, &kids);
+        // What a culled list builds depends on where it is.
+        if runs.is_some() {
+            self.built_unmovable();
+        }
         let list = runs.as_ref().map(|runs| (id, runs));
         if flex_or_grid {
             // Flex and grid items are blockified; each run of text is one anonymous item.
@@ -3369,6 +3708,7 @@ impl Root {
         marks.caret_color = std::iter::successors(Some(first), |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.color);
         self.editables.borrow_mut().push(editing::Para { host, layout: layout.clone(), segments });
+        self.built_unmovable();
         let marks = canvas(|_, _, _| {}, move |_, _, window, _| editing::paint(&layout, &marks, window))
             .absolute()
             .size_full();
@@ -3540,6 +3880,8 @@ impl Root {
         if marks.is_empty() {
             return text;
         }
+        // Its rects are reported per character, where it is.
+        self.built_unmovable();
         let (bridge, measured, rects) = (self.bridge.clone(), self.measured.clone(), self.rects.clone());
         let probe = canvas(
             move |_, _, _| {
@@ -3710,6 +4052,7 @@ impl Root {
     /// wrapping row, on a shared baseline, so lines still break between words. A span's box
     /// paints behind its words, its start and end edges on its first and last.
     fn word_boxes(&self, ids: &[u64]) -> AnyElement {
+        self.built_unmovable();
         use crate::css::props::VAlign;
         struct Segment {
             text: String,
@@ -3989,6 +4332,8 @@ impl gpui::EntityInputHandler for Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.laid_out = self.layout_changes;
+        window.set_present_gate(self.bridge.gate());
         // An injected input's time runs until the GPU has finished the first frame drawn with all
         // it changed: a recent draw's, or this one's.
         if let Some(bench) = &mut self.bench {
@@ -3998,32 +4343,8 @@ impl Render for Root {
             if bench.draws.len() > 32 {
                 bench.draws.pop_front();
             }
-            for (id, start, effects) in std::mem::take(&mut bench.handled) {
-                let frame = bench
-                    .draws
-                    .iter()
-                    .find(|(drawn, _)| *drawn >= effects)
-                    .map(|d| d.1);
-                let Some(frame) = frame else { continue };
-                let replies = bench.replies.clone();
-                cx.spawn(async move |_, cx| {
-                    let deadline = Instant::now() + Duration::from_secs(2);
-                    let ms = loop {
-                        if let Some(done) = gpui::profile::frame_completed_at(frame) {
-                            break Some(done.duration_since(start).as_secs_f64() * 1000.);
-                        }
-                        if Instant::now() > deadline {
-                            break None;
-                        }
-                        cx.background_executor()
-                            .timer(Duration::from_micros(250))
-                            .await;
-                    };
-                    replies.send(json!({ "id": id, "ms": ms }));
-                })
-                .detach();
-            }
         }
+        self.answer_bench(false, cx);
         let size = window.viewport_size();
         let env = Env {
             width: size.width.into(),
@@ -4053,6 +4374,8 @@ impl Render for Root {
             }
             let changes = std::mem::take(&mut self.changes);
             if !changes.is_empty() {
+                *self.fixed_cache.get_mut() = None;
+                *self.fixed_styled.get_mut() = None;
                 // What transitioning elements show now, so a restyle that changes them (a class
                 // or attribute flip, the theme) transitions from there, as in a browser. Elements
                 // whose props changed too: a transition can arrive with the change it animates
@@ -4159,40 +4482,164 @@ impl Render for Root {
         }
         // A layout JS waits on: boxes nothing changed under since the last layout keep it (see
         // `Reused`), and only what a change, or something that moves every frame, reaches is built.
-        let reuse = window.layout_only() && !rebuild_all && std::env::var_os("GPUIJS_NO_REUSE").is_none();
+        // A full draw replays boxes nothing changed under since the last full draw (see `retain`).
+        let layout_only = window.layout_only();
+        let reuse = layout_only && !rebuild_all && std::env::var_os("GPUIJS_NO_REUSE").is_none();
         self.reuse.set(reuse);
-        gpui::profile::time("stale", || if reuse {
+        let retain = std::env::var_os("GPUIJS_NO_RETAIN").is_none();
+        let repaint_all = match layout_only {
+            true => {
+                self.repaint_all |= rebuild_all;
+                false
+            }
+            false => std::mem::take(&mut self.repaint_all),
+        };
+        if !layout_only {
+            self.records.frame.set(self.records.frame.get() + 1);
+            if self.records.frame.get() % 64 == 0 {
+                self.records.prune();
+            }
+        }
+        let mut replay = !layout_only && retain && !rebuild_all && !repaint_all && !window.is_refreshing();
+        if !layout_only && std::env::var_os("GPUIJS_CHECK_RETAIN").is_some() {
+            let at = (self.records.frame.get(), self.applied);
+            match self.check.take() {
+                // The frame drawn from scratch, after one that replayed: compared.
+                // (Not while something animates: time moved on between the two.)
+                Some(Some(replayed)) if self.check_at == (at.0 - 1, at.1) && !self.animating.get() => {
+                    if !check_frames(&replayed, &window.frame_digest()) {
+                        let ids = std::mem::take(&mut *self.check_replayed.borrow_mut());
+                        let describe = |id: u64| {
+                            let n = self.tree.get(id);
+                            let text: String = std::iter::successors(n.children.first().copied(), |_| None)
+                                .filter_map(|c| self.tree.nodes.get(&c)?.text.clone())
+                                .collect();
+                            format!("{id} <{} class={:?}> {:?}", n.tag, n.props.class, text.chars().take(40).collect::<String>())
+                        };
+                        for id in ids.iter().take(40) {
+                            eprintln!("    replayed {}", describe(*id));
+                        }
+                    }
+                }
+                // This draw redoes one that replayed, from scratch, with nothing changed between.
+                // (Not after a draw with misses: it is never shown.)
+                Some(None) if self.check_at == (at.0 - 1, at.1) && !self.animating.get() && self.records.missed.borrow().is_empty() => {
+                    *self.check_replayed.borrow_mut() = std::mem::take(&mut *self.replayed_ids.borrow_mut());
+                    self.check = Some(Some(window.frame_digest()));
+                    self.check_at = at;
+                    replay = false;
+                }
+                _ => {}
+            }
+        }
+        self.replayed.set(0);
+        self.replayed_ids.borrow_mut().clear();
+        self.record.set(!layout_only && retain);
+        self.replay.set(replay);
+        gpui::profile::time("stale", || {
             stale_seed.extend(self.layout_touched.drain());
             stale_seed.extend(self.state_changed.drain());
             stale_seed.extend(self.animated.borrow().iter().copied());
             stale_seed.extend(self.animation_clocks.borrow().keys().copied());
-            stale_seed.extend(self.inputs.keys().copied());
             stale_seed.extend(self.containing_blocks.borrow().keys().copied());
-            let mut stale = IdSet::default();
-            for id in stale_seed {
-                // A pseudo-element's style key names its box.
-                let mut next = Some(id & (PSEUDO_TEXT - 1));
-                while let Some(id) = next {
-                    if !stale.insert(id) {
-                        break;
+            // What a press is over shows `:active` styles until released.
+            if window.take_pressed() {
+                let down = self.reported.down_target.get();
+                stale_seed.extend(down.into_iter().chain(std::mem::replace(&mut self.pressed, down)));
+            }
+            if layout_only {
+                self.unpainted.extend(stale_seed.iter().copied());
+            } else {
+                stale_seed.extend(self.unpainted.drain());
+                stale_seed.extend(self.records.missed.borrow_mut().drain());
+                // What a replay can't see change: a group's hover restyles its members, keyboard
+                // use shows focus rings, scrolling moves a scroller's content, pictures play.
+                let groups: IdSet = stale_seed.iter().copied().filter(|g| self.groups.contains_key(g)).collect();
+                if !groups.is_empty() {
+                    stale_seed.extend(self.group_of.iter().filter(|(_, g)| groups.contains(g)).map(|(&n, _)| n));
+                }
+                stale_seed.extend(self.states.iter().filter(|(_, s)| s.focused).map(|(&id, _)| id));
+                // A field paints its caret while focused, which gpui reports a frame late.
+                let focused = self.inputs.iter().find(|(_, i)| i.focus.is_focused(window)).map(|(&id, _)| id);
+                stale_seed.extend(focused.into_iter().chain(std::mem::replace(&mut self.focused_input, focused)));
+                // Content is drawn at the offsets in whole device pixels (see `snap_scroll_offset`).
+                let scale = window.scale_factor();
+                let shown = |o: gpui::Point<Pixels>| gpui::snap_scroll_offset(o, scale);
+                let scrolled: IdSet = self
+                    .scrolls
+                    .borrow()
+                    .iter()
+                    .filter(|(_, (h, last))| shown(h.offset()) != shown(*last))
+                    .map(|(&id, _)| id)
+                    .collect();
+                // What crosses a scroller's edges as it scrolls is built in this draw: found by
+                // its replay, it would be built in a draw redoing this one (see `retain`).
+                if replay {
+                    for (&id, (h, last)) in self.scrolls.borrow().iter() {
+                        let offset = shown(h.offset()) - shown(*last);
+                        // (Unreported, `last` is NaN.)
+                        if offset != gpui::Point::default() && f32::from(offset.x).is_finite() && f32::from(offset.y).is_finite() {
+                            let children = |n: u64| self.tree.nodes.get(&n).map(|node| node.children.clone());
+                            self.records.unmovable_scrolled(window, id, offset, &mut stale_seed, &children);
+                        }
                     }
-                    next = self.tree.nodes.get(&id).and_then(|node| node.parent);
+                }
+                // What is drawn from where it is, inside them, is built again (the rest moves).
+                if !scrolled.is_empty() {
+                    let mut boxes = self.unmovable_boxes.borrow_mut();
+                    boxes.retain(|id| self.tree.nodes.contains_key(id));
+                    let under = |id: u64| std::iter::successors(self.tree.get(id).parent, |&a| self.tree.get(a).parent).any(|a| scrolled.contains(&a));
+                    stale_seed.extend(boxes.iter().copied().filter(|&id| under(id)));
+                }
+                stale_seed.extend(scrolled);
+                stale_seed.extend(self.canvases.keys().copied());
+                stale_seed.extend(self.media.keys().copied());
+            }
+            if reuse || replay {
+                let mut stale = IdSet::default();
+                for &id in &stale_seed {
+                    // A pseudo-element's style key names its box.
+                    let mut next = Some(id & (PSEUDO_TEXT - 1));
+                    while let Some(id) = next {
+                        if !stale.insert(id) {
+                            break;
+                        }
+                        next = self.tree.nodes.get(&id).and_then(|node| node.parent);
+                    }
+                }
+                *self.stale.borrow_mut() = stale;
+                *self.reusable.borrow_mut() = window.reusable_layout_places().into_iter().collect();
+            }
+            if reuse {
+                // Each measured box under the topmost box above it nothing changed under: the
+                // boxes `Reused` stands in for (see `reused`). Memoized, as they share ancestors.
+                let stale = self.stale.borrow();
+                let mut under = self.measured_under.borrow_mut();
+                let mut top = self.measured_top.borrow_mut();
+                under.clear();
+                top.clear();
+                let mut path = Vec::new();
+                for &m in self.measured.borrow().keys() {
+                    if stale.contains(&m) {
+                        continue;
+                    }
+                    let mut n = m;
+                    let t = loop {
+                        if let Some(&t) = top.get(&n) {
+                            break t;
+                        }
+                        path.push(n);
+                        match self.tree.nodes.get(&n).and_then(|node| node.parent) {
+                            Some(p) if !stale.contains(&p) => n = p,
+                            _ => break n,
+                        }
+                    };
+                    for p in path.drain(..) {
+                        top.insert(p, t);
+                    }
+                    under.entry(t).or_default().push(m);
                 }
             }
-            *self.stale.borrow_mut() = stale;
-            *self.reusable.borrow_mut() = window.reusable_layout_places().into_iter().collect();
-            let mut under = self.measured_under.borrow_mut();
-            under.clear();
-            for &m in self.measured.borrow().keys() {
-                let mut next = self.tree.nodes.get(&m).and_then(|n| n.parent);
-                while let Some(a) = next {
-                    under.entry(a).or_default().push(m);
-                    next = self.tree.nodes.get(&a).and_then(|n| n.parent);
-                }
-            }
-        } else {
-            self.layout_touched.clear();
-            self.state_changed.clear();
         });
         self.animating.set(false);
         self.scale.set(window.scale_factor());
@@ -4221,12 +4668,10 @@ impl Render for Root {
         self.keep = cull::with_ancestors(&self.tree, keep);
         // Containing blocks to measure this draw: the fixed boxes' transformed ancestors.
         {
-            let wanted: IdSet = self
-                .styles
-                .iter()
-                .filter(|(_, c)| c.fixed && c.disp != Disp::None)
-                .filter_map(|(&id, _)| self.fixed_containing_block(id))
-                .collect();
+            let fixed = self.fixed_styled.borrow_mut().get_or_insert_with(|| {
+                self.styles.iter().filter(|(_, c)| c.fixed && c.disp != Disp::None).map(|(&id, _)| id).collect()
+            }).clone();
+            let wanted: IdSet = fixed.into_iter().filter_map(|id| self.fixed_containing_block(id)).collect();
             let mut blocks = self.containing_blocks.borrow_mut();
             blocks.retain(|id, _| wanted.contains(id));
             for id in wanted {
@@ -4234,15 +4679,18 @@ impl Render for Root {
             }
         }
         self.editables.borrow_mut().clear();
+        self.frame_svgs.borrow_mut().clear();
+        self.frame_measured.borrow_mut().clear();
         self.built.set(0);
         let page = gpui::profile::time("build", || self.build(HTML))
             .unwrap_or_else(|| div().into_any_element());
         let layers = gpui::profile::time("build", || self.fixed_layers());
         if gpui::profile::enabled() {
             eprintln!(
-                "[gpuijs profile] nodes: {} in the tree, {} boxes built, {} measured, {} stale, {} reusable",
+                "[gpuijs profile] nodes: {} in the tree, {} boxes built, {} replayable, {} measured, {} stale, {} reusable",
                 self.tree.nodes.len(),
                 self.built.get(),
+                self.records.map.borrow().values().filter(|r| r.frame + 1 == self.records.frame.get()).count(),
                 self.measured.borrow().len(),
                 self.stale.borrow().len(),
                 self.reusable.borrow().len()
@@ -4286,6 +4734,7 @@ impl Render for Root {
                     if shown.contains_key(&id) && all.iter().all(|m| svgs.contains_key(m)) {
                         shown.insert(id, all);
                     }
+                    root.state_changed.insert(id);
                     cx.notify();
                 });
             })
@@ -4426,6 +4875,7 @@ impl Render for Root {
                             return;
                         }
                         let _ = this.update(cx, |root, _| {
+                            root.report_moved();
                             root.answer_sync();
                             root.drop_garbage();
                         });
@@ -4437,8 +4887,29 @@ impl Render for Root {
         if self.animating.get() {
             window.request_animation_frame();
         }
+        if self.replayed.get() > 0 && std::env::var_os("GPUIJS_CHECK_RETAIN").is_some() {
+            self.check = Some(None);
+            self.check_at = (self.records.frame.get(), self.applied);
+            window.redraw_before_present();
+        }
         root
     }
+}
+
+/// Reports where a frame drawn with replays differs from the same frame drawn from scratch.
+fn check_frames(replayed: &[String], scratch: &[String]) -> bool {
+    if replayed == scratch {
+        return true;
+    }
+    let first = replayed.iter().zip(scratch).position(|(a, b)| a != b).unwrap_or(replayed.len().min(scratch.len()));
+    eprintln!(
+        "[gpuijs] retain check: frames differ at {first} of {} / {}:\n  replayed: {}\n  scratch:  {}",
+        replayed.len(),
+        scratch.len(),
+        replayed.get(first).map_or("(end)", |s| s.as_str()),
+        scratch.get(first).map_or("(end)", |s| s.as_str()),
+    );
+    false
 }
 
 /// A replaced element's natural size for what CSS leaves auto: both, or the other side at its ratio.
@@ -5108,7 +5579,7 @@ fn highlight(t: &TextStyleRefinement) -> HighlightStyle {
 /// other than px and rem count as 0.
 /// What JS reads of a measured box besides its rect.
 #[derive(Clone, Copy)]
-struct Measure {
+pub(crate) struct Measure {
     padding: [f32; 4],
     border: [f32; 4],
     overflow: [&'static str; 2],
@@ -5131,7 +5602,7 @@ impl Measure {
         Measure { padding, border, overflow, oof }
     }
 
-    fn json(&self) -> serde_json::Value {
+    pub(crate) fn json(&self) -> serde_json::Value {
         json!({ "padding": self.padding, "border": self.border, "overflow": self.overflow, "oof": self.oof })
     }
 }
@@ -5201,7 +5672,7 @@ impl gpui::Element for Reused {
             };
             bounds.origin = bounds.origin + base;
             for handle in &scrollers {
-                bounds.origin = bounds.origin + handle.offset();
+                bounds.origin = bounds.origin + gpui::snap_scroll_offset(handle.offset(), window.scale_factor());
             }
             report_rect(&self.bridge, &self.last, &self.rects, id, bounds, || extra.json());
         }

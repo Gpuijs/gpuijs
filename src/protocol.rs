@@ -21,8 +21,15 @@ pub enum Msg {
     /// JS is blocked until the measured rects that changed since it last had them reach it through
     /// the sync pipe, at once (it was told of them by a `rects` event).
     Rects,
-    /// JS has done all it does for the input events it was sent (their commits came before this).
-    Settled,
+    /// JS has done all it does for the input events it was sent (their commits came before this),
+    /// the last numbered `input`.
+    Settled {
+        #[serde(default)]
+        input: Option<u64>,
+    },
+    /// JS ran the listeners of a wheel step the host left to it (`blocking`): whether one cancelled
+    /// it decides whether the rest of the gesture waits for JS too (see `render::wheel_blocks`).
+    Wheeled { prevented: bool },
     /// JS has `requestAnimationFrame` callbacks: it hears `frame` as the display's next frame begins.
     Frame,
     /// A benchmark request answered (see `bench`): a queried element's rect, or, without one,

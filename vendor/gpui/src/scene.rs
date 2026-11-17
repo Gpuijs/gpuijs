@@ -31,6 +31,8 @@ pub(crate) struct Scene {
     /// `groups`) with the layer stacks set aside while each paints.
     groups: Vec<Group>,
     open_groups: Vec<(usize, Vec<DrawOrder>, Marks)>,
+    /// gpuijs patch: the layer stacks set aside while replaying dissolved groups (see `replay`).
+    dissolved_layers: Vec<Vec<DrawOrder>>,
     /// gpuijs patch: CSS `backdrop-filter: blur()` areas, sorted by order once finished.
     pub(crate) backdrops: Vec<Backdrop>,
     pub(crate) shadows: Vec<Shadow>,
@@ -49,6 +51,7 @@ impl Scene {
         self.layer_stack.clear();
         self.groups.clear();
         self.open_groups.clear();
+        self.dissolved_layers.clear();
         self.backdrops.clear();
         self.paths.clear();
         self.shadows.clear();
@@ -191,7 +194,7 @@ impl Scene {
         // Replaying these operations paints the result again; the group's start becomes a no-op.
         // shortcut: replaying only what's inside into a fresh group would fade it twice; only
         // cached views replay, which gpuijs doesn't use.
-        self.paint_operations[start.operations] = PaintOperation::Dissolved;
+        self.paint_operations[start.operations] = PaintOperation::Dissolved(Some(self.groups[index].bounds));
         for operation in &mut self.paint_operations[start.operations + 1..] {
             if let PaintOperation::Primitive(primitive) = operation {
                 fade(primitive);
@@ -207,6 +210,8 @@ impl Scene {
         if let Some((index, layers, marks)) = self.open_groups.pop() {
             if self.dissolve_group(index, &marks) {
                 self.layer_stack = layers;
+                // Its end too takes a place, as an undissolved group's does.
+                self.paint_operations.push(PaintOperation::Dissolved(None));
                 return;
             }
             let end = self.primitive_bounds.insert(self.groups[index].bounds);
@@ -243,6 +248,11 @@ impl Scene {
         self.paint_operations.push(PaintOperation::Backdrop(backdrop));
     }
 
+    /// gpuijs patch: a primitive left out as cut entirely by its clip, before it was made.
+    pub(crate) fn culled(&mut self, bounds: Bounds<ScaledPixels>) {
+        self.paint_operations.push(PaintOperation::Culled(bounds));
+    }
+
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
         let mut primitive = primitive.into();
         let clipped_bounds = primitive
@@ -250,6 +260,7 @@ impl Scene {
             .intersect(&primitive.content_mask().bounds);
 
         if clipped_bounds.is_empty() {
+            self.paint_operations.push(PaintOperation::Culled(primitive.bounds().clone()));
             return;
         }
 
@@ -301,10 +312,133 @@ impl Scene {
                 PaintOperation::EndLayer => self.pop_layer(),
                 PaintOperation::StartGroup(bounds, effect) => self.push_group(*bounds, *effect),
                 PaintOperation::EndGroup => self.pop_group(),
-                PaintOperation::Dissolved => {}
+                // gpuijs patch: drawn as the group drew them, and kept, so a replay has as many
+                // operations as what it replays and ranges recorded inside it move along with it
+                // (see `PaintIndex::rebase`).
+                PaintOperation::Dissolved(Some(bounds)) => {
+                    self.primitive_bounds.insert(*bounds);
+                    let layers = std::mem::take(&mut self.layer_stack);
+                    self.dissolved_layers.push(layers);
+                    self.paint_operations.push(PaintOperation::Dissolved(Some(*bounds)));
+                }
+                PaintOperation::Dissolved(None) => {
+                    self.layer_stack = self.dissolved_layers.pop().unwrap_or_default();
+                    self.paint_operations.push(PaintOperation::Dissolved(None));
+                }
                 PaintOperation::Backdrop(backdrop) => self.insert_backdrop(backdrop.clone()),
+                PaintOperation::Culled(bounds) => self.paint_operations.push(PaintOperation::Culled(*bounds)),
             }
         }
+    }
+
+    /// gpuijs patch: `replay`, every primitive moved by `offset`, from inside the clip `from` to
+    /// inside `to` (see `moved_mask`). Only for operations `movable_extent` accepted.
+    pub fn replay_moved(
+        &mut self,
+        range: Range<usize>,
+        prev_scene: &Scene,
+        offset: Point<ScaledPixels>,
+        from: &ContentMask<ScaledPixels>,
+        to: &ContentMask<ScaledPixels>,
+    ) {
+        let mv = |b: &Bounds<ScaledPixels>| Bounds { origin: b.origin + offset, size: b.size };
+        let mask = |m: &ContentMask<ScaledPixels>| moved_mask(m, offset, from, to);
+        let mut layers = Vec::new();
+        for operation in &prev_scene.paint_operations[range] {
+            match operation {
+                PaintOperation::Primitive(primitive) => {
+                    let mut p = primitive.clone();
+                    match &mut p {
+                        Primitive::Shadow(s) => {
+                            s.bounds = mv(&s.bounds);
+                            s.clip_bounds = mv(&s.clip_bounds);
+                            s.content_mask = mask(&s.content_mask);
+                        }
+                        Primitive::Quad(q) => {
+                            q.bounds = mv(&q.bounds);
+                            q.content_mask = mask(&q.content_mask);
+                        }
+                        Primitive::Path(path) => {
+                            path.bounds = mv(&path.bounds);
+                            path.content_mask = mask(&path.content_mask);
+                            for v in &mut path.vertices {
+                                v.xy_position = v.xy_position + offset;
+                                v.content_mask = mask(&v.content_mask);
+                            }
+                        }
+                        Primitive::Underline(u) => {
+                            u.bounds = mv(&u.bounds);
+                            u.content_mask = mask(&u.content_mask);
+                        }
+                        Primitive::MonochromeSprite(g) => {
+                            g.bounds = mv(&g.bounds);
+                            g.content_mask = mask(&g.content_mask);
+                        }
+                        Primitive::PolychromeSprite(i) => {
+                            i.bounds = mv(&i.bounds);
+                            i.content_mask = mask(&i.content_mask);
+                        }
+                        Primitive::Surface(_) => {}
+                    }
+                    self.insert_primitive(p)
+                }
+                // Cut by the clip it moved into, as `Window::paint_layer` cuts it: one moved out
+                // of sight is left out.
+                PaintOperation::StartLayer(bounds) => {
+                    let cut = mv(bounds).intersect(&to.bounds);
+                    layers.push(!cut.is_empty());
+                    if !cut.is_empty() {
+                        self.push_layer(cut);
+                    }
+                }
+                PaintOperation::EndLayer => {
+                    if layers.pop().unwrap_or(true) {
+                        self.pop_layer();
+                    }
+                }
+                PaintOperation::Dissolved(Some(bounds)) => {
+                    self.primitive_bounds.insert(mv(bounds));
+                    let layers = std::mem::take(&mut self.layer_stack);
+                    self.dissolved_layers.push(layers);
+                    self.paint_operations.push(PaintOperation::Dissolved(Some(mv(bounds))));
+                }
+                PaintOperation::Dissolved(None) => {
+                    self.layer_stack = self.dissolved_layers.pop().unwrap_or_default();
+                    self.paint_operations.push(PaintOperation::Dissolved(None));
+                }
+                PaintOperation::Culled(bounds) => self.paint_operations.push(PaintOperation::Culled(mv(bounds))),
+                // Refused by `movable_extent`.
+                PaintOperation::StartGroup(..) | PaintOperation::EndGroup | PaintOperation::Backdrop(_) => {
+                    unreachable!("moved replay of a group or backdrop")
+                }
+            }
+        }
+    }
+
+    /// gpuijs patch: whether `replay_moved` draws what `range` painted inside the clip `from`
+    /// exactly, moved by `offset`: no groups, backdrops, surfaces or transformed sprites, whose
+    /// drawing depends on where they are in other ways; every clip inside `from` it was drawn in
+    /// moves exactly (see `moved_clip_exact`); and all it left out as cut entirely stays cut
+    /// (`culled_ok`).
+    pub fn movable(
+        &self,
+        range: Range<usize>,
+        from: &ContentMask<ScaledPixels>,
+        offset: Point<ScaledPixels>,
+        culled_ok: impl Fn(&Bounds<ScaledPixels>) -> bool,
+    ) -> bool {
+        self.paint_operations[range].iter().all(|operation| match operation {
+            PaintOperation::Primitive(p) => match p {
+                Primitive::Surface(_) => false,
+                Primitive::MonochromeSprite(g) if g.transformation != TransformationMatrix::unit() => false,
+                p => p.content_mask() == from || uncut_ahead(&p.content_mask().bounds, &from.bounds, &offset),
+            },
+            PaintOperation::Culled(bounds) => culled_ok(bounds),
+            // A layer's bounds are cut by its clip too.
+            PaintOperation::StartLayer(bounds) => uncut_ahead(bounds, &from.bounds, &offset),
+            PaintOperation::StartGroup(..) | PaintOperation::EndGroup | PaintOperation::Backdrop(_) => false,
+            _ => true,
+        })
     }
 
     pub fn finish(&mut self) {
@@ -467,6 +601,7 @@ pub(crate) struct Backdrop {
     pub opacity: f32,
 }
 
+#[derive(Debug)]
 pub(crate) enum PaintOperation {
     Primitive(Primitive),
     Backdrop(Backdrop),
@@ -474,11 +609,35 @@ pub(crate) enum PaintOperation {
     EndLayer,
     StartGroup(Bounds<ScaledPixels>, GroupEffect),
     EndGroup,
-    /// gpuijs patch: a group that was dissolved into its primitives (`Scene::dissolve_group`).
-    Dissolved,
+    /// gpuijs patch: a group that was dissolved into its primitives (`Scene::dissolve_group`):
+    /// its start, with its bounds, and its end.
+    Dissolved(Option<Bounds<ScaledPixels>>),
+    /// gpuijs patch: a primitive its clip cut entirely, and so not drawn, with its bounds: where
+    /// a moved replay must check what it might uncover (see `Scene::movable_extent`).
+    Culled(Bounds<ScaledPixels>),
 }
 
-#[derive(Clone)]
+impl Primitive {
+    /// gpuijs patch: its clip as what it cuts of it (see `Window::frame_digest`).
+    pub(crate) fn clip_to_bounds(&mut self) {
+        let bounds = *self.bounds();
+        let cut = |m: &mut ContentMask<ScaledPixels>| m.bounds = m.bounds.intersect(&bounds);
+        match self {
+            Primitive::Shadow(s) => cut(&mut s.content_mask),
+            Primitive::Quad(q) => cut(&mut q.content_mask),
+            Primitive::Path(p) => {
+                cut(&mut p.content_mask);
+                p.vertices.iter_mut().for_each(|v| cut(&mut v.content_mask));
+            }
+            Primitive::Underline(u) => cut(&mut u.content_mask),
+            Primitive::MonochromeSprite(g) => cut(&mut g.content_mask),
+            Primitive::PolychromeSprite(i) => cut(&mut i.content_mask),
+            Primitive::Surface(s) => cut(&mut s.content_mask),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum Primitive {
     Shadow(Shadow),
     Quad(Quad),
@@ -1147,3 +1306,81 @@ impl PathVertex<Pixels> {
     }
 }
 
+/// gpuijs patch: whether `moved_mask` moves `mask`, a clip at most `from`, exactly by `offset`: it
+/// is `from`, or `from` didn't cut it on the sides moving brings into view (an edge it touches
+/// may have been cut there: what lay past it would stay hidden).
+pub fn moved_clip_exact<P: Clone + Debug + Default + PartialEq + PartialOrd + std::ops::Add<Output = P> + std::ops::Sub<Output = P>>(
+    mask: &ContentMask<P>,
+    from: &ContentMask<P>,
+    offset: &Point<P>,
+) -> bool {
+    mask == from || uncut_ahead(&mask.bounds, &from.bounds, offset)
+}
+
+/// gpuijs patch: whether `b`, cut to `f`, reaches none of the edges of `f` that moving by `offset`
+/// uncovers what lies past: moving down, the top one.
+fn uncut_ahead<P: Clone + Debug + Default + PartialEq + PartialOrd + std::ops::Add<Output = P> + std::ops::Sub<Output = P>>(
+    b: &Bounds<P>,
+    f: &Bounds<P>,
+    offset: &Point<P>,
+) -> bool {
+    let zero = P::default();
+    let side = |d: &P, (lo, flo): (P, P), (hi, fhi): (P, P)| if *d > zero { lo > flo } else if *d < zero { hi < fhi } else { true };
+    side(&offset.x, (b.left(), f.left()), (b.right(), f.right())) && side(&offset.y, (b.top(), f.top()), (b.bottom(), f.bottom()))
+}
+
+/// gpuijs patch: the clip `mask` of something drawn inside the clip `from`, once moved by `offset`
+/// to inside `to`: `to` where it was just `from`, else its own clips (inside `from`, which moved
+/// along) cut to `to`.
+pub fn moved_mask<P: Clone + Debug + Default + PartialEq + std::ops::Add<Output = P> + PartialOrd + std::ops::Sub<Output = P>>(
+    mask: &ContentMask<P>,
+    offset: Point<P>,
+    from: &ContentMask<P>,
+    to: &ContentMask<P>,
+) -> ContentMask<P> {
+    if mask == from {
+        return to.clone();
+    }
+    let moved = Bounds { origin: mask.bounds.origin.clone() + offset, size: mask.bounds.size.clone() };
+    ContentMask { bounds: moved.intersect(&to.bounds), corner_radii: mask.corner_radii.clone() }
+}
+
+#[cfg(test)]
+mod movable_tests {
+    use super::*;
+    use crate::size;
+
+    fn clip(x: f32, y: f32, w: f32, h: f32) -> ContentMask<ScaledPixels> {
+        let bounds = Bounds::new(point(ScaledPixels(x), ScaledPixels(y)), size(ScaledPixels(w), ScaledPixels(h)));
+        ContentMask { bounds, corner_radii: Corners::default() }
+    }
+
+    fn quad(bounds: ContentMask<ScaledPixels>, mask: ContentMask<ScaledPixels>) -> Quad {
+        Quad { bounds: bounds.bounds, content_mask: mask, ..Default::default() }
+    }
+
+    #[test]
+    fn a_box_taller_than_its_clip_moves_unless_it_uncovers_what_was_cut() {
+        let scroller = clip(0., 100., 200., 300.);
+        let mut scene = Scene::default();
+        // A column cut by the scroller at both ends.
+        let (down, up) = (point(ScaledPixels(0.), ScaledPixels(8.)), point(ScaledPixels(0.), ScaledPixels(-8.)));
+        scene.insert_primitive(quad(clip(0., 0., 40., 1000.), scroller.clone()));
+        assert!(scene.movable(0..1, &scroller, down, |_| true));
+        // Inside it, a clip of its own the scroller cut at the top: moved down, it would show too
+        // little; moved up, what was cut stays out of view.
+        scene.insert_primitive(quad(clip(0., 90., 40., 20.), clip(0., 100., 40., 10.)));
+        assert!(!scene.movable(0..2, &scroller, down, |_| true));
+        assert!(scene.movable(0..2, &scroller, up, |_| true));
+        // A clip of its own as wide as the scroller moves with it vertically.
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(clip(0., 150., 200., 20.), clip(0., 150., 200., 10.)));
+        assert!(scene.movable(0..1, &scroller, down, |_| true));
+        assert!(!scene.movable(0..1, &scroller, point(ScaledPixels(8.), ScaledPixels(0.)), |_| true));
+        // Something cut entirely is left to `culled_ok`: it may come into view.
+        scene.insert_primitive(quad(clip(0., 0., 40., 20.), scroller.clone()));
+        assert!(matches!(scene.paint_operations[1], PaintOperation::Culled(_)));
+        assert!(scene.movable(0..2, &scroller, down, |_| true));
+        assert!(!scene.movable(0..2, &scroller, down, |_| false));
+    }
+}

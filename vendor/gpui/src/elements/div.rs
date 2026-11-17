@@ -1798,7 +1798,10 @@ impl Interactivity {
                 scroll_handle_state.bounds = bounds;
             }
 
-            *scroll_offset
+            // gpuijs patch: content is drawn at the offset in whole device pixels (the offset
+            // keeps its fraction), as browsers scroll: a trackpad's fractional steps then move what
+            // was drawn as it is, which the app can draw again moved instead of anew.
+            snap_scroll_offset(*scroll_offset, window.scale_factor())
         } else {
             Point::default()
         }
@@ -2131,11 +2134,14 @@ impl Interactivity {
             || cx.active_drag.is_some() && !self.drag_over_styles.is_empty()
         {
             let hitbox = hitbox.clone();
-            let was_hovered = hitbox.is_hovered(window);
+            // gpuijs patch: updated as it notifies, so a listener replayed in later frames
+            // (`Window::replay_paint`) doesn't notify on every move once the hover changed.
+            let was_hovered = Cell::new(hitbox.is_hovered(window));
             let current_view = window.current_view();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                 let hovered = hitbox.is_hovered(window);
-                if phase == DispatchPhase::Capture && hovered != was_hovered {
+                if phase == DispatchPhase::Capture && hovered != was_hovered.get() {
+                    was_hovered.set(hovered);
                     cx.notify(current_view);
                 }
             });
@@ -2201,7 +2207,7 @@ impl Interactivity {
                             && hitbox.is_hovered(window)
                         {
                             *pending_mouse_down.borrow_mut() = Some(event.clone());
-                            window.refresh();
+                            window.refresh_pressed();
                         }
                     }
                 });
@@ -2281,7 +2287,7 @@ impl Interactivity {
                             let mut pending_mouse_down = pending_mouse_down.borrow_mut();
                             if pending_mouse_down.is_some() && hitbox.is_hovered(window) {
                                 captured_mouse_down = pending_mouse_down.take();
-                                window.refresh();
+                                window.refresh_pressed();
                             } else if pending_mouse_down.is_some() {
                                 // Clear the pending mouse down event (without firing click handlers)
                                 // if the hitbox is not being hovered.
@@ -2289,7 +2295,7 @@ impl Interactivity {
                                 // immediately after being clicked.
                                 // See https://github.com/zed-industries/zed/issues/24600 for more details
                                 pending_mouse_down.take();
-                                window.refresh();
+                                window.refresh_pressed();
                             }
                         }
                         // Fire click handlers during the bubble phase.
@@ -2406,7 +2412,7 @@ impl Interactivity {
                 move |_: &MouseUpEvent, phase, window, _cx| {
                     if phase == DispatchPhase::Capture && active_state.borrow().is_clicked() {
                         *active_state.borrow_mut() = ElementClickedState::default();
-                        window.refresh();
+                        window.refresh_pressed();
                     }
                 }
             });
@@ -2426,7 +2432,7 @@ impl Interactivity {
                                 group: group_hovered,
                                 element: element_hovered,
                             };
-                            window.refresh();
+                            window.refresh_pressed();
                         }
                     }
                 });
@@ -3336,4 +3342,11 @@ impl ScrollHandle {
     pub fn children_count(&self) -> usize {
         self.0.borrow().child_bounds.len()
     }
+}
+
+/// gpuijs patch: a scroll offset as content is drawn at, in whole device pixels (see
+/// `Interactivity::clamp_scroll_position`).
+pub fn snap_scroll_offset(offset: Point<Pixels>, scale: f32) -> Point<Pixels> {
+    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+    point(snap(offset.x), snap(offset.y))
 }

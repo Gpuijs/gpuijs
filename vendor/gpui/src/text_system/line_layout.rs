@@ -431,10 +431,27 @@ struct FrameCache {
     used_wrapped_lines: Vec<Arc<CacheKey>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) struct LineLayoutIndex {
     lines_index: usize,
     wrapped_lines_index: usize,
+}
+
+// gpuijs patch: see `PrepaintStateIndex::rebase`.
+impl LineLayoutIndex {
+    pub(crate) fn rebase(&self, from: &Self, to: &Self) -> Self {
+        Self {
+            lines_index: self.lines_index - from.lines_index + to.lines_index,
+            wrapped_lines_index: self.wrapped_lines_index - from.wrapped_lines_index
+                + to.wrapped_lines_index,
+        }
+    }
+
+    pub(crate) fn within(&self, range: &std::ops::Range<Self>) -> bool {
+        (range.start.lines_index..=range.end.lines_index).contains(&self.lines_index)
+            && (range.start.wrapped_lines_index..=range.end.wrapped_lines_index)
+                .contains(&self.wrapped_lines_index)
+    }
 }
 
 impl LineLayoutCache {

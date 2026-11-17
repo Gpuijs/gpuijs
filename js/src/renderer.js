@@ -1491,6 +1491,8 @@ export function createRenderer(send, sheets) {
   }
   let commits = 0;
   let laidOutAt = -1;
+  // The commits and stylesheet updates the host's last layout had, as of the last rects JS read.
+  let hostLaid = -1;
   // The host has moved boxes JS hasn't read yet (see `readRects`).
   let rectsDue = false;
   let priority = NoEventPriority;
@@ -1584,8 +1586,16 @@ export function createRenderer(send, sheets) {
       const rects = box.nodes.map((n) => n.rect && { ...n.rect, x: n.rect.x - origin.x, y: n.rect.y - origin.y });
       laidOutBefore.set(box.at, [{ key: box.key, rects }, ...(laidOutBefore.get(box.at) ?? []).filter((s) => s.key !== box.key)].slice(0, 4));
     },
-    // Commits or stylesheet updates since the last forced layout.
-    layoutStale: () => laidOutAt !== commits + (sheets?.version ?? 0),
+    // Commits or stylesheet updates since the last forced layout, or the host's last layout: with
+    // nothing held back, a rects read (no layout) tells whether the host has laid it all out
+    // (CodeMirror reads its hidden gutter on every keystroke, which forced a layout each time).
+    layoutStale() {
+      if (laidOutAt === commits + (sheets?.version ?? 0) || hostLaid === commits + (sheets?.version ?? 0)) return false;
+      sheets?.flush();
+      if (restyled.size || ops.length || !process.env.GPUIJS_SYNC) return true;
+      readRects(true);
+      return hostLaid !== commits + (sheets?.version ?? 0);
+    },
     // The host gets a canvas's pixels once, after the task that drew on it.
     paint(n) {
       if (!painted.size) queueMicrotask(sendPixels);
@@ -1942,7 +1952,8 @@ export function createRenderer(send, sheets) {
     flush();
     const t0 = performance.now();
     send({ t: "sync" });
-    const { rects } = waitForHost();
+    const { rects, laid } = waitForHost();
+    hostLaid = laid ?? -1;
     if (process.env.GPUIJS_TRACE_SYNC) process.stderr.write(`[gpuijs sync] ${t0.toFixed(1)} ${(performance.now() - t0).toFixed(2)} ms ${new Error().stack.split("\n").slice(2, 5).join(" <- ")}\n`);
     // All the host moved, as `readRects` would get.
     rectsDue = false;
@@ -1956,7 +1967,8 @@ export function createRenderer(send, sheets) {
     rectsDue = false;
     if (!process.env.GPUIJS_SYNC) return;
     send({ t: "rects" });
-    const { rects } = waitForHost();
+    const { rects, laid } = waitForHost();
+    hostLaid = laid ?? -1;
     for (const [id, rect] of Object.entries(rects)) dispatch({ type: "resize", id: Number(id), rect, sync });
   }
   const html = node({ hid: 0, type: "html", props: {}, parent: null, scrolled: [0, 0] });
@@ -2410,6 +2422,8 @@ export function createRenderer(send, sheets) {
   // The host draws an input's frame as soon as JS is done with it (see `Msg::Settled`): after
   // React's work for the event (microtasks) and anything it set off for "now" (0 ms timers).
   let settling = false;
+  // The host numbers input events: `settled` tells which JS was done with.
+  let inputsHandled = 0;
   // An input whose scroll event waits for the frame (a wheel step, see `wheelScroll`) is done once
   // its listeners have run there: the host shows the scroll with what they drew for it, in one frame.
   let settleAfterFrame = false;
@@ -2419,7 +2433,7 @@ export function createRenderer(send, sheets) {
     setTimeout(() => {
       settling = false;
       if (frameAsked && scrollsDue.size) settleAfterFrame = true;
-      else send({ t: "settled" });
+      else send({ t: "settled", input: inputsHandled });
     }, 0);
   }
   function setHidden(next) {
@@ -2433,7 +2447,7 @@ export function createRenderer(send, sheets) {
   // Pointer capture: moves and the release go to the capturing node wherever the pointer is, and
   // the release ends it (vaul captures on press and ends its drag on the release).
   function dispatch(msg) {
-    if (!NOT_INPUT.has(msg.type)) settleSoon();
+    if (!NOT_INPUT.has(msg.type)) (inputsHandled = msg.input ?? inputsHandled), settleSoon();
     if (msg.type === "visibilitychange") return setHidden(msg.hidden);
     if (msg.type === "frame") return runFrame();
     // Read once the input queued behind it has run, or as something reads a box: the host is
@@ -2598,7 +2612,14 @@ export function createRenderer(send, sheets) {
       // host leaves to JS once an element reported the press (CodeMirror keeps its textarea focused).
       const missed = (n) => !FIELDS.has(n.type) && !isContentEditable(n) && (!n.parent || missed(n.parent));
       if (msg.type === "mousedown" && focused && !within(target, focused) && missed(target) && !event.defaultPrevented && !dom.some((e) => e.type === "mousedown" && e.defaultPrevented)) setFocus(null);
-      if (msg.blocking && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) wheelScroll(target, msg);
+      if (msg.blocking) {
+        const prevented = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
+        if (!prevented) wheelScroll(target, msg);
+        // The host scrolls the rest of the gesture itself unless this one was cancelled; the
+        // offset JS set goes first.
+        flush();
+        send({ t: "wheeled", prevented });
+      }
     } finally {
       priority = prev;
     }
@@ -2698,7 +2719,8 @@ export function createRenderer(send, sheets) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false, detail = 0 } = msg;
     // `detail`: a press's click count (CodeMirror selects a word on 2, a line on 3).
     const init = { button: 0, buttons, ...legacyCodes(key), ...wheelDeltas(msg), isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, detail };
-    const event = Object.assign(new Event(type, { bubbles, cancelable: true }), init);
+    // A wheel step the host already scrolled can't be cancelled, as in Chrome.
+    const event = Object.assign(new Event(type, { bubbles, cancelable: !(msg.type === "wheel" && msg.blocking === false) }), init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
     // `composedPath()[0]`.

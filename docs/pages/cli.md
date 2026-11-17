@@ -1,9 +1,10 @@
 # CLI
 
-The `gpuijs` command has two subcommands: `dev` runs an app, and `build` packages it.
+The `gpuijs` command has three subcommands: `dev` runs an app, `start` runs it as it ships, and `build` packages it.
 
 ```text
 gpuijs dev <app-dir>
+gpuijs start <app-dir>
 gpuijs build <app-dir> [--sign <identity>]
 ```
 
@@ -50,6 +51,14 @@ The host binary is `GPUIJS_HOST` if set, else `target/debug/gpuijs` in a gpuijs 
 
 > [!NOTE]
 > There's no hot reload yet. Restart `gpuijs dev` to see changes.
+
+## `gpuijs start`
+
+```sh
+gpuijs start examples/shadcn-demo
+```
+
+`start` runs the app as `dev` does, with what a packaged app ships: production builds (as `GPUIJS_PRODUCTION=1` gives) and the release host, `target/release/gpuijs` in a gpuijs checkout, which it builds first with `cargo build --release`. Use it to see how fast an app really is: the debug host draws several times slower.
 
 ## `gpuijs build`
 

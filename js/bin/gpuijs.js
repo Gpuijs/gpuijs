@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 // `gpuijs dev <app-dir>`: bundle src/main.*, compile the CSS it imports (Tailwind included), launch the native host.
+// `gpuijs start <app-dir>`: the same with the release host and React's production build, as an app ships.
 // `gpuijs build <app-dir> [--sign <identity>]`: the same, packaged as a macOS app in <app-dir>/.gpuijs.
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -9,11 +10,12 @@ import { svgModule } from "../src/svgr.js";
 
 const [command, dir = ".", ...flags] = process.argv.slice(2);
 const sign = flags[0] === "--sign" ? flags[1] : undefined;
-if ((command !== "dev" && command !== "build") || (flags.length && !sign)) {
-  console.error("usage: gpuijs dev <app-dir>\n       gpuijs build <app-dir> [--sign <identity>]");
+if (!["dev", "start", "build"].includes(command) || (flags.length && !sign)) {
+  console.error("usage: gpuijs dev <app-dir>\n       gpuijs start <app-dir>\n       gpuijs build <app-dir> [--sign <identity>]");
   process.exit(1);
 }
 const build = command === "build";
+const start = command === "start";
 
 const root = path.resolve(dir);
 const out = path.join(root, ".gpuijs");
@@ -37,7 +39,7 @@ if (!entry) {
   console.error(`gpuijs: no src/main.{tsx,jsx,ts,js} in ${root}`);
   process.exit(1);
 }
-const production = Boolean(build || process.env.GPUIJS_PRODUCTION);
+const production = Boolean(build || start || process.env.GPUIJS_PRODUCTION);
 // Last build's chunks, which have other hashes.
 for (const f of existsSync(out) ? readdirSync(out) : []) if (f.startsWith("chunk-")) rmSync(path.join(out, f));
 const result = await Bun.build({
@@ -131,7 +133,11 @@ if (build) {
 }
 
 // 3. The native host spawns the bundle back under Bun and connects to it.
-const host = findHost("debug");
+// `start` runs the release host, built first in a checkout (a no-op when it is up to date).
+if (start && !process.env.GPUIJS_HOST && existsSync(path.join(repo, "Cargo.toml"))) {
+  if (Bun.spawnSync(["cargo", "build", "--release"], { cwd: repo, stdout: "inherit", stderr: "inherit" }).exitCode) process.exit(1);
+}
+const host = findHost(start ? "release" : "debug");
 const proc = Bun.spawn([host, path.join(out, "app.js")], { stdio: ["inherit", "inherit", "inherit"], env });
 // Stopping the CLI (a benchmark closing its app) closes the window too.
 for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => proc.kill(signal));

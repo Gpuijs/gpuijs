@@ -4,7 +4,7 @@ use crate::{
     PaintSurface, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow,
     Size, Surface, TransformationMatrix, Underline, point, size,
 };
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use block::ConcreteBlock;
 use cocoa::{
     base::{NO, YES},
@@ -107,6 +107,8 @@ pub(crate) struct MetalRenderer {
     group_sprites_pipeline_state: metal::RenderPipelineState,
     shadows_pipeline_state: metal::RenderPipelineState,
     quads_pipeline_state: metal::RenderPipelineState,
+    /// gpuijs patch: quads replacing what is under them, to clear the area a frame draws.
+    clear_pipeline_state: metal::RenderPipelineState,
     underlines_pipeline_state: metal::RenderPipelineState,
     monochrome_sprites_pipeline_state: metal::RenderPipelineState,
     polychrome_sprites_pipeline_state: metal::RenderPipelineState,
@@ -127,6 +129,11 @@ pub(crate) struct MetalRenderer {
     backdrop_composite_pipeline_state: metal::RenderPipelineState,
     /// gpuijs patch: two half-viewport textures the blur passes ping-pong between.
     backdrop_textures: Vec<metal::Texture>,
+    /// gpuijs patch: what the window shows, kept between frames: a frame draws only where it
+    /// differs from the last (see `damage`), then is copied to the drawable.
+    backing: Option<metal::Texture>,
+    /// gpuijs patch: the last frame's primitives, for `damage`.
+    last_frame: Option<Shapes>,
 }
 
 #[repr(C)]
@@ -249,6 +256,7 @@ impl MetalRenderer {
             "quad_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
+        let clear_pipeline_state = build_clear_pipeline_state(&device, &library);
         let underlines_pipeline_state = build_pipeline_state(
             &device,
             &library,
@@ -297,6 +305,7 @@ impl MetalRenderer {
             group_sprites_pipeline_state,
             shadows_pipeline_state,
             quads_pipeline_state,
+            clear_pipeline_state,
             underlines_pipeline_state,
             monochrome_sprites_pipeline_state,
             polychrome_sprites_pipeline_state,
@@ -313,6 +322,8 @@ impl MetalRenderer {
             backdrop_blur_pipeline_state,
             backdrop_composite_pipeline_state,
             backdrop_textures: Vec::new(),
+            backing: None,
+            last_frame: None,
         }
     }
 
@@ -371,6 +382,8 @@ impl MetalRenderer {
         texture_descriptor
             .set_usage(metal::MTLTextureUsage::RenderTarget | metal::MTLTextureUsage::ShaderRead);
         self.path_intermediate_texture = Some(self.device.new_texture(&texture_descriptor));
+        self.backing = Some(self.device.new_texture(&texture_descriptor));
+        self.last_frame = None;
         self.group_textures = (0..MAX_GROUP_DEPTH)
             .map(|_| self.device.new_texture(&texture_descriptor))
             .collect();
@@ -412,18 +425,19 @@ impl MetalRenderer {
             (viewport_size.width.ceil() as i32).into(),
             (viewport_size.height.ceil() as i32).into(),
         );
-        // gpuijs patch: a backdrop blur reads the drawable; other frames keep it write-only, which
-        // lets the GPU skip work.
-        let readable = !scene.backdrops.is_empty();
-        if layer.framebuffer_only() == readable {
-            layer.set_framebuffer_only(!readable);
+        // gpuijs patch: frames are drawn into `backing`, then copied to the drawable.
+        if layer.framebuffer_only() {
+            layer.set_framebuffer_only(false);
         }
+        let damage = self.damage(scene, viewport_size);
         // gpuijs patch: what the frame draws, with `GPUIJS_PROFILE` set.
         if crate::profile::enabled() {
             let area = |b: &Bounds<ScaledPixels>| b.size.width.0.max(0.) * b.size.height.0.max(0.);
             let screen = (viewport_size.width.0 * viewport_size.height.0) as f32;
             let overdraw: f32 = scene.quads.iter().map(|q| area(&q.bounds.intersect(&q.content_mask.bounds))).sum::<f32>() / screen;
             eprintln!("[gpuijs profile] quads cover {overdraw:.1}x the window");
+            let drawn = damage.map_or(1., |d| (d.size.width.0 * d.size.height.0) as f32 / screen);
+            eprintln!("[gpuijs profile] drawn: {:.0}% of the window", drawn * 100.);
             eprintln!(
                 "[gpuijs profile] scene: {} quads, {} shadows, {} paths, {} underlines, {} mono sprites, {} poly sprites, {} surfaces, {} groups, {} backdrops",
                 scene.quads.len(),
@@ -455,7 +469,8 @@ impl MetalRenderer {
             // gpuijs patch: numbered for `profile::frame_completed_at`.
             let frame = crate::profile::frame_submitted();
             let command_buffer = crate::profile::time("encode", || {
-                self.draw_primitives(scene, &mut instance_buffer, drawable, viewport_size)
+                let backing = self.backing.clone().context("no backing texture")?;
+                self.draw_primitives(scene, &mut instance_buffer, &backing, Some(drawable), viewport_size, damage)
             });
 
             match command_buffer {
@@ -490,6 +505,9 @@ impl MetalRenderer {
                         command_buffer.present_drawable(drawable);
                         command_buffer.commit();
                     }
+                    if damage.is_some() && std::env::var_os("GPUIJS_CHECK_DAMAGE").is_some() {
+                        self.check_damage(scene, viewport_size);
+                    }
                     return;
                 }
                 Err(err) => {
@@ -501,6 +519,8 @@ impl MetalRenderer {
                     let buffer_size = instance_buffer_pool.buffer_size;
                     if buffer_size >= 256 * 1024 * 1024 {
                         log::error!("instance buffer size grew too large: {}", buffer_size);
+                        // gpuijs patch: `backing` wasn't drawn: the next frame draws it whole.
+                        self.last_frame = None;
                         break;
                     }
                     instance_buffer_pool.reset(buffer_size * 2);
@@ -517,8 +537,10 @@ impl MetalRenderer {
         &mut self,
         scene: &Scene,
         instance_buffer: &mut InstanceBuffer,
-        drawable: &metal::MetalDrawableRef,
+        backing: &metal::TextureRef,
+        drawable: Option<&metal::MetalDrawableRef>,
         viewport_size: Size<DevicePixels>,
+        damage: Option<Bounds<DevicePixels>>,
     ) -> Result<metal::CommandBuffer> {
         let command_queue = self.command_queue.clone();
         let command_buffer = command_queue.new_command_buffer();
@@ -527,13 +549,37 @@ impl MetalRenderer {
 
         let mut command_encoder = new_command_encoder(
             command_buffer,
-            drawable.texture(),
+            backing,
             viewport_size,
-            |color_attachment| {
-                color_attachment.set_load_action(metal::MTLLoadAction::Clear);
-                color_attachment.set_clear_color(metal::MTLClearColor::new(0., 0., 0., alpha));
+            |color_attachment| match damage {
+                Some(_) => color_attachment.set_load_action(metal::MTLLoadAction::Load),
+                None => {
+                    color_attachment.set_load_action(metal::MTLLoadAction::Clear);
+                    color_attachment.set_clear_color(metal::MTLClearColor::new(0., 0., 0., alpha));
+                }
             },
         );
+        // gpuijs patch: only the damage is drawn, cleared first as `Clear` would; the rest keeps
+        // the last frame's pixels.
+        if let Some(d) = damage {
+            command_encoder.set_scissor_rect(metal::MTLScissorRect {
+                x: d.origin.x.0 as u64,
+                y: d.origin.y.0 as u64,
+                width: d.size.width.0 as u64,
+                height: d.size.height.0 as u64,
+            });
+            let area = d.map(|p| ScaledPixels(p.0 as f32));
+            let clear = Quad {
+                bounds: area,
+                content_mask: ContentMask { bounds: area, ..Default::default() },
+                background: crate::black().opacity(alpha as f32).into(),
+                ..Default::default()
+            };
+            if !self.draw_quads_with(&self.clear_pipeline_state, &[clear], instance_buffer, &mut instance_offset, viewport_size, command_encoder) {
+                command_encoder.end_encoding();
+                anyhow::bail!("scene too large");
+            }
+        }
 
         // gpuijs patch: a group's batches draw into the offscreen texture of its nesting level,
         // which is composited into the enclosing group's texture (or the drawable) with the
@@ -542,11 +588,11 @@ impl MetalRenderer {
         let level = |depth: usize| -> &metal::TextureRef {
             match depth.checked_sub(1) {
                 Some(d) => &group_textures[d],
-                None => drawable.texture(),
+                None => backing,
             }
         };
         let mut groups: Vec<(usize, GroupEffect)> = Vec::new();
-        let mut target: &metal::TextureRef = drawable.texture();
+        let mut target: &metal::TextureRef = backing;
 
         // gpuijs patch: backdrops are drawn between batches, in draw order: each blurs what
         // its group has drawn so far.
@@ -728,6 +774,13 @@ impl MetalRenderer {
                 command_buffer,
                 level(depth),
             );
+        }
+
+        if let Some(drawable) = drawable {
+            let blit = command_buffer.new_blit_command_encoder();
+            let origin = metal::MTLOrigin { x: 0, y: 0, z: 0 };
+            blit.copy_from_texture(backing, 0, 0, origin, whole_size(viewport_size), drawable.texture(), 0, 0, origin);
+            blit.end_encoding();
         }
 
         instance_buffer.metal_buffer.did_modify_range(NSRange {
@@ -1083,12 +1136,24 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
         command_encoder: &metal::RenderCommandEncoderRef,
     ) -> bool {
+        self.draw_quads_with(&self.quads_pipeline_state, quads, instance_buffer, instance_offset, viewport_size, command_encoder)
+    }
+
+    fn draw_quads_with(
+        &self,
+        pipeline: &metal::RenderPipelineStateRef,
+        quads: &[Quad],
+        instance_buffer: &mut InstanceBuffer,
+        instance_offset: &mut usize,
+        viewport_size: Size<DevicePixels>,
+        command_encoder: &metal::RenderCommandEncoderRef,
+    ) -> bool {
         if quads.is_empty() {
             return true;
         }
         align_offset(instance_offset);
 
-        command_encoder.set_render_pipeline_state(&self.quads_pipeline_state);
+        command_encoder.set_render_pipeline_state(pipeline);
         command_encoder.set_vertex_buffer(
             QuadInputIndex::Vertices as u64,
             Some(&self.unit_vertices),
@@ -1655,6 +1720,22 @@ fn build_pipeline_state(
         .expect("could not create render pipeline state")
 }
 
+/// gpuijs patch: quads written over what is there, alpha too (see `clear_pipeline_state`).
+fn build_clear_pipeline_state(device: &metal::DeviceRef, library: &metal::LibraryRef) -> metal::RenderPipelineState {
+    let descriptor = metal::RenderPipelineDescriptor::new();
+    descriptor.set_label("clear");
+    let vertex_fn = library.get_function("quad_vertex", None).expect("error locating vertex function");
+    let fragment_fn = library.get_function("quad_fragment", None).expect("error locating fragment function");
+    descriptor.set_vertex_function(Some(vertex_fn.as_ref()));
+    descriptor.set_fragment_function(Some(fragment_fn.as_ref()));
+    let color_attachment = descriptor.color_attachments().object_at(0).unwrap();
+    color_attachment.set_pixel_format(MTLPixelFormat::BGRA8Unorm);
+    color_attachment.set_blending_enabled(false);
+    device
+        .new_render_pipeline_state(&descriptor)
+        .expect("could not create render pipeline state")
+}
+
 /// gpuijs patch: a `backdrop-filter` pass. Passes write their pixels as they are; the composite
 /// mixes them in by the blend color (the backdrop's opacity).
 fn build_backdrop_pipeline_state(
@@ -1829,4 +1910,285 @@ pub struct PathSprite {
 pub struct SurfaceBounds {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
+}
+
+/// gpuijs patch: a frame's primitives, for `MetalRenderer::damage`.
+struct Shapes {
+    size: Size<DevicePixels>,
+    atlas_freed: u64,
+    list: Vec<Shape>,
+}
+
+/// A primitive: what it draws (all but its draw order, hashed), when it is drawn, and the area it
+/// paints. Lists are sorted by look, then when drawn.
+type Shape = (u64, Drawn, Bounds<ScaledPixels>);
+
+/// When a primitive is drawn: by order, then kind (as `Scene::batches` draws them). Primitives
+/// that overlap never share an order, but a text line's glyphs (drawn in one layer).
+type Drawn = (u32, u8);
+
+/// A 64-bit hash of `bytes` (a multiple of 4 long), word by word (FxHash's step, then a finalizer).
+fn hash_words(mut h: u64, bytes: &[u8]) -> u64 {
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        let word = u64::from_ne_bytes(c.try_into().unwrap_or_default());
+        h = (h.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    for c in chunks.remainder().chunks(4) {
+        let mut word = [0u8; 4];
+        word[..c.len()].copy_from_slice(c);
+        h = (h.rotate_left(5) ^ u32::from_ne_bytes(word) as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    // splitmix64's finalizer
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d049bb133111eb);
+    h ^ (h >> 31)
+}
+
+/// What a primitive draws: its bytes past its `order` (the first 4), which have no padding.
+fn look_of<T>(kind: u8, primitive: &T) -> u64 {
+    hash_words(kind as u64, &bytes_of(primitive)[4..])
+}
+
+fn bytes_of<T>(value: &T) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(value as *const T as *const u8, mem::size_of::<T>()) }
+}
+
+/// Tiles the order check (see `damage_since`) runs in, in device pixels.
+const DAMAGE_TILE: f32 = 256.;
+
+impl MetalRenderer {
+    /// gpuijs patch: the area this frame must draw, in device pixels, `None` for all of it: where a
+    /// primitive the last frame drew is gone, a new one is drawn, or two that overlap are drawn in
+    /// the other order. Elsewhere the last frame's pixels are this frame's. Frames with groups,
+    /// backdrops, paths or video are drawn whole.
+    fn damage(&mut self, scene: &Scene, viewport: Size<DevicePixels>) -> Option<Bounds<DevicePixels>> {
+        let atlas_freed = self.sprite_atlas.freed();
+        let last = self.last_frame.take().filter(|l| l.size == viewport && l.atlas_freed == atlas_freed);
+        if std::env::var_os("GPUIJS_NO_DAMAGE").is_some() {
+            return None;
+        }
+        let list = shapes(scene)?;
+        let damage = last.and_then(|last| damage_since(&last.list, &list, viewport));
+        self.last_frame = Some(Shapes { size: viewport, atlas_freed, list });
+        damage
+    }
+}
+
+/// What each primitive of `scene` draws (see `Shape`); `None` with groups, backdrops, paths or
+/// video, which aren't followed.
+fn shapes(scene: &Scene) -> Option<Vec<Shape>> {
+    if scene.group_count() > 0 || !scene.backdrops.is_empty() || !scene.paths.is_empty() || !scene.surfaces.is_empty() {
+        return None;
+    }
+    let cut = |b: Bounds<ScaledPixels>, mask: &ContentMask<ScaledPixels>| b.intersect(&mask.bounds);
+    let mut list: Vec<Shape> = Vec::with_capacity(scene.len());
+    list.extend(scene.shadows.iter().map(|s| {
+        // Its blur reaches 3 sigma out; an inset one paints its clip.
+        let reach = s.bounds.dilate(ScaledPixels(s.blur_radius.0 * 3. + 1.)).union(&s.clip_bounds);
+        (look_of(0, s), (s.order, 0), cut(reach, &s.content_mask))
+    }));
+    list.extend(scene.quads.iter().map(|q| (look_of(1, q), (q.order, 1), cut(q.bounds, &q.content_mask))));
+    list.extend(scene.underlines.iter().map(|u| {
+        let reach = u.bounds.dilate(ScaledPixels(u.thickness.0 + 1.));
+        (look_of(3, u), (u.order, 3), cut(reach, &u.content_mask))
+    }));
+    list.extend(scene.monochrome_sprites.iter().map(|g| {
+        let area = match g.transformation == TransformationMatrix::unit() {
+            true => cut(g.bounds, &g.content_mask),
+            false => g.content_mask.bounds,
+        };
+        (look_of(4, g), (g.order, 4), area)
+    }));
+    list.extend(scene.polychrome_sprites.iter().map(|i| {
+        // Its `grayscale` bool is followed by padding: its fields one by one.
+        let mut h = hash_words(5, &[i.grayscale as u8, 0, 0, 0]);
+        for part in [bytes_of(&i.opacity), bytes_of(&i.bounds), bytes_of(&i.content_mask), bytes_of(&i.corner_radii), bytes_of(&i.tile)] {
+            h = hash_words(h, part);
+        }
+        (h, (i.order, 5), cut(i.bounds, &i.content_mask))
+    }));
+    list.sort_unstable_by_key(|&(look, drawn, _)| (look, drawn));
+    Some(list)
+}
+
+/// The area a frame drawing `list` must draw over one that drew `last` (see `MetalRenderer::damage`).
+fn damage_since(last: &[Shape], list: &[Shape], viewport: Size<DevicePixels>) -> Option<Bounds<DevicePixels>> {
+    let mut damage: Option<Bounds<ScaledPixels>> = None;
+    let mut add = |area: Bounds<ScaledPixels>| {
+        if area.size.width.0 > 0. && area.size.height.0 > 0. {
+            damage = Some(damage.map_or(area, |d| d.union(&area)));
+        }
+    };
+    let (columns, rows) = (
+        ((viewport.width.0 as f32 / DAMAGE_TILE).ceil() as usize).max(1),
+        ((viewport.height.0 as f32 / DAMAGE_TILE).ceil() as usize).max(1),
+    );
+    // Kept primitives by the tiles they touch: (tile, when drawn now, when drawn last, area).
+    let mut tiled: Vec<(u32, Drawn, Drawn, Bounds<ScaledPixels>)> = Vec::with_capacity(list.len() * 2);
+    // The k-th primitive drawing a look (in draw order) is the last frame's k-th.
+    let (mut i, mut j) = (0, 0);
+    while i < last.len() || j < list.len() {
+        match (last.get(i), list.get(j)) {
+            (Some(before), Some(now)) if before.0 == now.0 => {
+                let area = now.2;
+                if area.size.width.0 > 0. && area.size.height.0 > 0. {
+                    let tile = |v: f32, n: usize| ((v / DAMAGE_TILE).max(0.) as usize).min(n - 1);
+                    let (x0, x1) = (tile(area.origin.x.0, columns), tile(area.origin.x.0 + area.size.width.0, columns));
+                    let (y0, y1) = (tile(area.origin.y.0, rows), tile(area.origin.y.0 + area.size.height.0, rows));
+                    for y in y0..=y1 {
+                        for x in x0..=x1 {
+                            tiled.push(((y * columns + x) as u32, now.1, before.1, area));
+                        }
+                    }
+                }
+                (i, j) = (i + 1, j + 1);
+            }
+            (Some(before), Some(now)) if before.0 < now.0 => {
+                add(before.2);
+                i += 1;
+            }
+            (_, Some(now)) => {
+                add(now.2);
+                j += 1;
+            }
+            (Some(before), None) => {
+                add(before.2);
+                i += 1;
+            }
+            (None, None) => break,
+        }
+    }
+    // Within a tile, kept primitives drawn in the last frame's order keep their pixels; one now
+    // drawn after one it preceded is redrawn there (their overlap is inside it).
+    tiled.sort_unstable_by_key(|&(tile, now, ..)| (tile, now));
+    let mut latest: Option<(u32, Drawn)> = None;
+    for &(tile, _, before, area) in &tiled {
+        match latest.filter(|l| l.0 == tile) {
+            Some((_, l)) if before < l => {
+                let at = Bounds::new(
+                    point(ScaledPixels((tile as usize % columns) as f32 * DAMAGE_TILE), ScaledPixels((tile as usize / columns) as f32 * DAMAGE_TILE)),
+                    size(ScaledPixels(DAMAGE_TILE), ScaledPixels(DAMAGE_TILE)),
+                );
+                add(area.intersect(&at));
+            }
+            _ => latest = Some((tile, before)),
+        }
+    }
+    // Nothing changed: a pixel is drawn (a scissor can't be empty).
+    let pixel = Bounds::new(Point::default(), size(DevicePixels(1), DevicePixels(1)));
+    let Some(d) = damage else {
+        return Some(pixel);
+    };
+    // Whole device pixels around it, a pixel more for antialiasing.
+    let x0 = (d.origin.x.0.floor() as i32 - 1).max(0);
+    let y0 = (d.origin.y.0.floor() as i32 - 1).max(0);
+    let x1 = ((d.origin.x.0 + d.size.width.0).ceil() as i32 + 1).min(viewport.width.0);
+    let y1 = ((d.origin.y.0 + d.size.height.0).ceil() as i32 + 1).min(viewport.height.0);
+    if x1 <= x0 || y1 <= y0 {
+        return Some(pixel);
+    }
+    let d = Bounds::new(point(DevicePixels(x0), DevicePixels(y0)), size(DevicePixels(x1 - x0), DevicePixels(y1 - y0)));
+    // Most of the window: drawn whole, without the clear.
+    let area = |s: Size<DevicePixels>| s.width.0 as i64 * s.height.0 as i64;
+    (area(d.size) * 10 <= area(viewport) * 7).then_some(d)
+}
+
+#[cfg(test)]
+mod damage_tests {
+    use super::*;
+    use crate::{Corners, Edges, Hsla, px};
+
+    fn quad(x: f32, y: f32, w: f32, h: f32, color: Hsla) -> Quad {
+        let bounds = Bounds::new(point(ScaledPixels(x), ScaledPixels(y)), size(ScaledPixels(w), ScaledPixels(h)));
+        let screen = Bounds::new(Point::default(), size(ScaledPixels(1000.), ScaledPixels(1000.)));
+        Quad {
+            bounds,
+            content_mask: ContentMask { bounds: screen, corner_radii: Corners::default() },
+            background: color.into(),
+            border_widths: Edges::default(),
+            ..Default::default()
+        }
+    }
+
+    fn frame(quads: &[Quad]) -> Vec<Shape> {
+        let mut scene = Scene::default();
+        for q in quads {
+            scene.insert_primitive(q.clone());
+        }
+        scene.finish();
+        shapes(&scene).unwrap()
+    }
+
+    #[test]
+    fn damage_covers_what_changed() {
+        let _ = px(0.);
+        let viewport = size(DevicePixels(1000), DevicePixels(1000));
+        let (red, blue) = (crate::red(), crate::blue());
+        let page = quad(0., 0., 1000., 1000., crate::white());
+        let a = frame(&[page.clone(), quad(10., 10., 50., 50., red), quad(500., 500., 50., 50., red)]);
+        // Unchanged: a pixel.
+        let b = frame(&[page.clone(), quad(10., 10., 50., 50., red), quad(500., 500., 50., 50., red)]);
+        assert_eq!(damage_since(&a, &b, viewport).unwrap().size, size(DevicePixels(1), DevicePixels(1)));
+        // A recolored quad: its area (and a pixel around it).
+        let c = frame(&[page.clone(), quad(10., 10., 50., 50., blue), quad(500., 500., 50., 50., red)]);
+        let d = damage_since(&a, &c, viewport).unwrap();
+        assert_eq!((d.origin.x.0, d.origin.y.0, d.size.width.0, d.size.height.0), (9, 9, 52, 52));
+        // A removed quad: where it was.
+        let e = frame(&[page.clone(), quad(500., 500., 50., 50., red)]);
+        let d = damage_since(&a, &e, viewport).unwrap();
+        assert_eq!((d.origin.x.0, d.origin.y.0), (9, 9));
+        // Two overlapping quads swapping order: their overlap.
+        let f = frame(&[page.clone(), quad(100., 100., 50., 50., red), quad(120., 120., 50., 50., blue)]);
+        let g = frame(&[page.clone(), quad(120., 120., 50., 50., blue), quad(100., 100., 50., 50., red)]);
+        let d = damage_since(&f, &g, viewport).unwrap();
+        assert!(d.origin.x.0 <= 120 && d.origin.x.0 + d.size.width.0 >= 150, "{d:?}");
+        // A quad added under others that overlap it shifts their orders, but nothing else moves.
+        let h = frame(&[page.clone(), quad(300., 300., 20., 20., red), quad(10., 10., 50., 50., blue)]);
+        let i = frame(&[page.clone(), quad(300., 300., 20., 20., red), quad(10., 10., 50., 50., red), quad(10., 10., 50., 50., blue)]);
+        let d = damage_since(&h, &i, viewport).unwrap();
+        assert_eq!((d.origin.x.0, d.origin.y.0, d.size.width.0, d.size.height.0), (9, 9, 52, 52));
+    }
+}
+
+fn whole_size(viewport: Size<DevicePixels>) -> metal::MTLSize {
+    metal::MTLSize { width: viewport.width.0 as u64, height: viewport.height.0 as u64, depth: 1 }
+}
+
+impl MetalRenderer {
+    /// gpuijs patch (`GPUIJS_CHECK_DAMAGE`): draws the frame just drawn in part whole, into a
+    /// spare texture (frames drawn in part have no groups), and reports pixels that differ.
+    fn check_damage(&mut self, scene: &Scene, viewport: Size<DevicePixels>) {
+        let Some(backing) = self.backing.clone() else { return };
+        let Some(spare) = self.group_textures.first().cloned() else { return };
+        let mut instance_buffer = self.instance_buffer_pool.lock().acquire(&self.device);
+        let Ok(full) = self.draw_primitives(scene, &mut instance_buffer, &spare, None, viewport, None) else { return };
+        full.commit();
+        full.wait_until_completed();
+        self.instance_buffer_pool.lock().release(instance_buffer);
+        let length = viewport.width.0 as u64 * viewport.height.0 as u64 * 4;
+        let buffers = [&backing, &spare].map(|_| self.device.new_buffer(length, MTLResourceOptions::StorageModeShared));
+        let read = self.command_queue.new_command_buffer();
+        let blit = read.new_blit_command_encoder();
+        for (texture, buffer) in [&backing, &spare].into_iter().zip(&buffers) {
+            blit.copy_from_texture_to_buffer(texture, 0, 0, metal::MTLOrigin { x: 0, y: 0, z: 0 }, whole_size(viewport), buffer, 0, viewport.width.0 as u64 * 4, length, metal::MTLBlitOption::empty());
+        }
+        blit.end_encoding();
+        read.commit();
+        read.wait_until_completed();
+        let [a, b] = [&buffers[0], &buffers[1]].map(|b| unsafe { std::slice::from_raw_parts(b.contents() as *const u32, (length / 4) as usize) });
+        let width = viewport.width.0 as usize;
+        let mut differ = 0;
+        let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+        for (i, (p, q)) in a.iter().zip(b).enumerate() {
+            if p != q {
+                differ += 1;
+                let (x, y) = (i % width, i / width);
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+        if differ > 0 {
+            eprintln!("[gpuijs damage] {differ} pixels differ from a whole redraw, in x {x0}..={x1}, y {y0}..={y1}");
+        }
+    }
 }

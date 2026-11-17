@@ -19,7 +19,13 @@ impl MetalAtlas {
             monochrome_textures: Default::default(),
             polychrome_textures: Default::default(),
             tiles_by_key: Default::default(),
+            freed: 0,
         }))
+    }
+
+    /// gpuijs patch: how many textures were freed (see `MetalAtlasState::freed`).
+    pub(crate) fn freed(&self) -> u64 {
+        self.0.lock().freed
     }
 
     pub(crate) fn metal_texture(&self, id: AtlasTextureId) -> metal::Texture {
@@ -32,6 +38,9 @@ struct MetalAtlasState {
     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
     polychrome_textures: AtlasTextureList<MetalAtlasTexture>,
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
+    /// gpuijs patch: textures freed so far: a later one may take a freed one's id, so the same
+    /// tile then shows other pixels (see `MetalRenderer::damage`).
+    freed: u64,
 }
 
 impl PlatformAtlas for MetalAtlas {
@@ -82,6 +91,7 @@ impl PlatformAtlas for MetalAtlas {
             if texture.is_unreferenced() {
                 textures.free_list.push(id.index as usize);
                 lock.tiles_by_key.remove(key);
+                lock.freed += 1;
             } else {
                 *texture_slot = Some(texture);
             }

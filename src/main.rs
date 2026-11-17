@@ -8,6 +8,7 @@ mod media;
 mod native;
 mod protocol;
 mod render;
+mod retain;
 mod sticky;
 mod svg;
 mod transition;
@@ -148,8 +149,9 @@ fn main() -> Result<()> {
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
         });
         let mut options = spec.options(app.map(|a| a.name), fixed_size, cx);
-        // A benchmarked window floats over the others: covered, it would draw no frames to time.
-        if std::env::var_os("GPUIJS_BENCH_SOCKET").is_some() {
+        // `GPUIJS_BENCH_FLOAT=1`: a benchmarked window floats over the others, as covered it would
+        // draw no frames to time. Opt-in: a window always on top gets in the way of other work.
+        if std::env::var_os("GPUIJS_BENCH_SOCKET").is_some() && std::env::var_os("GPUIJS_BENCH_FLOAT").is_some() {
             options.kind = gpui::WindowKind::PopUp;
         }
         cx.open_window(options, |window, cx| {

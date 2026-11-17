@@ -38,6 +38,7 @@ impl Segment {
 }
 
 /// A paragraph inside an editing host, as laid out in the last frame.
+#[derive(Clone)]
 pub struct Para {
     pub host: u64,
     pub layout: TextLayout,
