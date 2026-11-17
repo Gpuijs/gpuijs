@@ -1940,9 +1940,10 @@ export function createRenderer(send, sheets) {
     if (!process.env.GPUIJS_SYNC) return;
     sheets?.flush();
     flush();
-    if (process.env.GPUIJS_TRACE_SYNC) process.stderr.write(`[gpuijs sync] ${performance.now().toFixed(1)} ${new Error().stack.split("\n").slice(2, 7).join(" <- ")}\n`);
+    const t0 = performance.now();
     send({ t: "sync" });
     const { rects } = waitForHost();
+    if (process.env.GPUIJS_TRACE_SYNC) process.stderr.write(`[gpuijs sync] ${t0.toFixed(1)} ${(performance.now() - t0).toFixed(2)} ms ${new Error().stack.split("\n").slice(2, 5).join(" <- ")}\n`);
     // All the host moved, as `readRects` would get.
     rectsDue = false;
     laidOutAt = commits + (sheets?.version ?? 0);

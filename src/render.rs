@@ -385,6 +385,17 @@ pub struct Root {
     sync_pending: Rc<Cell<bool>>,
     /// Boxes built this frame (`GPUIJS_PROFILE`).
     built: Cell<usize>,
+    /// This draw lays out for JS without painting, and boxes nothing changed under keep their last
+    /// layout (see `Reused`): those a change reaches, and the places that have a layout to keep.
+    reuse: Cell<bool>,
+    stale: RefCell<IdSet>,
+    reusable: RefCell<IdSet>,
+    /// Since the last layout: nodes whose state (hover, focus) changed, and nodes a commit's ops
+    /// changed the text, children or scroll of (what `changes` doesn't carry).
+    state_changed: IdSet,
+    layout_touched: IdSet,
+    /// Measured boxes under each of their ancestors, for `reused`.
+    measured_under: RefCell<IdMap<Vec<u64>>>,
     sync_pipe: Rc<RefCell<std::fs::File>>,
     /// Query containers' laid-out sizes, which `@container` rules read.
     container_sizes: Rc<RefCell<IdMap<(f32, f32)>>>,
@@ -668,6 +679,12 @@ impl Root {
             rects: Rc::default(),
             sync_pending: Rc::default(),
             built: Cell::default(),
+            reuse: Cell::default(),
+            stale: RefCell::default(),
+            reusable: RefCell::default(),
+            state_changed: IdSet::default(),
+            layout_touched: IdSet::default(),
+            measured_under: RefCell::default(),
             sync_pipe: Rc::new(RefCell::new(sync_pipe)),
             container_sizes: Rc::default(),
             containing_blocks: Rc::default(),
@@ -913,6 +930,7 @@ impl Root {
                             continue;
                         }
                         Op::Scroll(id, x, y) => {
+                            self.layout_touched.insert(*id);
                             let mut scrolls = self.scrolls.borrow_mut();
                             let (handle, _) = scrolls.entry(*id).or_insert_with(unreported);
                             // gpui's offsets move the content: scrolled down is negative.
@@ -971,8 +989,10 @@ impl Root {
                     self.svg_changed.get_mut().remove(id);
                     self.media.remove(id);
                     self.stale_images.extend(self.canvases.remove(id));
+                    self.measured.borrow_mut().remove(id);
                 }
                 self.changes.gone.extend(freed);
+                self.layout_touched.extend(touched.iter().copied());
                 cull.invalidate(&self.tree, touched, &|n| self.cullable(n));
                 drop(cull);
                 self.sync_media();
@@ -1193,11 +1213,44 @@ impl Root {
         })
     }
 
+    /// `id` kept as its last layout left it (see `Reused`), with the measured boxes under it.
+    fn reused(&self, id: u64) -> Reused {
+        let mut measured = Vec::new();
+        let scrolls = self.scrolls.borrow();
+        let under = self.measured_under.borrow();
+        let own = self.tree.get(id).props.measure.then_some(id);
+        for &m in under.get(&id).into_iter().flatten().chain(&own) {
+            let Some(c) = self.styles.get(&m).filter(|c| c.disp != Disp::None) else { continue };
+            // The scroll containers between the box and it, whose offsets move it.
+            let mut handles = Vec::new();
+            let mut next = self.tree.get(m).parent.filter(|_| m != id);
+            while let Some(a) = next.filter(|&a| a != id) {
+                if let Some(s) = self.styles.get(&a)
+                    && [s.base.overflow.x, s.base.overflow.y].contains(&Some(gpui::Overflow::Scroll))
+                    && let Some((handle, _)) = scrolls.get(&a)
+                {
+                    handles.push(handle.clone());
+                }
+                next = self.tree.get(a).parent;
+            }
+            measured.push((m, handles, Measure::of(c)));
+        }
+        Reused { id, measured, bridge: self.bridge.clone(), last: self.measured.clone(), rects: self.rects.clone() }
+    }
+
     fn build_box(&self, id: u64) -> Option<AnyElement> {
         let node = self.tree.get(id);
         let c = self.styles.get(&id)?;
         if c.disp == Disp::None {
             return None;
+        }
+        if self.reuse.get()
+            && id != HTML
+            && !self.stale.borrow().contains(&id)
+            && self.reusable.borrow().contains(&gpui::layout_place_for(&gpui::ElementId::unique(id)))
+        {
+            self.in_list.take();
+            return Some(gpui::profile::time("reused", || self.reused(id)).into_any_element());
         }
         if let Some(input) = self.inputs.get(&id) {
             input.inert.set(c.no_pointer);
@@ -2321,6 +2374,7 @@ impl Root {
             return;
         }
         state.changed = shown.map(|look| (Instant::now(), look));
+        self.state_changed.insert(id);
         self.cull
             .borrow_mut()
             .invalidate(&self.tree, [id], &|n| self.cullable(n));
@@ -2628,29 +2682,17 @@ impl Root {
                 self.measured.clone(),
                 self.rects.clone(),
             );
-            let (padding, border) = box_edges(&c.base);
-            // `getComputedStyle`'s overflow: Bruno's tables look up for the box that scrolls them.
-            // shortcut: `auto` and `scroll` both read "auto"; the cascade keeps them as one.
-            let name = |o: Option<gpui::Overflow>| match o {
-                Some(gpui::Overflow::Scroll) => "auto",
-                Some(gpui::Overflow::Hidden | gpui::Overflow::Clip) => "hidden",
-                _ => "visible",
-            };
-            let overflow = [name(c.base.overflow.x), name(c.base.overflow.y)];
-            // Out of flow: what changes inside it moves nothing outside it (JS skips forced layouts so).
-            let oof = c.fixed || c.base.position == Some(gpui::Position::Absolute);
+            let measure = Measure::of(c);
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
             // padding box, which the borders grow to the border box JS reads.
             let probe = canvas(
                 move |bounds, _, _| {
-                    // The padding box, which the borders grow to the border box JS reads.
-                    let [top, right, bottom, left] = border;
+                    let [top, right, bottom, left] = measure.border;
                     let outer = Bounds::from_corners(
                         point(bounds.left() - px(left), bounds.top() - px(top)),
                         point(bounds.right() + px(right), bounds.bottom() + px(bottom)),
                     );
-                    let extra = json!({ "padding": padding, "border": border, "overflow": overflow, "oof": oof });
-                    report_rect(&bridge, &measured, &rects, id, outer, extra);
+                    report_rect(&bridge, &measured, &rects, id, outer, || measure.json());
                 },
                 |_, _, _, _| {},
             );
@@ -3537,7 +3579,7 @@ impl Root {
                             }
                         }
                     }
-                    report_rect(&bridge, &measured, &rects, *id, bounds, json!({ "overflow": ["visible", "visible"], "oof": false, "chars": chars }));
+                    report_rect(&bridge, &measured, &rects, *id, bounds, || json!({ "overflow": ["visible", "visible"], "oof": false, "chars": chars }));
                 }
             },
             |_, _, _, _| {},
@@ -3861,7 +3903,7 @@ impl Root {
                     if let Some(p) = end {
                         chars.extend([round(p.x), round(p.y)]);
                     }
-                    report_rect(&bridge, &measured, &rects, id, b, json!({ "overflow": ["visible", "visible"], "oof": false, "chars": chars }));
+                    report_rect(&bridge, &measured, &rects, id, b, || json!({ "overflow": ["visible", "visible"], "oof": false, "chars": chars }));
                 }
             });
         }
@@ -4001,6 +4043,8 @@ impl Render for Root {
             self.bridge
                 .event(HTML, "appearance", json!({ "dark": env.dark }));
         }
+        let mut stale_seed: Vec<u64> = Vec::new();
+        let mut rebuild_all = false;
         if self.dirty || self.env != Some(env) {
             self.sync_inputs(window, cx);
             if self.env != Some(env) {
@@ -4060,6 +4104,11 @@ impl Render for Root {
                         &changes,
                     )
                 });
+                rebuild_all |= changes.all;
+                stale_seed.extend(restyled.changed.iter().copied());
+                stale_seed.extend(
+                    (changes.props.iter().chain(&changes.styled).chain(&changes.children).chain(&changes.attached)).copied(),
+                );
                 let mut cull = self.cull.borrow_mut();
                 if changes.all {
                     cull.kids.clear();
@@ -4108,6 +4157,43 @@ impl Render for Root {
         for image in self.stale_images.drain(..) {
             let _ = window.drop_image(image);
         }
+        // A layout JS waits on: boxes nothing changed under since the last layout keep it (see
+        // `Reused`), and only what a change, or something that moves every frame, reaches is built.
+        let reuse = window.layout_only() && !rebuild_all && std::env::var_os("GPUIJS_NO_REUSE").is_none();
+        self.reuse.set(reuse);
+        gpui::profile::time("stale", || if reuse {
+            stale_seed.extend(self.layout_touched.drain());
+            stale_seed.extend(self.state_changed.drain());
+            stale_seed.extend(self.animated.borrow().iter().copied());
+            stale_seed.extend(self.animation_clocks.borrow().keys().copied());
+            stale_seed.extend(self.inputs.keys().copied());
+            stale_seed.extend(self.containing_blocks.borrow().keys().copied());
+            let mut stale = IdSet::default();
+            for id in stale_seed {
+                // A pseudo-element's style key names its box.
+                let mut next = Some(id & (PSEUDO_TEXT - 1));
+                while let Some(id) = next {
+                    if !stale.insert(id) {
+                        break;
+                    }
+                    next = self.tree.nodes.get(&id).and_then(|node| node.parent);
+                }
+            }
+            *self.stale.borrow_mut() = stale;
+            *self.reusable.borrow_mut() = window.reusable_layout_places().into_iter().collect();
+            let mut under = self.measured_under.borrow_mut();
+            under.clear();
+            for &m in self.measured.borrow().keys() {
+                let mut next = self.tree.nodes.get(&m).and_then(|n| n.parent);
+                while let Some(a) = next {
+                    under.entry(a).or_default().push(m);
+                    next = self.tree.nodes.get(&a).and_then(|n| n.parent);
+                }
+            }
+        } else {
+            self.layout_touched.clear();
+            self.state_changed.clear();
+        });
         self.animating.set(false);
         self.scale.set(window.scale_factor());
         self.frame.set(self.frame.get() + 1);
@@ -4153,17 +4239,27 @@ impl Render for Root {
             .unwrap_or_else(|| div().into_any_element());
         let layers = gpui::profile::time("build", || self.fixed_layers());
         if gpui::profile::enabled() {
-            eprintln!("[gpuijs profile] nodes: {} in the tree, {} boxes built", self.tree.nodes.len(), self.built.get());
+            eprintln!(
+                "[gpuijs profile] nodes: {} in the tree, {} boxes built, {} measured, {} stale, {} reusable",
+                self.tree.nodes.len(),
+                self.built.get(),
+                self.measured.borrow().len(),
+                self.stale.borrow().len(),
+                self.reusable.borrow().len()
+            );
         }
         // Images this frame didn't draw (an animation's past frames) give back their GPU memory.
         let frame = self.frame.get();
-        self.svgs.borrow_mut().retain(|_, (image, drawn)| {
-            let keep = drawn.get() == frame;
-            if let (false, Some(image)) = (keep, image) {
-                let _ = window.drop_image(image.clone());
-            }
-            keep
-        });
+        // Not after a layout that skipped boxes: their SVGs weren't drawn, and still show.
+        if !reuse {
+            self.svgs.borrow_mut().retain(|_, (image, drawn)| {
+                let keep = drawn.get() == frame;
+                if let (false, Some(image)) = (keep, image) {
+                    let _ = window.drop_image(image.clone());
+                }
+                keep
+            });
+        }
         // Changed SVGs drawn off the UI thread, one at a time each: when its layers are ready it
         // shows them, and the next frame starts on that SVG's newest markup if it moved on meanwhile.
         for (id, layers, all) in self.svg_jobs.take() {
@@ -5010,6 +5106,120 @@ fn highlight(t: &TextStyleRefinement) -> HighlightStyle {
 
 /// Padding and border widths in px (top, right, bottom, left), for `getComputedStyle`; lengths
 /// other than px and rem count as 0.
+/// What JS reads of a measured box besides its rect.
+#[derive(Clone, Copy)]
+struct Measure {
+    padding: [f32; 4],
+    border: [f32; 4],
+    overflow: [&'static str; 2],
+    oof: bool,
+}
+
+impl Measure {
+    fn of(c: &Computed) -> Measure {
+        let (padding, border) = box_edges(&c.base);
+        // `getComputedStyle`'s overflow: Bruno's tables look up for the box that scrolls them.
+        // shortcut: `auto` and `scroll` both read "auto"; the cascade keeps them as one.
+        let name = |o: Option<gpui::Overflow>| match o {
+            Some(gpui::Overflow::Scroll) => "auto",
+            Some(gpui::Overflow::Hidden | gpui::Overflow::Clip) => "hidden",
+            _ => "visible",
+        };
+        let overflow = [name(c.base.overflow.x), name(c.base.overflow.y)];
+        // Out of flow: what changes inside it moves nothing outside it (JS skips forced layouts so).
+        let oof = c.fixed || c.base.position == Some(gpui::Position::Absolute);
+        Measure { padding, border, overflow, oof }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        json!({ "padding": self.padding, "border": self.border, "overflow": self.overflow, "oof": self.oof })
+    }
+}
+
+/// A box as its last layout left it, for a layout JS waits on when nothing under the box changed:
+/// its elements aren't built again (the layout engine keeps its nodes, see `Window::reuse_layout`),
+/// and the measured boxes inside report where they are now, since what changed above may have
+/// moved them. An editor's keystroke forces dozens of layouts, each changing a few nodes.
+struct Reused {
+    id: u64,
+    /// Measured boxes inside, each with the scroll handles between the box and it, and what JS
+    /// reads of it besides the rect.
+    measured: Vec<(u64, Vec<ScrollHandle>, Measure)>,
+    bridge: Bridge,
+    last: Rc<RefCell<IdMap<Bounds<Pixels>>>>,
+    rects: Rc<RefCell<IdMap<serde_json::Value>>>,
+}
+
+impl IntoElement for Reused {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for Reused {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, ()) {
+        let layout = window.reuse_layout(&gpui::ElementId::unique(self.id)).unwrap_or_else(|| {
+            eprintln!("[gpuijs] no layout to keep for node {}", self.id);
+            window.request_layout(gpui::Style::default(), [], cx)
+        });
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _: &mut gpui::App,
+    ) {
+        // Layout bounds are from the layout root; the offset here is what scrolled above the box.
+        let base = window.element_offset();
+        for (id, scrollers, extra) in std::mem::take(&mut self.measured) {
+            let Some(mut bounds) = window.reused_layout_bounds(&gpui::ElementId::unique(id)) else {
+                continue;
+            };
+            bounds.origin = bounds.origin + base;
+            for handle in &scrollers {
+                bounds.origin = bounds.origin + handle.offset();
+            }
+            report_rect(&self.bridge, &self.last, &self.rects, id, bounds, || extra.json());
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut gpui::App,
+    ) {
+    }
+}
+
 fn box_edges(s: &StyleRefinement) -> ([f32; 4], [f32; 4]) {
     let abs = |l: Option<AbsoluteLength>| match l {
         Some(AbsoluteLength::Pixels(p)) => f32::from(p),
@@ -5048,11 +5258,12 @@ fn report_rect(
     rects: &RefCell<IdMap<serde_json::Value>>,
     id: u64,
     bounds: Bounds<Pixels>,
-    mut extra: serde_json::Value,
+    extra: impl FnOnce() -> serde_json::Value,
 ) {
     if measured.borrow_mut().insert(id, bounds) == Some(bounds) {
         return;
     }
+    let mut extra = extra();
     let (o, s) = (bounds.origin, bounds.size);
     extra["x"] = json!(f32::from(o.x));
     extra["y"] = json!(f32::from(o.y));

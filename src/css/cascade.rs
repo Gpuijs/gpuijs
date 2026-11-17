@@ -1,7 +1,8 @@
 //! Per-node cascade: matched rules + inline style -> resolved gpui styles, walking the tree top-down.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use gpui::{AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, black, white};

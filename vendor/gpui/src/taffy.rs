@@ -51,6 +51,11 @@ pub struct TaffyLayoutEngine {
     /// Measured leaves kept with their cached sizes: measured again at their size after layout if
     /// it didn't, since their elements keep what measuring found (text its lines).
     unmeasured: Vec<NodeId>,
+    /// gpuijs patch (see `reuse`): last frame's request counts per place, each node's key, and
+    /// last frame's translations, kept for nodes reused without a request.
+    last_requests: FxHashMap<u64, u32>,
+    keys: FxHashMap<NodeId, (u64, u32)>,
+    last_translations: FxHashMap<LayoutId, (Point<DefiniteLength>, Point<Pixels>)>,
 }
 
 const EXPECT_MESSAGE: &str = "we should avoid taffy layout errors by construction if possible";
@@ -69,6 +74,9 @@ impl TaffyLayoutEngine {
             requests: FxHashMap::default(),
             changed: FxHashSet::default(),
             unmeasured: Vec::new(),
+            last_requests: FxHashMap::default(),
+            keys: FxHashMap::default(),
+            last_translations: FxHashMap::default(),
         }
     }
 
@@ -76,14 +84,56 @@ impl TaffyLayoutEngine {
     pub fn clear(&mut self) {
         for (_, node) in self.last_nodes.drain() {
             self.taffy.remove_unreached(node);
+            self.keys.remove(&node);
         }
         mem::swap(&mut self.last_nodes, &mut self.nodes);
-        self.requests.clear();
+        self.last_requests = mem::take(&mut self.requests);
         self.changed.clear();
         self.unmeasured.clear();
         self.absolute_layout_bounds.clear();
         self.computed_layouts.clear();
-        self.translations.clear();
+        self.last_translations = mem::take(&mut self.translations);
+    }
+
+    /// gpuijs patch: the node requested at `place` last frame (the last request there: a box's
+    /// own, after its children's) and everything under it, kept as this frame's without being
+    /// requested again: for a layout of the window where nothing under that box changed.
+    pub fn reuse(&mut self, place: u64) -> Option<LayoutId> {
+        crate::profile::time("reuse", || self.reuse_inner(place))
+    }
+
+    fn reuse_inner(&mut self, place: u64) -> Option<LayoutId> {
+        let count = self.last_requests.get(&place)?.checked_sub(1)?;
+        let root = self.last_nodes.remove(&(place, count))?;
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if let Some(&key) = self.keys.get(&node) {
+                self.last_nodes.remove(&key);
+                self.nodes.insert(key, node);
+                let requests = self.requests.entry(key.0).or_default();
+                *requests = (*requests).max(key.1 + 1);
+            }
+            if let Some(&t) = self.last_translations.get(&LayoutId(node)) {
+                self.translations.insert(LayoutId(node), t);
+            }
+            stack.extend_from_slice(self.taffy.children_slice(node));
+        }
+        Some(LayoutId(root))
+    }
+
+    /// gpuijs patch: the places `reuse` can serve this frame.
+    pub fn reusable_places(&self) -> FxHashSet<u64> {
+        self.last_requests
+            .iter()
+            .filter(|&(&place, &count)| count > 0 && self.last_nodes.contains_key(&(place, count - 1)))
+            .map(|(&place, _)| place)
+            .collect()
+    }
+
+    /// gpuijs patch: the node a reused subtree holds for `place` (see `reuse`).
+    pub fn reused_node(&self, place: u64) -> Option<LayoutId> {
+        let count = self.last_requests.get(&place)?.checked_sub(1)?;
+        self.nodes.get(&(place, count)).map(|&node| LayoutId(node))
     }
 
     /// gpuijs patch: the node for a request at `place` (see `last_nodes`): last frame's, renewed,
@@ -124,6 +174,7 @@ impl TaffyLayoutEngine {
                 node
             }
         };
+        self.keys.insert(node, key);
         self.nodes.insert(key, node);
         node.into()
     }

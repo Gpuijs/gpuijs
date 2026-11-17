@@ -872,6 +872,8 @@ pub struct Window {
     pub(crate) needs_present: Rc<Cell<bool>>,
     /// gpuijs patch: the frame just drawn showed stale content; draw it again before presenting.
     redraw_before_present: Cell<bool>,
+    /// gpuijs patch: the draw underway lays out without painting (see `layout_settled`).
+    layout_only: Cell<bool>,
     /// gpuijs patch: when `draw_and_present_now` last presented.
     last_eager_present: Cell<Option<Instant>>,
     /// gpuijs patch: how long the last draw took (see `draw_and_present_now`).
@@ -1287,6 +1289,7 @@ impl Window {
             hovered,
             needs_present,
             redraw_before_present: Cell::new(false),
+            layout_only: Cell::new(false),
             last_eager_present: Cell::new(None),
             last_draw_time: Cell::new(Duration::ZERO),
             hold_present_until: Cell::new(None),
@@ -2068,6 +2071,7 @@ impl Window {
     fn draw_inner(&mut self, cx: &mut App, layout_only: bool) -> ArenaClearNeeded {
         // gpuijs patch: the draw's timings, with `GPUIJS_PROFILE` set.
         let draw_start = std::time::Instant::now();
+        self.layout_only.set(layout_only);
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
@@ -3621,9 +3625,30 @@ impl Window {
     fn layout_place(&self) -> u64 {
         let stack = &self.element_id_stack;
         let start = stack.iter().rposition(ElementId::is_unique).unwrap_or(0);
-        let mut hasher = collections::FxHasher::default();
-        stack[start..].hash(&mut hasher);
-        hasher.finish()
+        layout_place_of(&stack[start..])
+    }
+
+    /// gpuijs patch: whether the draw underway lays out without painting (see `layout_settled`).
+    pub fn layout_only(&self) -> bool {
+        self.layout_only.get()
+    }
+
+    /// gpuijs patch: the unique element ids whose last layout `reuse_layout` can serve this frame.
+    pub fn reusable_layout_places(&self) -> collections::FxHashSet<u64> {
+        self.layout_engine.as_ref().unwrap().reusable_places()
+    }
+
+    /// gpuijs patch: the layout node requested last frame by the element with the unique `id`
+    /// (its own request, after its children's), with everything under it, as this frame's: for
+    /// an element whose subtree an app doesn't build again because nothing under it changed.
+    pub fn reuse_layout(&mut self, id: &ElementId) -> Option<LayoutId> {
+        self.layout_engine.as_mut().unwrap().reuse(layout_place_for(id))
+    }
+
+    /// gpuijs patch: the bounds of an element with the unique `id` inside a reused layout.
+    pub fn reused_layout_bounds(&mut self, id: &ElementId) -> Option<Bounds<Pixels>> {
+        let layout = self.layout_engine.as_ref().unwrap().reused_node(layout_place_for(id))?;
+        Some(self.layout_bounds(layout))
     }
 
     /// Add a node to the layout tree for the current frame. Instead of taking a `Style` and children,
@@ -5588,4 +5613,15 @@ fn css_transform(
         rotation_scale: a,
         translation: [origin.0 - ao.0 + aa.0, origin.1 - ao.1 + aa.1],
     })
+}
+
+/// gpuijs patch: the layout place of a unique element id alone (see `Window::reuse_layout`).
+pub fn layout_place_for(id: &ElementId) -> u64 {
+    layout_place_of(std::slice::from_ref(id))
+}
+
+fn layout_place_of(ids: &[ElementId]) -> u64 {
+    let mut hasher = collections::FxHasher::default();
+    ids.hash(&mut hasher);
+    hasher.finish()
 }

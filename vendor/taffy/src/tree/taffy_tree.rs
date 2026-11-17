@@ -714,6 +714,11 @@ impl<NodeContext> TaffyTree<NodeContext> {
         }
     }
 
+    /// gpuijs patch: a node's children, without copying them.
+    pub fn children_slice(&self, node: NodeId) -> &[NodeId] {
+        self.children[node.into()].as_slice()
+    }
+
     /// gpuijs patch: makes `node` a root, laid out where it is (see `renew`).
     pub fn unparent(&mut self, node: NodeId) {
         self.parents[node.into()] = None;
