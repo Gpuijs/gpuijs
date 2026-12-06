@@ -70,7 +70,13 @@ taffy = "=0.9.0"
 #   (color.rs, style.rs, platform/mac/shaders.metal; Linux's shaders.wgsl isn't updated); CSS
 #   `filter`, `Style::filter`: the box drawn as a group, blurred by the backdrop passes and
 #   recolored by a color matrix as it is composited (style.rs, scene.rs, window.rs,
-#   platform/mac/metal_renderer.rs, shaders.metal).
+#   platform/mac/metal_renderer.rs, shaders.metal); initial Linux rendering: Blade WGSL storage
+#   layouts matching the patched scene structs, explicit host-side GPU layouts where WGSL vector
+#   alignment differs from Rust scalar alignment (platform/blade/blade_renderer.rs, shaders.wgsl),
+#   and an opaque X11 visual for opaque windows so Vulkan presentation does not depend on
+#   compositor alpha support (platform/linux/x11/window.rs).
+# - xattr: `ENODATA` as the Linux/Android `ENOATTR` equivalent (src/sys/mod.rs).
 [patch.crates-io]
 taffy = { path = "vendor/taffy" }
+xattr = { path = "vendor/xattr" }
 gpui = { path = "vendor/gpui" }

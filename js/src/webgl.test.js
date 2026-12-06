@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+
+// The software WebGL context is a macOS OpenGL/CGL bridge for now.
+const glTest = process.platform === "darwin" ? test : test.skip;
 import { createWebGLContext, translateShader } from "./webgl.js";
 
 // A stand-in <canvas>: what a context reads of its element.
@@ -29,7 +32,7 @@ function leftHalf(gl, p) {
 }
 const pixel = ({ width, data }, x, y) => [...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)];
 
-test("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first", () => {
+glTest("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first", () => {
   const el = canvas(4, 2);
   const gl = createWebGLContext(el, "webgl2", { antialias: false });
   expect(gl.getParameter(gl.VERSION)).toStartWith("WebGL 2.0");
@@ -57,7 +60,7 @@ test("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first",
   expect(gl.getParameter(gl.FRAMEBUFFER_BINDING)).toBeNull();
 });
 
-test("WebGL1: ESSL 1.00, a vertex array object from its extension, and a flipped luminance texture", () => {
+glTest("WebGL1: ESSL 1.00, a vertex array object from its extension, and a flipped luminance texture", () => {
   const el = canvas(2, 2);
   const gl = createWebGLContext(el, "webgl", { antialias: true });
   expect(gl.getContextAttributes().antialias).toBe(true);

@@ -3,8 +3,9 @@
 
 use super::{BladeAtlas, BladeContext};
 use crate::{
-    Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point, PolychromeSprite,
-    PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
+    Background, Bounds, ContentMask, Corners, DevicePixels, DrawOrder, GpuSpecs, Hsla,
+    MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene,
+    Shadow, Size, Underline,
 };
 use blade_graphics as gpu;
 use blade_util::{BufferBelt, BufferBeltDescriptor};
@@ -98,6 +99,15 @@ struct ShaderPolySpritesData {
     b_poly_sprites: gpu::BufferPiece,
 }
 
+fn check_shader_struct_size<T>(shader: &gpu::Shader, name: &str) {
+    let host = std::mem::size_of::<T>();
+    let shader_size = shader.get_struct_size(name) as usize;
+    assert_eq!(
+        host, shader_size,
+        "Host struct '{name}' size doesn't match the shader"
+    );
+}
+
 #[derive(blade_macros::ShaderData)]
 struct ShaderSurfacesData {
     globals: GlobalParams,
@@ -113,13 +123,84 @@ struct PathSprite {
     bounds: Bounds<ScaledPixels>,
 }
 
+// gpuijs patch: WGSL aligns geometric vector types to 8 bytes, while these scene structs
+// are scalar-aligned in Rust. Upload explicit GPU layouts instead of relying on the scene
+// structs' sizes and padding.
 #[derive(Clone, Debug)]
 #[repr(C)]
-struct PathRasterizationVertex {
+struct BladeQuad {
+    quad: Quad,
+    pad: u32,
+}
+
+#[derive(Clone, Debug)]
+#[repr(C)]
+struct BladeShadow {
+    order: DrawOrder,
+    blur_radius: ScaledPixels,
+    bounds: Bounds<ScaledPixels>,
+    corner_radii: Corners<ScaledPixels>,
+    content_mask: ContentMask<ScaledPixels>,
+    color: Hsla,
+    inset: u32,
+    pad: u32,
+    clip_bounds: Bounds<ScaledPixels>,
+    clip_radii: Corners<ScaledPixels>,
+}
+
+impl From<Shadow> for BladeShadow {
+    fn from(shadow: Shadow) -> Self {
+        Self {
+            order: shadow.order,
+            blur_radius: shadow.blur_radius,
+            bounds: shadow.bounds,
+            corner_radii: shadow.corner_radii,
+            content_mask: shadow.content_mask,
+            color: shadow.color,
+            inset: shadow.inset,
+            pad: 0,
+            clip_bounds: shadow.clip_bounds,
+            clip_radii: shadow.clip_radii,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+#[repr(C)]
+struct BladePathRasterizationVertex {
     xy_position: Point<ScaledPixels>,
     st_position: Point<f32>,
     color: Background,
+    pad: u32,
     bounds: Bounds<ScaledPixels>,
+}
+
+#[derive(Clone, Debug)]
+#[repr(C)]
+struct BladePolychromeSprite {
+    order: DrawOrder,
+    pad: u32,
+    grayscale: u32,
+    opacity: f32,
+    bounds: Bounds<ScaledPixels>,
+    content_mask: ContentMask<ScaledPixels>,
+    corner_radii: Corners<ScaledPixels>,
+    tile: crate::AtlasTile,
+}
+
+impl From<PolychromeSprite> for BladePolychromeSprite {
+    fn from(sprite: PolychromeSprite) -> Self {
+        Self {
+            order: sprite.order,
+            pad: sprite.pad,
+            grayscale: sprite.grayscale as u32,
+            opacity: sprite.opacity,
+            bounds: sprite.bounds,
+            content_mask: sprite.content_mask,
+            corner_radii: sprite.corner_radii,
+            tile: sprite.tile,
+        }
+    }
 }
 
 struct BladePipelines {
@@ -144,15 +225,19 @@ impl BladePipelines {
         let shader = gpu.create_shader(gpu::ShaderDesc {
             source: include_str!("shaders.wgsl"),
         });
-        shader.check_struct_size::<GlobalParams>();
-        shader.check_struct_size::<SurfaceParams>();
-        shader.check_struct_size::<Quad>();
-        shader.check_struct_size::<Shadow>();
-        shader.check_struct_size::<PathRasterizationVertex>();
-        shader.check_struct_size::<PathSprite>();
-        shader.check_struct_size::<Underline>();
-        shader.check_struct_size::<MonochromeSprite>();
-        shader.check_struct_size::<PolychromeSprite>();
+
+        check_shader_struct_size::<GlobalParams>(&shader, "GlobalParams");
+        check_shader_struct_size::<SurfaceParams>(&shader, "SurfaceParams");
+        check_shader_struct_size::<BladeQuad>(&shader, "Quad");
+        check_shader_struct_size::<BladeShadow>(&shader, "Shadow");
+        check_shader_struct_size::<BladePathRasterizationVertex>(
+            &shader,
+            "PathRasterizationVertex",
+        );
+        check_shader_struct_size::<PathSprite>(&shader, "PathSprite");
+        check_shader_struct_size::<Underline>(&shader, "Underline");
+        check_shader_struct_size::<MonochromeSprite>(&shader, "MonochromeSprite");
+        check_shader_struct_size::<BladePolychromeSprite>(&shader, "PolychromeSprite");
 
         // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
         let blend_mode = match surface_info.alpha {
@@ -602,10 +687,11 @@ impl BladeRenderer {
 
             let mut vertices = Vec::new();
             for path in paths {
-                vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
+                vertices.extend(path.vertices.iter().map(|v| BladePathRasterizationVertex {
                     xy_position: v.xy_position,
                     st_position: v.st_position,
                     color: path.color,
+                    pad: 0,
                     bounds: path.clipped_bounds(),
                 }));
             }
@@ -678,7 +764,12 @@ impl BladeRenderer {
         for batch in scene.batches() {
             match batch {
                 PrimitiveBatch::Quads(quads) => {
-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(quads, &self.gpu) };
+                    let quads: Vec<_> = quads
+                        .iter()
+                        .cloned()
+                        .map(|quad| BladeQuad { quad, pad: 0 })
+                        .collect();
+                    let instance_buf = unsafe { self.instance_belt.alloc_typed(&quads, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.quads);
                     encoder.bind(
                         0,
@@ -690,8 +781,9 @@ impl BladeRenderer {
                     encoder.draw(0, 4, 0, quads.len() as u32);
                 }
                 PrimitiveBatch::Shadows(shadows) => {
+                    let shadows: Vec<_> = shadows.iter().cloned().map(BladeShadow::from).collect();
                     let instance_buf =
-                        unsafe { self.instance_belt.alloc_typed(shadows, &self.gpu) };
+                        unsafe { self.instance_belt.alloc_typed(&shadows, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.shadows);
                     encoder.bind(
                         0,
@@ -799,8 +891,13 @@ impl BladeRenderer {
                     sprites,
                 } => {
                     let tex_info = self.atlas.get_texture_info(texture_id);
+                    let sprites: Vec<_> = sprites
+                        .iter()
+                        .cloned()
+                        .map(BladePolychromeSprite::from)
+                        .collect();
                     let instance_buf =
-                        unsafe { self.instance_belt.alloc_typed(sprites, &self.gpu) };
+                        unsafe { self.instance_belt.alloc_typed(&sprites, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.poly_sprites);
                     encoder.bind(
                         0,

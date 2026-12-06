@@ -402,13 +402,9 @@ impl X11WindowState {
 
         let visual_set = find_visuals(xcb, x_screen_index);
 
-        let visual = match visual_set.transparent {
-            Some(visual) => visual,
-            None => {
-                log::warn!("Unable to find a transparent visual",);
-                visual_set.inherit
-            }
-        };
+        // gpuijs patch: use an opaque visual for opaque windows; a transparent visual makes
+        // Vulkan compositing depend on alpha support the X11 compositor may not provide.
+        let visual = visual_set.opaque.unwrap_or(visual_set.inherit);
         log::info!("Using {:?}", visual);
 
         let colormap = if visual.colormap != 0 {

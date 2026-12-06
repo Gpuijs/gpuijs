@@ -4,6 +4,10 @@ mod css;
 mod cull;
 mod editing;
 mod input;
+#[cfg(target_os = "macos")]
+mod media;
+#[cfg(not(target_os = "macos"))]
+#[path = "media_stub.rs"]
 mod media;
 mod native;
 mod protocol;
