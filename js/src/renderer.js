@@ -625,12 +625,16 @@ const HostNode = {
     return this.insertBefore(el, null);
   },
   insertBefore(el, before) {
-    if (el?.nodeType === 11) for (const k of [...el.childNodes]) this.insertBefore(k, before);
+    // A runtime-injected <style> styles the whole document wherever it is inserted. gpuijs keeps
+    // those sheets in document.head, even when a library (xterm) nests the element in its own DOM.
+    if (el?.nodeType === 1 && el.hid == null && el.sheet !== undefined) globalThis.document?.head?.appendChild(el);
+    else if (el?.nodeType === 11) for (const k of [...el.childNodes]) this.insertBefore(k, before);
     else if (el && el !== before && (el.imperative || (el.fiber && (this.imperative || el.parent?.imperative)))) this.dom.insert(this, el, before);
     return el;
   },
   removeChild(el) {
-    if (el?.imperative && el.parent === this) this.dom.remove(this, el);
+    if (el?.nodeType === 1 && el.hid == null && el.sheet !== undefined) el.parentNode?.removeChild(el);
+    else if (el?.imperative && el.parent === this) this.dom.remove(this, el);
     return el;
   },
   replaceChild(next, old) {
