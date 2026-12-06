@@ -1622,6 +1622,11 @@ export function createRenderer(send, sheets) {
         for (const type of types) if (type && !out.events.includes(type)) out.events.push(type);
       }
     }
+    // Real react-dom listens at the document. Its handlers must still see the innermost hit target,
+    // so document-level listener registration makes every element report that host event.
+    for (const [domType, hostType] of Object.entries(WIRE_FOR_DOM)) {
+      if (globalThis.__gpuiDocumentEvents?.has(domType) && hostType && !out.events.includes(hostType)) out.events.push(hostType);
+    }
     // Submit buttons need their clicks reported even without a handler: submitting is the default action.
     if (inst.tag === "button" && (props.type ?? "submit") === "submit" && !out.events.includes("click")) out.events.push("click");
     const svg = inst.svg || SVG_TAGS.has(inst.tag);

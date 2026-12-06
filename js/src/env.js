@@ -556,8 +556,9 @@ phased(g.document);
 {
   const add = g.document.addEventListener.bind(g.document);
   const wiringNoop = () => {};
+  const delegated = (g.__gpuiDocumentEvents ??= new Set());
   g.document.addEventListener = (type, listener, options) => {
-    if (typeof type === "string" && body().tag) body().addEventListener(type, wiringNoop);
+    if (typeof type === "string") delegated.add(type);
     return add(type, listener, options);
   };
 }
