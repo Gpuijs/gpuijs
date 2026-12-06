@@ -2,6 +2,7 @@
 // (Radix, floating-ui, MUI, Recharts, ApexCharts, react-router, sonner, axios) to run outside a
 // browser. Elements themselves are gpuijs host nodes; this file only fills in the globals around them.
 // shortcut: a fixed desktop pointer media query and no real focus; replace as gpuijs grows window APIs.
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import {
   ResizeObserver,
@@ -49,6 +50,13 @@ const classList = {
   remove: (...c) => (c.forEach((x) => classes.delete(x)), setClasses()),
   contains: (c) => classes.has(c),
   forEach: (f) => [...classes].forEach(f),
+  get length() {
+    return classes.size;
+  },
+  item: (i) => [...classes][i] ?? null,
+  *[Symbol.iterator]() {
+    yield* classes;
+  },
 };
 // Other attributes on <html> (MUI's `data-mui-color-scheme`) go there too.
 const rootAttrs = new Map();
@@ -330,7 +338,7 @@ g.Document = class {
 // hidden native inputs, which borrow the prototype's `value`/`checked` setters; host nodes are never instances.
 // The setters are no-ops: Radix sets a hidden input through them, then dispatches the event itself.
 for (const name of ["FileList", "ShadowRoot"]) g[name] ??= class {};
-for (const [name, tag] of [["HTMLInputElement", "input"], ["HTMLSelectElement", "select"], ["HTMLTextAreaElement", "textarea"], ["HTMLFormElement", "form"]]) {
+for (const [name, tag] of [["HTMLInputElement", "input"], ["HTMLSelectElement", "select"], ["HTMLTextAreaElement", "textarea"], ["HTMLFormElement", "form"], ["HTMLIFrameElement", "iframe"]]) {
   g[name] = class {
     set value(_) {}
     set checked(_) {}
@@ -444,6 +452,10 @@ g.document = target({
   set location(url) {
     g.location.href = url;
   },
+  // Assets resolved with `new URL(path, document.baseURI)` (Vite's static asset helper).
+  get baseURI() {
+    return g.location.href;
+  },
   get scrollingElement() {
     return g.document.documentElement;
   },
@@ -493,6 +505,7 @@ g.document = target({
   get hidden() {
     return visibilityState() === "hidden";
   },
+  hasFocus: () => Window.getAllWindows()[0]?.isFocused() ?? true,
   // The document is its own root, as in a browser: MUI X charts listen for pointer events there.
   getRootNode: () => g.document,
   querySelector: (selector) => queryAll(selector)[0] ?? null,
@@ -548,6 +561,39 @@ setTimeout(() => {
   g.document.dispatchEvent(new Event("readystatechange"));
   g.dispatchEvent(new Event("load"));
 });
+
+// A dev server would serve public/ at the page origin. Resolve relative URLs like a browser and
+// answer root-relative files that exist there; API paths still go to the real origin.
+{
+  const nativeFetch = g.fetch?.bind(g);
+  const NativeRequest = g.Request;
+  const resolve = (input) => {
+    if (typeof input !== "string") return input;
+    return new URL(input, g.location.href).href;
+  };
+  if (NativeRequest) {
+    g.Request = class Request extends NativeRequest {
+      constructor(input, init) {
+        super(resolve(input), init);
+      }
+    };
+  }
+  const publicFile = (input) => {
+    const raw = typeof input === "string" ? input : input?.url;
+    if (!raw || !process.env.GPUIJS_PUBLIC) return null;
+    const url = new URL(resolve(raw), g.location.href);
+    if (url.origin !== g.location.origin) return null;
+    const file = path.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
+    return existsSync(file) && statSync(file).isFile() ? file : null;
+  };
+  if (nativeFetch) {
+    g.fetch = (input, init) => {
+      const file = publicFile(input);
+      if (file) return Promise.resolve(new Response(readFileSync(file)));
+      return nativeFetch(resolve(input), init);
+    };
+  }
+}
 
 g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
 g.navigator ??= {};

@@ -1496,12 +1496,20 @@ export function createRenderer(send, sheets) {
       if (!restyled.size) queueMicrotask(flushStyleWrites);
       restyled.add(n);
     };
+    const list = () => className(n).split(/\s+/).filter(Boolean);
     return {
       add: (...cs) => cs.forEach((c) => edit(c, true)),
       remove: (...cs) => cs.forEach((c) => edit(c, false)),
       toggle: (c, force) => (edit(c, force ?? !has(c)), has(c)),
       replace: (a, b) => has(a) && (edit(a, false), edit(b, true), true),
       contains: has,
+      get length() {
+        return list().length;
+      },
+      item: (i) => list()[i] ?? null,
+      *[Symbol.iterator]() {
+        yield* list();
+      },
     };
   }
   function className(inst) {
