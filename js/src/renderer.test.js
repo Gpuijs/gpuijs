@@ -103,10 +103,10 @@ test("a re-render with equal props sends nothing; a changed prop is sent", async
   sent.length = 0;
   set(1);
   await tick();
-  expect(sent.flatMap((m) => m.ops).filter((op) => op.set)).toEqual([]);
+  expect(sent.flatMap((m) => m.ops ?? []).filter((op) => op.set)).toEqual([]);
   set(2);
   await tick();
-  expect(sent.flatMap((m) => m.ops).filter((op) => op.set)).toHaveLength(1);
+  expect(sent.flatMap((m) => m.ops ?? []).filter((op) => op.set)).toHaveLength(1);
 });
 
 test("click bubbles to ancestors until stopPropagation", async () => {
@@ -275,10 +275,10 @@ test("host nodes answer querySelectorAll, matches and closest", async () => {
   expect(root.querySelector("div.g.x > div")).toBe(item);
   expect(root.querySelector("[cmdk-root] > [cmdk-item]")).toBe(root.children[1]); // not the nested one
   expect(root.querySelector("[cmdk-group] + [cmdk-item]")).toBe(root.children[1]);
-  expect(root.querySelector("[cmdk-group] ~ span")?.type).toBe("span");
+  expect(root.querySelector("[cmdk-group] ~ span")?.tagName).toBe("SPAN");
   expect(root.querySelector("[cmdk-group]>*")).toBe(item);
   expect(root.querySelector("[data\\:missing] > *")).toBeNull();
-  expect(root.querySelector('span[data-value="a b"], #nope')?.type).toBe("span");
+  expect(root.querySelector('span[data-value="a b"], #nope')?.tagName).toBe("SPAN");
   expect(item.matches("#one")).toBe(true);
   expect(item.closest("[cmdk-root]")).toBe(root);
 });
@@ -383,7 +383,7 @@ test("DOM listeners on elements get pointer events with coordinates, and make th
   inner.addEventListener("pointerleave", (e) => seen.push(`leave ${e.clientX},${e.clientY} ${e.currentTarget === inner}`));
   outer.addEventListener("pointerout", (e) => seen.push(`out@outer target=${e.target === inner}`));
   outer.addEventListener("pointerleave", () => seen.push("leave@outer (must not bubble)"));
-  const wired = (id) => sent.flatMap((m) => m.ops).filter((op) => op.set?.[0] === id).at(-1).set[1].events;
+  const wired = (id) => sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === id).at(-1).set[1].events;
   expect(wired(inner.hid)).toEqual(["mouseleave"]);
   expect(wired(outer.hid)).toEqual(["mouseleave"]);
   r.dispatch({ t: "event", type: "mouseleave", id: inner.hid, clientX: 12, clientY: 34 });
@@ -663,9 +663,9 @@ test("pointer events over a library-built <svg> reach the element under the poin
   // jsVectorMap delegates from its container: `e.target.matches(".jvm-element")`.
   box.addEventListener("mouseover", (e) => seen.push(`over ${e.target.getAttribute("class")}`));
   box.addEventListener("mouseout", (e) => seen.push(`out ${e.target.getAttribute("class")}`));
-  box.addEventListener("mousemove", (e) => seen.push(`move ${e.target.type}`));
+  box.addEventListener("mousemove", (e) => seen.push(`move ${e.target.tagName}`));
   await tick();
-  const wired = (id) => sent.flatMap((m) => m.ops).filter((op) => op.set?.[0] === id).at(-1).set[1];
+  const wired = (id) => sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === id).at(-1).set[1];
   expect(wired(box.hid).events).toContain("mousemove");
   expect(wired(svg.hid).measure).toBe(true);
   r.dispatch({ t: "event", type: "resize", id: svg.hid, rect: { x: 100, y: 100, width: 50, height: 20 } });
@@ -688,7 +688,7 @@ test("the pointer over a container measures an <svg> nothing measured yet", asyn
     h("div", { ref: (n) => (box = n), onMouseMove() {} }, h("svg", { ref: (n) => (svg = n), viewBox: "0 0 50 20" }, h("rect", { width: 10, height: 10, onPointerEnter: () => entered.push("slice") }))),
   );
   await tick();
-  const wired = (id) => sent.flatMap((m) => m.ops).filter((op) => op.set?.[0] === id || op.el?.[0] === id).at(-1);
+  const wired = (id) => sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === id || op.el?.[0] === id).at(-1);
   expect((wired(svg.hid).set ?? wired(svg.hid).el)[1].measure).toBeUndefined();
   const move = () => r.dispatch({ t: "event", type: "mousemove", id: box.hid, clientX: 105, clientY: 105 });
   move();

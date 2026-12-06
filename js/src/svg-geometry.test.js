@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { apply, bbox, hitTest, parseTransform, pathPolylines, rootBox } from "./svg-geometry.js";
 
-// Host-node-like elements: type, props, kids, parent.
-const el = (type, props = {}, kids = []) => {
-  const n = { type, props, kids };
+// Host-node-like elements: tag, props, kids, parent.
+const el = (tag, props = {}, kids = []) => {
+  const n = { tag, props, kids };
   kids.forEach((k) => (k.parent = n));
   return n;
 };

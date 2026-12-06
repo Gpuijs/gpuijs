@@ -267,8 +267,8 @@ export function translateShader(source, vertex) {
 // shortcut: no <video> frames; read them from the host when a scene textures one.
 function sourcePixels(source) {
   if (source?.data && source.width != null && !source.dom) return { width: source.width, height: source.height, data: bytes(source.data) };
-  if (source?.type === "canvas" && source.dom) return source.pixels() ?? { width: 0, height: 0, data: new Uint8Array(0) };
-  const image = source?.type === "img" && source.dom ? source.decoded() : source;
+  if (source?.tag === "canvas" && source.dom) return source.pixels() ?? { width: 0, height: 0, data: new Uint8Array(0) };
+  const image = source?.tag === "img" && source.dom ? source.decoded() : source;
   if (!image?.width) throw new TypeError("gpuijs: this texture source has no pixels (a <video>, or an image still loading)");
   const { createCanvas } = skia();
   const canvas = createCanvas(image.width, image.height);

@@ -152,7 +152,7 @@ export const MediaNode = {
     return this.media.error;
   },
   get currentSrc() {
-    return this.props.src ?? this.kids?.find((k) => k.type === "source")?.props.src ?? "";
+    return this.props.src ?? this.kids?.find((k) => k.tag === "source")?.props.src ?? "";
   },
   play() {
     if (this.media.paused) {

@@ -408,7 +408,7 @@ function createTreeWalker(root, _show, filter) {
   const order = [];
   const visit = (n) => {
     for (const k of n.kids ?? []) {
-      if (!k.type) continue;
+      if (!k.tag) continue;
       const verdict = filter?.acceptNode(k) ?? 1;
       if (verdict === 1) order.push(k);
       if (verdict !== 2) visit(k);

@@ -156,7 +156,7 @@ function arc(x1, y1, rx, ry, deg, large, sweep, x2, y2) {
 }
 
 const attr = (n, k) => parseFloat(n.props?.[k]) || 0;
-const elements = (n) => (n.kids ?? []).filter((k) => k.type);
+const elements = (n) => (n.kids ?? []).filter((k) => k.tag);
 const ownTransform = (n) => parseTransform(n.props?.transform);
 
 function boundsOf(points) {
@@ -176,7 +176,7 @@ const corners = ({ x, y, width, height }) => [[x, y], [x + width, y], [x, y + he
  * shortcut: tspan offsets (dx/dy) and text on a path are left out.
  */
 export function bbox(n) {
-  switch (n.type) {
+  switch (n.tag) {
     case "text":
     case "tspan": {
       const font = { fontSize: n.props["font-size"] ?? n.styleWrites?.fontSize, fontWeight: n.props["font-weight"] ?? n.styleWrites?.fontWeight };
@@ -218,7 +218,7 @@ const points = (n) => {
 /** From `n`'s user space to its root <svg>'s: the transforms of `n` and its ancestors below it. */
 export function toRoot(n) {
   let m = IDENTITY;
-  for (let e = n; e?.type && e.type !== "svg"; e = e.parent) m = multiply(ownTransform(e), m);
+  for (let e = n; e?.tag && e.tag !== "svg"; e = e.parent) m = multiply(ownTransform(e), m);
   return m;
 }
 
@@ -241,14 +241,14 @@ function insidePolylines(lines, x, y) {
 }
 
 function contains(n, x, y) {
-  switch (n.type) {
+  switch (n.tag) {
     case "path":
       return insidePolylines(pathPolylines(n.props.d), x, y);
     case "polygon":
       return insidePolylines([points(n)], x, y);
     case "circle":
     case "ellipse": {
-      const [rx, ry] = n.type === "circle" ? [attr(n, "r"), attr(n, "r")] : [attr(n, "rx"), attr(n, "ry")];
+      const [rx, ry] = n.tag === "circle" ? [attr(n, "r"), attr(n, "r")] : [attr(n, "rx"), attr(n, "ry")];
       return rx > 0 && ry > 0 && ((x - attr(n, "cx")) / rx) ** 2 + ((y - attr(n, "cy")) / ry) ** 2 <= 1;
     }
     case "rect":

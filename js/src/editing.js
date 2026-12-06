@@ -8,7 +8,7 @@
 // The renderer's node primitives and events (see `createEditing`).
 let dom = null;
 
-const isText = (n) => n != null && typeof n.text === "string" && n.type === undefined && n.nodeType !== 8;
+const isText = (n) => n != null && typeof n.text === "string" && n.tag === undefined && n.nodeType !== 8;
 const kidsOf = (n) => n?.kids ?? [];
 const nodeLength = (n) => (isText(n) ? n.text.length : kidsOf(n).length);
 const indexOf = (n) => kidsOf(n.parent).indexOf(n);
@@ -72,7 +72,7 @@ const insertAt = (parent, offset, child) => dom.insert(parent, child, kidsOf(par
 const removeNode = (n) => n.parent && dom.remove(n.parent, n);
 function shallowClone(n) {
   if (isText(n)) return dom.createText(n.text);
-  const copy = dom.createElement(n.type, n.svg);
+  const copy = dom.createElement(n.tag, n.svg);
   for (const [k, v] of Object.entries(n.props ?? {})) if (typeof v === "string" && k !== "children") copy.setAttribute(k === "className" ? "class" : k, v);
   return copy;
 }
@@ -559,14 +559,14 @@ const plainOnly = (host) => editableAttr(host) === "plaintext-only";
 const BLOCKS = new Set("address article aside blockquote dd div dl dt figcaption figure footer form h1 h2 h3 h4 h5 h6 header li main nav ol p pre section table td th tr ul".split(" "));
 function blockOf(n, host) {
   let x = isText(n) ? n.parent : n;
-  while (x && x !== host && !BLOCKS.has(x.type)) x = x.parent;
+  while (x && x !== host && !BLOCKS.has(x.tag)) x = x.parent;
   return x ?? host;
 }
 // The caret stops: text nodes and line breaks, in order.
 function leaves(host) {
-  return [...preorder(host)].filter((n) => isText(n) || n.type === "br");
+  return [...preorder(host)].filter((n) => isText(n) || n.tag === "br");
 }
-const hasContent = (block) => leaves(block).some((n) => n.type === "br" || n.text.length);
+const hasContent = (block) => leaves(block).some((n) => n.tag === "br" || n.text.length);
 
 const segmenters = {};
 const segmenter = (granularity) => (segmenters[granularity] ??= new Intl.Segmenter(undefined, { granularity }));
@@ -589,15 +589,15 @@ function leafPoint(node, offset) {
   if (isText(node)) return [node, offset];
   const kids = kidsOf(node);
   const at = kids[offset];
-  if (at) return isText(at) || at.type === "br" ? [at, 0] : leafPoint(at, 0);
+  if (at) return isText(at) || at.tag === "br" ? [at, 0] : leafPoint(at, 0);
   const before = kids[offset - 1];
   if (!before) return [node, offset];
   if (isText(before)) return [before, before.text.length];
-  if (before.type === "br") return [before, 0];
+  if (before.tag === "br") return [before, 0];
   return leafPoint(before, nodeLength(before));
 }
 // A (text node | <br>, offset) as a DOM point.
-const domPoint = (leaf, offset) => (leaf.type === "br" ? [leaf.parent, indexOf(leaf) + offset] : [leaf, offset]);
+const domPoint = (leaf, offset) => (leaf.tag === "br" ? [leaf.parent, indexOf(leaf) + offset] : [leaf, offset]);
 
 /** Where the caret goes from `point`, one `granularity` step on: null at the host's end. */
 function moved([node, offset], forward, granularity, host) {
@@ -617,7 +617,7 @@ function moved([node, offset], forward, granularity, host) {
   let i = all.indexOf(leaf);
   if (i < 0) return null;
   // A line break is a step of its own: past it is the next line's start.
-  if (leaf.type === "br" && forward) {
+  if (leaf.tag === "br" && forward) {
     const next = all[i + 1];
     return next ? (isText(next) ? [next, 0] : domPoint(next, 0)) : domPoint(leaf, 1);
   }
@@ -626,7 +626,7 @@ function moved([node, offset], forward, granularity, host) {
     const n = all[i];
     const crossed = blockOf(n, host) !== block;
     // Past a line break in the same block is the next line's start; else the caret stops before it.
-    if (n.type === "br") return domPoint(n, forward && !crossed ? 1 : 0);
+    if (n.tag === "br") return domPoint(n, forward && !crossed ? 1 : 0);
     if (!n.text.length) continue;
     // Into another block the step is the block boundary itself; within one it passes a character.
     if (crossed) return [n, forward ? 0 : n.text.length];
@@ -679,7 +679,7 @@ function deleteSelection(host) {
 // `into` takes what is left of `from`, which goes (with ancestors it leaves empty).
 function mergeBlocks(into, from) {
   const last = kidsOf(into).at(-1);
-  if (last?.type === "br") removeNode(last);
+  if (last?.tag === "br") removeNode(last);
   for (const k of [...kidsOf(from)]) dom.insert(into, k, null);
   let gone = from;
   while (gone.parent && kidsOf(gone.parent).length === 1 && !isInclusiveAncestor(gone.parent, into)) gone = gone.parent;
@@ -693,7 +693,7 @@ function insertText(host, text) {
   // An empty block's line break only held it open; text takes its place.
   const block = blockOf(node, host);
   const last = leaves(block).at(-1);
-  const placeholder = text && last?.type === "br" && !hasText(block) ? last : null;
+  const placeholder = text && last?.tag === "br" && !hasText(block) ? last : null;
   if (!isText(node)) {
     const kids = kidsOf(node);
     const [before, after] = [kids[offset - 1], kids[offset]];

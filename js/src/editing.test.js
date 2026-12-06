@@ -104,7 +104,7 @@ test("MutationObserver reports text and child changes in a microtask", async () 
   key("Enter");
   await Promise.resolve();
   expect(records[0]).toMatchObject({ type: "characterData", target: text(0), oldValue: "ab" });
-  expect(records.some((r) => r.type === "childList" && r.target === root && r.addedNodes[0]?.type === "p")).toBe(true);
+  expect(records.some((r) => r.type === "childList" && r.target === root && r.addedNodes[0]?.tag === "p")).toBe(true);
 });
 
 test("Range: text across nodes, deleting, comparing, and the selection kept live", async () => {
