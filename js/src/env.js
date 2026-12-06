@@ -537,6 +537,13 @@ g.document = target({
 });
 
 phased(g.document);
+// DOM event handler properties exist (initially null) on a browser document. React 16 uses
+// `"oninput" in document` to decide whether input events are supported; without it it selects an
+// IE propertychange/selectionchange polyfill and controlled inputs never update here.
+for (const type of "input change click keydown keyup focus blur submit selectionchange".split(" ")) {
+  const prop = "on" + type;
+  if (!(prop in g.document)) g.document[prop] = null;
+}
 // An event dispatched on `document` is captured by `window` first and, if it bubbles, reaches it after.
 {
   const doc = g.document;
