@@ -4,6 +4,7 @@
 // shortcut: a fixed desktop pointer media query and no real focus; replace as gpuijs grows window APIs.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   ResizeObserver,
   Window,
@@ -623,6 +624,15 @@ setTimeout(() => {
       const file = publicFile(input);
       if (file) return Promise.resolve(new Response(readFileSync(file)));
       return nativeFetch(resolve(input), init);
+    };
+  }
+  if (g.Worker) {
+    const NativeWorker = g.Worker;
+    g.Worker = class Worker extends NativeWorker {
+      constructor(input, options) {
+        const file = publicFile(input);
+        super(file ? pathToFileURL(file).href : resolve(String(input)), options);
+      }
     };
   }
 }
