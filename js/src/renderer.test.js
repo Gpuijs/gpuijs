@@ -613,6 +613,24 @@ test("svg elements keep their tag's case in nodeName, html ones are uppercased",
   expect(r.createElement("div").nodeName).toBe("DIV");
 });
 
+test("a runtime style inserted into library DOM styles the whole document", async () => {
+  let box;
+  const sent = [];
+  const sheets = createHead((msg) => sent.push(msg));
+  const r = createRenderer((msg) => msg.t !== "settled" && sent.push(msg), sheets);
+  r.render(h("div", { ref: (n) => (box = n) }));
+  await tick();
+  sent.length = 0;
+  globalThis.document = { head: sheets.head };
+  const style = sheets.createStyle();
+  style.textContent = ".xterm-rows{color:#fff}";
+  box.appendChild(style);
+  await tick();
+  expect(style.parentNode).not.toBeNull();
+  expect(sent.some((m) => m.t === "styles" && m.sheets.includes(".xterm-rows{color:#fff}"))).toBe(true);
+  delete globalThis.document;
+});
+
 test("library-built DOM reaches the host once attached, and detaches without being freed", async () => {
   let box;
   const { r, sent } = setup(h("div", { ref: (n) => (box = n) }));
