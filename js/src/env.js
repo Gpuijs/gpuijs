@@ -550,6 +550,17 @@ g.document = target({
 });
 
 phased(g.document);
+// react-dom delegates most events at the document instead of putting props on host nodes. gpuijs
+// only asks the host for events something in the tree listens for, so mirror document listener
+// registration onto <body> with a no-op listener. The real listener still runs once at document.
+{
+  const add = g.document.addEventListener.bind(g.document);
+  const wiringNoop = () => {};
+  g.document.addEventListener = (type, listener, options) => {
+    if (typeof type === "string" && body().tag) body().addEventListener(type, wiringNoop);
+    return add(type, listener, options);
+  };
+}
 // DOM event handler properties exist (initially null) on a browser document. React 16 uses
 // `"oninput" in document` to decide whether input events are supported; without it it selects an
 // IE propertychange/selectionchange polyfill and controlled inputs never update here.
