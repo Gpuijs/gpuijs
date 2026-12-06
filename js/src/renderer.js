@@ -2316,7 +2316,10 @@ export function createRenderer(send, sheets) {
     if (formId) form = [...instances.values()].find((i) => i.type === "form" && i.props.id === formId);
     else for (let n = source.parent; n && !form; n = n.parent) if (n.type === "form") form = n;
     if (!form) return;
-    const submitted = fire(form, "submit");
+    // Dispatch the DOM event as well as gpuijs's React handlers: a react-dom app (rather than
+    // gpuijs's own reconciler) listens for `submit` through its root listener.
+    const domSubmitted = domEvent("submit", form, {}, true);
+    const submitted = fire(form, "submit", {}, domSubmitted.defaultPrevented);
     // `<form method="dialog">` closes its dialog instead, returning the submit button's value.
     if (submitted.defaultPrevented || String(form.props.method ?? "").toLowerCase() !== "dialog") return;
     let dialog = form.parent;
