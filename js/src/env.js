@@ -95,6 +95,19 @@ for (const m of ["scrollTo", "scroll", "scrollBy"]) g[m] = (...a) => html()[m](.
 g.ResizeObserver = ResizeObserver;
 // Real ones over host nodes, for editors that watch their DOM (editing.js).
 Object.assign(g, { MutationObserver, Range, Selection, StaticRange, DataTransfer });
+g.DOMRect ??= class DOMRect {
+  constructor(x = 0, y = 0, width = 0, height = 0) {
+    Object.assign(this, { x, y, width, height });
+  }
+  static fromRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
+    return new DOMRect(x, y, width, height);
+  }
+  get left() { return this.x; }
+  get top() { return this.y; }
+  get right() { return this.x + this.width; }
+  get bottom() { return this.y + this.height; }
+  toJSON() { return { x: this.x, y: this.y, width: this.width, height: this.height }; }
+};
 // addListener/removeListener: the deprecated pair MUI's color-scheme provider still calls.
 // A desktop's pointer is a mouse, which hovers: MUI X Charts places its tooltip for one.
 // `prefers-color-scheme` follows the system appearance, and its lists hear when that changes.

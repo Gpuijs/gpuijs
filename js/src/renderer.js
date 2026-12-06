@@ -334,11 +334,31 @@ const HostNode = {
   },
   // An input's text. A script writing it (flatpickr shows the picked dates) shows it in the host.
   get value() {
-    return this._value;
+    const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
+    return this._value ?? (field ? "" : undefined);
   },
   set value(v) {
     this._value = this.written = String(v);
     this.dom.touch(this);
+  },
+  get selectionStart() {
+    return this._selectionStart ?? 0;
+  },
+  set selectionStart(v) {
+    this._selectionStart = Number(v) || 0;
+  },
+  get selectionEnd() {
+    return this._selectionEnd ?? 0;
+  },
+  set selectionEnd(v) {
+    this._selectionEnd = Number(v) || 0;
+  },
+  setSelectionRange(start, end) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  },
+  get options() {
+    return this.tag === "select" ? (this.kids ?? []).filter((k) => k.tag === "option") : undefined;
   },
   get parentNode() {
     return this.parent;
@@ -1009,7 +1029,7 @@ function outermostSvg(n) {
   return svg;
 }
 
-const REFLECTED = ["type", "value", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
+const REFLECTED = ["type", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
 const BOOLEAN = new Set(["checked", "disabled"]);
 // A boolean prop or attribute is on: React's `true`, or a script's `disabled=""`.
 const on = (v) => v === "" || Boolean(v);
@@ -1036,6 +1056,9 @@ const TextNode = {
   },
   set nodeValue(text) {
     this.data = text;
+  },
+  get options() {
+    return this.tag === "select" ? (this.kids ?? []).filter((k) => k.tag === "option") : undefined;
   },
   get parentNode() {
     return this.parent;
