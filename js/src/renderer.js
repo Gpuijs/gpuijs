@@ -357,6 +357,9 @@ const HostNode = {
     this.selectionStart = start;
     this.selectionEnd = end;
   },
+  select() {
+    this.setSelectionRange(0, String(this.value ?? "").length);
+  },
   get options() {
     return this.tag === "select" ? (this.kids ?? []).filter((k) => k.tag === "option") : undefined;
   },
@@ -775,7 +778,10 @@ const HostNode = {
     return null;
   },
   getClientRects() {
-    return this.rect ? [domRect(this.rect)] : [];
+    // Tabbable/focus-trap probes treat zero client rects as hidden. Force the same synchronous
+    // layout getBoundingClientRect uses before answering for a node that has just mounted.
+    const rect = this.laidOut();
+    return this.rect ? [domRect(rect)] : [];
   },
   get offsetWidth() {
     return this.laidOut().width ?? 0;
