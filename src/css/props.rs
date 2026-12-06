@@ -2003,7 +2003,13 @@ impl<'f> Builder<'f> {
                     | GenericFontFamily::SystemUI
                     | GenericFontFamily::UISansSerif
                     | GenericFontFamily::UIRounded => ".SystemUIFont".into(),
-                    GenericFontFamily::Monospace | GenericFontFamily::UIMonospace => "Menlo".into(),
+                    GenericFontFamily::Monospace | GenericFontFamily::UIMonospace => {
+                        if cfg!(target_os = "linux") {
+                            "DejaVu Sans Mono".into()
+                        } else {
+                            "Menlo".into()
+                        }
+                    }
                     GenericFontFamily::Serif | GenericFontFamily::UISerif => {
                         "Times New Roman".into()
                     }
