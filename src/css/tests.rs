@@ -1930,6 +1930,27 @@ fn display_gives_table_roles() {
 }
 
 #[test]
+fn modal_dialogs_stay_fixed_when_an_author_class_positions_them() {
+    let mut tree = Tree::default();
+    let attrs = [("open".to_owned(), String::new())].into();
+    tree.apply(Op::El(
+        2,
+        "dialog".into(),
+        Props {
+            class: "tooltip-host".into(),
+            modal: true,
+            attrs,
+            ..Default::default()
+        },
+    ));
+    tree.apply(Op::Append(BODY, 2));
+    let sheet = Stylesheet::parse(".tooltip-host { position: relative }").unwrap();
+    let out = compute(&tree, &sheet, &WIDE, &|_| Some(0.5));
+    assert!(out[&2].fixed);
+    assert_eq!(out[&2].base.position, Some(gpui::Position::Absolute));
+}
+
+#[test]
 fn modal_dialogs_match_modal_and_carry_their_backdrop() {
     let mut tree = Tree::default();
     let dialog = |id, modal| {

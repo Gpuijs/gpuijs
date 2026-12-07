@@ -696,7 +696,7 @@ impl Walk<'_> {
         });
 
         let Cascaded {
-            style,
+            mut style,
             disp,
             mut inherited,
             fit_block,
@@ -723,6 +723,15 @@ impl Walk<'_> {
             bg_layers,
             order,
         } = self.memo_cascade(&base, &inline, parent);
+        // A modal dialog participates in the browser top layer even when an author
+        // class (Desktop's `.tooltip-host`) sets another `position`. gpui marks
+        // fixed boxes separately and represents the position itself as absolute.
+        let fixed = if node.tag == "dialog" && node.props.modal {
+            style.position = Some(gpui::Position::Absolute);
+            true
+        } else {
+            fixed
+        };
         inherited.layout = ParentLayout::of(disp, &style);
         inherited.containers = match &container {
             Some(names) => {

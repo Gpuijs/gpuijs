@@ -1064,8 +1064,11 @@ impl Root {
     }
 
     fn build_box(&self, id: u64) -> Option<AnyElement> {
+        self.build_box_styled(id, self.styles.get(&id)?)
+    }
+
+    fn build_box_styled(&self, id: u64, c: &Computed) -> Option<AnyElement> {
         let node = self.tree.get(id);
-        let c = self.styles.get(&id)?;
         if c.disp == Disp::None {
             return None;
         }
@@ -1231,10 +1234,39 @@ impl Root {
         order
             .into_iter()
             .filter_map(|(id, z)| {
-                let el = self.build_box(id)?;
                 let node = self.tree.get(id);
                 // A modal dialog is in the top layer: over everything, against the window.
                 let modal = node.tag == "dialog" && node.props.modal;
+                let el = if modal {
+                    // Browsers lay a modal dialog out as a shrink-to-fit item centered in the
+                    // viewport. gpui's absolutely positioned layout instead resolves both opposing
+                    // insets before `width/height: fit-content`, which stretches the dialog to the
+                    // window. Center it as a normal flex item in the fixed layer.
+                    let mut c = self.styles.get(&id)?.as_ref().clone();
+                    let strip_position = |s: &mut StyleRefinement| {
+                        s.position = None;
+                        s.inset = Default::default();
+                        s.margin = Default::default();
+                    };
+                    strip_position(&mut c.base);
+                    for state in [
+                        &mut c.hover,
+                        &mut c.active,
+                        &mut c.focus,
+                        &mut c.hover_focus,
+                        &mut c.focus_visible,
+                    ] {
+                        if let Some(s) = state.as_deref_mut() {
+                            strip_position(s);
+                        }
+                    }
+                    if let Some((_, s)) = &mut c.group {
+                        strip_position(s);
+                    }
+                    self.build_box_styled(id, &c)?
+                } else {
+                    self.build_box(id)?
+                };
                 let mut text = TextStyleRefinement::default();
                 let ancestors: Vec<u64> =
                     std::iter::successors(self.tree.get(id).parent, |&a| self.tree.get(a).parent)
@@ -1258,7 +1290,11 @@ impl Root {
                     s.size.height = Some(b.size.height.into());
                 }
                 if modal {
-                    layer = layer.child(self.backdrop(id));
+                    layer = layer
+                        .child(self.backdrop(id))
+                        .flex()
+                        .items_center()
+                        .justify_center();
                 }
                 let mut layer = layer.child(el);
                 layer.style().text = Some(text);
