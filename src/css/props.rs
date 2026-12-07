@@ -42,7 +42,7 @@ use lightningcss::properties::position::ZIndex;
 use lightningcss::properties::size::{MaxSize, Size};
 use lightningcss::properties::svg::SVGPaint;
 use lightningcss::properties::text::{
-    OverflowWrap, Spacing, TextTransformCase, WordBreak as CssWordBreak,
+    Direction as CssDirection, OverflowWrap, Spacing, TextTransformCase, WordBreak as CssWordBreak,
 };
 use lightningcss::properties::text::{
     TextAlign as CssTextAlign, TextDecorationLine, TextDecorationStyle, TextDecorationThickness,
@@ -114,6 +114,8 @@ pub struct Ctx {
     pub parent_color: Hsla,
     /// Inherited `accent-color`; `None` is `auto`.
     pub accent: Option<Hsla>,
+    /// Inherited inline base direction.
+    pub rtl: bool,
     pub vw: f32,
     pub vh: f32,
     pub dark: bool,
@@ -785,6 +787,14 @@ impl<'f> Builder<'f> {
     }
 
     /// `font-size` and `color` must be known before anything resolves `em` or `currentColor`.
+    fn truncation(&self, suffix: &'static str) -> TextOverflow {
+        let suffix = SharedString::new_static(suffix);
+        match self.ctx.rtl {
+            true => TextOverflow::TruncateStart(suffix),
+            false => TextOverflow::Truncate(suffix),
+        }
+    }
+
     pub fn apply_early(&mut self, p: &Property) -> bool {
         match p {
             Property::FontSize(size) => {
@@ -805,6 +815,9 @@ impl<'f> Builder<'f> {
                     self.ctx.color = c;
                     self.text().color = Some(c);
                 }
+            }
+            Property::Direction(direction) => {
+                self.ctx.rtl = matches!(direction, CssDirection::Rtl);
             }
             _ => return false,
         }
@@ -1085,7 +1098,7 @@ impl<'f> Builder<'f> {
             }
             P::TextOverflow(o, _) => {
                 self.text().text_overflow = match o {
-                    CssTextOverflow::Ellipsis => Some(TextOverflow::Truncate(SharedString::new_static("…"))),
+                    CssTextOverflow::Ellipsis => Some(self.truncation("…")),
                     CssTextOverflow::Clip => None,
                 }
             }
@@ -1281,7 +1294,8 @@ impl<'f> Builder<'f> {
                 self.text().line_clamp = n;
                 // A clamped block ends in an ellipsis, as browsers draw it.
                 if n.is_some() {
-                    self.text().text_overflow.get_or_insert(TextOverflow::Truncate("…".into()));
+                    let truncation = self.truncation("…");
+                    self.text().text_overflow.get_or_insert(truncation);
                 }
             }
             P::ZIndex(z) => {

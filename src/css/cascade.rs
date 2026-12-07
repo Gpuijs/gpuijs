@@ -29,6 +29,8 @@ pub struct Computed {
     pub color: Hsla,
     /// Inherited `accent-color`; `None` is `auto`.
     pub accent: Option<Hsla>,
+    /// Inherited inline base direction.
+    pub rtl: bool,
     /// `text-transform` for the text directly inside it.
     pub case: TextCase,
     /// `white-space` for the text directly inside it.
@@ -163,6 +165,7 @@ struct Inherited {
     containers: Rc<Vec<(u64, Vec<String>)>>,
     color: Hsla,
     accent: Option<Hsla>,
+    rtl: bool,
     case: TextCase,
     ws: Ws,
     no_pointer: bool,
@@ -221,6 +224,7 @@ impl Inherited {
             && self.containers == other.containers
             && self.color == other.color
             && self.accent == other.accent
+            && self.rtl == other.rtl
             && self.case == other.case
             && self.ws == other.ws
             && self.no_pointer == other.no_pointer
@@ -243,6 +247,7 @@ struct MemoKey {
     vars: usize,
     color: [u32; 4],
     accent: Option<[u32; 4]>,
+    rtl: bool,
     case: TextCase,
     ws: Ws,
     no_pointer: bool,
@@ -370,6 +375,7 @@ pub fn restyle_in_place(
         containers: Rc::default(),
         color: black(),
         accent: None,
+        rtl: false,
         case: TextCase::None,
         ws: Ws::Collapse,
         no_pointer: false,
@@ -769,6 +775,7 @@ impl Walk<'_> {
         let computed = Computed {
             color: inherited.color,
             accent: inherited.accent,
+            rtl: inherited.rtl,
             case: inherited.case,
             ws: inherited.ws,
             no_pointer: inherited.no_pointer,
@@ -877,6 +884,7 @@ impl Walk<'_> {
             vars: Rc::as_ptr(&parent.vars) as usize,
             color: hsla_bits(parent.color),
             accent: parent.accent.map(hsla_bits),
+            rtl: parent.rtl,
             case: parent.case,
             ws: parent.ws,
             no_pointer: parent.no_pointer,
@@ -976,6 +984,7 @@ impl Walk<'_> {
             color: parent.color,
             parent_color: parent.color,
             accent: parent.accent,
+            rtl: parent.rtl,
             vw: self.env.width,
             vh: self.env.height,
             dark: self.env.dark,
@@ -1069,6 +1078,7 @@ impl Walk<'_> {
                 containers: Rc::default(),
                 color: ctx.color,
                 accent: ctx.accent,
+                rtl: ctx.rtl,
                 case: ctx.case,
                 ws: ctx.ws,
                 no_pointer: ctx.no_pointer,
@@ -1101,6 +1111,7 @@ fn generated(c: Cascaded) -> Computed {
     Computed {
         color: c.inherited.color,
         accent: c.inherited.accent,
+        rtl: c.inherited.rtl,
         case: c.inherited.case,
         ws: c.inherited.ws,
         no_pointer: c.inherited.no_pointer,

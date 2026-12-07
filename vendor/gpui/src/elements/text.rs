@@ -330,6 +330,7 @@ struct Truncation {
     font: crate::Font,
     font_size: Pixels,
     suffix: SharedString,
+    at_start: bool,
     line_clamp: Option<usize>,
     /// The whole text's width as measured, which decides whether it fits.
     whole: Pixels,
@@ -383,13 +384,17 @@ impl TextLayout {
                 // gpuijs patch: measured whole, as CSS sizes text with an ellipsis; layout measures
                 // at widths that aren't the final one, so the cut happens at prepaint.
                 let truncation = text_style.text_overflow.clone().map(|overflow| {
-                    let TextOverflow::Truncate(suffix) = overflow;
+                    let (suffix, at_start) = match overflow {
+                        TextOverflow::Truncate(suffix) => (suffix, false),
+                        TextOverflow::TruncateStart(suffix) => (suffix, true),
+                    };
                     Truncation {
                         text: text.clone(),
                         runs: runs.clone(),
                         font: text_style.font(),
                         font_size,
                         suffix,
+                        at_start,
                         line_clamp: text_style.line_clamp,
                         whole: Pixels::ZERO,
                         at: None,
@@ -549,10 +554,13 @@ impl TextLayout {
                 runs.extend(tail_runs);
                 format!("{}{}", &t.text[..start], tail).into()
             }
-            (Some(width), None) => cx
-                .text_system()
-                .line_wrapper(t.font.clone(), t.font_size)
-                .truncate_line(t.text.clone(), width, &t.suffix, &mut runs),
+            (Some(width), None) => {
+                let mut wrapper = cx.text_system().line_wrapper(t.font.clone(), t.font_size);
+                match t.at_start {
+                    true => wrapper.truncate_line_start(t.text.clone(), width, &t.suffix, &mut runs),
+                    false => wrapper.truncate_line(t.text.clone(), width, &t.suffix, &mut runs),
+                }
+            }
             (None, None) => t.text.clone(),
         };
         let lines = window.text_system().shape_text(

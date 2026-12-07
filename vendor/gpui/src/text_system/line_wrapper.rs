@@ -169,6 +169,64 @@ impl LineWrapper {
         line
     }
 
+    /// Truncate the start of a line of text to the given width with this wrapper's font and size.
+    pub fn truncate_line_start(
+        &mut self,
+        line: SharedString,
+        truncate_width: Pixels,
+        truncation_prefix: &str,
+        runs: &mut Vec<TextRun>,
+    ) -> SharedString {
+        let prefix_width = truncation_prefix
+            .chars()
+            .map(|c| self.width_for_char(c))
+            .fold(px(0.0), |a, x| a + x);
+        let chars: Vec<(usize, char, Pixels)> = line
+            .char_indices()
+            .map(|(ix, c)| (ix, c, self.width_for_char(c)))
+            .collect();
+        let whole = chars.iter().map(|(_, _, w)| *w).fold(px(0.0), |a, x| a + x);
+        if whole.floor() <= truncate_width {
+            return line;
+        }
+        let mut kept_width = px(0.);
+        let mut start_ix = line.len();
+        for (ix, _, char_width) in chars.iter().rev() {
+            if kept_width + *char_width + prefix_width > truncate_width {
+                break;
+            }
+            kept_width += *char_width;
+            start_ix = *ix;
+        }
+        let result = SharedString::from(format!(
+            "{}{}",
+            truncation_prefix,
+            &line[start_ix..]
+        ));
+
+        // The ellipsis takes the style of the first retained run, as end truncation does with the
+        // last retained one; retained runs keep their order but drop the omitted prefix.
+        let mut skip = start_ix;
+        let mut first = true;
+        *runs = runs
+            .iter()
+            .filter_map(|run| {
+                let cut = skip.min(run.len);
+                skip -= cut;
+                if run.len <= cut {
+                    return None;
+                }
+                let mut len = run.len - cut;
+                if first {
+                    len += truncation_prefix.len();
+                    first = false;
+                }
+                Some(TextRun { len, ..run.clone() })
+            })
+            .collect();
+        result
+    }
+
     /// Any character in this list should be treated as a word character,
     /// meaning it can be part of a word that should not be wrapped.
     pub(crate) fn is_word_char(c: char) -> bool {

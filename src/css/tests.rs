@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, px};
+use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, TextOverflow, px};
 
 use super::cascade::{Changes, Computed, StyleCache, compute, restyle};
 use super::props::{AppRegion, Disp, Paint};
@@ -218,6 +218,19 @@ fn accent_color_inherits_and_resolves_current_color() {
     let s = styles(css, "outer", "c", None, WIDE);
     assert_eq!(s[&2].accent, rgb(1.0, 0.0, 0.0));
     assert_eq!(s[&3].accent, rgb(0.0, 0.0, 1.0));
+}
+
+#[test]
+fn rtl_direction_makes_ellipsis_truncate_from_the_start() {
+    let css = ".outer { direction: rtl } .c { text-overflow: ellipsis }";
+    let s = styles(css, "outer", "c", None, WIDE);
+    let overflow = s[&3]
+        .base
+        .text
+        .as_ref()
+        .and_then(|text| text.text_overflow.clone());
+    assert_eq!(overflow, Some(TextOverflow::TruncateStart("…".into())));
+    assert!(s[&3].rtl);
 }
 
 #[test]

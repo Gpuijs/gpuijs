@@ -433,9 +433,10 @@ pub enum WhiteSpace {
 /// How to truncate text that overflows the width of the element
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum TextOverflow {
-    /// Truncate the text when it doesn't fit, and represent this truncation by displaying the
-    /// provided string.
+    /// Truncate the end of text that doesn't fit, representing the omission with this string.
     Truncate(SharedString),
+    /// Truncate the start of text that doesn't fit, representing the omission with this string.
+    TruncateStart(SharedString),
 }
 
 /// How to align text within the element
