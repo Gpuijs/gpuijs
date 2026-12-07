@@ -2047,6 +2047,7 @@ export function createRenderer(send, sheets) {
             height: r.height,
             value: el.value ?? null,
             checked: el.checked ?? null,
+            disabled: el.disabled ?? null,
             text: (el.textContent ?? "").slice(0, 240),
             scrollTop: el.scrollTop ?? 0,
             scrollHeight: el.scrollHeight ?? 0,
