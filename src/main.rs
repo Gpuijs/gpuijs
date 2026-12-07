@@ -265,6 +265,11 @@ fn accept(listener: &UnixListener, child: &mut Child) -> Result<UnixStream> {
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => {
                 if let Some(status) = child.try_wait()? {
+                    if status.success() {
+                        // A launcher can finish before opening a window when it forwards a deep
+                        // link or another launch request to an already-running instance.
+                        std::process::exit(0);
+                    }
                     bail!("js process exited before connecting: {status}");
                 }
                 std::thread::sleep(Duration::from_millis(10));
