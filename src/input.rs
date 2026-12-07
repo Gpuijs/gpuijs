@@ -38,6 +38,8 @@ actions!(
         Paste,
         Cut,
         Copy,
+        Undo,
+        Redo,
     ]
 );
 
@@ -60,10 +62,22 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-c", Copy, ctx),
         KeyBinding::new("cmd-x", Cut, ctx),
         KeyBinding::new("ctrl-x", Cut, ctx),
+        KeyBinding::new("cmd-z", Undo, ctx),
+        KeyBinding::new("ctrl-z", Undo, ctx),
+        KeyBinding::new("cmd-shift-z", Redo, ctx),
+        KeyBinding::new("ctrl-shift-z", Redo, ctx),
+        KeyBinding::new("ctrl-y", Redo, ctx),
         KeyBinding::new("home", Home, ctx),
         KeyBinding::new("end", End, ctx),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, ctx),
     ]
+}
+
+#[derive(Clone)]
+struct EditSnapshot {
+    content: SharedString,
+    selected_range: Range<usize>,
+    selection_reversed: bool,
 }
 
 pub struct TextInput {
@@ -82,6 +96,8 @@ pub struct TextInput {
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    undo_stack: Vec<EditSnapshot>,
+    redo_stack: Vec<EditSnapshot>,
     /// `pointer-events: none`, set by the root as it builds the field's box: presses pass through.
     pub inert: Rc<Cell<bool>>,
     /// The `::placeholder` color, set by the root as it builds the field's box.
@@ -106,6 +122,8 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             inert: Rc::default(),
             placeholder_color: Rc::default(),
             grows: Rc::default(),
@@ -119,9 +137,55 @@ impl TextInput {
             self.selected_range =
                 self.selected_range.start.min(end)..self.selected_range.end.min(end);
             self.marked_range = None;
+            self.undo_stack.clear();
+            self.redo_stack.clear();
             cx.notify();
         }
         self.props = props;
+    }
+
+    fn snapshot(&self) -> EditSnapshot {
+        EditSnapshot {
+            content: self.content.clone(),
+            selected_range: self.selected_range.clone(),
+            selection_reversed: self.selection_reversed,
+        }
+    }
+
+    fn push_undo(&mut self) {
+        let snapshot = self.snapshot();
+        if self.undo_stack.last().is_none_or(|last| last.content != snapshot.content) {
+            self.undo_stack.push(snapshot);
+            if self.undo_stack.len() > 100 {
+                self.undo_stack.remove(0);
+            }
+        }
+        self.redo_stack.clear();
+    }
+
+    fn apply_snapshot(&mut self, snapshot: EditSnapshot, cx: &mut Context<Self>) {
+        self.content = snapshot.content;
+        self.selected_range = snapshot.selected_range;
+        self.selection_reversed = snapshot.selection_reversed;
+        self.marked_range = None;
+        self.edited();
+        cx.notify();
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        let current = self.snapshot();
+        if let Some(previous) = self.undo_stack.pop() {
+            self.redo_stack.push(current);
+            self.apply_snapshot(previous, cx);
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        let current = self.snapshot();
+        if let Some(next) = self.redo_stack.pop() {
+            self.undo_stack.push(current);
+            self.apply_snapshot(next, cx);
+        }
     }
 
     fn edited(&mut self) {
@@ -429,6 +493,7 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        self.push_undo();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -455,6 +520,7 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        self.push_undo();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -785,6 +851,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_key_down(cx.listener(Self::on_key_down));
         if self.inert.get() {
             return el.child(TextElement { input: cx.entity() });
