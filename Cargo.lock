@@ -2407,6 +2407,7 @@ dependencies = [
  "lightningcss",
  "objc",
  "parcel_selectors",
+ "rust-embed",
  "serde",
  "serde_json",
  "static-self",
