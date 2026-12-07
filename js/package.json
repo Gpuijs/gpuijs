@@ -45,6 +45,7 @@
   "dependencies": {
     "@napi-rs/canvas": "^1.1.0",
     "@tailwindcss/cli": "^4",
+    "react-native-indexeddb-sqlite": "0.2.0",
     "react-reconciler": "0.34.0",
     "tailwindcss": "^4"
   },

@@ -2,8 +2,10 @@
 // (Radix, floating-ui, MUI, Recharts, ApexCharts, react-router, sonner, axios) to run outside a
 // browser. Elements themselves are gpuijs host nodes; this file only fills in the globals around them.
 // shortcut: a fixed desktop pointer media query and no real focus; replace as gpuijs grows window APIs.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import {
   ResizeObserver,
@@ -25,6 +27,8 @@ import {
   visibilityState,
 } from "./index.js";
 import { createStorage } from "./storage.js";
+import { installPersistentIndexedDB } from "react-native-indexeddb-sqlite";
+import { nodeSqlite } from "react-native-indexeddb-sqlite/node";
 import * as webgl from "./webgl.js";
 import { DataTransfer, MutationObserver, Range, Selection, StaticRange, selection } from "./editing.js";
 
@@ -441,6 +445,23 @@ function createTreeWalker(root, _show, filter) {
 // Everything in the document a selector matches: <html>, <body> and what is under it.
 const queryAll = (selector) => [html(), body()].filter((n) => n.matches(selector)).concat(body().querySelectorAll(selector));
 const createRange = () => new Range();
+// IndexedDB is real persistent storage rather than a browser shim. fake-indexeddb supplies the
+// specification behavior in memory, while each committed transaction is written through to SQLite.
+// Keep data per app when GPUIJS_DATA_DIR is not explicit so unrelated gpuijs apps do not share state.
+const appDataName = (process.env.GPUIJS_APP_NAME ?? "gpuijs").replace(/[^A-Za-z0-9._-]+/g, "-");
+const dataDir = process.env.GPUIJS_DATA_DIR ?? path.join(os.homedir(), ".gpuijs", appDataName);
+mkdirSync(dataDir, { recursive: true });
+const indexedDBFile = process.env.GPUIJS_INDEXEDDB ?? path.join(dataDir, "indexeddb.sqlite");
+await installPersistentIndexedDB({
+  sqlite: nodeSqlite(new DatabaseSync(indexedDBFile)),
+  // In Bun/Node fake-indexeddb already schedules on real event-loop turns; the package's
+  // cooperative scheduler patch is only needed for React Native's microtask setImmediate.
+  sliceMs: false,
+  onCommitError: (error) => console.error("[gpuijs] IndexedDB commit failed", error),
+  onLoadError: (name, error) => console.error(`[gpuijs] IndexedDB load failed for ${name}`, error),
+});
+
+
 // "loading" while the app's modules run, then DOMContentLoaded and load, as a page's scripts see it.
 let readyState = "loading";
 let title = "";
@@ -638,6 +659,7 @@ setTimeout(() => {
 }
 
 g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
+
 g.navigator ??= {};
 g.navigator.language ??= "en-US";
 
