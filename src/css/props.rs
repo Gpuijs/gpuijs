@@ -107,6 +107,8 @@ pub struct Ctx {
     /// Inherited `pointer-events: none`: the pointer passes through to what is behind.
     pub no_pointer: bool,
     pub font_px: f32,
+    /// Cumulative CSS/page zoom magnification applied to absolute lengths.
+    pub zoom: f32,
     /// `1ch` as a fraction of the font size: the width of the font's "0".
     pub ch: f32,
     pub parent_font_px: f32,
@@ -239,6 +241,8 @@ pub struct Builder<'f> {
     pub text_shadow: Option<Option<(Hsla, f32, f32)>>,
     /// Sides drawn in different colors (see `border_sides`): the box's own border is then clear.
     split_border: bool,
+    /// `mask-image: url()` for simple icon masks, with the element background as their paint.
+    pub mask_url: Option<String>,
     /// `background-image: url()`, and its `background-size` and `-position`.
     pub bg_url: Option<String>,
     pub bg_place: Placement,
@@ -563,6 +567,17 @@ impl Marker {
     }
 }
 
+/// CSS `zoom`: a positive number or percentage.
+fn parse_zoom(text: &str) -> Option<f32> {
+    let text = text.trim();
+    let zoom = if let Some(percent) = text.strip_suffix('%') {
+        percent.trim().parse::<f32>().ok()? / 100.0
+    } else {
+        text.parse::<f32>().ok()?
+    };
+    (zoom.is_finite() && zoom > 0.0).then_some(zoom)
+}
+
 /// An SVG paint set from CSS.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
@@ -633,6 +648,7 @@ impl<'f> Builder<'f> {
             table: TableStyle::default(),
             text_shadow: None,
             split_border: false,
+            mask_url: None,
             bg_url: None,
             // shortcut: `auto` draws the image once at its size; backgrounds don't repeat.
             bg_place: Placement { fit: ObjectFit::None, at: (0.0, 0.0) },
@@ -797,6 +813,14 @@ impl<'f> Builder<'f> {
 
     pub fn apply_early(&mut self, p: &Property) -> bool {
         match p {
+            Property::Custom(c) if c.name.as_ref() == "zoom" => {
+                if let Some(zoom) = parse_zoom(&super::value_text(p)) {
+                    self.ctx.zoom *= zoom;
+                    self.ctx.font_px *= zoom;
+                    self.ctx.parent_font_px *= zoom;
+                    self.text().font_size = Some(AbsoluteLength::Pixels(px(self.ctx.font_px)));
+                }
+            }
             Property::FontSize(size) => {
                 if let Some(v) = self.font_size(size) {
                     self.ctx.font_px = v;
@@ -935,6 +959,12 @@ impl<'f> Builder<'f> {
                 }
             }
             P::BackgroundImage(images) => self.background_image(images),
+            P::MaskImage(images, _) => {
+                self.mask_url = images.iter().find_map(|image| match image {
+                    Image::Url(url) => Some(url.url.to_string()),
+                    _ => None,
+                })
+            }
             P::Opacity(a) => self.s.opacity = Some(a.0),
             P::BoxShadow(shadows, _) => self.box_shadow(shadows),
             P::BackgroundSize(sizes) => {
@@ -1697,7 +1727,7 @@ impl<'f> Builder<'f> {
 
     fn length_value(&self, v: &LengthValue, font_px: f32) -> Option<f32> {
         Some(match v {
-            LengthValue::Rem(n) => n * REM,
+            LengthValue::Rem(n) => n * REM * self.ctx.zoom,
             LengthValue::Em(n) => n * font_px,
             LengthValue::Ch(n) => n * self.ctx.ch * font_px,
             LengthValue::Rch(n) => n * self.ctx.ch * REM,
@@ -1722,7 +1752,7 @@ impl<'f> Builder<'f> {
             LengthValue::Vmin(n) => n * self.ctx.vw.min(self.ctx.vh) / 100.0,
             LengthValue::Vmax(n) => n * self.ctx.vw.max(self.ctx.vh) / 100.0,
             v => match v.to_px() {
-                Some(p) => p,
+                Some(p) => p * self.ctx.zoom,
                 None => {
                     warn_once(&format!("length unit in {v:?}"));
                     return None;

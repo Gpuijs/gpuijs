@@ -15,8 +15,9 @@ use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     AbsoluteLength, AnyElement, AnyWindowHandle, AppContext, Bounds, Context, DefiniteLength, Div,
     Entity, FocusHandle, Focusable, HighlightStyle, Image, ImageFormat, ImageSource,
-    InteractiveElement, IntoElement, Length, MouseButton, ParentElement, Pixels, Refineable,
-    Render, RenderImage, SharedString, Stateful, StatefulInteractiveElement, StyleRefinement,
+    Hsla, InteractiveElement, IntoElement, Length, MouseButton, ObjectFit, ParentElement, Pixels,
+    Refineable, Render, RenderImage, Rgba, SharedString, Stateful, StatefulInteractiveElement,
+    StyleRefinement,
     Styled, StyledImage, StyledText, Subscription, TextStyleRefinement, WeakEntity, Window,
     WindowAppearance, canvas, div, img, point, px, ScrollDelta, ScrollHandle,
 };
@@ -1515,7 +1516,7 @@ impl Root {
         let this = self.this.clone();
         let mut el = self.boxed(id, c);
         // The UA sheet's chevron, unless `appearance: none` took it away.
-        if let Some(layer) = bg_image(c) {
+        if let Some(layer) = mask_image(c).or_else(|| bg_image(c)) {
             el = el.child(layer);
         }
         let mut el = el.child(StyledText::new(chosen));
@@ -2834,7 +2835,11 @@ impl Root {
             );
             el = el.child(layer.absolute().top_0().left_0().size_full());
         }
-        if let Some(layer) = self.styles.get(&id).and_then(|c| bg_image(c)) {
+        if let Some(layer) = self
+            .styles
+            .get(&id)
+            .and_then(|c| mask_image(c).or_else(|| bg_image(c)))
+        {
             el = el.child(layer);
         }
         let runs = self.list_runs(&mut el, id, disp, &kids);
@@ -4324,6 +4329,22 @@ fn counter_value(tree: &Tree, styles: &IdMap<std::rc::Rc<Computed>>, owner: u64,
     }
 }
 
+/// A simple icon mask as a tinted image. This covers the common desktop/browser pattern of
+/// painting an empty box with `background-color` and cutting an SVG glyph out of it with
+/// `mask-image`; it is not general alpha compositing of the element's contents.
+fn mask_image(c: &Computed) -> Option<gpui::Img> {
+    let (url, color) = c.mask_image.as_ref()?;
+    let mut layer = img(css_mask_image(url, *color)?)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .object_fit(ObjectFit::Contain)
+        .object_position(point(0.5, 0.5));
+    layer.style().corner_radii = c.base.corner_radii.clone();
+    Some(layer)
+}
+
 /// A background image as a layer under the content, over the background color.
 fn bg_image(c: &Computed) -> Option<gpui::Img> {
     let (url, at) = c.bg_image.as_ref()?;
@@ -4352,6 +4373,45 @@ fn gauge_track(height: f32) -> Div {
         .bg(gpui::rgb(0xefefef))
         .border(px(0.5))
         .border_color(gpui::rgb(0xb2b2b2))
+}
+
+/// A mask image, tinting inline SVG shapes with the element's background color. SVG fill is
+/// inherited by paths that do not set their own, which matches the icon fonts/octicons masks this
+/// is intended for.
+fn css_mask_image(url: &str, color: Hsla) -> Option<ImageSource> {
+    if !url.starts_with("data:image/svg+xml") {
+        return css_image(url);
+    }
+    let (head, body) = url.strip_prefix("data:")?.split_once(',')?;
+    let (base64, body) = match head.strip_suffix(";base64") {
+        Some(_) => (true, body),
+        None => (false, body),
+    };
+    let bytes = match base64 {
+        true => decode_base64(body)?,
+        false => percent_decode(body),
+    };
+    let mut svg = String::from_utf8(bytes).ok()?;
+    let rgba = Rgba::from(color);
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut paint = format!(
+        " fill=\"#{:02x}{:02x}{:02x}\"",
+        channel(rgba.r),
+        channel(rgba.g),
+        channel(rgba.b)
+    );
+    if rgba.a < 1.0 {
+        paint.push_str(&format!(" fill-opacity=\"{}\"", rgba.a));
+    }
+    if let Some(start) = svg.find("<svg")
+        && let Some(end) = svg[start..].find('>')
+    {
+        svg.insert_str(start + end, &paint);
+    }
+    Some(ImageSource::from(Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        svg.into_bytes(),
+    ))))
 }
 
 /// A CSS `url()` image: a `data:` URL's, or a file's (see `css_asset`).

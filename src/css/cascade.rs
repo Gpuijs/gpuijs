@@ -88,6 +88,8 @@ pub struct Computed {
     pub text_shadow: Option<Option<(Hsla, f32, f32)>>,
     /// Border sides of different colors, which `render` paints (see `Builder::border_sides`).
     pub border_sides: Option<[Hsla; 4]>,
+    /// A simple SVG mask image and the color it is painted in.
+    pub mask_image: Option<(String, Hsla)>,
     /// A `background-image: url()` and where it sits.
     pub bg_image: Option<(String, Placement)>,
     /// Gradient layers the element's own background can't draw, top first (`crate::background`).
@@ -153,6 +155,7 @@ struct Cascaded {
     table: TableStyle,
     text_shadow: Option<Option<(Hsla, f32, f32)>>,
     border_sides: Option<[Hsla; 4]>,
+    mask_image: Option<(String, Hsla)>,
     bg_image: Option<(String, Placement)>,
     bg_layers: Rc<[BgLayer]>,
     order: i32,
@@ -170,6 +173,8 @@ struct Inherited {
     ws: Ws,
     no_pointer: bool,
     font_px: f32,
+    /// Cumulative CSS/page zoom magnification.
+    zoom: f32,
     /// `1ch` as a fraction of the font size, for the font in use.
     ch: f32,
     /// The opaque color showing through behind this element.
@@ -229,6 +234,7 @@ impl Inherited {
             && self.ws == other.ws
             && self.no_pointer == other.no_pointer
             && self.font_px == other.font_px
+            && self.zoom == other.zoom
             && self.ch == other.ch
             && self.backdrop == other.backdrop
             && self.layout == other.layout
@@ -252,6 +258,7 @@ struct MemoKey {
     ws: Ws,
     no_pointer: bool,
     font_px: u32,
+    zoom: u32,
     ch: u32,
     backdrop: [u32; 4],
     layout: ParentLayout,
@@ -380,6 +387,7 @@ pub fn restyle_in_place(
         ws: Ws::Collapse,
         no_pointer: false,
         font_px: REM,
+        zoom: 1.0,
         ch: fonts(".SystemUIFont").unwrap_or(0.5),
         backdrop: white(),
         layout: ParentLayout::Flow,
@@ -710,6 +718,7 @@ impl Walk<'_> {
             table,
             text_shadow,
             border_sides,
+            mask_image,
             bg_image,
             bg_layers,
             order,
@@ -809,6 +818,7 @@ impl Walk<'_> {
             table,
             text_shadow,
             border_sides,
+            mask_image,
             bg_image,
             bg_layers,
             order,
@@ -889,6 +899,7 @@ impl Walk<'_> {
             ws: parent.ws,
             no_pointer: parent.no_pointer,
             font_px: parent.font_px.to_bits(),
+            zoom: parent.zoom.to_bits(),
             ch: parent.ch.to_bits(),
             backdrop: hsla_bits(parent.backdrop),
             layout: parent.layout,
@@ -979,6 +990,7 @@ impl Walk<'_> {
             ws: parent.ws,
             no_pointer: parent.no_pointer,
             font_px: parent.font_px,
+            zoom: parent.zoom,
             ch: parent.ch,
             parent_font_px: parent.font_px,
             color: parent.color,
@@ -1017,8 +1029,17 @@ impl Walk<'_> {
         let (image, order, list, table, text_shadow) = (b.image, b.order, b.list.clone(), b.table, b.text_shadow);
         let bg_layers = b.bg_layers().into();
         let border_sides = b.border_sides();
+        let mask_image = b
+            .mask_url
+            .take()
+            .map(|url| (url, b.bg.unwrap_or(b.ctx.color)));
         let bg_image = b.bg_url.take().map(|url| (url, b.bg_place));
         let (mut style, disp) = b.finish();
+        if mask_image.is_some() {
+            // These masks exist to color an empty icon box; painting its background color
+            // as a solid rectangle would hide the icon shape the mask provides.
+            style.background = None;
+        }
         // Keyframes resolve against this element: its variables (tw-animate-css's
         // `--tw-enter-opacity`...) and its font size and color.
         let animation = animation.and_then(|mut a| {
@@ -1083,6 +1104,7 @@ impl Walk<'_> {
                 ws: ctx.ws,
                 no_pointer: ctx.no_pointer,
                 font_px: ctx.font_px,
+                zoom: ctx.zoom,
                 ch: ctx.ch,
                 backdrop,
                 layout: parent.layout,
@@ -1099,6 +1121,7 @@ impl Walk<'_> {
             table,
             text_shadow,
             border_sides,
+            mask_image,
             bg_image,
             bg_layers,
             order,
@@ -1145,6 +1168,7 @@ fn generated(c: Cascaded) -> Computed {
         table: c.table,
         text_shadow: c.text_shadow,
         border_sides: c.border_sides,
+        mask_image: c.mask_image,
         bg_image: c.bg_image,
         bg_layers: c.bg_layers,
         order: c.order,
@@ -1216,6 +1240,7 @@ fn resolve<'a>(
                         | "border-collapse"
                         | "table-layout"
                         | "field-sizing"
+                        | "zoom"
                 ) =>
             {
                 resolved.push(d.clone())

@@ -257,6 +257,23 @@ fn registered_non_inherited_property_uses_initial() {
 }
 
 #[test]
+fn svg_mask_image_replaces_the_solid_icon_background() {
+    let css = ".x { --icon: url('data:image/svg+xml;utf8,<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0h10v10z\"/></svg>'); background-color: red; mask-image: var(--icon) }";
+    let c = inner(css, "x");
+    assert!(c.mask_image.is_some());
+    assert_eq!(c.base.background, None);
+}
+
+#[test]
+fn zoom_scales_absolute_lengths_and_text_units() {
+    let css = ".outer { zoom: 125%; width: 100px } .c { padding-left: 10px; margin-left: 1em }";
+    let s = styles(css, "outer", "c", None, WIDE);
+    assert_eq!(s[&2].base.size.width, pxl(125.0));
+    assert_eq!(s[&3].base.padding.left, pxd(12.5));
+    assert_eq!(s[&3].base.margin.left, Some(px(20.0).into()));
+}
+
+#[test]
 fn current_color_and_em() {
     let css = ".outer { font-size: 10px; color: #f00 } .c { font-size: 2em; border-top: 1px solid currentColor; padding-left: 2em }";
     let s = styles(css, "outer", "c", None, WIDE);
