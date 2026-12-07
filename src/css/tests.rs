@@ -213,6 +213,14 @@ fn vars_inherit_fallback_and_calc() {
 }
 
 #[test]
+fn accent_color_inherits_and_resolves_current_color() {
+    let css = ".outer { accent-color: #f00 } .c { color: #00f; accent-color: currentColor }";
+    let s = styles(css, "outer", "c", None, WIDE);
+    assert_eq!(s[&2].accent, rgb(1.0, 0.0, 0.0));
+    assert_eq!(s[&3].accent, rgb(0.0, 0.0, 1.0));
+}
+
+#[test]
 fn calc_mixing_percentages_and_lengths_keeps_both() {
     // TailAdmin's language submenu: `md:inset-e-[calc(100%+14px)]` beside its menu.
     let css =

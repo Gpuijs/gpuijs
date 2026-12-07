@@ -49,7 +49,7 @@ use lightningcss::properties::text::{
     WhiteSpace as CssWhiteSpace,
 };
 use lightningcss::properties::transform::{Rotate, Scale, Transform, Translate};
-use lightningcss::properties::ui::CursorKeyword;
+use lightningcss::properties::ui::{ColorOrAuto, CursorKeyword};
 use lightningcss::stylesheet::PrinterOptions;
 use lightningcss::traits::{Parse, ToCss};
 use lightningcss::values::calc::{Calc, MathFunction};
@@ -112,6 +112,8 @@ pub struct Ctx {
     pub parent_font_px: f32,
     pub color: Hsla,
     pub parent_color: Hsla,
+    /// Inherited `accent-color`; `None` is `auto`.
+    pub accent: Option<Hsla>,
     pub vw: f32,
     pub vh: f32,
     pub dark: bool,
@@ -813,6 +815,12 @@ impl<'f> Builder<'f> {
         use Property as P;
         match p {
             P::Display(d) => self.display(d),
+            P::AccentColor(value) => {
+                self.ctx.accent = match value {
+                    ColorOrAuto::Auto => None,
+                    ColorOrAuto::Color(color) => self.color(color),
+                };
+            }
             P::Visibility(v) => {
                 self.s.visibility = Some(match v {
                     CssVisibility::Visible => Visibility::Visible,

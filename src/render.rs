@@ -1314,22 +1314,23 @@ impl Root {
         let Some(value) = value else {
             return el.child(gauge_track(if meter { 0.3 } else { 0.4 })).into_any_element();
         };
-        let color = match meter {
-            false => 0x0075ff,
+        let color: gpui::Hsla = match meter {
+            false => c.accent.unwrap_or_else(|| gpui::rgb(0x0075ff).into()),
             // The spec's regions: optimum, suboptimum, and even less good.
             true => {
                 let low = attr("low").map_or(min, |l| l.clamp(min, max));
                 let high = attr("high").map_or(max, |h| h.clamp(low, max));
                 let optimum = attr("optimum").map_or((min + max) / 2.0, |o| o.clamp(min, max));
                 let region = |v: f32| if v < low { 0u8 } else if v > high { 2 } else { 1 };
-                match region(optimum).abs_diff(region(value)) {
+                let rgb = match region(optimum).abs_diff(region(value)) {
                     0 => 0x107c10,
                     1 => 0xffb900,
                     _ => 0xd83b01,
-                }
+                };
+                gpui::rgb(rgb).into()
             }
         };
-        let bar = div().h_full().w(gpui::relative((value - min) / (max - min))).bg(gpui::rgb(color));
+        let bar = div().h_full().w(gpui::relative((value - min) / (max - min))).bg(color);
         el.child(gauge_track(if meter { 0.3 } else { 0.4 }).child(bar)).into_any_element()
     }
 
@@ -1430,7 +1431,7 @@ impl Root {
         let step = num("step").filter(|s| *s > 0.0).unwrap_or(1.0);
         let value = node.props.value.as_deref().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or((min + max) / 2.0);
         let at = ((value - min) / (max - min)).clamp(0.0, 1.0);
-        let blue = gpui::rgb(0x0075ff);
+        let blue = c.accent.unwrap_or_else(|| gpui::rgb(0x0075ff).into());
         let thumb = px(14.5);
         let track = gauge_track(0.47).child(div().h_full().w(gpui::relative(at)).bg(blue));
         // The thumb's center travels the track less its own width.
@@ -2258,6 +2259,19 @@ impl Root {
         let props = &self.tree.get(id).props;
         let mut el = div().id(("n", id));
         *el.style() = visible_shadows(self.shown(id, c));
+        if matches!(props.attrs.get("type").map(String::as_str), Some("checkbox" | "radio"))
+            && props.attrs.contains_key("checked")
+            && let Some(accent) = c.accent
+        {
+            let ua_fill: gpui::Fill = gpui::rgb(0x0075ff).into();
+            let ua_color: gpui::Hsla = gpui::rgb(0x0075ff).into();
+            if el.style().background == Some(ua_fill) {
+                el.style().background = Some(accent.into());
+            }
+            if el.style().border_color == Some(ua_color) {
+                el.style().border_color = Some(accent);
+            }
+        }
         // A `display: contents` parent has no box to pass its text style down through.
         // shortcut: text directly inside one doesn't get it; only its elements do.
         let contents = std::iter::successors(self.tree.get(id).parent, |&p| self.tree.get(p).parent)
