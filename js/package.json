@@ -31,6 +31,9 @@
     "!src/**/*.test.js"
   ],
   "type": "module",
+  "scripts": {
+    "build:embedded": "bun build embedded-entry.js --target=bun --packages=bundle --external @napi-rs/canvas --outfile=embedded-runtime.js"
+  },
   "exports": {
     ".": "./src/index.js",
     "./env": "./src/env.js",

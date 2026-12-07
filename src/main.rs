@@ -29,7 +29,6 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use futures::StreamExt;
 use gpui::{AppContext, Application};
-use rust_embed::RustEmbed;
 use serde::Deserialize;
 
 use crate::protocol::Msg;
@@ -43,59 +42,30 @@ struct AppInfo {
     id: String,
 }
 
-/// The JavaScript runtime (`js/src`), embedded so a cargo-installed host can run a bundle without
-/// a gpuijs source checkout. Test files stay out of the binary.
-#[derive(RustEmbed)]
-#[folder = "js/src"]
-#[exclude = "*.test.js"]
-struct JsRuntime;
+/// The JavaScript runtime, bundled with its npm dependencies so a cargo-installed host can run
+/// without a gpuijs source checkout or `node_modules`. `@napi-rs/canvas` stays external and is
+/// only required if an application uses a 2D canvas.
+const EMBEDDED_RUNTIME: &[u8] = include_bytes!("../js/embedded-runtime.js");
 
-/// Extracts the embedded runtime to a content-addressed temporary directory. Applications can
-/// import it through `GPUIJS_EMBEDDED_RUNTIME`; writing a complete staging directory and renaming
-/// it once makes concurrent first launches safe.
+/// Extracts the embedded runtime beside the other temporary launch files. The content hash keeps
+/// host versions apart, and writing a uniquely named file before renaming it makes concurrent
+/// first launches safe.
 fn embedded_runtime() -> Result<PathBuf> {
-    let mut files: Vec<_> = JsRuntime::iter().collect();
-    files.sort();
-
     let mut hash = DefaultHasher::new();
-    for file in &files {
-        file.hash(&mut hash);
-        let embedded = JsRuntime::get(file)
-            .with_context(|| format!("embedded runtime file {file} is missing"))?;
-        embedded.data.as_ref().hash(&mut hash);
-    }
-    let content_hash = hash.finish();
-    let target = std::env::temp_dir().join(format!("gpuijs-js-runtime-{content_hash:016x}"));
-    if target.join(".complete").exists() {
+    EMBEDDED_RUNTIME.hash(&mut hash);
+    let file_name = format!("gpuijs-embedded-runtime-{:016x}.js", hash.finish());
+    let target = std::env::temp_dir().join(&file_name);
+    if target.is_file() {
         return Ok(target);
     }
 
-    let staging = std::env::temp_dir().join(format!(
-        "gpuijs-js-runtime-{content_hash:016x}-staging-{}",
-        std::process::id()
-    ));
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging)
-            .with_context(|| format!("clearing {}", staging.display()))?;
-    }
-    std::fs::create_dir_all(&staging).with_context(|| format!("creating {}", staging.display()))?;
-    for file in files {
-        let embedded = JsRuntime::get(&file)
-            .with_context(|| format!("embedded runtime file {file} is missing"))?;
-        let output = staging.join(file.as_ref());
-        if let Some(parent) = output.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
-        std::fs::write(&output, embedded.data.as_ref())
-            .with_context(|| format!("writing {}", output.display()))?;
-    }
-    std::fs::write(staging.join(".complete"), b"")?;
-
+    let staging = std::env::temp_dir().join(format!(".{file_name}.staging-{}", std::process::id()));
+    std::fs::write(&staging, EMBEDDED_RUNTIME)
+        .with_context(|| format!("writing {}", staging.display()))?;
     match std::fs::rename(&staging, &target) {
         Ok(()) => Ok(target),
-        Err(_) if target.join(".complete").exists() => {
-            let _ = std::fs::remove_dir_all(&staging);
+        Err(_) if target.is_file() => {
+            let _ = std::fs::remove_file(&staging);
             Ok(target)
         }
         Err(error) => Err(error).with_context(|| {
@@ -115,7 +85,7 @@ fn main() -> Result<()> {
             let mut bun =
                 Command::new(std::env::var("GPUIJS_BUN").unwrap_or_else(|_| "bun".into()));
             bun.arg(entry)
-                .env("GPUIJS_EMBEDDED_RUNTIME", embedded_runtime()?);
+                .env("GPUIJS_EMBEDDED_BUNDLE", embedded_runtime()?);
             (bun, None)
         }
         None => packaged()?,
@@ -353,13 +323,8 @@ mod runtime_tests {
     use super::*;
 
     #[test]
-    fn embedded_runtime_extracts_the_runtime_without_tests() {
-        let dir = embedded_runtime().unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join("index.js")).unwrap(),
-            include_str!("../js/src/index.js")
-        );
-        assert!(dir.join("renderer.js").is_file());
-        assert!(!dir.join("renderer.test.js").exists());
+    fn embedded_runtime_extracts_the_bundle() {
+        let file = embedded_runtime().unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), EMBEDDED_RUNTIME);
     }
 }
