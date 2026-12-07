@@ -26,6 +26,10 @@ const fromHost = async (msg) => {
 };
 
 const checks = {
+  "documentElement styles the real root node": () => {
+    document.documentElement.style.setProperty("zoom", "1.5");
+    return document.documentElement.style === document.body.parentNode.style && document.body.parentNode.style.getPropertyValue("zoom") === "1.5";
+  },
   "document.querySelector finds body content": () => {
     const d = document.createElement("div");
     d.id = "app";

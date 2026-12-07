@@ -497,13 +497,24 @@ g.document = target({
   createRange,
   get documentElement() {
     // The real root node, with `classList` and attribute writes routed as above.
-    documentElement ??= Object.assign(Object.create(html()), {
-      classList,
-      setAttribute: (k, v) => (rootAttrs.set(k, String(v)), setRootAttribute(k, String(v))),
-      removeAttribute: (k) => (rootAttrs.delete(k), setRootAttribute(k, null)),
-      getAttribute: (k) => rootAttrs.get(k) ?? null,
-      hasAttribute: (k) => rootAttrs.has(k),
-    });
+    if (!documentElement) {
+      documentElement = Object.assign(Object.create(html()), {
+        classList,
+        setAttribute: (k, v) => (rootAttrs.set(k, String(v)), setRootAttribute(k, String(v))),
+        removeAttribute: (k) => (rootAttrs.delete(k), setRootAttribute(k, null)),
+        getAttribute: (k) => rootAttrs.get(k) ?? null,
+        hasAttribute: (k) => rootAttrs.has(k),
+      });
+      // Accessors on the host node would otherwise run with this wrapper as
+      // their receiver, creating detached imperative style state instead of
+      // styling the real root. Page zoom uses this path.
+      Object.defineProperty(documentElement, "style", {
+        get: () => html().style,
+        set: (value) => {
+          html().style = value;
+        },
+      });
+    }
     return documentElement;
   },
   // Portals mount here.
