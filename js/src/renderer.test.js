@@ -223,6 +223,11 @@ test("submit buttons and Enter submit their form", async () => {
   r.dispatch({ t: "event", type: "keydown", key: "a", id: input.hid });
   r.dispatch({ t: "event", type: "click", id: button.parent.kids[2].hid });
   expect(submits).toEqual(["form", "form", "form", "plain"]);
+  expect(button.form).toBe(button.parent);
+  expect(input.form).toBe(button.parent);
+  expect(outside.form).toBe(button.parent);
+  button.parent.dispatchEvent(new Event("submit"));
+  expect(submits).toEqual(["form", "form", "form", "plain", "form"]);
 });
 
 test("submit buttons without handlers still ask the host for clicks", async () => {

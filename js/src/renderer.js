@@ -399,6 +399,11 @@ const HostNode = {
     if (list) this.listeners[type] = list.filter((l) => l.listener !== listener || l.capture !== capture);
   },
   dispatchEvent(event) {
+    // react-dom libraries sometimes synthesize a form submit directly as a
+    // non-bubbling compatibility event. Browser delegation still reaches the
+    // form's React submit handler for that pattern, so mirror it before the
+    // DOM propagation shortcut below.
+    if (event?.type === "submit" && this.tag === "form") this.fireSubmit?.(event.defaultPrevented);
     propagate(event, this);
     return !event.defaultPrevented;
   },
@@ -1239,6 +1244,12 @@ export function createRenderer(send, sheets) {
   // The node holding pointer capture (`setPointerCapture`), until the release.
   let captured = null;
   const instances = new Map();
+  const ownerForm = (source) => {
+    const id = source.props?.form;
+    if (id) return [...instances.values()].find((i) => i.tag === "form" && i.props?.id === id) ?? null;
+    for (let n = source.parent; n; n = n.parent) if (n.tag === "form") return n;
+    return null;
+  };
   // Nodes whose `style` JS wrote since the last flush.
   const restyled = new Set();
   // Canvases drawn on in this task.
@@ -1405,6 +1416,8 @@ export function createRenderer(send, sheets) {
           set: (v) => (typeof v === "boolean" ? (v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop)) : inst.setAttribute(prop, v)),
         });
       }
+      if (["button", "input", "select", "textarea"].includes(type)) Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
+      if (type === "form") inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
       instances.set(inst.hid, inst);
       inst.wired = wire(inst);
       ops.push({ el: [inst.hid, type, inst.wired] });
@@ -1802,6 +1815,8 @@ export function createRenderer(send, sheets) {
       // DOM `type` is the control type; the internal tag is separate.
       // Only elements with a DOM `type` get the read-only accessor; it slows every other node.
       if (TYPED.has(type)) Object.defineProperty(inst, "type", { get: () => inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined), set() {}, enumerable: true });
+      if (["button", "input", "select", "textarea"].includes(type)) Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
+      if (type === "form") inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
       instances.set(inst.hid, inst);
       inst.wired = wire(inst);
       ops.push({ el: [inst.hid, type, inst.wired] });
