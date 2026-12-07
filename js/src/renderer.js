@@ -2037,7 +2037,21 @@ export function createRenderer(send, sheets) {
     if (msg.type === "benchQuery") {
       const el = body.querySelectorAll(msg.selector)[msg.index ?? 0];
       const r = el?.getBoundingClientRect();
-      const rect = r ? { x: r.x, y: r.y, width: r.width, height: r.height, value: el.value ?? null } : null;
+      const active = globalThis.document?.activeElement;
+      const activeText = active ? `${active.tag ?? active.tagName ?? ""}${active.id ? "#" + active.id : ""}${active.className ? "." + String(active.className).trim().split(/\s+/).join(".") : ""}` : null;
+      const rect = r
+        ? {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+            value: el.value ?? null,
+            scrollTop: el.scrollTop ?? 0,
+            scrollHeight: el.scrollHeight ?? 0,
+            containsActive: active ? el.contains?.(active) === true : false,
+            active: activeText,
+          }
+        : null;
       return send({ t: "bench", req: msg.req, rect });
     }
     if (msg.type === "benchSettle") return setTimeout(() => send({ t: "bench", req: msg.req }), 0);

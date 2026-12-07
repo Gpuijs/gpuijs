@@ -66,9 +66,18 @@ pub enum Input {
         y: f32,
         dy: f32,
     },
-    /// One key typed: its key event, then its text into the focused field.
+    /// A left-button drag from `(x, y)` by `(dx, dy)`, with intermediate moves.
+    Drag {
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    },
+    /// One key typed: its key event, then its text into the focused field when printable.
     Key {
         text: String,
+        #[serde(default)]
+        modifiers: Modifiers,
     },
 }
 
@@ -127,6 +136,24 @@ pub fn listen() -> Option<(UnboundedReceiver<Command>, Replies)> {
     Some((rx, replies))
 }
 
+impl Input {
+    /// Text the platform input handler inserts for this input, if any. Modified shortcuts and
+    /// named keys are key events only.
+    pub fn text_insertion(&self) -> Option<&str> {
+        match self {
+            Input::Key { text, modifiers }
+                if text.chars().count() == 1
+                    && !modifiers.control
+                    && !modifiers.alt
+                    && !modifiers.platform =>
+            {
+                Some(text)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Sends `input` into the window as the platform would; `focused` is the text field typing goes
 /// into. Returns when its timing starts: a click's at the release, as a browser's `click` event.
 pub fn inject(
@@ -135,10 +162,10 @@ pub fn inject(
     window: &mut Window,
     cx: &mut App,
 ) -> Instant {
-    let modifiers = Modifiers::default();
     let mut start = Instant::now();
     match *input {
         Input::Move { x, y } => {
+            let modifiers = Modifiers::default();
             window.simulate_platform_input(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position: point(px(x), px(y)),
@@ -149,6 +176,7 @@ pub fn inject(
             );
         }
         Input::Click { x, y } => {
+            let modifiers = Modifiers::default();
             let position = point(px(x), px(y));
             window.simulate_platform_input(
                 PlatformInput::MouseDown(MouseDownEvent {
@@ -171,7 +199,44 @@ pub fn inject(
                 cx,
             );
         }
+        Input::Drag { x, y, dx, dy } => {
+            let modifiers = Modifiers::default();
+            let from = point(px(x), px(y));
+            let to = point(px(x + dx), px(y + dy));
+            window.simulate_platform_input(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: from,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            for step in 1..=8 {
+                let ratio = step as f32 / 8.0;
+                window.simulate_platform_input(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(from.x + px(dx * ratio), from.y + px(dy * ratio)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers,
+                    }),
+                    cx,
+                );
+            }
+            start = Instant::now();
+            window.simulate_platform_input(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: to,
+                    modifiers,
+                    click_count: 1,
+                }),
+                cx,
+            );
+        }
         Input::Wheel { x, y, dy } => {
+            let modifiers = Modifiers::default();
             window.simulate_platform_input(
                 PlatformInput::ScrollWheel(ScrollWheelEvent {
                     position: point(px(x), px(y)),
@@ -183,11 +248,15 @@ pub fn inject(
                 cx,
             );
         }
-        Input::Key { ref text } => {
+        Input::Key {
+            ref text,
+            modifiers,
+        } => {
+            let insertion = input.text_insertion();
             let keystroke = Keystroke {
                 modifiers,
                 key: text.to_lowercase(),
-                key_char: Some(text.clone()),
+                key_char: insertion.map(str::to_owned),
             };
             window.simulate_platform_input(
                 PlatformInput::KeyDown(KeyDownEvent {
@@ -196,7 +265,7 @@ pub fn inject(
                 }),
                 cx,
             );
-            if let Some(field) = focused {
+            if let (Some(field), Some(text)) = (focused, insertion) {
                 field.update(cx, |field, cx| {
                     field.replace_text_in_range(None, text, window, cx)
                 });

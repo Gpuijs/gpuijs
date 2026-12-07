@@ -648,7 +648,7 @@ impl Root {
                 let field = focused.is_some();
                 let start = bench::inject(&input, focused, window, cx);
                 // Typed into focused editable content as the platform's input handler would.
-                if let (bench::Input::Key { text }, false) = (&input, field) {
+                if let (Some(text), false) = (input.text_insertion(), field) {
                     root.update(cx, |root, cx| {
                         if root.edit.host.is_some() {
                             gpui::EntityInputHandler::replace_text_in_range(root, None, text, window, cx);
