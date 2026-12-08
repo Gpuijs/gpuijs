@@ -309,6 +309,34 @@ impl TaffyLayoutEngine {
         Some((edges(layout.padding), edges(layout.border)))
     }
 
+    /// gpuijs patch: the parent node's content box in physical pixels, rounded where its two
+    /// content edges land rather than by subtracting independently rounded border/padding widths.
+    pub fn parent_device_content_size(&self, id: LayoutId) -> Option<(f32, f32)> {
+        let parent = self.taffy.parent(id.into())?;
+        let mut at = parent;
+        let (mut x, mut y) = (0.0, 0.0);
+        loop {
+            let layout = self.taffy.unrounded_layout(at);
+            x += layout.location.x;
+            y += layout.location.y;
+            match self.taffy.parent(at) {
+                Some(next) => at = next,
+                None => break,
+            }
+        }
+        let layout = self.taffy.unrounded_layout(parent);
+        let edge = |outside: f32, inside: f32| (outside.round() - inside.round()).max(0.0);
+        let width = edge(
+            x + layout.size.width - layout.border.right - layout.padding.right,
+            x + layout.border.left + layout.padding.left,
+        );
+        let height = edge(
+            y + layout.size.height - layout.border.bottom - layout.padding.bottom,
+            y + layout.border.top + layout.padding.top,
+        );
+        Some((width, height))
+    }
+
     /// gpuijs patch: the node's size grown on each axis where it lets content overflow visibly
     /// (a table's columns past its width), so a scrolling ancestor can reach that content.
     pub fn overflow_size(&self, id: LayoutId, scale_factor: f32) -> Size<Pixels> {

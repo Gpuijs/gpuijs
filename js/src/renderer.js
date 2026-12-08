@@ -2034,7 +2034,9 @@ export function createRenderer(send, sheets) {
       const layoutWidth = Math.max(0, rect.width - layoutPadLeft - layoutPadRight - layoutBorderLeft - layoutBorderRight);
       const layoutHeight = Math.max(0, rect.height - layoutPadTop - layoutPadBottom - layoutBorderTop - layoutBorderBottom);
       const dpr = target.rect?.scale ?? globalThis.devicePixelRatio ?? 1;
-      const deviceBox = [{ inlineSize: Math.round(layoutWidth * dpr), blockSize: Math.round(layoutHeight * dpr) }];
+      const deviceWidth = target.rect?.deviceContentWidth ?? Math.round(layoutWidth * dpr);
+      const deviceHeight = target.rect?.deviceContentHeight ?? Math.round(layoutHeight * dpr);
+      const deviceBox = [{ inlineSize: deviceWidth, blockSize: deviceHeight }];
       this.#callback([{ target, contentRect: rect, borderBoxSize: borderBox, contentBoxSize: contentBox, devicePixelContentBoxSize: deviceBox }], this);
     }
   }

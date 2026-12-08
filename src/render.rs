@@ -2549,7 +2549,11 @@ impl Root {
                     let padding: [f32; 4] = std::array::from_fn(|i| reported_padding(specified_padding[i], layout_padding[i]));
                     let (o, s) = (bounds.origin, bounds.size);
                     let [top, right, bottom, left] = layout_border;
-                    let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "layoutPadding": layout_padding, "layoutBorder": layout_border, "scale": scale.get() });
+                    let mut rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "layoutPadding": layout_padding, "layoutBorder": layout_border, "scale": scale.get() });
+                    if let Some((width, height)) = window.layout_parent_device_content_size(layout) {
+                        rect["deviceContentWidth"] = json!(width);
+                        rect["deviceContentHeight"] = json!(height);
+                    }
                     let mut rects = rects.borrow_mut();
                     let changed = rects.insert(id, rect.clone()).as_ref() != Some(&rect);
                     drop(rects);
