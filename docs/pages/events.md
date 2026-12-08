@@ -17,6 +17,8 @@ Event handlers work as they do in the browser, with capture and bubbling phases,
 | `onChange`, `onInput` | A text field's value changes, a checkbox or radio toggles, or a `<select>` option is picked |
 | `onFocus`, `onBlur` | The element or a descendant gains or loses focus (these bubble, as React's do) |
 | `onSubmit` | A form is submitted by a submit button or Enter in a text field |
+| `onAnimationEnd` | A CSS `@keyframes` animation finishes (not `infinite` ones); carries `animationName` and `elapsedTime` |
+| `onTransitionEnd` | A CSS transition finishes, one event per property in `transition-property`; carries `propertyName` and `elapsedTime` |
 
 Every bubbling event also has a capture form: `onClickCapture`, `onPointerDownCapture`, `onKeyDownCapture` and so on.
 
@@ -24,7 +26,7 @@ The `Mouse` and `Pointer` names map to the same host events. The pointer is alwa
 
 ### Not supported yet
 
-`onKeyPress`, `onDoubleClick`, `onDrag*`, `onDrop`, `onTouch*`, `onCopy`/`onPaste` and `onAnimationEnd`/`onTransitionEnd` never fire.
+`onKeyPress`, `onDoubleClick`, `onDrag*`, `onDrop`, `onTouch*` and `onCopy`/`onPaste` never fire.
 
 `onScroll` fires when the host scrolls a container, and `scrollTop`/`scrollLeft` read the current offset. `onWheel` is reported as the host scrolls — it isn't cancelable, so `preventDefault()` doesn't stop the scrolling itself. `onKeyUp` fires right after its key-down rather than on the physical release.
 

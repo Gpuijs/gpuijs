@@ -344,8 +344,11 @@ pub struct Root {
     /// resvg's font database is loaded, so SVGs with text can be drawn without blocking.
     svg_fonts_ready: bool,
     scale: Rc<Cell<f32>>,
-    /// When each element's current `@keyframes` animation started, by animation name.
-    animation_clocks: RefCell<IdMap<(String, Instant)>>,
+    /// When each element's current `@keyframes` animation started, by animation name, and
+    /// whether its end was already reported to JS.
+    animation_clocks: RefCell<IdMap<(String, Instant, bool)>>,
+    /// The transition start instants whose `transitionend` already went to JS.
+    transition_reported: RefCell<IdMap<Instant>>,
     /// Newly shown overlays JS positions from their size (floating-ui popovers): kept invisible
     /// until that size reached JS and JS answered, as a browser lays out before it paints.
     /// Value: when first built, and whether it may show.
@@ -592,6 +595,7 @@ impl Root {
             containing_blocks: Rc::default(),
             resized_containers: Rc::default(),
             animation_clocks: RefCell::default(),
+            transition_reported: RefCell::default(),
             reveal: RefCell::default(),
             fixed_wrappers: RefCell::default(),
             open_select: None,
@@ -2167,30 +2171,39 @@ impl Root {
         let state = self.states.get(&id);
         let target = self.target(id, c);
         let mut style = target.clone();
-        if let (Some(t), Some((since, from))) =
-            (&c.transition, state.and_then(|s| s.changed.as_ref()))
-            && !t.is_done(since.elapsed())
-        {
-            Look::mix(
-                from,
-                &Look::of(target).resolved(c.color),
-                t.progress(since.elapsed()),
-                t,
-            )
-            .apply(&mut style);
-            self.animating.set(true);
-            self.animated.borrow_mut().insert(id);
+        if let (Some(t), Some((since, from))) = (&c.transition, state.and_then(|s| s.changed.as_ref())) {
+            if !t.is_done(since.elapsed()) {
+                Look::mix(
+                    from,
+                    &Look::of(target).resolved(c.color),
+                    t.progress(since.elapsed()),
+                    t,
+                )
+                .apply(&mut style);
+                self.animating.set(true);
+                self.animated.borrow_mut().insert(id);
+            } else if self.transition_reported.borrow().get(&id) != Some(since) {
+                // Finished this frame: a `transitionend` per property, as the DOM fires.
+                self.transition_reported.borrow_mut().insert(id, *since);
+                for property in &t.properties {
+                    self.bridge.event(
+                        id,
+                        "transitionend",
+                        json!({ "propertyName": property, "elapsedTime": t.duration }),
+                    );
+                }
+            }
         }
         let mut clocks = self.animation_clocks.borrow_mut();
         match &c.animation {
             Some(animation) => {
                 // An animation starts when the element first shows with it, and again if it changes.
                 let now = Instant::now();
-                let (name, start) = clocks
+                let (name, start, reported) = clocks
                     .entry(id)
-                    .or_insert_with(|| (animation.name.clone(), now));
+                    .or_insert_with(|| (animation.name.clone(), now, false));
                 if *name != animation.name {
-                    (*name, *start) = (animation.name.clone(), now);
+                    (*name, *start, *reported) = (animation.name.clone(), now, false);
                 }
                 let elapsed = now.duration_since(*start).as_secs_f32();
                 if let Some(look) = animation.sample(&Look::of(&style), elapsed) {
@@ -2199,6 +2212,16 @@ impl Root {
                 if !animation.is_done(elapsed) {
                     self.animating.set(true);
                     self.animated.borrow_mut().insert(id);
+                } else if !*reported {
+                    *reported = true;
+                    self.bridge.event(
+                        id,
+                        "animationend",
+                        json!({
+                            "animationName": animation.name,
+                            "elapsedTime": animation.duration * animation.iterations,
+                        }),
+                    );
                 }
             }
             None => {

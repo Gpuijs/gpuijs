@@ -310,6 +310,25 @@ test("Tab skips hidden controls, reaches summaries and editors, and stays inside
   }
 });
 
+
+test("animationend and transitionend reach React and DOM listeners with their fields", async () => {
+  const seen = [];
+  let box;
+  const { r } = setup(
+    h("div", {
+      ref: (n) => (box = n),
+      onAnimationEnd: (e) => seen.push(`react-anim ${e.animationName} ${e.elapsedTime}`),
+      onTransitionEnd: (e) => seen.push(`react-trans ${e.propertyName}`),
+    }),
+  );
+  await tick();
+  box.addEventListener("animationend", (e) => seen.push(`dom-anim ${e.animationName}`));
+  box.addEventListener("transitionend", (e) => seen.push(`dom-trans ${e.propertyName}`));
+  r.dispatch({ t: "event", type: "animationend", id: box.hid, animationName: "spin", elapsedTime: 0.3 });
+  r.dispatch({ t: "event", type: "transitionend", id: box.hid, propertyName: "opacity", elapsedTime: 0.2 });
+  expect(seen).toEqual(["react-anim spin 0.3", "dom-anim spin", "react-trans opacity", "dom-trans opacity"]);
+});
+
 test("submit buttons and Enter submit their form", async () => {
   const submits = [];
   let button, input, outside;

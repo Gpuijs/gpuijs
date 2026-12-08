@@ -42,6 +42,8 @@ const EVENTS = {
   onScroll: "scroll",
   onChange: "change",
   onInput: "change",
+  onAnimationEnd: "animationend",
+  onTransitionEnd: "transitionend",
 };
 // React's onScroll doesn't bubble (React 17 on), as the DOM's `scroll` on elements doesn't.
 const NON_BUBBLING_TYPES = ["mouseenter", "mouseleave", "scroll"];
@@ -83,6 +85,8 @@ for (const [wire, types] of Object.entries(DOM_EVENTS)) for (const [type] of typ
 WIRE_FOR_DOM.keyup = "keydown";
 // The host reports every scroll container's offset as it changes: no wiring.
 Object.assign(DOM_EVENTS, {
+  animationend: [["animationend", true]],
+  transitionend: [["transitionend", true]],
   scroll: [["scroll", false]],
   keydown: [["keydown", true], ["keyup", true]],
   change: [["input", true]],
@@ -98,6 +102,8 @@ const EVENT_CONSTRUCTORS = [
   [/^key/, "KeyboardEvent"],
   [/^(focus|blur)/, "FocusEvent"],
   [/^(input|beforeinput)$/, "InputEvent"],
+  [/^animation/, "AnimationEvent"],
+  [/^transition/, "TransitionEvent"],
   [/^(copy|cut|paste)$/, "ClipboardEvent"],
   [/^composition/, "CompositionEvent"],
   [/^touch/, "TouchEvent"],
@@ -2552,7 +2558,8 @@ export function createRenderer(send, sheets) {
     const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode };
+    const { animationName, elapsedTime, propertyName } = msg;
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
@@ -2607,6 +2614,10 @@ export function createRenderer(send, sheets) {
       metaKey: msg.metaKey ?? false,
       shiftKey: msg.shiftKey ?? false,
       altKey: msg.altKey ?? false,
+      animationName: msg.animationName,
+      propertyName: msg.propertyName,
+      elapsedTime: msg.elapsedTime,
+      pseudoElement: msg.pseudoElement,
       defaultPrevented: prevented,
       preventDefault() {
         event.defaultPrevented = true;
