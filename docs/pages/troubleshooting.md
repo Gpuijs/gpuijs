@@ -62,7 +62,7 @@ Inline text can't change `font-size` or `font-family` inside a paragraph yet (lo
 
 ### A virtualized list only shows its first rows
 
-Scroll offsets aren't reported to JavaScript, so virtualizers never see the list scroll. Render the full list. gpuijs culls off-screen rows natively. See [Layout: long lists](layout.html#long-lists).
+Scroll offsets reach JavaScript, but a virtualizer that measures rows or positions them absolutely can still confuse the native culling. Render the full list: gpuijs culls off-screen rows natively. See [Layout: long lists](layout.html#long-lists).
 
 ### An image doesn't show
 

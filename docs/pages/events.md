@@ -24,7 +24,9 @@ The `Mouse` and `Pointer` names map to the same host events. The pointer is alwa
 
 ### Not supported yet
 
-`onScroll`, `onWheel`, `onKeyUp`, `onKeyPress`, `onDoubleClick`, `onDrag*`, `onDrop`, `onTouch*`, `onCopy`/`onPaste` and `onAnimationEnd`/`onTransitionEnd` never fire. Scrolling itself is native and works. Its position just isn't reported to JavaScript.
+`onKeyPress`, `onDoubleClick`, `onDrag*`, `onDrop`, `onTouch*`, `onCopy`/`onPaste` and `onAnimationEnd`/`onTransitionEnd` never fire.
+
+`onScroll` fires when the host scrolls a container, and `scrollTop`/`scrollLeft` read the current offset. `onWheel` is reported as the host scrolls — it isn't cancelable, so `preventDefault()` doesn't stop the scrolling itself. `onKeyUp` fires right after its key-down rather than on the physical release.
 
 ## The event object
 
