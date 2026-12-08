@@ -18,12 +18,11 @@ win.on("focus", () => console.log("focused"))
 render(<App />) // renders into win
 ```
 
-> [!WARNING]
-> An app has **one window** for now. A second `new Window()` throws `gpuijs: an app has one Window for now`.
+Every `new Window()` opens a separate native window. React apps can render into one with `render(<App />, win)` or `win.render(<App />)`; Vue and Solid apps pass the window as their entry point's second render argument (`render(App, win)`). The single shared `document` global is scoped to the target window while Vue/Solid mount through `render(..., win)`; outside those mounts it represents the default first window. Framework-independent DOM that needs a second window should use `bodyForWindow(win)` and `withWindow(win, ...)`.
 
 ## Creating the window
 
-Create the `Window` **before** rendering or touching `document`. Anything that needs the window first (`render`, `document.body`, a `ResizeObserver`) opens a default one, and a `new Window(options)` after that throws:
+Create the first `Window` **before** rendering or touching `document` if it needs custom options. Anything that needs a window first (`render`, `document.body`, a `ResizeObserver`) opens a default one, and trying to replace that first implicit window with a customized `new Window(options)` throws:
 
 ```text
 gpuijs: create the Window before rendering or touching the document
@@ -64,10 +63,19 @@ The window opens centered on the main display. `GPUIJS_WINDOW_SIZE=WxH` override
 | `isFullScreen()` | Whether it's in full screen |
 | `focus()` | Brings the window to the front and focuses it |
 | `isFocused()` | Whether it's the key window |
-| `close()` | Closes the window, which quits the app |
+| `show()` | Shows and focuses the window |
+| `hide()` | Takes the window off-screen without minimizing it |
+| `isVisible()` | `false` after `hide()` or close, otherwise `true` |
+| `setAlwaysOnTop(flag)` | Keeps the window above normal windows |
+| `isAlwaysOnTop()` | The flag last set |
+| `close()` | Closes the window |
+| `destroy()` | Closes it without a chance to cancel, as in Electron |
 | `getBounds()` | `{ x, y, width, height }` |
 | `getSize()` | `[width, height]` |
 | `setSize(width, height)` | Resizes the content area |
+| `setBounds({ x, y, width, height })` | Moves and/or resizes the window |
+| `getPosition()` | `[x, y]` |
+| `setPosition(x, y)` | Moves the window |
 
 State queries (`isMaximized`, `isFullScreen`, `isFocused`, `getBounds`, `getSize`) answer from the state the host last reported, so they're synchronous and cheap. They're current as of the last window event.
 
@@ -75,11 +83,11 @@ State queries (`isMaximized`, `isFullScreen`, `isFocused`, `getBounds`, `getSize
 
 | Method | Description |
 | --- | --- |
-| `Window.getAllWindows()` | `[win]`, or `[]` before a window exists |
+| `Window.getAllWindows()` | Every open window, in creation order |
 | `Window.getFocusedWindow()` | The window if it's focused, else `null` |
-| `Window.fromId(id)` | The window for `id` (always `1`), else `null` |
+| `Window.fromId(id)` | The window for `id`, else `null` |
 
-`win.id` is always `1`.
+`win.id` is a small incrementing number, unique within the app process.
 
 ## Events
 
@@ -107,7 +115,7 @@ Focus and blur also emit `browser-window-focus` and `browser-window-blur` on [`a
 
 ## Window lifetime
 
-Closing the window quits the app. The host quits when its window closes, which closes the socket to the JavaScript process, which then exits. Likewise, if the JavaScript process exits or crashes, the host quits.
+Closing one window tears down only that window's native tree. When the last window closes, the host emits `window-all-closed` on `app`. For compatibility with gpuijs's original one-window lifetime, the app quits by default when no listener handles that event; register a listener with `app.on("window-all-closed", ...)` to keep the app running and call `app.quit()` yourself when appropriate. If the JavaScript process exits or crashes, the host quits.
 
 ## Visibility
 

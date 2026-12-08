@@ -64,6 +64,8 @@ const NSWindowStyleMaskNonactivatingPanel: NSWindowStyleMask =
     NSWindowStyleMask::from_bits_retain(1 << 7);
 #[allow(non_upper_case_globals)]
 const NSNormalWindowLevel: NSInteger = 0;
+// gpuijs patch: AppKit's floating level, for Electron-shaped `setAlwaysOnTop`.
+const NSFloatingWindowLevel: NSInteger = 3;
 #[allow(non_upper_case_globals)]
 const NSPopUpWindowLevel: NSInteger = 101;
 #[allow(non_upper_case_globals)]
@@ -980,6 +982,51 @@ impl PlatformWindow for MacWindow {
                         width: size.width.0 as f64,
                         height: size.height.0 as f64,
                     });
+                }
+            })
+            .detach();
+    }
+
+    fn move_window(&self, origin: Point<Pixels>) {
+        let this = self.0.lock();
+        let window = this.native_window;
+        this.executor
+            .spawn(async move {
+                unsafe {
+                    let screen: id = msg_send![window, screen];
+                    let screen = if screen.is_null() { NSScreen::mainScreen(nil) } else { screen };
+                    let frame = NSScreen::frame(screen);
+                    NSWindow::setFrameTopLeftPoint_(
+                        window,
+                        NSPoint::new(
+                            frame.origin.x + origin.x.0 as f64,
+                            frame.origin.y + frame.size.height - origin.y.0 as f64,
+                        ),
+                    );
+                }
+            })
+            .detach();
+    }
+
+    fn set_always_on_top(&self, on_top: bool) {
+        let this = self.0.lock();
+        let window = this.native_window;
+        this.executor
+            .spawn(async move {
+                unsafe {
+                    window.setLevel_(if on_top { NSFloatingWindowLevel } else { NSNormalWindowLevel });
+                }
+            })
+            .detach();
+    }
+
+    fn hide_window(&self) {
+        let this = self.0.lock();
+        let window = this.native_window;
+        this.executor
+            .spawn(async move {
+                unsafe {
+                    let _: () = msg_send![window, orderOut: nil];
                 }
             })
             .detach();

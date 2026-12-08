@@ -61,13 +61,13 @@ async function open() {
 // on a contextmenu event: Menu.buildFromTemplate([...]).popup()
 ```
 
-- **`Window`:** `setTitle`, `minimize`, `maximize`, `unmaximize`, `isMaximized`, `setFullScreen`, `close`, `focus`, `getBounds`, `setSize`. Events: `ready-to-show`, `focus`, `blur`, `resize`, `maximize`, `enter-full-screen`, `close`.
+- **`Window`:** `setTitle`, `minimize`, `maximize`, `unmaximize`, `isMaximized`, `setFullScreen`, `show`, `hide`, `close`, `destroy`, `focus`, `isFocused`, `setAlwaysOnTop`, `getBounds`, `setBounds`, `getPosition`, `setPosition`, `getSize`, `setSize`. Events: `ready-to-show`, `focus`, `blur`, `resize`, `maximize`, `enter-full-screen`, `close`, `closed`.
 - **`MenuItem`:** `label`, `type` (`normal`, `separator`, `submenu`, `checkbox`, `radio`), `role`, `accelerator`, `enabled`, `visible`, `checked`, `click`.
 - **`dialog`:** `showOpenDialog`, `showSaveDialog`, `showMessageBox`.
 
 A custom title bar is made with CSS, as in Electron: `app-region: drag` (or `-webkit-app-region`, Tailwind `[app-region:drag]`) on the bar, and `no-drag` on the buttons inside it.
 
-There is one window per app for now. `menu.popup()` always opens at the pointer.
+Each `new Window(...)` opens its own native window, and `render(element, win)` (or `win.render(element)` in React) targets it. `menu.popup({ x, y, window })` positions a context menu in a window; without coordinates it opens at the pointer.
 
 ## Ship a macOS app
 

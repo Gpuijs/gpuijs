@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Menu, MenuItem, Window, attachHost, dialog, hostEvent, wire } from "./native.js";
+import { Menu, MenuItem, Window, app, attachHost, dialog, hostEvent, wire } from "./native.js";
 
 const sent = [];
 let started = false;
@@ -74,5 +74,61 @@ test("dialogs resolve with the host's answer; window state follows its events", 
   hostEvent({ t: "event", type: "window", name: "resize", focused: true, maximized: true, fullScreen: true, bounds });
   expect(seen).toEqual(["focus", "maximize", "enter-full-screen"]);
   expect([win.isFocused(), win.isMaximized(), win.getSize()]).toEqual([true, true, [800, 600]]);
-  expect(() => new Window()).toThrow();
+});
+
+test("each Window has its own id, state, methods and close teardown", () => {
+  const first = Window.getAllWindows()[0];
+  const second = new Window({ width: 480, height: 320 });
+  expect(Window.getAllWindows()).toEqual([first, second]);
+  expect(Window.fromId(second.id)).toBe(second);
+
+  second.setBounds({ x: 20, y: 30, width: 640, height: 480 });
+  second.setAlwaysOnTop(true);
+  second.hide();
+  expect(sent.at(-3)).toMatchObject({ t: "win", op: "setBounds", window: second.id });
+  expect(sent.at(-2)).toMatchObject({ t: "win", op: "setAlwaysOnTop", window: second.id });
+  expect(sent.at(-1)).toMatchObject({ t: "win", op: "hide", window: second.id });
+  expect([second.getPosition(), second.isAlwaysOnTop(), second.isVisible()]).toEqual([[20, 30], true, false]);
+
+  hostEvent({ t: "event", type: "window", window: second.id, name: "focus", focused: true, maximized: false, fullScreen: false, bounds: second.getBounds() });
+  expect(Window.getFocusedWindow()).toBe(second);
+  const events = [];
+  second.on("close", () => events.push("close"));
+  second.on("closed", () => events.push("closed"));
+  hostEvent({ t: "event", type: "window", window: second.id, name: "close", focused: false, maximized: false, fullScreen: false, bounds: second.getBounds() });
+  expect(events).toEqual(["close", "closed"]);
+  expect([second.isDestroyed(), Window.fromId(second.id), Window.getAllWindows()]).toEqual([true, null, [first]]);
+});
+
+test("app paths, dock calls and popup coordinates use Electron-shaped arguments", () => {
+  app.setName("Fixture");
+  app.dock.setBadge("3");
+  const bounce = app.dock.bounce("critical");
+  app.dock.cancelBounce(bounce);
+  Menu.buildFromTemplate([{ label: "Open" }]).popup({ x: 120, y: 80 });
+
+  expect(sent.at(-5)).toMatchObject({ t: "app", op: "setName", arg: "Fixture", window: 0 });
+  expect(sent.at(-4)).toMatchObject({ t: "app", op: "setDockBadge", arg: "3", window: 0 });
+  expect(sent.at(-3)).toMatchObject({ t: "app", op: "dockBounce", arg: { id: bounce, type: "critical" }, window: 0 });
+  expect(sent.at(-2)).toMatchObject({ t: "app", op: "cancelDockBounce", arg: bounce, window: 0 });
+  expect(sent.at(-1)).toMatchObject({ t: "popup", x: 120, y: 80, window: Window.getAllWindows()[0].id });
+  expect(app.getName()).toBe("Fixture");
+  expect(app.getPath("userData")).toContain("Library/Application Support");
+  app.setName("gpuijs");
+  app.dock.setBadge("");
+});
+
+test("window-all-closed is emitted and quits by default only when unhandled", async () => {
+  const { app } = await import("./native.js");
+  const before = sent.length;
+  hostEvent({ t: "event", type: "app", name: "window-all-closed" });
+  expect(sent.at(-1)).toMatchObject({ t: "app", op: "quit", window: 0 });
+
+  const heard = [];
+  const listener = () => heard.push("window-all-closed");
+  app.on("window-all-closed", listener);
+  hostEvent({ t: "event", type: "app", name: "window-all-closed" });
+  expect(heard).toEqual(["window-all-closed"]);
+  expect(sent.length).toBe(before + 1);
+  app.off("window-all-closed", listener);
 });

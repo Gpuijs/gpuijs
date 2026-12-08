@@ -4,7 +4,7 @@ import "./env.js";
 import { Window } from "./native.js";
 export * from "./index.js";
 
-/** Renders into the app's `Window`, opening a default one if the app made none. */
-export function render(element) {
-  (Window.getAllWindows()[0] ?? new Window()).render(element);
+/** Renders into `win`, or the app's first `Window` (opening a default one if the app made none). */
+export function render(element, win) {
+  (win ?? Window.getAllWindows()[0] ?? new Window()).render(element);
 }

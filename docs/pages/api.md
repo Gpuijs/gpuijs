@@ -29,11 +29,11 @@ Most of the document-like exports are what the browser environment uses to build
 
 ```ts
 // @gpuijs/core/react
-render(element: React.ReactNode): void
+render(element: React.ReactNode, win?: Window): void
 // @gpuijs/core/vue
-render(app: Component | App, props?: object): App
+render(app: Component | App, props?: object, win?: Window): App
 // @gpuijs/core/solid
-render(code: () => JSX.Element): () => void
+render(code: () => JSX.Element, win?: Window): () => void
 ```
 
 Renders into the app's window, opening a default `Window` if the app made none. React's `render` updates the root when called again. Vue's takes a component, or an app from `createApp` with its plugins installed, and returns the mounted app. Solid's returns a function that unmounts. See [Rendering](rendering.html) and [Frameworks](frameworks.html).
@@ -42,9 +42,11 @@ Renders into the app's window, opening a default `Window` if the app made none. 
 
 ```ts
 body(): HostNode
+bodyForWindow(win?: Window): HostNode
+withWindow<T>(win: Window, callback: () => T): T
 ```
 
-The `<body>` host node. In React, portal into it with `createPortal(children, body())`. `document.body` returns the same node.
+The `<body>` host node. In React, portal into it with `createPortal(children, body())`. `document.body` returns the default window's node; `bodyForWindow(win)` returns another window's node. `withWindow` scopes `document.createElement` and the other document factories to a window while Vue/Solid or library-built DOM mounts there.
 
 ### `activeElement`
 

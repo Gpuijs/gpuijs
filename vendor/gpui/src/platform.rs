@@ -237,12 +237,19 @@ pub(crate) trait Platform: 'static {
     }
 
     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap);
-    /// gpuijs patch: builds `items` as a context menu; the returned function shows it at the
-    /// pointer and returns once it closes, so it must run outside any borrow of the app.
-    fn popup_menu(&self, _items: Vec<MenuItem>, _keymap: &Keymap) -> Box<dyn FnOnce()> {
+    /// gpuijs patch: builds `items` as a context menu; the returned function shows it at `at`
+    /// (screen coordinates) or the pointer and returns once it closes, so it must run outside any
+    /// borrow of the app.
+    fn popup_menu(&self, _items: Vec<MenuItem>, _keymap: &Keymap, _at: Option<(f64, f64)>) -> Box<dyn FnOnce()> {
         Box::new(|| {})
     }
     fn perform_dock_menu_action(&self, _action: usize) {}
+    /// gpuijs patch: Electron-shaped dock badge and bounce APIs.
+    fn set_dock_badge(&self, _label: Option<&str>) {}
+    fn request_user_attention(&self, _critical: bool) -> usize {
+        0
+    }
+    fn cancel_user_attention(&self, _request: usize) {}
     fn add_recent_document(&self, _path: &Path) {}
     fn update_jump_list(
         &self,
@@ -468,6 +475,12 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn window_bounds(&self) -> WindowBounds;
     fn content_size(&self) -> Size<Pixels>;
     fn resize(&mut self, size: Size<Pixels>);
+    /// gpuijs patch: moves the window's top-left corner in its display's logical top-left coordinates.
+    fn move_window(&self, _origin: Point<Pixels>) {}
+    /// gpuijs patch: keeps the window above normal windows.
+    fn set_always_on_top(&self, _on_top: bool) {}
+    /// gpuijs patch: takes the window off-screen without minimizing it.
+    fn hide_window(&self) {}
     fn scale_factor(&self) -> f32;
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
@@ -1344,6 +1357,8 @@ pub struct PathPromptOptions {
     pub multiple: bool,
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
+    /// gpuijs patch: file extensions the panel accepts, without their leading dot.
+    pub file_types: Vec<String>,
 }
 
 /// What kind of prompt styling to show

@@ -1,7 +1,9 @@
-// Electron's app shell API, for the one native window gpuijs draws into: `Window` (Electron's
+// Electron's app shell API, for the native windows gpuijs draws into: `Window` (Electron's
 // `BrowserWindow`), `Menu`, `MenuItem`, `app` and `dialog`, with Electron's names and shapes.
 // The host carries them out (src/native.rs); what it reports back arrives through `hostEvent`.
 import { EventEmitter } from "node:events";
+import os from "node:os";
+import path from "node:path";
 
 // Set by index.js: opens the window, renders into it, and sends to the host.
 let host = null;
@@ -9,13 +11,21 @@ export function attachHost(h) {
   host = h;
 }
 
-const appName = () => process.env.GPUIJS_APP_NAME ?? "gpuijs";
+let customAppName = null;
+const appName = () => customAppName ?? process.env.GPUIJS_APP_NAME ?? "gpuijs";
 
 // --- Window
 
-let current = null;
-// What the host last reported: `isMaximized()`, `getBounds()`... answer from it.
-let state = { focused: false, maximized: false, fullScreen: false, bounds: { x: 0, y: 0, width: 0, height: 0 } };
+const windows = new Map();
+let nextWindowId = 1;
+const initialState = () => ({
+  focused: false,
+  maximized: false,
+  fullScreen: false,
+  visible: true,
+  alwaysOnTop: false,
+  bounds: { x: 0, y: 0, width: 0, height: 0 },
+});
 
 export class Window extends EventEmitter {
   /**
@@ -25,93 +35,137 @@ export class Window extends EventEmitter {
    */
   constructor(options = {}) {
     super();
-    if (current) throw new Error("gpuijs: an app has one Window for now");
+    this.id = nextWindowId++;
+    this.title = options.title ?? appName();
+    this.state = initialState();
+    this.destroyed = false;
+    windows.set(this.id, this);
     // Something reached the host first (a render, or DOM in an earlier task) and opened a default one.
-    if (host.started() && Object.keys(options).length) {
+    if (host.windowStarted?.(this.id) && Object.keys(options).length) {
+      windows.delete(this.id);
       throw new Error("gpuijs: create the Window before rendering or touching the document");
     }
-    current = this;
-    this.id = 1;
-    this.title = options.title ?? appName();
-    host.start(options);
+    host.start(options, this.id);
     refreshMenus();
   }
 
   static getAllWindows() {
-    return current ? [current] : [];
+    return [...windows.values()].filter((win) => !win.destroyed);
   }
 
   static getFocusedWindow() {
-    return current && state.focused ? current : null;
+    return Window.getAllWindows().find((win) => win.state.focused) ?? null;
   }
 
   static fromId(id) {
-    return id === 1 ? current : null;
+    const win = windows.get(Number(id));
+    return win && !win.destroyed ? win : null;
   }
 
-  /** Renders a React element into the window (Electron's `loadURL`, for gpuijs). */
+  /** Renders a React element into this window (Electron's `loadURL`, for gpuijs). */
   render(element) {
-    host.render(element);
+    if (!this.destroyed) host.render(element, this);
   }
 
   setTitle(title) {
     this.title = String(title);
-    call("setTitle", this.title);
+    this.call("setTitle", this.title);
   }
   getTitle() {
     return this.title;
   }
   minimize() {
-    call("minimize");
+    this.call("minimize");
   }
   maximize() {
-    call("maximize");
+    this.call("maximize");
   }
   unmaximize() {
-    call("unmaximize");
+    this.call("unmaximize");
   }
   isMaximized() {
-    return state.maximized;
+    return this.state.maximized;
   }
   setFullScreen(flag) {
-    call("setFullScreen", !!flag);
+    this.call("setFullScreen", !!flag);
   }
   isFullScreen() {
-    return state.fullScreen;
+    return this.state.fullScreen;
   }
   close() {
-    call("close");
+    this.call("close");
+  }
+  destroy() {
+    this.close();
+  }
+  isDestroyed() {
+    return this.destroyed;
   }
   focus() {
-    call("focus");
+    this.call("focus");
   }
   isFocused() {
-    return state.focused;
+    return this.state.focused;
+  }
+  show() {
+    this.state.visible = true;
+    this.call("show");
+  }
+  hide() {
+    this.state.visible = false;
+    this.call("hide");
+  }
+  isVisible() {
+    return this.state.visible && !this.destroyed;
+  }
+  setAlwaysOnTop(flag) {
+    this.state.alwaysOnTop = !!flag;
+    this.call("setAlwaysOnTop", this.state.alwaysOnTop);
+  }
+  isAlwaysOnTop() {
+    return this.state.alwaysOnTop;
   }
   getBounds() {
-    return { ...state.bounds };
+    return { ...this.state.bounds };
+  }
+  setBounds(bounds = {}) {
+    this.state.bounds = { ...this.state.bounds, ...bounds };
+    this.call("setBounds", { ...bounds });
   }
   getSize() {
-    return [state.bounds.width, state.bounds.height];
+    return [this.state.bounds.width, this.state.bounds.height];
   }
   setSize(width, height) {
-    call("setSize", [width, height]);
+    this.state.bounds = { ...this.state.bounds, width, height };
+    this.call("setSize", [width, height]);
+  }
+  getPosition() {
+    return [this.state.bounds.x, this.state.bounds.y];
+  }
+  setPosition(x, y) {
+    this.state.bounds = { ...this.state.bounds, x, y };
+    this.call("setPosition", [x, y]);
+  }
+  call(op, arg = null) {
+    if (!this.destroyed) host.send({ t: "win", op, arg, window: this.id });
   }
 }
 
-const call = (op, arg = null) => host.send({ t: "win", op, arg });
-
 // The host reports a window event with the window's state; changes in that state are Electron's
 // other events.
-function windowEvent({ t, id, type, name, ...next }) {
-  const prev = state;
-  state = next;
-  if (!current) return;
+function windowEvent({ t, id, type, window: windowId, name, ...next }) {
+  const current = windows.get(windowId ?? 1);
+  if (!current || current.destroyed) return;
+  const prev = current.state;
+  current.state = { ...prev, ...next };
   if (name === "close") {
     current.emit("close", { preventDefault() {} });
+    current.destroyed = true;
+    windows.delete(current.id);
     current.emit("closed");
     return;
   }
+  if (name === "focus") for (const other of windows.values()) if (other !== current) other.state.focused = false;
   current.emit(name);
   if (next.maximized !== prev.maximized) current.emit(next.maximized ? "maximize" : "unmaximize");
   if (next.fullScreen !== prev.fullScreen) current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
@@ -244,14 +298,12 @@ export class Menu extends EventEmitter {
     return null;
   }
 
-  /**
-   * Shows the menu as a context menu; `callback` runs once it closes.
-   * shortcut: it opens at the pointer; `x`/`y` are ignored.
-   */
+  /** Shows the menu as a context menu at `{ x, y }`, or at the pointer without them; `callback` runs once it closes. */
   popup(options = {}) {
     const items = wire(this, popupItems);
+    const target = options.window instanceof Window ? options.window.id : Window.getFocusedWindow()?.id ?? Window.getAllWindows()[0]?.id ?? 0;
     this.emit("menu-will-show", {});
-    request({ t: "popup", items }).then(() => {
+    request({ t: "popup", items, x: options.x ?? null, y: options.y ?? null, window: target }).then(() => {
       popupItems.clear();
       this.emit("menu-will-close", {});
       options.callback?.();
@@ -315,36 +367,80 @@ function clicked(id) {
     while (end < siblings.length - 1 && siblings[end + 1].type === "radio") end++;
     for (let i = start; i <= end; i++) siblings[i].checked = siblings[i] === item;
   }
-  item.click(item, current, { triggeredByAccelerator: false });
+  item.click(item, Window.getFocusedWindow() ?? Window.getAllWindows()[0] ?? null, { triggeredByAccelerator: false });
 }
 
 // --- app
+
+let dockBadge = "";
+let nextBounceId = 1;
+const sendApp = (op, arg = null) => host.send({ t: "app", op, arg, window: 0 });
 
 export const app = Object.assign(new EventEmitter(), {
   get name() {
     return appName();
   },
   getName: appName,
+  setName(name) {
+    customAppName = String(name);
+    sendApp("setName", customAppName);
+  },
   isReady: () => true,
   whenReady: () => Promise.resolve(),
-  quit: () => host.send({ t: "app", op: "quit" }),
-  hide: () => host.send({ t: "app", op: "hide" }),
-  show: () => host.send({ t: "app", op: "show" }),
-  focus: () => host.send({ t: "app", op: "focus" }),
+  quit: () => sendApp("quit"),
+  hide: () => sendApp("hide"),
+  show: () => sendApp("show"),
+  focus: () => sendApp("focus"),
+  getPath(name) {
+    const home = os.homedir();
+    const library = path.join(home, "Library");
+    const id = process.env.GPUIJS_BUNDLE_ID ?? "gpuijs";
+    const paths = {
+      home,
+      temp: os.tmpdir(),
+      appData: path.join(library, "Application Support"),
+      userData: process.env.GPUIJS_DATA_DIR ?? path.join(library, "Application Support", id),
+      cache: process.env.GPUIJS_CACHE_DIR ?? path.join(library, "Caches", id),
+      logs: path.join(library, "Logs", appName()),
+      documents: path.join(home, "Documents"),
+      downloads: path.join(home, "Downloads"),
+      desktop: path.join(home, "Desktop"),
+      music: path.join(home, "Music"),
+      pictures: path.join(home, "Pictures"),
+      videos: path.join(home, "Videos"),
+    };
+    if (!paths[name]) throw new Error(`gpuijs: unknown app path ${name}`);
+    return paths[name];
+  },
   dock: {
     setMenu(menu) {
       dockMenu = menu;
       refreshMenus();
     },
     getMenu: () => dockMenu,
+    setBadge(text) {
+      dockBadge = String(text ?? "");
+      sendApp("setDockBadge", dockBadge);
+    },
+    getBadge: () => dockBadge,
+    bounce(type = "informational") {
+      const id = nextBounceId++;
+      sendApp("dockBounce", { id, type });
+      return id;
+    },
+    cancelBounce(id) {
+      sendApp("cancelDockBounce", id);
+    },
   },
 });
 
 // --- dialog
 
 // `dialog.*(window?, options)`: the window argument is optional, as in Electron.
-const dialogCall = (kind) => (win, options) =>
-  request({ t: "dialog", kind, options: (win instanceof Window || win == null ? options : win) ?? {} });
+const dialogCall = (kind) => (win, options) => {
+  const owner = win instanceof Window ? win : null;
+  return request({ t: "dialog", kind, options: (owner || win == null ? options : win) ?? {}, window: owner?.id ?? 0 });
+};
 
 export const dialog = {
   /** `{ properties: ["openFile" | "openDirectory" | "multiSelections"], buttonLabel }` → `{ canceled, filePaths }`. */
@@ -385,6 +481,9 @@ export function hostEvent(msg) {
       return true;
     case "app":
       app.emit(msg.name, {}, false);
+      // gpuijs apps used to exit when their one window closed. Keep that default for
+      // compatibility; an app that handles `window-all-closed` owns the decision, as in Electron.
+      if (msg.name === "window-all-closed" && app.listenerCount("window-all-closed") === 0) sendApp("quit");
       return true;
   }
   return false;

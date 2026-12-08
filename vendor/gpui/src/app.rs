@@ -1851,17 +1851,32 @@ impl App {
         self.platform.set_dock_menu(menus, &self.keymap.borrow())
     }
 
-    /// gpuijs patch: shows `items` as a native context menu at the pointer. It opens from a task
-    /// of its own: picking an item dispatches its action while the menu's loop still runs.
-    /// The task ends once the menu has closed.
-    pub fn popup_menu(&self, items: Vec<MenuItem>) -> Task<()> {
-        let show = self.platform.popup_menu(items, &self.keymap.borrow());
+    /// gpuijs patch: shows `items` as a native context menu at `at` (screen coordinates) or the
+    /// pointer. It opens from a task of its own: picking an item dispatches its action while the
+    /// menu's loop still runs. The task ends once the menu has closed.
+    pub fn popup_menu(&self, items: Vec<MenuItem>, at: Option<(f64, f64)>) -> Task<()> {
+        let show = self.platform.popup_menu(items, &self.keymap.borrow(), at);
         self.foreground_executor.spawn(async move { show() })
     }
 
     /// Performs the action associated with the given dock menu item, only used on Windows for now.
     pub fn perform_dock_menu_action(&self, action: usize) {
         self.platform.perform_dock_menu_action(action);
+    }
+
+    /// gpuijs patch: sets the dock icon's badge label (`None` clears it).
+    pub fn set_dock_badge(&self, label: Option<&str>) {
+        self.platform.set_dock_badge(label);
+    }
+
+    /// gpuijs patch: bounces the dock icon; the returned request cancels it.
+    pub fn request_user_attention(&self, critical: bool) -> usize {
+        self.platform.request_user_attention(critical)
+    }
+
+    /// gpuijs patch: cancels a `request_user_attention` request.
+    pub fn cancel_user_attention(&self, request: usize) {
+        self.platform.cancel_user_attention(request);
     }
 
     /// Adds given path to the bottom of the list of recent paths for the application.

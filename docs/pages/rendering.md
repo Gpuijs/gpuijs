@@ -4,7 +4,7 @@ Your framework renders into gpuijs **host nodes**, not DOM nodes. React does it 
 
 ## Rendering into the window
 
-Each entry point exports a `render` that renders into the app's window and opens a default one if the app hasn't created one:
+Each entry point exports a `render` that renders into the app's first window and opens a default one if the app hasn't created one. Pass a `Window` as the last argument to target another window (`render(<App />, win)`; Vue also accepts `render(App, props, win)`):
 
 ```tsx
 import { render } from "@gpuijs/core/react"
@@ -19,7 +19,7 @@ render(() => <App />)
 
 To choose the window's size and look, create a `Window` before calling `render`. [Frameworks](frameworks.html) covers each entry point.
 
-With React, call `render` again with a new element to update the root, as with `root.render()` in `react-dom`. `win.render(element)` on the `Window` does the same.
+With React, call `render` again with a new element to update the root, as with `root.render()` in `react-dom`. `win.render(element)` on the `Window` does the same in that window.
 
 ### When rendering starts
 

@@ -75,7 +75,7 @@ const SVG_HOT: Duration = Duration::from_secs(5);
 /// Writes events back to the JS side. A thread does the writing: JS stops reading the socket while
 /// it waits on a layout sync, and a full socket must not block the UI thread that answers the sync.
 #[derive(Clone)]
-pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<bool>>);
+pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<bool>>, u64);
 
 /// Events that aren't input: JS sends no `settled` for them (see `Msg::Settled`).
 const NOT_INPUT: [&str; 13] = [
@@ -116,7 +116,7 @@ fn pressed_at(window: &Window, reported: &Reported) -> serde_json::Value {
 }
 
 impl Bridge {
-    fn new(mut stream: UnixStream) -> Self {
+    pub fn new(mut stream: UnixStream) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || {
             for line in rx {
@@ -125,7 +125,12 @@ impl Bridge {
                 }
             }
         });
-        Bridge(tx, Rc::default())
+        Bridge(tx, Rc::default(), 1)
+    }
+
+    /// The same socket, addressed as one window's events. Input settlement is per window.
+    pub fn for_window(&self, window: u64) -> Self {
+        Bridge(self.0.clone(), Rc::default(), window)
     }
 
     /// JS was sent input it hasn't reported done with (`Msg::Settled`).
@@ -161,6 +166,7 @@ impl Bridge {
         extra["t"] = json!("event");
         extra["id"] = json!(id);
         extra["type"] = json!(kind);
+        extra["window"] = json!(self.2);
         if !NOT_INPUT.contains(&kind) {
             self.1.set(true);
         }
@@ -400,14 +406,12 @@ pub struct Root {
 
 impl Root {
     pub fn new(
-        stream: UnixStream,
+        bridge: Bridge,
         sync_pipe: std::fs::File,
         mut rx: UnboundedReceiver<Msg>,
         window: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let bridge = Bridge::new(stream);
-        native::init(&bridge, window, cx);
         let shell = bridge.clone();
         cx.spawn(async move |this, cx| {
             let mut queued = None;
@@ -418,13 +422,6 @@ impl Root {
                         Some(msg) => msg,
                         None => break,
                     },
-                };
-                let msg = match msg {
-                    Msg::Native(call) => {
-                        let _ = cx.update(|cx| native::handle(call, window, &shell, cx));
-                        continue;
-                    }
-                    msg => msg,
                 };
                 let sync = matches!(msg, Msg::Sync);
                 let settled = matches!(msg, Msg::Settled);
@@ -492,8 +489,7 @@ impl Root {
                     let _ = this.update(cx, |_, cx| cx.notify());
                 }
             }
-            // The JS side went away; there is nothing left to drive the UI.
-            let _ = cx.update(|cx| cx.quit());
+            // A closed window's channel ends here; the dispatcher in main.rs watches JS itself.
         })
         .detach();
         let bench = bench::listen().map(|(mut commands, replies)| {
@@ -682,11 +678,6 @@ impl Root {
     pub fn window_event(&self, name: &str, window: &Window) {
         self.bridge
             .event(HTML, "window", native::window_state(name, window));
-    }
-
-    /// Tells JS's `app` what happened (`activate`: the dock icon was clicked).
-    pub fn app_event(&self, name: &str) {
-        self.bridge.event(HTML, "app", json!({ "name": name }));
     }
 
     /// The cascade is the app's stylesheet followed by injected ones; a bad one is skipped, not fatal.

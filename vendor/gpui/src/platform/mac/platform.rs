@@ -19,7 +19,7 @@ use cocoa::{
         NSApplication, NSApplicationActivationPolicy::NSApplicationActivationPolicyRegular,
         NSEventModifierFlags, NSMenu, NSMenuItem, NSModalResponse, NSOpenPanel, NSPasteboard,
         NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeRTFD, NSPasteboardTypeString,
-        NSPasteboardTypeTIFF, NSSavePanel, NSWindow,
+        NSPasteboardTypeTIFF, NSSavePanel, NSScreen, NSWindow,
     },
     base::{BOOL, NO, YES, id, nil, selector},
     foundation::{
@@ -762,6 +762,15 @@ impl Platform for MacPlatform {
                     if let Some(prompt) = options.prompt {
                         let _: () = msg_send![panel, setPrompt: ns_string(&prompt)];
                     }
+                    if !options.file_types.is_empty() {
+                        let types: Vec<id> = options
+                            .file_types
+                            .iter()
+                            .map(|ext| unsafe { ns_string(ext) })
+                            .collect();
+                        let array = NSArray::arrayWithObjects(nil, &types);
+                        let _: () = msg_send![panel, setAllowedFileTypes: array];
+                    }
 
                     let _: () = msg_send![panel, beginWithCompletionHandler: block];
                 }
@@ -952,7 +961,39 @@ impl Platform for MacPlatform {
         }
     }
 
-    fn popup_menu(&self, items: Vec<MenuItem>, keymap: &Keymap) -> Box<dyn FnOnce()> {
+    fn set_dock_badge(&self, label: Option<&str>) {
+        unsafe {
+            let app: id = msg_send![APP_CLASS, sharedApplication];
+            let tile: id = msg_send![app, dockTile];
+            let label = label
+                .filter(|label| !label.is_empty())
+                .map(|label| ns_string(label))
+                .unwrap_or(nil);
+            let _: () = msg_send![tile, setBadgeLabel: label];
+        }
+    }
+
+    fn request_user_attention(&self, critical: bool) -> usize {
+        #[allow(non_upper_case_globals)]
+        const NSInformationalRequest: NSInteger = 0;
+        #[allow(non_upper_case_globals)]
+        const NSCriticalRequest: NSInteger = 10;
+        unsafe {
+            let app: id = msg_send![APP_CLASS, sharedApplication];
+            let kind = if critical { NSCriticalRequest } else { NSInformationalRequest };
+            let request: NSInteger = msg_send![app, requestUserAttention: kind];
+            request as usize
+        }
+    }
+
+    fn cancel_user_attention(&self, request: usize) {
+        unsafe {
+            let app: id = msg_send![APP_CLASS, sharedApplication];
+            let _: () = msg_send![app, cancelUserAttentionRequest: request as NSInteger];
+        }
+    }
+
+    fn popup_menu(&self, items: Vec<MenuItem>, keymap: &Keymap, at: Option<(f64, f64)>) -> Box<dyn FnOnce()> {
         // gpuijs patch: a context menu, its items' actions kept alongside the menu bar's.
         // shortcut: each popup appends its actions to `menu_actions`, which never shrinks; trim it
         // if an app opens thousands of context menus.
@@ -964,7 +1005,21 @@ impl Platform for MacPlatform {
             menu
         };
         Box::new(move || unsafe {
-            let at: NSPoint = msg_send![class!(NSEvent), mouseLocation];
+            let at = match at {
+                Some((x, y)) => {
+                    // Electron's popup coordinates are screen points from the top-left; AppKit's
+                    // screen points are from the bottom-left.
+                    let screens = NSScreen::screens(nil);
+                    let screen = if NSArray::count(screens) > 0 {
+                        NSArray::objectAtIndex(screens, 0)
+                    } else {
+                        msg_send![class!(NSScreen), mainScreen]
+                    };
+                    let frame: cocoa::foundation::NSRect = msg_send![screen, frame];
+                    NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y)
+                }
+                None => msg_send![class!(NSEvent), mouseLocation],
+            };
             let _: BOOL = msg_send![menu, popUpMenuPositioningItem: nil atLocation: at inView: nil];
             CFRelease(menu as _);
         })

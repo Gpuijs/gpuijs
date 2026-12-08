@@ -48,3 +48,16 @@ body { font: 13px/1.4 system-ui, sans-serif; color: #111827; background: #f3f4f6
 .fixed { table-layout: fixed; width: 100%; }
 .fixed td { border: 1px solid #9ca3af; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (min-width: 600px) { .mq { color: #16a34a; font-weight: 700; } }
+
+
+/* cascade, container queries and motion */
+@layer base, theme;
+@layer base { .layered { background: #f87171; } }
+@layer theme { .layered { background: #34d399; } }
+.container-wrap { container-type: inline-size; width: 118px; }
+.container-child { background: #fca5a5; padding: 5px; }
+@container (min-width: 100px) { .container-child { background: #86efac; font-weight: 700; } }
+@keyframes pop-in { from { transform: translateX(0) scale(.6); opacity: .2; } to { transform: translateX(42px) scale(1); opacity: 1; } }
+.keyframe-pop { width: 24px; height: 24px; border-radius: 6px; background: #8b5cf6; animation: pop-in .4s ease-out .05s forwards; opacity: .2; }
+.transition-dot { width: 24px; height: 24px; border-radius: 50%; background: #0891b2; transform: translateX(0); transition: transform .45s ease, background-color .45s ease; }
+.transition-dot.moved { transform: translateX(72px); background: #f97316; }

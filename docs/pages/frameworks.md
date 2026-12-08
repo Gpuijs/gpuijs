@@ -6,9 +6,9 @@ Each framework has its own entry point. It sets up `window` and `document` (see 
 
 | Import | `render` |
 | --- | --- |
-| `@gpuijs/core/react` | `render(<App />)`. Calling it again updates the root. |
-| `@gpuijs/core/vue` | `render(App)`, or `render(createApp(App).use(router))` to install plugins first. Returns the Vue app. |
-| `@gpuijs/core/solid` | `render(() => <App />)`. Returns a function that unmounts it. |
+| `@gpuijs/core/react` | `render(<App />)` or `render(<App />, win)`. Calling it again updates the root. |
+| `@gpuijs/core/vue` | `render(App)`, `render(App, win)`, or `render(createApp(App).use(router))` to install plugins first. Returns the Vue app. |
+| `@gpuijs/core/solid` | `render(() => <App />)` or `render(() => <App />, win)`. Returns a function that unmounts it. |
 
 Plain `@gpuijs/core` exports the shared API without `render` or the browser environment, for modules that only need `Window`, `Menu` or `dialog`.
 

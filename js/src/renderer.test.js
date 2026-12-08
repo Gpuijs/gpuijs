@@ -1240,3 +1240,28 @@ test("an <img> learns its size from the file's header, and decodes pixels only w
     rmSync(dir, { recursive: true });
   }
 });
+
+test("detached template DOM adopts the renderer of the window it is inserted into", async () => {
+  const aSent = [];
+  const bSent = [];
+  const a = createRenderer((msg) => aSent.push(msg));
+  const b = createRenderer((msg) => bSent.push(msg));
+  const template = a.createElement("template");
+  template.innerHTML = `<div><span>hello</span></div>`;
+  const copy = template.content.firstChild.cloneNode(true);
+  const before = copy.hid;
+
+  b.body.appendChild(copy);
+  await tick();
+
+  expect(copy.hid).not.toBe(before);
+  expect(copy.parent).toBe(b.body);
+  const ops = bSent.flatMap((m) => m.ops ?? []);
+  const div = ops.find((op) => op.el?.[1] === "div")?.el?.[0];
+  const span = ops.find((op) => op.el?.[1] === "span")?.el?.[0];
+  const text = ops.find((op) => op.txt?.[1] === "hello")?.txt?.[0];
+  expect([div, span, text].every(Boolean)).toBe(true);
+  expect(ops).toContainEqual({ append: [div, span] });
+  expect(ops).toContainEqual({ append: [span, text] });
+  expect(ops).toContainEqual({ append: [b.body.hid, div] });
+});

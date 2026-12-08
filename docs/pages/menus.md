@@ -168,10 +168,9 @@ const showNoteMenu = (note) =>
 <div @contextmenu="showNoteMenu(note)">{{ note.title }}</div>        <!-- Vue -->
 ```
 
-`menu.popup(options?)` shows the menu as a native context menu. `options.callback` runs once it closes. The menu emits `menu-will-show` when it opens and `menu-will-close` when it closes.
+`menu.popup(options?)` shows the menu as a native context menu. `options.x`/`y` are content coordinates in `options.window` (or the focused/first window); without them it opens at the pointer. `options.callback` runs once it closes. The menu emits `menu-will-show` when it opens and `menu-will-close` when it closes.
 
-> [!NOTE]
-> The context menu always opens at the pointer. The `x`, `y` and `window` options are ignored. `menu.closePopup()` does nothing.
+`menu.closePopup()` does nothing.
 
 ## `Menu` API
 
