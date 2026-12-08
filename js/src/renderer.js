@@ -2733,7 +2733,12 @@ export function createRenderer(send, sheets) {
     // excepted), a `hidden` attribute or `display: none` on the node or an ancestor.
     const hidden = (n) => {
       for (let e = n; e?.tag; e = e.parent) {
-        if (e !== n && e.tag === "details" && !e.open && !(n.tag === "summary" && n.parent === e)) return true;
+        if (e !== n && e.tag === "details" && !e.open) {
+          // The first summary shows even closed — and so does everything inside it.
+          let inside = false;
+          for (let a = n; a && a !== e; a = a.parent) if (a.tag === "summary" && a.parent === e) inside = true;
+          if (!inside && !(n.tag === "summary" && n.parent === e)) return true;
+        }
         if (e.tag === "dialog" && !e.open) return true;
         if (on(e.props.hidden) || e.hasAttribute?.("hidden")) return true;
         if ((e.props.style?.display ?? e.style?.display) === "none") return true;
