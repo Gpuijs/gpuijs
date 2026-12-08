@@ -12,6 +12,7 @@ export function render(app, props, win) {
     props = undefined;
   }
   const vue = typeof app.mount === "function" ? app : createApp(app, props);
-  withWindow(win, () => vue.mount(win ? bodyForWindow(win) : document.body));
+  const target = win ?? Window.getAllWindows()[0] ?? new Window();
+  withWindow(target, () => vue.mount(bodyForWindow(target)));
   return vue;
 }
