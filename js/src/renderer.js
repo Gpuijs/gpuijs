@@ -1373,7 +1373,7 @@ export function createRenderer(send, sheets) {
   // attribute names it, as in the DOM's `form.elements`.
   const formControls = (form) => {
     const inside = new Set(subtree(form).slice(1).filter((n) => LISTED.has(n.tag)));
-    const outside = [...instances.values()].filter((n) => LISTED.has(n.tag) && !inside.has(n) && ownerForm(n) === form);
+    const outside = [...instances.values()].filter((n) => LISTED.has(n.tag) && !inside.has(n) && n.isConnected && ownerForm(n) === form);
     return [...inside, ...outside];
   };
   const validatable = (inst) => {
