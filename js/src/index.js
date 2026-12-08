@@ -130,8 +130,42 @@ export function activeElement() {
 
 /** `ResizeObserver` over host nodes: the host reports an observed node's bounds after layout. */
 export class ResizeObserver {
+  #callback;
+  #inners = new Map();
+  #targets = new Map();
+
   constructor(callback) {
-    return new (renderer(documentWindow).ResizeObserver)(callback);
+    this.#callback = callback;
+  }
+
+  #owner(target) {
+    // The constructor may run outside a window's mount scope; the node itself decides which
+    // renderer (and therefore which native window) must measure it.
+    for (const win of windows.values()) if (win.renderer.owns?.(target)) return win.renderer;
+    return renderer(documentWindow);
+  }
+
+  #inner(owner) {
+    if (!this.#inners.has(owner)) {
+      this.#inners.set(owner, new owner.ResizeObserver((entries) => this.#callback(entries, this)));
+    }
+    return this.#inners.get(owner);
+  }
+
+  observe(target) {
+    const inner = this.#inner(this.#owner(target));
+    this.#targets.set(target, inner);
+    inner.observe(target);
+  }
+
+  unobserve(target) {
+    const inner = this.#targets.get(target);
+    this.#targets.delete(target);
+    inner?.unobserve(target);
+  }
+
+  disconnect() {
+    for (const target of [...this.#targets.keys()]) this.unobserve(target);
   }
 }
 

@@ -2458,6 +2458,8 @@ export function createRenderer(send, sheets) {
     /** The `<body>` host node, for `document.body` (portals mount into it). */
     body,
     ResizeObserver,
+    /** Whether `node` belongs to this renderer's window. */
+    owns: (node) => node?.dom === dom,
     /** `document.activeElement`: the focused host node, or <body>. */
     activeElement: () => focused ?? body,
     setRootClass(className) {
