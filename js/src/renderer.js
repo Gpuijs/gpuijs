@@ -2419,12 +2419,19 @@ export function createRenderer(send, sheets) {
       if (inner && msg.type !== "mouseenter" && msg.type !== "mouseleave") target = inner;
     }
     if (msg.type === "scroll") {
+      const before = target.scrolled ?? [msg.scrollLeft, msg.scrollTop];
       const at = [msg.scrollLeft, msg.scrollTop];
       target.scrolled ? target.scrolled.splice(0, 2, ...at) : (target.scrolled = at);
       // The first report only says the box scrolls; the page's scroll is `document`'s, heard by `window`.
       if (msg.init) return;
-      // The content moved in the window: cached boxes inside are stale, re-measured when next read.
-      for (const n of subtree(target).slice(1)) delete n.rect;
+      // The content moved in the window by exactly the scroll delta: shift cached boxes with it,
+      // keeping them valid for synchronous readers (svg hit-testing) without a re-measure.
+      const [dx, dy] = [at[0] - before[0], at[1] - before[1]];
+      if (dx || dy) {
+        for (const n of subtree(target).slice(1)) {
+          if (n.rect) n.rect = { ...n.rect, x: n.rect.x - dx, y: n.rect.y - dy };
+        }
+      }
       if (target === html) return void globalThis.document?.dispatchEvent?.(new Event("scroll", { bubbles: true }));
     }
     if (msg.type === "change") {
@@ -2495,7 +2502,11 @@ export function createRenderer(send, sheets) {
       if (msg.type === "keydown") fire(target, "keyup", msg);
       for (const e of dom) bubbleDomEvent(e, target);
       if (!event.defaultPrevented) submitFrom(target, msg);
-      if (msg.type === "keydown") keyDefault(msg, event.defaultPrevented || dom.some((e) => e.defaultPrevented));
+      if (msg.type === "keydown") {
+        const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
+        if (preventedHere) suppressedKeys.set(msg.key + (msg.shiftKey ? "+shift" : ""), performance.now());
+        keyDefault(msg, preventedHere, "input");
+      }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target);
     } finally {
       priority = prev;
@@ -2701,13 +2712,15 @@ export function createRenderer(send, sheets) {
 
   // A key's default action once its listeners let it: Escape closes the topmost modal
   // dialog, and Tab moves focus through the focusable elements.
-  // A press in a native field is reported twice — by the input and by the window observer, which
-  // always also reports — possibly macrotasks apart. The two copies share key and modifiers, and
-  // land within a few milliseconds; a repeat of a held key takes longer. Each press's default
-  // runs once, for the first copy inside that window.
-  const keyDefaultAt = new Map();
-  function keyDefault(msg, prevented) {
-    if (prevented || editing.keydown(msg)) return;
+  // A press in a native field is reported twice — targeted at the field, and at the window —
+  // so the field-targeted copy never runs the default: the window copy always follows, and a
+  // held key's repeats then count in full, wherever focus is.
+  // A press a field listener cancelled suppresses the default its window copy would run.
+  const suppressedKeys = new Map();
+  function keyDefault(msg, prevented, copy = "window") {
+    if (copy !== "window" || prevented || editing.keydown(msg)) return;
+    const sig0 = msg.key + (msg.shiftKey ? "+shift" : "");
+    if (performance.now() - (suppressedKeys.get(sig0) ?? -1000) < 100) return;
     // Enter or Space presses the focused summary, button or link: its click handlers run, then
     // the click's default actions (a summary toggles its details), exactly as a mouse click's.
     if ((msg.key === "Enter" || msg.key === " ") && focused && instances.has(focused.hid)) {
@@ -2732,10 +2745,6 @@ export function createRenderer(send, sheets) {
       return;
     }
     if (msg.key !== "Escape" && msg.key !== "Tab") return;
-    const sig = msg.key + (msg.shiftKey ? "+shift" : "");
-    const now = performance.now();
-    if (now - (keyDefaultAt.get(sig) ?? -1000) < 60) return;
-    keyDefaultAt.set(sig, now);
     if (msg.key === "Escape") {
       [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
     } else {

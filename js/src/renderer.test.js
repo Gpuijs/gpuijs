@@ -227,8 +227,8 @@ test("Tab and Shift+Tab move focus through the focusable elements", async () => 
   await tick();
   const hid = ids.a.hid;
   const tab = async (shiftKey = false) => {
-    r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey, id: hid });
-    await tick();
+    r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey, id: 0 });
+    await new Promise((r) => setTimeout(r, 40));
   };
   // Tab from nowhere starts at the first focusable; -1 and disabled are skipped.
   await tab();
@@ -243,11 +243,15 @@ test("Tab and Shift+Tab move focus through the focusable elements", async () => 
   await tab();
   await tab();
   expect(ids.a.isFocused()).toBe(true);
-  // The same press reported twice (input + window observer) navigates only once.
-  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
-  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  // The same press reported twice — targeted at the field, then at the window — navigates once.
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: ids.a.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
   await tick();
   expect(ids.b.isFocused()).toBe(true);
+  // And window copies spaced like real presses all count, even quick ones.
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
+  await tick();
+  expect(ids.c.isFocused()).toBe(true);
 });
 
 
@@ -273,8 +277,8 @@ test("Tab skips hidden controls, reaches summaries and editors, and stays inside
   await tick();
   const hid = ids.first.hid;
   const tab = async (shiftKey = false) => {
-    r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey, id: hid });
-    await tick();
+    r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey, id: 0 });
+    await new Promise((r) => setTimeout(r, 40));
   };
   await tab();
   expect(seen).toEqual(["first"]);
@@ -302,9 +306,9 @@ test("Tab skips hidden controls, reaches summaries and editors, and stays inside
   );
   await tick();
   if (ids.inDialog) {
-    r2.dispatch({ t: "event", type: "keydown", key: "Tab", id: ids.inDialog.hid });
+    r2.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
     await tick();
-    r2.dispatch({ t: "event", type: "keydown", key: "Tab", id: ids.inDialog.hid });
+    r2.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
     await tick();
     expect(ids.inDialog.isFocused()).toBe(true);
   }
@@ -348,14 +352,14 @@ test("Enter and Space press the focused summary or button", async () => {
   );
   await tick();
   summary.focus();
-  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: summary.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: 0 });
   await tick();
   expect(details.open).toBe(true);
-  r.dispatch({ t: "event", type: "keydown", key: " ", id: summary.hid });
+  r.dispatch({ t: "event", type: "keydown", key: " ", id: 0 });
   await tick();
   expect(details.open).toBe(false);
   button.focus();
-  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: button.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: 0 });
   expect(seen).toEqual(["clicked"]);
 });
 
@@ -376,7 +380,7 @@ test("removing the focused element drops focus, so keys don't activate the zombi
   r.render(h(App, { show: false }));
   await tick();
   expect(r.activeElement()).toBe(r.body);
-  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: 0 });
   await tick();
   expect(seen).toEqual([]);
 });
@@ -1626,8 +1630,9 @@ test("showModal opens a dialog in the top layer; Escape cancels and closes it, a
   const wired = sent.flatMap((m) => m.ops ?? []).findLast((op) => op.set?.[0] === refs.d.hid).set[1];
   expect([wired.modal, wired.attrs.open, r.activeElement()]).toEqual([true, "", refs.field]);
   expect(() => refs.d.show()).toThrow();
-  // Escape from the focused field: its keys come from the field.
+  // Escape from the focused field: the window copy of its press runs the default action.
   r.dispatch({ type: "keydown", id: refs.field.hid, key: "Escape" });
+  r.dispatch({ type: "keydown", id: 0, key: "Escape" });
   expect([refs.d.open, r.activeElement()]).toEqual([false, refs.opener]);
   await tick();
   expect(heard).toEqual(["onCancel", "onClose"]);
