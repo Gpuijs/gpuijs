@@ -2085,8 +2085,11 @@ export function createRenderer(send, sheets) {
     shouldSetTextContent: () => false,
     commitUpdate(inst, type, oldProps, newProps) {
       if (oldProps.className !== newProps.className) inst.classEdits?.clear();
-      // A new value from React replaces one a script wrote.
-      if (oldProps.value !== newProps.value) inst.written = undefined;
+      // A new value from React replaces one a script wrote, and is what the control now shows.
+      if (oldProps.value !== newProps.value) {
+        inst.written = undefined;
+        if (newProps.value != null) inst._value = String(newProps.value);
+      }
       // So does one for an attribute a script wrote; the others keep the script's value.
       if (inst.attrWrites) {
         const kept = {};
