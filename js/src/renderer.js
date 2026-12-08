@@ -1688,6 +1688,7 @@ export function createRenderer(send, sheets) {
       return adoptNode(child);
     },
     release(n) {
+      unfocusIfInside(n);
       instances.delete(n.hid);
     },
     attributeChanged: (n, name, old) => editing.attributeChanged(n, name, old),
@@ -2061,6 +2062,7 @@ export function createRenderer(send, sheets) {
     child.parent = null;
     if (!owned(parent) || !live(parent) || !live(child)) return;
     ops.push({ remove: [parent.hid, child.hid] });
+    unfocusIfInside(child);
     forget(child);
   }
   // The host frees a removed node's whole subtree at once, library-built nodes in it included, so
@@ -2069,6 +2071,10 @@ export function createRenderer(send, sheets) {
   function forget(n) {
     instances.delete(n.hid);
     for (const k of n.kids ?? []) forget(k);
+  }
+  // A removed subtree can't stay focused: focus falls back to nothing (<body>), as in a browser.
+  function unfocusIfInside(n) {
+    if (focused && (focused === n || subtree(n).includes(focused))) setFocus(null);
   }
   function sendPixels() {
     flush();
@@ -2183,8 +2189,8 @@ export function createRenderer(send, sheets) {
     },
     detachDeletedInstance(inst) {
       if (inst.sheet) sheets.head.removeChild(inst.sheet);
+      unfocusIfInside(inst);
       instances.delete(inst.hid);
-      if (focused === inst) focused = null;
     },
     getInstanceFromNode: () => null,
     beforeActiveInstanceBlur() {},

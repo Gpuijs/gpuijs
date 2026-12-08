@@ -359,6 +359,28 @@ test("Enter and Space press the focused summary or button", async () => {
   expect(seen).toEqual(["clicked"]);
 });
 
+
+test("removing the focused element drops focus, so keys don't activate the zombie", async () => {
+  const seen = [];
+  let button;
+  function App({ show }) {
+    return h("div", null, show ? h("button", { ref: (n) => (button = n), onClick: () => seen.push("clicked") }, "B") : null);
+  }
+  const sent = [];
+  const r = createRenderer((msg) => msg.t !== "settled" && sent.push(msg));
+  r.render(h(App, { show: true }));
+  await tick();
+  button.focus();
+  expect(button.isFocused()).toBe(true);
+  const hid = button.hid;
+  r.render(h(App, { show: false }));
+  await tick();
+  expect(r.activeElement()).toBe(r.body);
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: hid });
+  await tick();
+  expect(seen).toEqual([]);
+});
+
 test("submit buttons and Enter submit their form", async () => {
   const submits = [];
   let button, input, outside;
