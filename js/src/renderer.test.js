@@ -380,6 +380,24 @@ test("validation reads controlled values, radio groups, select defaults and outs
 
 
 
+test("an option value set by script is the option's value", async () => {
+  let select, option;
+  const { r } = setup(
+    h(
+      "select",
+      { name: "s", required: true, ref: (n) => (select = n) },
+      h("option", { ref: (n) => (option = n) }, "Shown label"),
+    ),
+  );
+  await tick();
+  // An imperative `option.value` assignment, as libraries do, is what the host offers and sends.
+  option.value = "real";
+  expect(select.value).toBe("real");
+  select.value = "real";
+  expect(select.validity.valid).toBe(true);
+  void r;
+});
+
 test("validation edge cases: detached controls, nameless radios, optgroups, unmatched select values", async () => {
   let form, select, detached, button;
   const events = [];

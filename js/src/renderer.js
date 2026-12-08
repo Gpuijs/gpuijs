@@ -364,7 +364,9 @@ const HostNode = {
         for (const k of n.kids ?? []) (k.tag === "option" ? options.push(k) : walk(k));
       };
       walk(this);
-      const optionValue = (o) => String(o.props?.value ?? o.getAttribute?.("value") ?? (o.kids ?? []).map((k) => k.text ?? "").join(""));
+      // A script's `option.value = ...` reaches the host (`written`); it is the option's value too.
+      const optionValue = (o) =>
+        String(o.props?.value ?? o.getAttribute?.("value") ?? o._value ?? (o.kids ?? []).map((k) => k.text ?? "").join(""));
       // With nothing set, the select shows its first option, so that option is its value.
       if (this._value == null) return options.length ? optionValue(options[0]) : "";
       // A value no option has is no selection: the control shows its blank placeholder.
