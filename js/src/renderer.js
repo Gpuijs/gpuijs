@@ -822,10 +822,12 @@ const HostNode = {
   },
   // Its left and top border widths.
   get clientLeft() {
-    return this.laidOut().border?.[3] ?? 0;
+    const r = this.laidOut();
+    return (r.layoutBorder ?? r.border)?.[3] ?? 0;
   },
   get clientTop() {
-    return this.laidOut().border?.[0] ?? 0;
+    const r = this.laidOut();
+    return (r.layoutBorder ?? r.border)?.[0] ?? 0;
   },
   get offsetTop() {
     return (this.laidOut().y ?? 0) - (this.parent?.rect?.y ?? 0);
@@ -835,12 +837,14 @@ const HostNode = {
   },
   // The padding box: the border box less its borders.
   get clientWidth() {
-    const { width = 0, border: [, r = 0, , l = 0] = [] } = this.laidOut();
-    return width - l - r;
+    const { width = 0, border, layoutBorder } = this.laidOut();
+    const [, r = 0, , l = 0] = layoutBorder ?? border ?? [];
+    return Math.max(0, width - l - r);
   },
   get clientHeight() {
-    const { height = 0, border: [t = 0, , b = 0] = [] } = this.laidOut();
-    return height - t - b;
+    const { height = 0, border, layoutBorder } = this.laidOut();
+    const [t = 0, , b = 0] = layoutBorder ?? border ?? [];
+    return Math.max(0, height - t - b);
   },
   get scrollWidth() {
     const r = this.laidOut();

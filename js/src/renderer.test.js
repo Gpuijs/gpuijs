@@ -202,6 +202,9 @@ test("ResizeObserver asks the host to measure and reports host sizes", async () 
   // The host's rect is the border box; client sizes leave the borders out.
   r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 5, y: 2, width: 30, height: 40, border: [1, 2, 3, 4] } });
   expect([node.offsetWidth, node.clientWidth, node.clientHeight]).toEqual([30, 24, 36]);
+  // Client sizes subtract the same laid-out border the host added to the border box.
+  r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 5, y: 2, width: 30, height: 40, border: [0.25, 0.25, 0.25, 0.25], layoutBorder: [0, 0, 0, 1] } });
+  expect([node.clientLeft, node.clientWidth, node.clientHeight]).toEqual([1, 29, 40]);
   ro.disconnect();
   expect(sent.at(-1).ops[0].set[1].measure).toBeUndefined();
 });
