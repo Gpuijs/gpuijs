@@ -2394,9 +2394,11 @@ impl Root {
         }
         // A scroll container's offset goes to JS as it changes: `scroll` events and `scrollTop`.
         let scroller = [el.style().overflow.x, el.style().overflow.y].contains(&Some(gpui::Overflow::Scroll));
+        let mut own_scroll = None;
         if scroller {
             let handle = self.scrolls.borrow_mut().entry(id).or_insert_with(unreported).0.clone();
             el = el.track_scroll(&handle);
+            own_scroll = Some(handle);
             let (scrolls, bridge) = (self.scrolls.clone(), self.bridge.clone());
             let probe = canvas(
                 move |_, _, _, _| {
@@ -2565,8 +2567,17 @@ impl Root {
             ];
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
             // padding box, which the borders grow to the border box JS reads.
+            // The probe rides the scrolled content, so a scroller's own box reads shifted by its
+            // scroll: subtract that offset — the box itself does not move when its content does.
             let probe = canvas(
                 move |bounds, layout, window, _| {
+                    let bounds = match &own_scroll {
+                        Some(handle) => gpui::Bounds {
+                            origin: bounds.origin - handle.offset(),
+                            size: bounds.size,
+                        },
+                        None => bounds,
+                    };
                     measured.borrow_mut().insert(id, bounds);
                     let (layout_padding, layout_border) = window
                         .layout_parent_edges(layout)
