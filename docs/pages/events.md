@@ -122,9 +122,13 @@ Named keys use DOM names: `Escape`, `Enter`, `Tab`, `Backspace`, `Delete`, `" "`
 
 Text fields take focus when clicked. Any host node can be focused from JavaScript with `el.focus()`, and `document.activeElement` (or [`activeElement()`](api.html#activeelement)) reports it. When focus changes, `onBlur` fires on the old element and `onFocus` on the new one.
 
+When the focused element leaves the document — removed by the framework or by a script — focus falls back to `<body>`, so keyboard presses never reach the detached element.
+
 The host matches `:focus`, `:focus-within` and `:focus-visible`. `:focus-visible` matches for text fields, and for other elements after keyboard use, as browsers decide.
 
-Tab moves focus as a browser's does: positive `tabindex` first in ascending order, then the interactive elements and `tabindex="0"` ones in tree order, wrapping at the end. `Shift+Tab` walks backwards. Disabled controls and `tabindex="-1"` are skipped.
+Tab moves focus as a browser's does: positive `tabindex` first in ascending order, then the interactive elements and `tabindex="0"` ones in tree order, wrapping at the end. `Shift+Tab` walks backwards. Disabled controls, `tabindex="-1"` and hidden subtrees (a closed `<details>` or `<dialog>`, the `hidden` attribute, `display: none`) are skipped, and a modal `<dialog>` traps the cycle inside itself. Hidden subtrees skip everything except a closed `<details>`' first `<summary>` and what's inside it. Focusable also means `contenteditable` editing hosts and a `<details>`' first `<summary>`. Moving focus scrolls the element into view; `el.focus({ preventScroll: true })` opts out.
+
+**Enter or Space presses the focused `<summary>`, `<button>` or — Enter only — link.** Its click handlers run and the click's default actions follow, exactly as a mouse click: a `<summary>` toggles its `<details>`, a submit button submits.
 
 > [!NOTE]
 > Clicking a button doesn't focus it.
