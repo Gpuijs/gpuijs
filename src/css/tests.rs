@@ -986,6 +986,22 @@ fn a_keyframed_full_turn_keeps_its_winding() {
 
 
 #[test]
+fn independent_rotate_scale_and_transform_compose() {
+    let scaled = inner(".a { transform: scale(2); scale: 3 }", "a");
+    assert_eq!(scaled.base.scale, Some(gpui::point(6.0, 6.0)));
+    let rotated = inner(".a { transform: rotate(20deg); rotate: 30deg }", "a");
+    assert!((rotated.base.rotate.unwrap() - 50.0).abs() < 1e-4);
+
+    // Composition is multiplicative, not last-wins, including when a matrix carries the transform's side.
+    let matrix = inner(".a { scale: 3 2; transform: matrix(2, 0, 0, 4, 0, 0) }", "a");
+    assert_eq!(matrix.base.scale, Some(gpui::point(6.0, 8.0)));
+
+    // A full independent turn also keeps its winding for keyframes.
+    let wound = inner(".a { rotate: 360deg }", "a");
+    assert!((wound.base.rotate.unwrap() - 360.0).abs() < 1e-4);
+}
+
+#[test]
 fn a_keyframe_can_animate_translate_to_zero() {
     let c = inner(
         "@keyframes out { to { translate: 0 0 } } .a { translate: 100px 0; animation: out 1s linear forwards }",

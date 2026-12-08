@@ -275,6 +275,12 @@ pub struct Builder<'f> {
     /// while declarations cascade: a later value of either property replaces that property only,
     /// then the two compose in `finish`.
     transform_translate: [(f32, f32); 2],
+    /// The winning independent `rotate` and `scale` properties.
+    rotate_property: Option<f32>,
+    scale_property: Option<Point<f32>>,
+    /// The winning `transform` list's linear part, kept apart from the independent properties
+    /// until `finish` composes them in CSS's order.
+    transform_parts: Option<TransformParts>,
 }
 
 pub type GridAreas = std::rc::Rc<Vec<(String, [i16; 4])>>;
@@ -716,6 +722,9 @@ impl<'f> Builder<'f> {
             translate_property: [(0.0, 0.0); 2],
             translate_seen: false,
             transform_translate: [(0.0, 0.0); 2],
+            rotate_property: None,
+            scale_property: None,
+            transform_parts: None,
         }
     }
 
@@ -773,6 +782,50 @@ impl<'f> Builder<'f> {
             _ => Some(point(x, y)),
         };
         self.s.translate_px = None;
+
+        // Independent transforms compose in the order translate, rotate, scale, then the
+        // `transform` list. Rotation and scale are linear: multiply their matrices exactly,
+        // then use the same rotate/x-skew/scale decomposition matrix() uses. A later value of
+        // either property replaces only that property because each is tracked apart until here.
+        let individual = self
+            .rotate_property
+            .map_or(Linear::IDENTITY, Linear::rotate)
+            .multiply(
+                self.scale_property
+                    .map_or(Linear::IDENTITY, |s| Linear::scale(s.x, s.y)),
+            );
+        let transform = self.transform_parts;
+        let linear = transform.map_or(individual, |t| individual.multiply(t.matrix));
+        let exact = matrix_parts(linear.a, linear.b, linear.c, linear.d);
+        let uniform = |s: Option<Point<f32>>| s.is_none_or(|s| s.x == s.y && s.x > 0.0);
+        let winding = uniform(self.scale_property)
+            .then(|| {
+                self.rotate_property.unwrap_or(0.0)
+                    + transform.and_then(|t| t.winding).unwrap_or(0.0)
+            })
+            .filter(|_| transform.is_none_or(|t| t.winding.is_some()));
+        match exact {
+            Some((deg, skew_x, scale)) => {
+                let deg = winding.unwrap_or(deg);
+                self.s.rotate = (deg != 0.0).then_some(deg);
+                self.s.scale = (scale.x != 1.0 || scale.y != 1.0).then_some(scale);
+                self.s.skew = (skew_x != 0.0).then_some(point(skew_x, 0.0));
+            }
+            None => {
+                // Singular matrices have no exact decomposition; compose the approximate parts
+                // as the transform parser already did before independent properties composed.
+                if let Some(t) = transform {
+                    let rotate = self.rotate_property.unwrap_or(0.0) + t.rotate.unwrap_or(0.0);
+                    self.s.rotate = (rotate != 0.0).then_some(rotate);
+                    let scale = match (self.scale_property, t.scale) {
+                        (Some(a), Some(b)) => Some(point(a.x * b.x, a.y * b.y)),
+                        (a, b) => a.or(b),
+                    };
+                    self.s.scale = scale.filter(|s| s.x != 1.0 || s.y != 1.0);
+                    self.s.skew = (t.skew != Point::default()).then_some(t.skew);
+                }
+            }
+        }
         // shortcut: text clipped to a gradient is drawn in its midpoint color (a solid one exact).
         if self.clip_text
             && let Some(c) = self.gradient_mid.or(self.bg)
@@ -1459,7 +1512,7 @@ impl<'f> Builder<'f> {
             }
             P::Stroke(paint) => self.stroke = self.paint(paint),
             P::Rotate(r) => {
-                self.s.rotate = match r {
+                self.rotate_property = match r {
                     Rotate::None => None,
                     // Only rotation in the screen plane; a 3D axis has no 2D meaning.
                     Rotate::XYZ { x, y, angle, .. } if *x == 0.0 && *y == 0.0 => Some(angle.to_degrees()),
@@ -1470,7 +1523,7 @@ impl<'f> Builder<'f> {
                 }
             }
             P::Scale(sc) => {
-                self.s.scale = match sc {
+                self.scale_property = match sc {
                     Scale::None => None,
                     Scale::XYZ { x, y, .. } => Some(point(number(x), number(y))),
                 }
@@ -1637,28 +1690,16 @@ impl<'f> Builder<'f> {
                         after_frac = (after_frac.0 + x, after_frac.1 + y);
                     }
                 }
-                let exact = matrix_parts(linear.a, linear.b, linear.c, linear.d);
-                let (rotate, scale, skew) = match exact {
-                    Some((deg, skew_x, matrix_scale)) => (
-                        {
-                            let deg = if winding_ok { rotate.unwrap_or(deg) } else { deg };
-                            (deg != 0.0).then_some(deg)
-                        },
-                        (matrix_scale.x != 1.0 || matrix_scale.y != 1.0).then_some(matrix_scale),
-                        (skew_x != 0.0).then_some(point(skew_x, 0.0)),
-                    ),
-                    None => (
-                        rotate.filter(|r| *r != 0.0),
-                        scale.filter(|s| s.x != 1.0 || s.y != 1.0),
-                        (skew != Point::default()).then_some(skew),
-                    ),
-                };
-                // A later `transform` replaces only earlier `transform` translations. The
-                // independent `translate` property is added in `finish`, as CSS composes the two.
+                // A later `transform` replaces only earlier `transform` translations and linear
+                // parts. The independent properties are added in `finish`, as CSS composes them.
                 self.transform_translate = [(sum_frac.0, sum_px.0), (sum_frac.1, sum_px.1)];
-                self.s.rotate = rotate;
-                self.s.scale = scale;
-                self.s.skew = skew;
+                self.transform_parts = Some(TransformParts {
+                    matrix: linear,
+                    winding: winding_ok.then_some(rotate.unwrap_or(0.0)),
+                    rotate,
+                    scale,
+                    skew,
+                });
                 // A translate in % following a rotation (sonner's `rotate(30deg) translate(146%)`) is
                 // resolved against the laid-out size when painting.
                 self.s.translate_after = match length_pair(after_frac, (0.0, 0.0)) {
@@ -2608,6 +2649,17 @@ impl Builder<'_> {
             }
         }
     }
+}
+
+/// The winning `transform` list's linear matrix, its unwrapped rotation when the list preserves
+/// one (a spinner's 360deg), and the old approximate parts used only when the matrix is singular.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TransformParts {
+    matrix: Linear,
+    winding: Option<f32>,
+    rotate: Option<f32>,
+    scale: Option<Point<f32>>,
+    skew: Point<f32>,
 }
 
 /// The linear part of a 2D affine transform: x' = a·x + c·y, y' = b·x + d·y.
