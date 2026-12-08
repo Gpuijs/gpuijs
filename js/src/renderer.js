@@ -2423,6 +2423,8 @@ export function createRenderer(send, sheets) {
       target.scrolled ? target.scrolled.splice(0, 2, ...at) : (target.scrolled = at);
       // The first report only says the box scrolls; the page's scroll is `document`'s, heard by `window`.
       if (msg.init) return;
+      // The content moved in the window: cached boxes inside are stale, re-measured when next read.
+      for (const n of subtree(target).slice(1)) delete n.rect;
       if (target === html) return void globalThis.document?.dispatchEvent?.(new Event("scroll", { bubbles: true }));
     }
     if (msg.type === "change") {
@@ -2699,9 +2701,11 @@ export function createRenderer(send, sheets) {
 
   // A key's default action once its listeners let it: Escape closes the topmost modal
   // dialog, and Tab moves focus through the focusable elements.
-  // A press in a native field is reported twice (by the input and by the window observer, which
-  // always also reports), so each press's default runs once, for its first report.
-  let lastKeyDefault = null;
+  // A press in a native field is reported twice — by the input and by the window observer, which
+  // always also reports — possibly macrotasks apart. The two copies share key and modifiers, and
+  // land within a few milliseconds; a repeat of a held key takes longer. Each press's default
+  // runs once, for the first copy inside that window.
+  const keyDefaultAt = new Map();
   function keyDefault(msg, prevented) {
     if (prevented || editing.keydown(msg)) return;
     // Enter or Space presses the focused summary, button or link: its click handlers run, then
@@ -2729,12 +2733,9 @@ export function createRenderer(send, sheets) {
     }
     if (msg.key !== "Escape" && msg.key !== "Tab") return;
     const sig = msg.key + (msg.shiftKey ? "+shift" : "");
-    if (lastKeyDefault === sig) return;
-    lastKeyDefault = sig;
-    // Held keys repeat on a timer, not synchronously: a repeat is a new press.
-    setTimeout(() => {
-      if (lastKeyDefault === sig) lastKeyDefault = null;
-    }, 0);
+    const now = performance.now();
+    if (now - (keyDefaultAt.get(sig) ?? -1000) < 60) return;
+    keyDefaultAt.set(sig, now);
     if (msg.key === "Escape") {
       [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
     } else {
