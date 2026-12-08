@@ -346,6 +346,72 @@ test("validation reads controlled values, radio groups, select defaults and outs
   expect(events).toEqual(["submit"]);
 });
 
+
+test("validation edge cases: detached controls, nameless radios, optgroups, unmatched select values", async () => {
+  let form, select, detached, button;
+  const events = [];
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h(
+        "form",
+        { id: "f", ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+        h("input", { name: "solo", type: "radio", required: true, defaultChecked: true }),
+        h(
+          "select",
+          { name: "s", required: true, ref: (n) => (select = n) },
+          h("optgroup", { label: "g" }, h("option", { value: "nested" }, "Nested")),
+        ),
+        h("button", { type: "submit", ref: (n) => (button = n) }, "Go"),
+      ),
+      h("input", { name: "out", form: "f", required: true, ref: (n) => (detached = n) }),
+    ),
+  );
+  await tick();
+
+  // A nameless checked radio satisfies only itself, and the optgroup's first option is the value.
+  expect(select.value).toBe("nested");
+  expect(form.checkValidity()).toBe(false);
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual([]);
+
+  // A value no option has reads as no selection.
+  select.value = "ghost";
+  expect(select.value).toBe("");
+  expect(select.validity.valid).toBe(false);
+  select.value = "nested";
+  expect(select.value).toBe("nested");
+
+  // The external control participates while connected.
+  expect([...form.elements].includes(detached)).toBe(true);
+
+  // A control removed from the document no longer validates with the form.
+  r.render(
+    h(
+      "div",
+      null,
+      h(
+        "form",
+        { id: "f", ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+        h("input", { name: "solo", type: "radio", required: true, defaultChecked: true }),
+        h(
+          "select",
+          { name: "s", required: true, ref: (n) => (select = n) },
+          h("optgroup", { label: "g" }, h("option", { value: "nested" }, "Nested")),
+        ),
+        h("button", { type: "submit", ref: (n) => (button = n) }, "Go"),
+      ),
+    ),
+  );
+  await tick();
+  expect(form).toBeTruthy();
+  expect([...form.elements].some((n) => n.props?.name === "out")).toBe(false);
+  events.length = 0;
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["submit"]);
+});
+
 test("number, pattern and novalidate constraints", async () => {
   let form, num, code, button;
   const { r } = setup(
