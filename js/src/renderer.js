@@ -1307,11 +1307,14 @@ export function createRenderer(send, sheets) {
     if (required && checkbox && type === "checkbox" && !inst.checked) flags.valueMissing = true;
     if (type === "radio") {
       // A radio group is valid when any of its members is checked, and required when any is.
+      // Nameless radios belong to no group: each stands alone, as in a browser.
       const name = propOrAttr(inst, "name");
       const form = ownerForm(inst);
-      const group = [...instances.values()].filter(
-        (n) => n.tag === "input" && controlType(n) === "radio" && propOrAttr(n, "name") === name && ownerForm(n) === form,
-      );
+      const group = name == null
+        ? [inst]
+        : [...instances.values()].filter(
+            (n) => n.tag === "input" && controlType(n) === "radio" && propOrAttr(n, "name") === name && ownerForm(n) === form,
+          );
       const groupRequired = group.some((n) => propOrAttr(n, "required") != null && propOrAttr(n, "required") !== false);
       if (groupRequired && !group.some((n) => n.checked)) flags.valueMissing = true;
     }
