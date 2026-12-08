@@ -1073,6 +1073,19 @@ fn negative_scale_reflects_over_the_right_axis() {
 }
 
 #[test]
+fn keyframes_can_return_rotate_and_scale_to_zero_and_one() {
+    let c = inner(
+        "@keyframes back { to { rotate: 0deg; scale: 1 } } .a { rotate: 45deg; scale: 2; animation: back 1s linear forwards }",
+        "a",
+    );
+    let a = c.animation.expect("animation");
+    let mut end = StyleRefinement::default();
+    a.sample(&Look::of(&c.base), 1.0).unwrap().apply(&mut end);
+    assert_eq!(end.rotate, Some(0.0));
+    assert_eq!(end.scale, Some(gpui::point(1.0, 1.0)));
+}
+
+#[test]
 fn winding_survives_a_nonuniform_transform_scale() {
     let c = inner(
         "@keyframes r { to { rotate: 360deg; transform: scale(2, 1) } } .s { animation: r 1s linear infinite }",
