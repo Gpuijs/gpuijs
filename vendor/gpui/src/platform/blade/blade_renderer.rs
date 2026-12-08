@@ -867,6 +867,11 @@ impl BladeRenderer {
             self.surface.acquire_frame()
         };
         self.command_encoder.init_texture(frame.texture());
+        // gpuijs patch: offscreen group textures render from their first frame too; they are
+        // always cleared before use, so the per-frame transition discarding content is fine.
+        for (texture, _) in self.group_textures.iter().copied() {
+            self.command_encoder.init_texture(texture);
+        }
 
         let globals = GlobalParams {
             viewport_size: [
