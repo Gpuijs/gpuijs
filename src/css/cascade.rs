@@ -1076,6 +1076,7 @@ impl Walk<'_> {
                 .map(|(offset, block)| {
                     let props = resolve(block.declarations.iter(), &lookup, parent.backdrop);
                     let mut kb = Builder::new(ctx, self.fonts);
+                    kb.keyframe = true;
                     let rest: Vec<&Property> =
                         props.iter().filter(|p| !kb.apply_early(p)).collect();
                     for p in rest {

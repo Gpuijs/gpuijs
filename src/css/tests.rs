@@ -1073,6 +1073,22 @@ fn negative_scale_reflects_over_the_right_axis() {
 }
 
 
+
+#[test]
+fn keyframe_none_resets_rotation_and_scale() {
+    // A translation-only matrix with `rotate: none; scale: none`: the frame overrides the base
+    // transform's rotation and scale, interpolating them to zero and one.
+    let c = inner(
+        "@keyframes out { to { transform: matrix(1, 0, 0, 1, 10, 0); rotate: none; scale: none } } .a { transform: rotate(45deg) scale(2); animation: out 1s linear forwards }",
+        "a",
+    );
+    let a = c.animation.expect("animation");
+    let mut end = StyleRefinement::default();
+    a.sample(&Look::of(&c.base), 1.0).unwrap().apply(&mut end);
+    assert_eq!(end.rotate, Some(0.0));
+    assert_eq!(end.scale, Some(gpui::point(1.0, 1.0)));
+}
+
 #[test]
 fn rotate_and_scale_none_are_no_transform_at_all() {
     // `none` is the absence of a transform: no value, so no fixed containing block either.

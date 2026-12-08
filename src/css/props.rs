@@ -274,6 +274,12 @@ pub struct Builder<'f> {
     /// The winning independent `rotate` and `scale` properties.
     rotate_property: Option<f32>,
     scale_property: Option<Point<f32>>,
+    /// Whether the winning `rotate`/`scale` declarations were `none`. In a keyframe that still
+    /// overrides the base (interpolating as the zero value); in a base style it is no transform.
+    rotate_none: bool,
+    scale_none: bool,
+    /// Set when this Builder computes a `@keyframes` frame instead of an element's base style.
+    pub keyframe: bool,
     /// The winning `transform` list's linear part, kept apart from the independent properties
     /// until `finish` composes them in CSS's order.
     transform_parts: Option<TransformParts>,
@@ -719,6 +725,9 @@ impl<'f> Builder<'f> {
             translate_seen: false,
             rotate_property: None,
             scale_property: None,
+            rotate_none: false,
+            scale_none: false,
+            keyframe: false,
             transform_parts: None,
         }
     }
@@ -758,6 +767,11 @@ impl<'f> Builder<'f> {
     }
 
     pub fn finish(mut self) -> (StyleRefinement, Disp) {
+        // `none` in a keyframe is an explicit reset (it interpolates as the zero value), so there
+        // it counts as set; in a base style it is simply no transform. Keyframes are built with
+        // `keyframe` true (see cascade's animation resolution).
+        let rotate_explicit = self.rotate_property.is_some() || (self.keyframe && self.rotate_none);
+        let scale_explicit = self.scale_property.is_some() || (self.keyframe && self.scale_none);
         // Independent transforms compose in the order translate, rotate, scale, then the
         // `transform` list. Their linear parts are matrices; keep the independent product apart
         // from the winning transform list until here because declaration order between different
@@ -854,12 +868,12 @@ impl<'f> Builder<'f> {
                 };
                 // An explicit zero (a keyframe's `rotate: 0`) is a real value, not a missing one.
                 // `rotate: none` is neither: it parses to no value, so it creates no transform.
-                self.s.rotate = if deg != 0.0 || self.rotate_property.is_some() {
+                self.s.rotate = if deg != 0.0 || rotate_explicit {
                     Some(deg)
                 } else {
                     None
                 };
-                self.s.scale = if scale.x != 1.0 || scale.y != 1.0 || self.scale_property.is_some() {
+                self.s.scale = if scale.x != 1.0 || scale.y != 1.0 || scale_explicit {
                     Some(scale)
                 } else {
                     None
@@ -871,7 +885,7 @@ impl<'f> Builder<'f> {
                 // as the transform parser already did before independent properties composed.
                 if let Some(t) = transform {
                     let rotate = self.rotate_property.unwrap_or(0.0) + t.rotate.unwrap_or(0.0);
-                    self.s.rotate = if rotate != 0.0 || self.rotate_property.is_some() {
+                    self.s.rotate = if rotate != 0.0 || rotate_explicit {
                         Some(rotate)
                     } else {
                         None
@@ -880,19 +894,17 @@ impl<'f> Builder<'f> {
                         (Some(a), Some(b)) => Some(point(a.x * b.x, a.y * b.y)),
                         (a, b) => a.or(b),
                     };
-                    self.s.scale = scale.filter(|s| {
-                        s.x != 1.0 || s.y != 1.0 || self.scale_property.is_some()
-                    });
+                    self.s.scale = scale.filter(|s| s.x != 1.0 || s.y != 1.0 || scale_explicit);
                     self.s.skew = (t.skew != Point::default()).then_some(t.skew);
                 } else {
                     // No transform list: the singular matrix is the independent properties' own,
                     // which need no decomposition — write them through (scale: 0 must collapse).
-                    self.s.rotate = if self.rotate_property.is_some() {
+                    self.s.rotate = if rotate_explicit {
                         Some(self.rotate_property.unwrap_or(0.0))
                     } else {
                         None
                     };
-                    self.s.scale = if self.scale_property.is_some() {
+                    self.s.scale = if scale_explicit {
                         Some(self.scale_property.unwrap_or(point(1.0, 1.0)))
                     } else {
                         None
@@ -1586,6 +1598,7 @@ impl<'f> Builder<'f> {
             }
             P::Stroke(paint) => self.stroke = self.paint(paint),
             P::Rotate(r) => {
+                self.rotate_none = matches!(r, Rotate::None);
                 self.rotate_property = match r {
                     Rotate::None => None,
                     // Only rotation in the screen plane; a 3D axis has no 2D meaning.
@@ -1597,6 +1610,7 @@ impl<'f> Builder<'f> {
                 }
             }
             P::Scale(sc) => {
+                self.scale_none = matches!(sc, Scale::None);
                 self.scale_property = match sc {
                     Scale::None => None,
                     Scale::XYZ { x, y, .. } => Some(point(number(x), number(y))),
