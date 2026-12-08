@@ -140,8 +140,8 @@ Radial gradients at other positions or sizes draw at the center, at farthest-cor
 | Property | Notes |
 | --- | --- |
 | `opacity` | Group opacity. A translucent box with children is composited once, as in a browser. |
-| `filter` | `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`, composed into one color matrix. `drop-shadow()` and `url()` aren't supported. macOS only. |
-| `backdrop-filter` | `blur()`: what's behind the box is blurred under its background. Other functions are skipped. macOS only. |
+| `filter` | `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`, composed into one color matrix. `drop-shadow()` and `url()` aren't supported. |
+| `backdrop-filter` | `blur()`: what's behind the box is blurred under its background. Other functions are skipped. |
 | `clip-path` | `inset(50%)` or more hides the box (Tailwind's `sr-only`). Other shapes aren't applied. |
 | `mix-blend-mode`, `mask` | No |
 

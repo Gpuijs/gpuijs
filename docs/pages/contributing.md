@@ -85,7 +85,7 @@ GPUI and Taffy are vendored in `vendor/` and patched through `[patch.crates-io]`
 2. Add or update its line in the comment above `[patch.crates-io]` in `Cargo.toml`.
 3. For Taffy layout fixes, add a guard test in `tests/taffy_patch.rs`.
 
-Several GPUI patches change Metal shaders (`platform/mac/shaders.metal`). Linux's `shaders.wgsl` hasn't been updated to match, which is one reason gpuijs is macOS only.
+Several GPUI patches change Metal shaders (`platform/mac/shaders.metal`); the matching Vulkan shader patches live in `platform/blade/shaders.wgsl`, so gradients, shadows, group compositing and blur render the same on Linux.
 
 Dependencies build with `opt-level = 3` even in debug builds. CSS parsing, layout, text and SVG are otherwise too slow to iterate on, while gpuijs's own crate stays at `opt-level = 1` for quick rebuilds.
 
