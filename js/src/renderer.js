@@ -2419,7 +2419,7 @@ export function createRenderer(send, sheets) {
       if (inner && msg.type !== "mouseenter" && msg.type !== "mouseleave") target = inner;
     }
     if (msg.type === "scroll") {
-      const before = target.scrolled ?? [msg.scrollLeft, msg.scrollTop];
+      const before = [...(target.scrolled ?? [msg.scrollLeft, msg.scrollTop])];
       const at = [msg.scrollLeft, msg.scrollTop];
       target.scrolled ? target.scrolled.splice(0, 2, ...at) : (target.scrolled = at);
       // The first report only says the box scrolls; the page's scroll is `document`'s, heard by `window`.
