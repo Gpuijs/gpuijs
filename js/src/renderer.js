@@ -2693,7 +2693,9 @@ export function createRenderer(send, sheets) {
   // interactive elements and `tabindex="0"` ones in tree order. `Shift+Tab` walks backwards.
   function tabNavigate(backward) {
     const focusable = (n) => n.isConnected && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag) && on(n.props.disabled));
-    const order = subtree(body).filter((n) => n !== body && focusable(n));
+    // A modal dialog traps focus: Tab cycles inside it, as the pointer is blocked outside it.
+    const modal = [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal);
+    const order = subtree(modal ?? body).filter((n) => n !== body && focusable(n));
     order.sort((a, b) => {
       const [ta, tb] = [a.tabIndex, b.tabIndex].map((t) => (t > 0 ? t : Number.MAX_SAFE_INTEGER));
       return ta - tb;
