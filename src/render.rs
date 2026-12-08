@@ -2535,11 +2535,14 @@ impl Root {
             // padding box, which the borders grow to the border box JS reads.
             let probe = canvas(
                 move |bounds, _, _| {
-                    if measured.borrow_mut().insert(id, bounds) != Some(bounds) {
-                        let (o, s) = (bounds.origin, bounds.size);
-                        let [top, right, bottom, left] = border;
-                        let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "scale": scale.get() });
-                        rects.borrow_mut().insert(id, rect.clone());
+                    measured.borrow_mut().insert(id, bounds);
+                    let (o, s) = (bounds.origin, bounds.size);
+                    let [top, right, bottom, left] = border;
+                    let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "scale": scale.get() });
+                    let mut rects = rects.borrow_mut();
+                    let changed = rects.insert(id, rect.clone()).as_ref() != Some(&rect);
+                    drop(rects);
+                    if changed {
                         bridge.event(id, "resize", json!({ "rect": rect }));
                     }
                 },
