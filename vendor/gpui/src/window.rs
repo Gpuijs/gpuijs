@@ -2637,6 +2637,7 @@ impl Window {
             opacity: opacity.unwrap_or(1.0).clamp(0.0, 1.0),
             transform: transform.unwrap_or_else(TransformationMatrix::unit),
             filter,
+            content_mask: self.content_mask().scale(scale),
         };
         self.next_frame
             .scene

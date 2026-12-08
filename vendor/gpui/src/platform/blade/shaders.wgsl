@@ -1399,6 +1399,10 @@ struct GroupSpriteParams {
     // the filter color matrix, a row each
     rows: array<vec4<f32>, 4>,
     offset: vec4<f32>,
+    // the clip active where the group was pushed, in the target's pixels: origin/size,
+    // then corner radii (top left, top right, bottom right, bottom left)
+    mask_origin_size: vec4<f32>,
+    mask_radii: vec4<f32>,
 }
 var<uniform> group_locals: GroupSpriteParams;
 
@@ -1428,6 +1432,18 @@ fn vs_group_sprite(@builtin(vertex_index) vertex_id: u32) -> GroupSpriteVarying 
 // unpremultiplied color) and scaled by the group's opacity.
 @fragment
 fn fs_group_sprite(input: GroupSpriteVarying) -> @location(0) vec4<f32> {
+    // Transformed pixels stop at the clip active when the group was pushed.
+    var mask: Bounds;
+    mask.origin = group_locals.mask_origin_size.xy;
+    mask.size = group_locals.mask_origin_size.zw;
+    var mask_radii: Corners;
+    mask_radii.top_left = group_locals.mask_radii.x;
+    mask_radii.top_right = group_locals.mask_radii.y;
+    mask_radii.bottom_right = group_locals.mask_radii.z;
+    mask_radii.bottom_left = group_locals.mask_radii.w;
+    if (quad_sdf(input.position.xy, mask, mask_radii) > 0.0) {
+        discard;
+    }
     let pixel = textureSample(t_sprite, s_sprite, input.texture_coords);
     var color = vec4<f32>(0.0);
     if (pixel.a > 0.0) {

@@ -109,6 +109,10 @@ struct GroupSpriteParams {
     translation_opacity: [f32; 4],
     rows: [[f32; 4]; 4],
     offset: [f32; 4],
+    // gpuijs patch: the clip active where the group was pushed, in the target's pixels:
+    // origin/size, then corner radii (top left, top right, bottom right, bottom left).
+    mask_origin_size: [f32; 4],
+    mask_radii: [f32; 4],
 }
 
 #[derive(blade_macros::ShaderData)]
@@ -1065,20 +1069,10 @@ impl BladeRenderer {
         // backdrop under its box is.
         if filter.blur > crate::Pixels::ZERO {
             let size = self.surface_config.size;
-            let viewport = Bounds::new(
-                Point::default(),
-                crate::size(
-                    ScaledPixels(size.width as f32),
-                    ScaledPixels(size.height as f32),
-                ),
-            );
             let blur = crate::scene::Backdrop {
                 order: 0,
                 bounds: area,
-                content_mask: ContentMask {
-                    bounds: viewport,
-                    ..Default::default()
-                },
+                content_mask: effect.content_mask.clone(),
                 corner_radii: Corners::default(),
                 sigma: ScaledPixels(filter.blur.0),
                 opacity: 1.,
@@ -1111,6 +1105,7 @@ impl BladeRenderer {
                 } else {
                     (src_view, rect, 1., [width, height])
                 };
+                let m = &effect.content_mask;
                 let mut p = BackdropPass {
                     dst_origin: [x0 + shadow.offset[0], y0 + shadow.offset[1]],
                     dst_size: [rect[2], rect[3]],
@@ -1119,11 +1114,17 @@ impl BladeRenderer {
                     src_size: [src_rect[2], src_rect[3]],
                     src_texture_size: low_texture_size,
                     scale: [1. / factor, 1. / factor],
-                    // The shadow reaches past the box: the discard rectangle is the viewport.
+                    // The shadow reaches past the box: the discard rectangle is the viewport,
+                    // but the shadow stops at the clip active when the group was pushed.
                     bounds_origin: [0., 0.],
                     bounds_size: [width, height],
-                    mask_origin: [0., 0.],
-                    mask_size: [width, height],
+                    mask_origin: [m.bounds.origin.x.0, m.bounds.origin.y.0],
+                    mask_size: [m.bounds.size.width.0, m.bounds.size.height.0],
+                    mask_radii_top: [m.corner_radii.top_left.0, m.corner_radii.top_right.0],
+                    mask_radii_bottom: [
+                        m.corner_radii.bottom_right.0,
+                        m.corner_radii.bottom_left.0,
+                    ],
                     shadow_rg: {
                         let rgb = shadow.color.to_rgb();
                         [rgb.r, rgb.g]
@@ -1168,6 +1169,18 @@ impl BladeRenderer {
                 [a[0], a[1], a[2], a[3]],
             ],
             offset: [r[4], g[4], b[4], a[4]],
+            mask_origin_size: [
+                effect.content_mask.bounds.origin.x.0,
+                effect.content_mask.bounds.origin.y.0,
+                effect.content_mask.bounds.size.width.0,
+                effect.content_mask.bounds.size.height.0,
+            ],
+            mask_radii: [
+                effect.content_mask.corner_radii.top_left.0,
+                effect.content_mask.corner_radii.top_right.0,
+                effect.content_mask.corner_radii.bottom_right.0,
+                effect.content_mask.corner_radii.bottom_left.0,
+            ],
         };
         let mut pass = self.command_encoder.render(
             "group composite",

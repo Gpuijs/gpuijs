@@ -83,7 +83,7 @@ impl Scene {
             start,
             end: DrawOrder::MAX,
             bounds,
-            effect,
+            effect: effect.clone(),
         });
         // An enclosing layer would give everything one order below the group's; set it aside.
         let layers = std::mem::take(&mut self.layer_stack);
@@ -115,7 +115,7 @@ impl Scene {
     /// one another; only their antialiased edges meet. Returns whether it did.
     fn dissolve_group(&mut self, index: usize, start: &Marks) -> bool {
         const MAX_PRIMITIVES: usize = 48;
-        let effect = self.groups[index].effect;
+        let effect = self.groups[index].effect.clone();
         let now = self.marks();
         // Taken just after this group started: any group since nests inside it.
         if effect.transform != TransformationMatrix::unit()
@@ -219,7 +219,7 @@ impl Scene {
             .iter()
             .enumerate()
             .filter(move |(_, g)| order < g.end)
-            .map(|(i, g)| (i, g.effect))
+            .map(|(i, g)| (i, g.effect.clone()))
     }
 
     /// gpuijs patch: blurs what is drawn under `backdrop.bounds` before it, as CSS
@@ -294,7 +294,9 @@ impl Scene {
                 PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
                 PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
                 PaintOperation::EndLayer => self.pop_layer(),
-                PaintOperation::StartGroup(bounds, effect) => self.push_group(*bounds, *effect),
+                PaintOperation::StartGroup(bounds, effect) => {
+                    self.push_group(*bounds, effect.clone())
+                }
                 PaintOperation::EndGroup => self.pop_group(),
                 PaintOperation::Dissolved => {}
                 PaintOperation::Backdrop(backdrop) => self.insert_backdrop(backdrop.clone()),
@@ -400,7 +402,7 @@ struct Marks {
 }
 
 /// gpuijs patch: how a group's offscreen pixels are composited onto what is below it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GroupEffect {
     /// Multiplies the whole group's alpha.
     pub opacity: f32,
@@ -408,6 +410,9 @@ pub struct GroupEffect {
     pub transform: TransformationMatrix,
     /// CSS `filter`, its blur in device pixels, and the area it blurs.
     pub filter: Option<(crate::Filter, Bounds<ScaledPixels>)>,
+    /// The clip active where the group was pushed, in window device pixels: the composited
+    /// group (shadow and blur included) is clipped to it as a whole, not just its primitives.
+    pub content_mask: ContentMask<ScaledPixels>,
 }
 
 /// gpuijs patch: an area whose backdrop is blurred: what was drawn there before `order` (within
