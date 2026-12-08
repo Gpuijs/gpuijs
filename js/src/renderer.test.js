@@ -329,6 +329,36 @@ test("animationend and transitionend reach React and DOM listeners with their fi
   expect(seen).toEqual(["react-anim spin 0.3", "dom-anim spin", "react-trans opacity", "dom-trans opacity"]);
 });
 
+
+test("Enter and Space press the focused summary or button", async () => {
+  const seen = [];
+  let summary, button, details;
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h(
+        "details",
+        { ref: (n) => (details = n) },
+        h("summary", { ref: (n) => (summary = n) }, "More"),
+        h("p", null, "Hidden content"),
+      ),
+      h("button", { ref: (n) => (button = n), onClick: () => seen.push("clicked") }, "B"),
+    ),
+  );
+  await tick();
+  summary.focus();
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: summary.hid });
+  await tick();
+  expect(details.open).toBe(true);
+  r.dispatch({ t: "event", type: "keydown", key: " ", id: summary.hid });
+  await tick();
+  expect(details.open).toBe(false);
+  button.focus();
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: button.hid });
+  expect(seen).toEqual(["clicked"]);
+});
+
 test("submit buttons and Enter submit their form", async () => {
   const submits = [];
   let button, input, outside;

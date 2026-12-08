@@ -2698,6 +2698,19 @@ export function createRenderer(send, sheets) {
   let lastKeyDefault = null;
   function keyDefault(msg, prevented) {
     if (prevented || editing.keydown(msg)) return;
+    // Enter or Space presses the focused summary, button or link: its click handlers run, then
+    // the click's default actions (a summary toggles its details), exactly as a mouse click's.
+    if ((msg.key === "Enter" || msg.key === " ") && focused && instances.has(focused.hid)) {
+      const activatable = focused.tag === "summary" || focused.tag === "button" || (focused.tag === "a" && (focused.props.href || focused.hasAttribute?.("href")));
+      if (activatable && !on(focused.props.disabled)) {
+        const event = fire(focused, "click", {});
+        if (!event.defaultPrevented) {
+          submitFrom(focused, { type: "click" });
+          activate(focused);
+        }
+      }
+      return;
+    }
     if (msg.key !== "Escape" && msg.key !== "Tab") return;
     const sig = msg.key + (msg.shiftKey ? "+shift" : "");
     if (lastKeyDefault === sig) return;
