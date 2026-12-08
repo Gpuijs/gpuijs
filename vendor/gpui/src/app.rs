@@ -1134,6 +1134,30 @@ impl App {
         self.platform.prompt_for_new_path(directory, suggested_name)
     }
 
+    /// gpuijs patch: displays a platform alert not attached to any window. Platforms without one
+    /// answer with the first button.
+    pub fn prompt<T>(
+        &self,
+        level: PromptLevel,
+        message: &str,
+        detail: Option<&str>,
+        answers: &[T],
+    ) -> oneshot::Receiver<usize>
+    where
+        T: Clone + Into<PromptButton>,
+    {
+        let answers = answers
+            .iter()
+            .map(|answer| answer.clone().into())
+            .collect::<Vec<_>>();
+        if let Some(receiver) = self.platform.prompt(level, message, detail, &answers) {
+            return receiver;
+        }
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(0);
+        rx
+    }
+
     /// Reveals the specified path at the platform level, such as in Finder on macOS.
     pub fn reveal_path(&self, path: &Path) {
         self.platform.reveal_path(path)

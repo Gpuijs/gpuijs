@@ -9,8 +9,8 @@ use crate::{
     CursorStyle, ForegroundExecutor, Image, ImageFormat, KeyContext, Keymap, MacDispatcher,
     MacDisplay, MacWindow, Menu, MenuItem, OsMenu, OwnedMenu, PathPromptOptions, Platform,
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, Result, SemanticVersion, SystemMenuType, Task, WindowAppearance, WindowParams,
-    hash,
+    PlatformWindow, PromptButton, PromptLevel, Result, SemanticVersion, SystemMenuType, Task,
+    WindowAppearance, WindowParams, hash,
 };
 use anyhow::{Context as _, anyhow};
 use block::ConcreteBlock;
@@ -849,6 +849,53 @@ impl Platform for MacPlatform {
             .detach();
 
         done_rx
+    }
+
+    fn prompt(
+        &self,
+        level: PromptLevel,
+        msg: &str,
+        detail: Option<&str>,
+        answers: &[PromptButton],
+    ) -> Option<oneshot::Receiver<usize>> {
+        let (done_tx, done_rx) = oneshot::channel();
+        let msg = msg.to_owned();
+        let detail = detail.map(str::to_owned);
+        let answers = answers.to_vec();
+        self.activate(true);
+        self.foreground_executor()
+            .spawn(async move {
+                unsafe {
+                    let alert: id = msg_send![class!(NSAlert), alloc];
+                    let alert: id = msg_send![alert, init];
+                    let alert_style = match level {
+                        PromptLevel::Info => 1,
+                        PromptLevel::Warning => 0,
+                        PromptLevel::Critical => 2,
+                    };
+                    let _: () = msg_send![alert, setAlertStyle: alert_style];
+                    let _: () = msg_send![alert, setMessageText: ns_string(&msg)];
+                    if let Some(detail) = detail {
+                        let _: () = msg_send![alert, setInformativeText: ns_string(&detail)];
+                    }
+                    for answer in &answers {
+                        let button: id = msg_send![alert, addButtonWithTitle: ns_string(answer.label())];
+                        if answer.is_cancel()
+                            && let Some(key) = std::char::from_u32(super::events::ESCAPE_KEY as u32)
+                        {
+                            let _: () = msg_send![button, setKeyEquivalent: ns_string(&key.to_string())];
+                        }
+                    }
+
+                    // NSAlertFirstButtonReturn is 1000; buttons are numbered in insertion order.
+                    let response: NSInteger = msg_send![alert, runModal];
+                    let index = usize::try_from(response - 1000).unwrap_or(0);
+                    let _ = done_tx.send(index.min(answers.len().saturating_sub(1)));
+                    let _: () = msg_send![alert, release];
+                }
+            })
+            .detach();
+        Some(done_rx)
     }
 
     fn can_select_mixed_files_and_dirs(&self) -> bool {

@@ -57,7 +57,7 @@ taffy = "=0.9.0"
 #   `observe_window_visibility`) from macOS occlusion (platform.rs, platform/mac/window.rs,
 #   window.rs, app/context.rs); `GPUIJS_PROFILE` frame timings (profile.rs and the frame phases);
 #   checked and disabled menu items and an About item (platform/app_menu.rs, platform/mac/platform.rs);
-#   native context menus positioned at the pointer or given screen coordinates, `App::popup_menu` (platform.rs, app.rs, platform/mac/platform.rs); dock badge and icon attention requests (platform.rs, app.rs, platform/mac/platform.rs); runtime window moves, z-level and concealment (platform.rs, window.rs, platform/mac/window.rs); file-type filters in open panels (platform.rs, platform/mac/platform.rs); dragging
+#   native context menus positioned at the pointer or given screen coordinates, `App::popup_menu` (platform.rs, app.rs, platform/mac/platform.rs); dock badge and icon attention requests (platform.rs, app.rs, platform/mac/platform.rs); runtime window moves, z-level and concealment (platform.rs, window.rs, platform/mac/window.rs); file-type filters in open panels and windowless alerts (platform.rs, app.rs, platform/mac/platform.rs); dragging
 #   the window from a custom title bar, `start_window_move` on macOS (platform/mac/window.rs); CSS
 #   inset box shadows, `Style::inset_shadow`, drawn inside the padding box over the background on
 #   macOS (style.rs, window.rs, scene.rs, platform/mac/shaders.metal; the other shaders' structs);

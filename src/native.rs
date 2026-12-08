@@ -265,15 +265,7 @@ pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: 
             _ => eprintln!("[gpuijs] unknown app call: {op} (arg {arg})"),
         },
         Call::Dialog { req, kind, options } => {
-            if let Some(window) = window {
-                dialog(req, &kind, &options, window, bridge, cx);
-            } else {
-                bridge.event(
-                    HTML,
-                    "dialog",
-                    json!({ "req": req, "canceled": true, "filePaths": [] }),
-                );
-            }
+            dialog(req, &kind, &options, window, bridge, cx);
         }
     }
 }
@@ -445,7 +437,7 @@ fn dialog(
     req: u64,
     kind: &str,
     options: &Value,
-    window: AnyWindowHandle,
+    window: Option<AnyWindowHandle>,
     bridge: &Bridge,
     cx: &mut App,
 ) {
@@ -514,15 +506,23 @@ fn dialog(
             }
             let message = text("message").unwrap_or_default();
             let detail = text("detail");
-            let answer = window.update(cx, |_, window, cx| {
-                let buttons: Vec<&str> = buttons.iter().map(String::as_str).collect();
-                window.prompt(level, &message, detail.as_deref(), &buttons, cx)
-            });
+            let buttons: Vec<&str> = buttons.iter().map(String::as_str).collect();
+            let answer = if let Some(owner) = window {
+                owner
+                    .update(cx, |_, window, cx| {
+                        window.prompt(level, &message, detail.as_deref(), &buttons, cx)
+                    })
+                    .unwrap_or_else(|_| {
+                        let (tx, rx) = futures::channel::oneshot::channel();
+                        let _ = tx.send(0);
+                        rx
+                    })
+            } else {
+                // Electron's windowless form is an app-modal alert, not a cancellation.
+                cx.prompt(level, &message, detail.as_deref(), &buttons)
+            };
             cx.spawn(async move |_| {
-                let response = match answer {
-                    Ok(answer) => answer.await.unwrap_or(0),
-                    Err(_) => 0,
-                };
+                let response = answer.await.unwrap_or(0);
                 reply(json!({ "response": response, "checkboxChecked": false }));
             })
             .detach();
