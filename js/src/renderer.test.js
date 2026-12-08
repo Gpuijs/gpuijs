@@ -209,6 +209,38 @@ test("ResizeObserver asks the host to measure and reports host sizes", async () 
   expect(sent.at(-1).ops[0].set[1].measure).toBeUndefined();
 });
 
+
+test("Tab and Shift+Tab move focus through the focusable elements", async () => {
+  const seen = [];
+  let ids = {};
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h("input", { id: "a", ref: (n) => (ids.a = n), onFocus: () => seen.push("a") }),
+      h("button", { id: "b", ref: (n) => (ids.b = n), onFocus: () => seen.push("b") }, "B"),
+      h("div", { id: "c", tabIndex: 0, ref: (n) => (ids.c = n), onFocus: () => seen.push("c") }),
+      h("input", { id: "d", tabIndex: -1, ref: (n) => (ids.d = n), onFocus: () => seen.push("d") }),
+      h("button", { id: "e", disabled: true, ref: (n) => (ids.e = n), onFocus: () => seen.push("e") }, "E"),
+    ),
+  );
+  await tick();
+  const hid = ids.a.hid;
+  // Tab from nowhere starts at the first focusable; -1 and disabled are skipped.
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  expect(seen).toEqual(["a"]);
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  expect(seen).toEqual(["a", "b", "c"]);
+  expect(ids.c.isFocused()).toBe(true);
+  // Shift+Tab walks back, and forward wraps around the end.
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey: true, id: hid });
+  expect(ids.b.isFocused()).toBe(true);
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  expect(ids.a.isFocused()).toBe(true);
+});
+
 test("submit buttons and Enter submit their form", async () => {
   const submits = [];
   let button, input, outside;
@@ -345,6 +377,7 @@ test("validation reads controlled values, radio groups, select defaults and outs
   r.dispatch({ t: "event", type: "click", id: button.hid });
   expect(events).toEqual(["submit"]);
 });
+
 
 
 test("validation edge cases: detached controls, nameless radios, optgroups, unmatched select values", async () => {

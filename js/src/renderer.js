@@ -2665,10 +2665,32 @@ export function createRenderer(send, sheets) {
     flush();
   }
 
-  // A key's default action once its listeners let it: Escape closes the topmost modal dialog.
+  // A key's default action once its listeners let it: Escape closes the topmost modal
+  // dialog, and Tab moves focus through the focusable elements.
   function keyDefault(msg, prevented) {
-    if (prevented || editing.keydown(msg) || msg.key !== "Escape") return;
-    [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
+    if (prevented || editing.keydown(msg)) return;
+    if (msg.key === "Escape") {
+      [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
+    } else if (msg.key === "Tab") {
+      tabNavigate(msg.shiftKey);
+    }
+  }
+
+  // Tab moves focus as a browser's does: positive `tabindex` first in ascending order, then the
+  // interactive elements and `tabindex="0"` ones in tree order. `Shift+Tab` walks backwards.
+  function tabNavigate(backward) {
+    const focusable = (n) => n.isConnected && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag) && on(n.props.disabled));
+    const order = subtree(body).filter((n) => n !== body && focusable(n));
+    order.sort((a, b) => {
+      const [ta, tb] = [a.tabIndex, b.tabIndex].map((t) => (t > 0 ? t : Number.MAX_SAFE_INTEGER));
+      return ta - tb;
+    });
+    if (!order.length) return;
+    const at = order.indexOf(focused);
+    const next = backward
+      ? order[(at <= 0 ? order.length : at) - 1]
+      : order[(at + 1) % order.length];
+    next?.focus();
   }
 
   // The browser's default actions that submit a form: clicking a submit button, or Enter in a text field.
