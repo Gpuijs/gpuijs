@@ -2325,7 +2325,8 @@ export function createRenderer(send, sheets) {
     if (!body.measured) body.measure();
     const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey };
+    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
@@ -2359,6 +2360,7 @@ export function createRenderer(send, sheets) {
   function fire(target, type, msg = {}, prevented = false) {
     let stopped = false;
     const { key, clientX = 0, clientY = 0 } = msg;
+    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const event = {
       type,
       key,
@@ -2366,6 +2368,10 @@ export function createRenderer(send, sheets) {
       clientY,
       pageX: clientX,
       pageY: clientY,
+      deltaX,
+      deltaY,
+      deltaZ,
+      deltaMode,
       target,
       currentTarget: target,
       // Primary-button press with no modifiers: what routers' links and Radix triggers check for.

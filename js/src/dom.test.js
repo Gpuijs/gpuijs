@@ -258,9 +258,11 @@ const checks = {
     const seen = [];
     d.addEventListener("pointerdown", (e) => seen.push([e instanceof PointerEvent, e.pointerId, e.pressure, e.screenX, e.buttons]));
     d.addEventListener("keydown", (e) => seen.push([e instanceof KeyboardEvent, e.code, e.keyCode, e.which, e.getModifierState("Shift")]));
+    d.addEventListener("wheel", (e) => seen.push([e instanceof WheelEvent, e.deltaX, e.deltaY, e.deltaMode]));
     await fromHost({ id: d.hid, type: "mousedown", clientX: 8, clientY: 9 });
     await fromHost({ id: d.hid, type: "keydown", key: "a", shiftKey: true });
-    return JSON.stringify(seen) === JSON.stringify([[true, 1, 0.5, 8, 1], [true, "KeyA", 65, 65, true]]);
+    await fromHost({ id: d.hid, type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 });
+    return JSON.stringify(seen) === JSON.stringify([[true, 1, 0.5, 8, 1], [true, "KeyA", 65, 65, true], [true, -2, 3, 1]]);
   },
 };
 if (process.env.GPUIJS_DOM_CHECKS) {

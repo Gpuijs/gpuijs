@@ -1072,7 +1072,7 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   const { r, sent } = setup(
     h("div", {
       onDoubleClick: () => seen.push("dbl"),
-      onWheel: (e) => seen.push(`wheel ${e.type}`),
+      onWheel: (e) => seen.push(`wheel ${e.deltaX} ${e.deltaY} ${e.deltaMode}`),
       onKeyUp: (e) => seen.push(`up ${e.key}`),
       onScroll: () => seen.push("scroll"),
     }),
@@ -1080,9 +1080,9 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   await tick();
   const [id, , wired] = sent[0].ops.find((op) => op.el?.[1] === "div").el;
   expect(wired.events.sort()).toEqual(["dblclick", "keydown", "scroll", "wheel"]);
-  for (const msg of [{ type: "dblclick" }, { type: "wheel", deltaY: 3 }, { type: "keydown", key: "a" }, { type: "scroll", scrollLeft: 0, scrollTop: 0, init: true }, { type: "scroll", scrollLeft: 0, scrollTop: 40 }])
+  for (const msg of [{ type: "dblclick" }, { type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 }, { type: "keydown", key: "a" }, { type: "scroll", scrollLeft: 0, scrollTop: 0, init: true }, { type: "scroll", scrollLeft: 0, scrollTop: 40 }])
     r.dispatch({ t: "event", id, ...msg });
-  expect(seen).toEqual(["dbl", "wheel wheel", "up a", "scroll"]);
+  expect(seen).toEqual(["dbl", "wheel -2 3 1", "up a", "scroll"]);
   const node = r.body.kids[0];
   expect(node.scrollTop).toBe(40);
   r.dispatch({ t: "event", type: "resize", id, rect: { x: 0, y: 0, width: 100, height: 50 } });
