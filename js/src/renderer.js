@@ -569,7 +569,10 @@ const HostNode = {
     const v = parseInt(this.getAttribute("tabindex"));
     if (!Number.isNaN(v)) return v;
     // Editing hosts and a disclosure's first summary are keyboard-focusable in a browser.
-    if (INTERACTIVE.has(this.tag) || this.isContentEditable) return 0;
+    // The host only: editability inherits to descendants, but they are not tab stops.
+    if (INTERACTIVE.has(this.tag)) return 0;
+    const editable = this.props.contentEditable ?? this.props.contenteditable ?? this.getAttribute?.("contenteditable");
+    if (editable != null && editable !== false && String(editable) !== "false") return 0;
     if (this.tag === "summary" && this.parent?.tag === "details") {
       const first = (this.parent.kids ?? []).find((k) => k.tag === "summary");
       if (first === this) return 0;
