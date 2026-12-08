@@ -11,13 +11,18 @@ import { connect } from "./transport.js";
 
 const windows = new Map();
 const opened = new Set();
+const closed = new Set();
 let send;
 // The host's font metrics come first; rendering waits for them so measuring text works.
 let ready = false;
 
 function instance(id = 1) {
   if (!windows.has(id)) {
-    const forward = (msg) => toHost({ ...msg, window: id });
+    const forward = (msg) => {
+      // A closed window's components may still finish an animation or async update. Those commits
+      // belong to the native window that no longer exists; forwarding them must not reopen it.
+      if (!closed.has(id) && windows.has(id)) toHost({ ...msg, window: id });
+    };
     const styles = createHead(forward);
     windows.set(id, { renderer: createRenderer(forward, styles), styles, pending: null });
   }
@@ -28,12 +33,18 @@ function connectOnce() {
   if (send) return;
   send = connect((msg) => {
     if (msg.t === "event") {
-      const shell = hostEvent(msg);
-      if (msg.type === "window" && msg.name === "close") {
-        windows.delete(msg.window ?? 1);
-        opened.delete(msg.window ?? 1);
+      const id = msg.window ?? 1;
+      const target = windows.get(id);
+      const closing = msg.type === "window" && msg.name === "close";
+      // Mark it closed before `close`/`closed` listeners run: a listener's last state update is
+      // dropped too, rather than opening an empty native window again.
+      if (closing) {
+        closed.add(id);
+        windows.delete(id);
+        opened.delete(id);
       }
-      if (!shell) instance(msg.window ?? 1).renderer.dispatch(msg);
+      const shell = hostEvent(msg);
+      if (!shell && target) target.renderer.dispatch(msg);
     }
     if (msg.t === "metrics") {
       setMetrics(msg);
@@ -51,6 +62,7 @@ function connectOnce() {
 // <template> as it loads, before the app's `new Window` runs, and that only goes out at the end
 // of the task.
 function open(windowOptions = {}, id = 1) {
+  if (closed.has(id)) return;
   connectOnce();
   instance(id);
   if (opened.has(id)) return;
