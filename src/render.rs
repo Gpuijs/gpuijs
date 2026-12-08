@@ -2530,13 +2530,23 @@ impl Root {
                 self.rects.clone(),
                 self.scale.clone(),
             );
-            let (padding, border) = box_edges(&c.base);
+            let (_, border) = box_edges(&c.base);
+            let specified_padding = [
+                c.base.padding.top,
+                c.base.padding.right,
+                c.base.padding.bottom,
+                c.base.padding.left,
+            ];
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
             // padding box, which the borders grow to the border box JS reads.
             let probe = canvas(
                 move |bounds, layout, window, _| {
                     measured.borrow_mut().insert(id, bounds);
-                    let (padding, border) = window.layout_parent_edges(layout).unwrap_or((padding, border));
+                    let layout_padding = window.layout_parent_edges(layout).map(|(padding, _)| padding);
+                    let padding = match layout_padding {
+                        Some(resolved) => std::array::from_fn(|i| reported_padding(specified_padding[i], resolved[i])),
+                        None => specified_padding.map(|l| reported_padding(l, 0.0)),
+                    };
                     let (o, s) = (bounds.origin, bounds.size);
                     let [top, right, bottom, left] = border;
                     let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "scale": scale.get() });
@@ -4160,9 +4170,18 @@ fn box_outline(
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, layer_z, z_priority};
+    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, layer_z, reported_padding, z_priority};
     use crate::css::props::Ws;
-    use gpui::HighlightStyle;
+    use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
+
+    #[test]
+    fn reported_padding_keeps_exact_absolute_lengths_and_uses_layout_for_relative_ones() {
+        let abs = |p| Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(p))));
+        assert_eq!(reported_padding(abs(0.25), 0.0), 0.25);
+        assert_eq!(reported_padding(Some(DefiniteLength::Calc(0.0, px(0.5))), 1.0), 0.5);
+        assert_eq!(reported_padding(Some(DefiniteLength::Fraction(0.1)), 12.0), 12.0);
+        assert_eq!(reported_padding(None, 3.0), 3.0);
+    }
 
     #[test]
     fn paragraphs_keep_whitespace_as_white_space_says() {
@@ -4777,6 +4796,17 @@ fn highlight(t: &TextStyleRefinement) -> HighlightStyle {
         underline: t.underline,
         strikethrough: t.strikethrough,
         fade_out: None,
+    }
+}
+
+/// The padding to report for a measured box. Layout gives relative and mixed lengths, but is
+/// rounded to device pixels; a purely absolute length keeps its exact CSS value instead.
+fn reported_padding(l: Option<DefiniteLength>, resolved: f32) -> f32 {
+    match l {
+        Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(p))) => f32::from(p),
+        Some(DefiniteLength::Absolute(AbsoluteLength::Rems(r))) => r.0 * REM,
+        Some(DefiniteLength::Calc(0.0, p)) => f32::from(p),
+        _ => resolved,
     }
 }
 
