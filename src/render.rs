@@ -2060,7 +2060,7 @@ impl Root {
     /// gpui can't rotate or scale a box. A plain one (no content or border, a solid background:
     /// sonner's spinner bars) is painted as a transformed path instead, taking `style`'s background.
     fn transformed_fill(&self, id: u64, style: &mut StyleRefinement) -> Option<AnyElement> {
-        if style.rotate.is_none() && style.scale.is_none() {
+        if style.rotate.is_none() && style.scale.is_none() && style.skew.is_none() {
             return None;
         }
         let border = &style.border_widths;
@@ -2087,6 +2087,7 @@ impl Root {
         // The canvas draws the transform; the box itself must not scale its new child again.
         let rotate = style.rotate.take().unwrap_or(0.0);
         let scale = style.scale.take().map_or((1.0, 1.0), |s| (s.x, s.y));
+        let skew = style.skew.take().map_or((0.0, 0.0), |s| (s.x, s.y));
         let after = style.translate_after.take();
         let paint = canvas(
             |_, _, _, _| {},
@@ -2096,7 +2097,7 @@ impl Root {
                     |l: DefiniteLength, of: f32| f32::from(l.to_pixels(px(of).into(), px(REM)));
                 let offset = after.map_or((0.0, 0.0), |a| (along(a.x, size.0), along(a.y, size.1)));
                 let center = bounds.center();
-                let points: Vec<_> = box_outline(size, radius, rotate, scale, offset)
+                let points: Vec<_> = box_outline(size, radius, rotate, scale, skew, offset)
                     .into_iter()
                     .map(|(x, y)| gpui::point(center.x + px(x), center.y + px(y)))
                     .collect();
@@ -4146,13 +4147,14 @@ fn layer_z(
     0
 }
 
-/// The outline of a `w`×`h` box with corner radius `r`, about its center, as CSS
-/// `rotate(deg) scale(sx, sy) translate(offset)` places it.
+/// The outline of a `w`×`h` box with corner radius `r`, about its center, as the renderer's
+/// rotate · skew · scale transform and local translate `offset` place it.
 fn box_outline(
     (w, h): (f32, f32),
     r: f32,
     deg: f32,
     (sx, sy): (f32, f32),
+    (kxdeg, kydeg): (f32, f32),
     (ox, oy): (f32, f32),
 ) -> Vec<(f32, f32)> {
     const ARC_STEPS: usize = 6;
@@ -4161,12 +4163,18 @@ fn box_outline(
     // Corners clockwise from bottom-right (y points down), each an arc about its own center.
     let corners = [(hw, hh), (-hw, hh), (-hw, -hh), (hw, -hh)];
     let (sin, cos) = deg.to_radians().sin_cos();
+    let (kx, ky) = (kxdeg.to_radians().tan(), kydeg.to_radians().tan());
+    // rotate · skew · scale, as `css_transform` composes them in gpui.
+    let a = [
+        [(cos - sin * ky) * sx, (cos * kx - sin) * sy],
+        [(sin + cos * ky) * sx, (sin * kx + cos) * sy],
+    ];
     let mut out = Vec::with_capacity(4 * (ARC_STEPS + 1));
     for (i, (cx, cy)) in corners.into_iter().enumerate() {
         for step in 0..=ARC_STEPS {
-            let a = (i as f32 + step as f32 / ARC_STEPS as f32) * std::f32::consts::FRAC_PI_2;
-            let (x, y) = ((cx + r * a.cos() + ox) * sx, (cy + r * a.sin() + oy) * sy);
-            out.push((x * cos - y * sin, x * sin + y * cos));
+            let angle = (i as f32 + step as f32 / ARC_STEPS as f32) * std::f32::consts::FRAC_PI_2;
+            let (x, y) = (cx + r * angle.cos() + ox, cy + r * angle.sin() + oy);
+            out.push((a[0][0] * x + a[0][1] * y, a[1][0] * x + a[1][1] * y));
         }
     }
     out
@@ -4358,11 +4366,14 @@ mod tests {
                 .iter()
                 .all(|(x, y)| (x - y).abs() < 1e-3)
         };
-        let plain = box_outline((4.0, 2.0), 1.0, 0.0, (1.0, 1.0), (0.0, 0.0));
+        let plain = box_outline((4.0, 2.0), 1.0, 0.0, (1.0, 1.0), (0.0, 0.0), (0.0, 0.0));
         assert!(near(extent(&plain), (-2.0, 2.0, -1.0, 1.0)));
         // `rotate(90deg) translate(4px)`: the box ends up below its center, turned upright.
-        let turned = box_outline((4.0, 2.0), 0.0, 90.0, (1.0, 1.0), (4.0, 0.0));
+        let turned = box_outline((4.0, 2.0), 0.0, 90.0, (1.0, 1.0), (0.0, 0.0), (4.0, 0.0));
         assert!(near(extent(&turned), (-1.0, 1.0, 2.0, 6.0)));
+        // skewX(45deg) shifts each horizontal side by its y coordinate.
+        let skewed = box_outline((4.0, 2.0), 0.0, 0.0, (1.0, 1.0), (45.0, 0.0), (0.0, 0.0));
+        assert!(near(extent(&skewed), (-3.0, 3.0, -1.0, 1.0)));
     }
 }
 
