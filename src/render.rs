@@ -514,8 +514,13 @@ impl Root {
         bridge.send(text_metrics(cx));
         let keys = bridge.clone();
         // Every keystroke in the window, focused or not, as `document` sees keydown in a browser
-        // (Escape to dismiss, shortcuts). Inputs that stop a key keep it to themselves.
-        let _keystrokes = cx.observe_keystrokes(move |root: &mut Root, e, _, _| {
+        // (Escape to dismiss, shortcuts). Inputs that stop a key keep it to themselves. The observer
+        // itself is app-global, so each root reports only the keystrokes its own window received.
+        let own_window = window;
+        let _keystrokes = cx.observe_keystrokes(move |root: &mut Root, e, window, _| {
+            if window.window_handle() != own_window {
+                return;
+            }
             root.reported.keyboard.set(true);
             let (k, m) = (&e.keystroke, &e.keystroke.modifiers);
             let key = dom_key(&k.key, k.key_char.as_deref());
