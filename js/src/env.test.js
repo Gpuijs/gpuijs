@@ -29,6 +29,7 @@ test("the host's plain events are instances of the event class their type belong
       new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true }).getModifierState("Control"),
       new PointerEvent("pointerdown", { clientX: 7 }).pointerId,
       new PointerEvent("pointerdown", { clientX: 7 }).pressure,
+      new PointerEvent("pointermove", { buttons: 1 }).pressure,
       new PointerEvent("pointerdown", { clientX: 7 }).screenX,
       new MouseEvent("click", { clientX: 7 }).detail,
       new WheelEvent("wheel").deltaMode,
@@ -38,7 +39,7 @@ test("the host's plain events are instances of the event class their type belong
     true, false, true, false, true, true, true, true, "a", true, true,
     "KeyA", 65, 65, 0, false, false, false,
     "Enter", 13, true,
-    1, 0.5, 7, 1, 0,
+    1, 0, 0.5, 7, 1, 0,
   ]);
 });
 
