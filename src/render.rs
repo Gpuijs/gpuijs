@@ -1500,7 +1500,7 @@ impl Root {
         let dragging = Rc::new(Cell::new(false));
         let measure = bounds.clone();
         el = el
-            .child(gpui::canvas(move |b, _, _| measure.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
+            .child(gpui::canvas(move |b, _, _, _| measure.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
             .on_mouse_down(MouseButton::Left, {
                 let (bridge, last, bounds, dragging) = (bridge.clone(), last.clone(), bounds.clone(), dragging.clone());
                 move |e, _, _| {
@@ -2089,7 +2089,7 @@ impl Root {
         let scale = style.scale.take().map_or((1.0, 1.0), |s| (s.x, s.y));
         let after = style.translate_after.take();
         let paint = canvas(
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |bounds, (), window, _| {
                 let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                 let along =
@@ -2374,7 +2374,7 @@ impl Root {
             el = el.track_scroll(&handle);
             let (scrolls, bridge) = (self.scrolls.clone(), self.bridge.clone());
             let probe = canvas(
-                move |_, _, _| {
+                move |_, _, _, _| {
                     if let Some((handle, last)) = scrolls.borrow_mut().get_mut(&id) {
                         let now = handle.offset();
                         if now != *last {
@@ -2496,7 +2496,7 @@ impl Root {
             // `@container` rules read the laid-out size, so a new width restyles the subtree and
             // the frame is drawn again before it shows, as a browser does it within the same one.
             let probe = canvas(
-                move |bounds, window, _| {
+                move |bounds, _, window, _| {
                     let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                     let old = sizes.borrow_mut().insert(id, size);
                     if old.is_none_or(|(width, _)| (width - size.0).abs() >= 0.5) {
@@ -2513,7 +2513,7 @@ impl Root {
             // Where it is drawn, translation included, for the fixed boxes it contains; a change is
             // drawn again before it shows, as `@container` sizes are.
             let probe = canvas(
-                move |bounds, window, _| {
+                move |bounds, _, window, _| {
                     let old = blocks.borrow_mut().insert(id, Some(bounds));
                     if old != Some(Some(bounds)) {
                         window.redraw_before_present();
@@ -2534,8 +2534,9 @@ impl Root {
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
             // padding box, which the borders grow to the border box JS reads.
             let probe = canvas(
-                move |bounds, _, _| {
+                move |bounds, layout, window, _| {
                     measured.borrow_mut().insert(id, bounds);
+                    let (padding, border) = window.layout_parent_edges(layout).unwrap_or((padding, border));
                     let (o, s) = (bounds.origin, bounds.size);
                     let [top, right, bottom, left] = border;
                     let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "scale": scale.get() });
@@ -2646,7 +2647,7 @@ impl Root {
         let cull = self.cull.clone();
         let guessed = found.guessed;
         let probe = canvas(
-            move |bounds, window, _| {
+            move |bounds, _, window, _| {
                 let mask = window.content_mask().bounds;
                 let origin = f32::from(bounds.origin.y);
                 let mut c = cull.borrow_mut();
@@ -2727,7 +2728,7 @@ impl Root {
         let (_, border) = box_edges(&c.base);
         let cull = self.cull.clone();
         let probe = canvas(
-            move |bounds, _, _| {
+            move |bounds, _, _, _| {
                 let mut c = cull.borrow_mut();
                 let Some(l) = c.lists.get(&list).filter(|l| l.frame == c.frame).copied() else {
                     return;
@@ -2780,7 +2781,7 @@ impl Root {
         el.style().margin.bottom = last.and_then(|m| m.bottom);
         let cull = self.cull.clone();
         let probe = canvas(
-            move |bounds, window, _| {
+            move |bounds, _, window, _| {
                 let mut c = cull.borrow_mut();
                 if let Some(l) = c.lists.get(&list).filter(|l| l.frame == c.frame).copied() {
                     c.moved(&run, f32::from(bounds.origin.y) - l.origin);
@@ -2821,7 +2822,7 @@ impl Root {
             let b = &c.base.border_widths;
             let [t, r, bm, l] = [w(b.top), w(b.right), w(b.bottom), w(b.left)];
             let mut layer = canvas(
-                |_, _, _| {},
+                |_, _, _, _| {},
                 move |bounds, _, window, _| {
                     let o = bounds.origin;
                     let (wd, ht) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -2863,7 +2864,7 @@ impl Root {
         {
             let (layers, radii) = (c.bg_layers.clone(), c.base.corner_radii.clone());
             let layer = canvas(
-                |_, _, _| {},
+                |_, _, _, _| {},
                 move |bounds, _, window, _| {
                     let rem = window.rem_size();
                     let r = |l: Option<AbsoluteLength>| l.map_or(px(0.0), |l| l.to_pixels(rem));
@@ -3185,7 +3186,7 @@ impl Root {
         marks.caret_color = std::iter::successors(Some(first), |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.color);
         self.editables.borrow_mut().push(editing::Para { host, layout: layout.clone(), segments });
-        let marks = canvas(|_, _, _| {}, move |_, _, window, _| editing::paint(&layout, &marks, window))
+        let marks = canvas(|_, _, _, _| {}, move |_, _, window, _| editing::paint(&layout, &marks, window))
             .absolute()
             .size_full();
         div().relative().child(marks).child(text).into_any_element()
@@ -3895,7 +3896,7 @@ impl Render for Root {
             .and_then(|_| self.this.upgrade())
             .map(|root| (self.edit_focus.clone(), root));
         let document = canvas(
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |bounds, _, window, cx| {
                 if let Some((focus, root)) = typing {
                     window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, root), cx);
@@ -3996,7 +3997,7 @@ impl Render for Root {
             .child({
                 let this = self.this.clone();
                 gpui::deferred(canvas(
-                    move |_, window, cx| {
+                    move |_, _, window, cx| {
                         // A draw to be redone has stale rects; the redraw answers.
                         if window.redraw_pending() {
                             return;

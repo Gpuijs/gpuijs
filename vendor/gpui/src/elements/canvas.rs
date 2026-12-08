@@ -8,7 +8,7 @@ use crate::{
 /// Construct a canvas element with the given paint callback.
 /// Useful for adding short term custom drawing to a view.
 pub fn canvas<T>(
-    prepaint: impl 'static + FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> T,
+    prepaint: impl 'static + FnOnce(Bounds<Pixels>, crate::LayoutId, &mut Window, &mut App) -> T,
     paint: impl 'static + FnOnce(Bounds<Pixels>, T, &mut Window, &mut App),
 ) -> Canvas<T> {
     Canvas {
@@ -21,7 +21,7 @@ pub fn canvas<T>(
 /// A canvas element, meant for accessing the low level paint API without defining a whole
 /// custom element
 pub struct Canvas<T> {
-    prepaint: Option<Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> T>>,
+    prepaint: Option<Box<dyn FnOnce(Bounds<Pixels>, crate::LayoutId, &mut Window, &mut App) -> T>>,
     paint: Option<Box<dyn FnOnce(Bounds<Pixels>, T, &mut Window, &mut App)>>,
     style: StyleRefinement,
 }
@@ -35,7 +35,7 @@ impl<T: 'static> IntoElement for Canvas<T> {
 }
 
 impl<T: 'static> Element for Canvas<T> {
-    type RequestLayoutState = Style;
+    type RequestLayoutState = (Style, crate::LayoutId);
     type PrepaintState = Option<T>;
 
     fn id(&self) -> Option<ElementId> {
@@ -56,7 +56,7 @@ impl<T: 'static> Element for Canvas<T> {
         let mut style = Style::default();
         style.refine(&self.style);
         let layout_id = window.request_layout(style.clone(), [], cx);
-        (layout_id, style)
+        (layout_id, (style, layout_id))
     }
 
     fn prepaint(
@@ -64,11 +64,11 @@ impl<T: 'static> Element for Canvas<T> {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Style,
+        request_layout: &mut (Style, crate::LayoutId),
         window: &mut Window,
         cx: &mut App,
     ) -> Option<T> {
-        Some(self.prepaint.take().unwrap()(bounds, window, cx))
+        Some(self.prepaint.take().unwrap()(bounds, request_layout.1, window, cx))
     }
 
     fn paint(
@@ -76,13 +76,13 @@ impl<T: 'static> Element for Canvas<T> {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        style: &mut Style,
+        request_layout: &mut (Style, crate::LayoutId),
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
         let prepaint = prepaint.take().unwrap();
-        style.paint(bounds, window, cx, |window, cx| {
+        request_layout.0.paint(bounds, window, cx, |window, cx| {
             (self.paint.take().unwrap())(bounds, prepaint, window, cx)
         });
     }

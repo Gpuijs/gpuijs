@@ -293,6 +293,22 @@ impl TaffyLayoutEngine {
         bounds
     }
 
+    /// gpuijs patch: the parent layout node's resolved padding and border widths,
+    /// in CSS pixels and top/right/bottom/left order.
+    pub fn parent_edges(&self, id: LayoutId, scale_factor: f32) -> Option<([f32; 4], [f32; 4])> {
+        let parent = self.taffy.parent(id.into())?;
+        let layout = self.taffy.layout(parent).expect(EXPECT_MESSAGE);
+        let edges = |r: TaffyRect<f32>| {
+            [
+                r.top / scale_factor,
+                r.right / scale_factor,
+                r.bottom / scale_factor,
+                r.left / scale_factor,
+            ]
+        };
+        Some((edges(layout.padding), edges(layout.border)))
+    }
+
     /// gpuijs patch: the node's size grown on each axis where it lets content overflow visibly
     /// (a table's columns past its width), so a scrolling ancestor can reach that content.
     pub fn overflow_size(&self, id: LayoutId, scale_factor: f32) -> Size<Pixels> {
