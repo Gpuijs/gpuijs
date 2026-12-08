@@ -185,12 +185,14 @@ test("ResizeObserver asks the host to measure and reports host sizes", async () 
   const { r, sent } = setup(h("div", { ref: (n) => (node = n) }));
   await tick();
   const seen = [];
-  const ro = new r.ResizeObserver((entries) => seen.push(entries[0].contentRect.width));
+  const ro = new r.ResizeObserver((entries) => seen.push(entries[0]));
   ro.observe(node);
   expect(sent.at(-1).ops).toEqual([{ set: [node.hid, expect.objectContaining({ measure: true })] }]);
   r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 1, y: 2, width: 30, height: 40 } });
   r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 5, y: 2, width: 30, height: 40 } });
-  expect(seen).toEqual([30]); // a move alone is not a resize
+  expect(seen.map((e) => e.contentRect.width)).toEqual([30]); // a move alone is not a resize
+  expect(seen[0].borderBoxSize).toEqual([{ inlineSize: 30, blockSize: 40 }]);
+  expect(seen[0].devicePixelContentBoxSize).toEqual([{ inlineSize: 30 * (globalThis.devicePixelRatio || 1), blockSize: 40 * (globalThis.devicePixelRatio || 1) }]);
   expect(node.getBoundingClientRect()).toMatchObject({ left: 5, top: 2, right: 35, bottom: 42 });
   // The host's rect is the border box; client sizes leave the borders out.
   r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 5, y: 2, width: 30, height: 40, border: [1, 2, 3, 4] } });
@@ -1091,6 +1093,36 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   await tick();
   expect(node.scrollTop).toBe(0);
   expect(sent.flatMap((m) => m.ops ?? [])).toEqual([{ scroll: [id, 0, 0] }]);
+});
+
+test("scrollIntoView scrolls the nearest reported container into place", async () => {
+  const { r, sent } = setup(h("div"));
+  await tick();
+  const box = r.createElement("div");
+  const child = r.createElement("span");
+  const spacer = r.createElement("div");
+  box.appendChild(child);
+  box.appendChild(spacer);
+  r.body.appendChild(box);
+  await tick();
+  r.dispatch({ t: "event", type: "resize", id: box.hid, rect: { x: 0, y: 0, width: 100, height: 100 } });
+  r.dispatch({ t: "event", type: "resize", id: child.hid, rect: { x: 0, y: 150, width: 10, height: 10 } });
+  r.dispatch({ t: "event", type: "resize", id: spacer.hid, rect: { x: 0, y: 0, width: 10, height: 500 } });
+  r.dispatch({ t: "event", type: "scroll", id: box.hid, scrollLeft: 0, scrollTop: 0, init: true });
+  sent.length = 0;
+
+  child.scrollIntoView({ block: "end" });
+  expect(box.scrollTop).toBe(60);
+  // Scrolling moves the content's host rects; the next reports carry the new positions.
+  r.dispatch({ t: "event", type: "resize", id: child.hid, rect: { x: 0, y: 90, width: 10, height: 10 } });
+  r.dispatch({ t: "event", type: "resize", id: spacer.hid, rect: { x: 0, y: -60, width: 10, height: 500 } });
+  child.scrollIntoView({ block: "start" });
+  expect(box.scrollTop).toBe(150);
+  await tick();
+  expect(sent.flatMap((m) => m.ops ?? []).filter((op) => op.scroll)).toEqual([
+    { scroll: [box.hid, 0, 60] },
+    { scroll: [box.hid, 0, 150] },
+  ]);
 });
 
 test("Solid's delegated handlers (`el.$$click`) make the host report the element's events", async () => {

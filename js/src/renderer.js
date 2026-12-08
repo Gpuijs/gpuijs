@@ -87,6 +87,26 @@ Object.assign(DOM_EVENTS, {
   focus: [["focus", false], ["focusin", true]],
   blur: [["blur", false], ["focusout", true]],
 });
+
+const EVENT_CONSTRUCTORS = [
+  [/^pointer/, "PointerEvent"],
+  [/^wheel$/, "WheelEvent"],
+  [/^(mouse|click$|dblclick$|auxclick$|contextmenu$)/, "MouseEvent"],
+  [/^(drag|drop$)/, "DragEvent"],
+  [/^key/, "KeyboardEvent"],
+  [/^(focus|blur)/, "FocusEvent"],
+  [/^(input|beforeinput)$/, "InputEvent"],
+  [/^(copy|cut|paste)$/, "ClipboardEvent"],
+  [/^composition/, "CompositionEvent"],
+  [/^touch/, "TouchEvent"],
+];
+// In an app env.js supplies the DOM event classes and their standard defaults; renderer unit tests
+// run without it, so plain Events carry the same fields there.
+function makeDomEvent(type, options, fields) {
+  const name = EVENT_CONSTRUCTORS.find(([match]) => match.test(type))?.[1];
+  const Ctor = name && globalThis[name];
+  return typeof Ctor === "function" && Ctor.prototype instanceof Event ? new Ctor(type, { ...options, ...fields }) : Object.assign(new Event(type, options), fields);
+}
 // Media events, which the host reports (see `mediaEvent`); none bubble.
 for (const prop of "onDurationChange onLoadedMetadata onLoadedData onCanPlay onCanPlayThrough onPlay onPlaying onPause onTimeUpdate onSeeked onEnded onError onVolumeChange onRateChange".split(" ")) {
   const type = prop.slice(2).toLowerCase();
@@ -1198,6 +1218,7 @@ function sameEntries(a, b) {
 }
 
 function domRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
+  if (typeof globalThis.DOMRect === "function") return new globalThis.DOMRect(x, y, width, height);
   return { x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON: () => ({ x, y, width, height }) };
 }
 
@@ -2003,7 +2024,9 @@ export function createRenderer(send, sheets) {
     notify(target) {
       const rect = domRect(target.rect);
       const box = [{ inlineSize: rect.width, blockSize: rect.height }];
-      this.#callback([{ target, contentRect: rect, borderBoxSize: box, contentBoxSize: box }], this);
+      const dpr = globalThis.devicePixelRatio || 1;
+      const deviceBox = [{ inlineSize: rect.width * dpr, blockSize: rect.height * dpr }];
+      this.#callback([{ target, contentRect: rect, borderBoxSize: box, contentBoxSize: box, devicePixelContentBoxSize: deviceBox }], this);
     }
   }
 
@@ -2200,7 +2223,7 @@ export function createRenderer(send, sheets) {
         // from the element JS focused, as a browser targets the active element: MUI's menus close
         // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
         const { t, id, type, ...init } = msg;
-        const dom = Object.assign(new Event(type, { bubbles: true, cancelable: true }), init);
+        const dom = makeDomEvent(type, { bubbles: true, cancelable: true }, init);
         const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.tag) ? focused : null;
         if (!el) {
           propagate(dom, body);
@@ -2212,7 +2235,7 @@ export function createRenderer(send, sheets) {
         if (!event.isPropagationStopped()) bubbleDomEvent(dom, el);
         // The key's release, at once (see `DOM_EVENTS.keydown`).
         if (type === "keydown") {
-          const up = Object.assign(new Event("keyup", { bubbles: true, cancelable: true }), init);
+          const up = makeDomEvent("keyup", { bubbles: true, cancelable: true }, init);
           captureOutside(up);
           if (!fire(el, "keyup", msg).isPropagationStopped()) bubbleDomEvent(up, el);
         }
@@ -2303,7 +2326,7 @@ export function createRenderer(send, sheets) {
     const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey };
-    const event = Object.assign(new Event(type, { bubbles, cancelable: true }), init);
+    const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
     // `composedPath()[0]`.

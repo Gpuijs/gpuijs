@@ -251,6 +251,17 @@ const checks = {
     const i = document.createElement("input");
     return i instanceof HTMLInputElement && !(i instanceof HTMLButtonElement) && document.createComment("") instanceof Node;
   },
+  "getBoundingClientRect returns a DOMRect": () => document.createElement("div").getBoundingClientRect() instanceof DOMRect,
+  "host pointer and key events use their DOM classes and defaults": async () => {
+    const d = document.createElement("div");
+    document.body.appendChild(d);
+    const seen = [];
+    d.addEventListener("pointerdown", (e) => seen.push([e instanceof PointerEvent, e.pointerId, e.pressure, e.screenX, e.buttons]));
+    d.addEventListener("keydown", (e) => seen.push([e instanceof KeyboardEvent, e.code, e.keyCode, e.which, e.getModifierState("Shift")]));
+    await fromHost({ id: d.hid, type: "mousedown", clientX: 8, clientY: 9 });
+    await fromHost({ id: d.hid, type: "keydown", key: "a", shiftKey: true });
+    return JSON.stringify(seen) === JSON.stringify([[true, 1, 0.5, 8, 1], [true, "KeyA", 65, 65, true]]);
+  },
 };
 if (process.env.GPUIJS_DOM_CHECKS) {
   const failed = [];

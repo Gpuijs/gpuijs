@@ -309,33 +309,133 @@ for (const [name, tag] of Object.entries(TAG_CLASSES)) {
 }
 // The host's events are plain `Event`s; each subclass claims them by type (Base UI's focus manager
 // asks `event instanceof win.KeyboardEvent` as a popup closes), and constructs as an `Event` with
-// its init fields.
-const eventClass = (types) =>
+// its init fields. Constructors fill the standard constants libraries read (keyCode, screenX,
+// pointer pressure), even when the host only reports the modern subset.
+const KEYCODES = {
+  Backspace: 8,
+  Tab: 9,
+  Enter: 13,
+  Shift: 16,
+  Control: 17,
+  Alt: 18,
+  Pause: 19,
+  CapsLock: 20,
+  Escape: 27,
+  " ": 32,
+  PageUp: 33,
+  PageDown: 34,
+  End: 35,
+  Home: 36,
+  ArrowLeft: 37,
+  ArrowUp: 38,
+  ArrowRight: 39,
+  ArrowDown: 40,
+  Insert: 45,
+  Delete: 46,
+  Meta: 91,
+  ContextMenu: 93,
+};
+const PUNCTUATION_CODES = {
+  "-": "Minus",
+  "=": "Equal",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+  "\\": "Backslash",
+  ";": "Semicolon",
+  "'": "Quote",
+  "`": "Backquote",
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash",
+};
+const keyCodeOf = (key) => {
+  if (!key) return 0;
+  if (/^F(?:[1-9]|1[0-2])$/.test(key)) return 111 + Number(key.slice(1));
+  if (key.length === 1 && /^[A-Za-z0-9]$/.test(key)) return key.toUpperCase().charCodeAt(0);
+  return KEYCODES[key] ?? 0;
+};
+const codeOf = (key) => {
+  if (!key) return "";
+  if (key === " ") return "Space";
+  if (/^[a-z]$/i.test(key)) return `Key${key.toUpperCase()}`;
+  if (/^[0-9]$/.test(key)) return `Digit${key}`;
+  return PUNCTUATION_CODES[key] ?? key;
+};
+const modifierKeys = { Alt: "altKey", Control: "ctrlKey", Meta: "metaKey", Shift: "shiftKey" };
+const eventClass = (types, defaults = {}) =>
   class extends Event {
     constructor(type, init = {}) {
       super(type, init);
       const { bubbles: _, cancelable: __, composed: ___, ...fields } = init;
       Object.assign(this, fields);
+      for (const [name, fallback] of Object.entries(defaults)) {
+        if (this[name] === undefined) this[name] = typeof fallback === "function" ? fallback(this) : fallback;
+      }
+    }
+    getModifierState(modifier) {
+      if (modifier === "AltGraph") return Boolean(this.altGraphKey ?? this.altGraph);
+      return Boolean(this[modifierKeys[modifier]]);
     }
     static [Symbol.hasInstance](v) {
       return Function.prototype[Symbol.hasInstance].call(this, v) || (v instanceof Event && types.test(v.type));
     }
   };
+const mouseDefaults = {
+  altKey: false,
+  ctrlKey: false,
+  metaKey: false,
+  shiftKey: false,
+  button: 0,
+  buttons: 0,
+  clientX: 0,
+  clientY: 0,
+  screenX: (e) => e.clientX,
+  screenY: (e) => e.clientY,
+  movementX: 0,
+  movementY: 0,
+  detail: (e) => (e.type === "click" ? 1 : e.type === "dblclick" ? 2 : 0),
+  relatedTarget: null,
+};
+const pointerDefaults = {
+  ...mouseDefaults,
+  pointerId: 1,
+  width: 1,
+  height: 1,
+  pressure: (e) => (/^(pointerdown|mousedown)$/.test(e.type) ? 0.5 : 0),
+  tangentialPressure: 0,
+  tiltX: 0,
+  tiltY: 0,
+  twist: 0,
+  pointerType: "mouse",
+  isPrimary: true,
+};
+const keyboardDefaults = {
+  altKey: false,
+  ctrlKey: false,
+  metaKey: false,
+  shiftKey: false,
+  code: (e) => codeOf(e.key),
+  keyCode: (e) => keyCodeOf(e.key),
+  which: (e) => keyCodeOf(e.key),
+  location: 0,
+  repeat: false,
+  isComposing: false,
+};
 const pointerTypes = /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
-for (const [name, types] of [
-  ["UIEvent", /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/],
-  ["MouseEvent", pointerTypes],
-  ["PointerEvent", /^pointer/],
-  ["WheelEvent", /^wheel$/],
-  ["DragEvent", /^(drag|drop$)/],
-  ["KeyboardEvent", /^key/],
-  ["FocusEvent", /^(focus|blur$)/],
-  ["InputEvent", /^(input|beforeinput)$/],
-  ["ClipboardEvent", /^(copy|cut|paste)$/],
-  ["CompositionEvent", /^composition/],
-  ["TouchEvent", /^touch/],
+for (const [name, types, defaults] of [
+  ["UIEvent", /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
+  ["MouseEvent", pointerTypes, mouseDefaults],
+  ["PointerEvent", /^pointer/, pointerDefaults],
+  ["WheelEvent", /^wheel$/, { ...mouseDefaults, deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 }],
+  ["DragEvent", /^(drag|drop$)/, { ...mouseDefaults, dataTransfer: null }],
+  ["KeyboardEvent", /^key/, keyboardDefaults],
+  ["FocusEvent", /^(focus|blur$)/, { relatedTarget: null }],
+  ["InputEvent", /^(input|beforeinput)$/, { data: null, inputType: "insertText", isComposing: false }],
+  ["ClipboardEvent", /^(copy|cut|paste)$/, { clipboardData: null }],
+  ["CompositionEvent", /^composition/, { data: "" }],
+  ["TouchEvent", /^touch/, { touches: [], targetTouches: [], changedTouches: [], altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }],
 ]) {
-  g[name] ??= eventClass(types);
+  g[name] ??= eventClass(types, defaults);
 }
 // Lexical edits through `beforeinput` where it can, which it learns from this method being there.
 g.InputEvent.prototype.getTargetRanges ??= () => [];
@@ -445,21 +545,6 @@ function createTreeWalker(root, _show, filter) {
 // Everything in the document a selector matches: <html>, <body> and what is under it.
 const queryAll = (selector) => [html(), body()].filter((n) => n.matches(selector)).concat(body().querySelectorAll(selector));
 const createRange = () => new Range();
-// IndexedDB is real persistent storage rather than a browser shim. fake-indexeddb supplies the
-// specification behavior in memory, while each committed transaction is written through to SQLite.
-// Keep data per app when GPUIJS_DATA_DIR is not explicit so unrelated gpuijs apps do not share state.
-const appDataName = (process.env.GPUIJS_APP_NAME ?? "gpuijs").replace(/[^A-Za-z0-9._-]+/g, "-");
-const dataDir = process.env.GPUIJS_DATA_DIR ?? path.join(os.homedir(), ".gpuijs", appDataName);
-mkdirSync(dataDir, { recursive: true });
-const indexedDBFile = process.env.GPUIJS_INDEXEDDB ?? path.join(dataDir, "indexeddb.sqlite");
-await installPersistentIndexedDB({
-  sqlite: nodeSqlite(new DatabaseSync(indexedDBFile)),
-  // In Bun/Node fake-indexeddb already schedules on real event-loop turns; the package's
-  // cooperative scheduler patch is only needed for React Native's microtask setImmediate.
-  sliceMs: false,
-  onCommitError: (error) => console.error("[gpuijs] IndexedDB commit failed", error),
-  onLoadError: (name, error) => console.error(`[gpuijs] IndexedDB load failed for ${name}`, error),
-});
 
 
 // "loading" while the app's modules run, then DOMContentLoaded and load, as a page's scripts see it.
@@ -618,15 +703,6 @@ for (const type of "input change click keydown keyup focus blur submit selection
   };
 }
 
-setTimeout(() => {
-  readyState = "interactive";
-  g.document.dispatchEvent(new Event("readystatechange"));
-  g.document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
-  readyState = "complete";
-  g.document.dispatchEvent(new Event("readystatechange"));
-  g.dispatchEvent(new Event("load"));
-});
-
 // A dev server would serve public/ at the page origin. Resolve relative URLs like a browser and
 // answer root-relative files that exist there; API paths still go to the real origin.
 {
@@ -703,3 +779,32 @@ g.history = {
   back: () => g.history.go(-1),
   forward: () => g.history.go(1),
 };
+
+// IndexedDB is real persistent storage rather than a browser shim. fake-indexeddb supplies the
+// specification behavior in memory, while each committed transaction is written through to SQLite.
+// Keep data per app when GPUIJS_DATA_DIR is not explicit so unrelated gpuijs apps do not share state.
+// This await is deliberately last: ECMAScript lets sibling modules run while this module is suspended,
+// and frameworks capture `document` as they load. Every DOM global must therefore already exist.
+const appDataName = (process.env.GPUIJS_APP_NAME ?? "gpuijs").replace(/[^A-Za-z0-9._-]+/g, "-");
+const dataDir = process.env.GPUIJS_DATA_DIR ?? path.join(os.homedir(), ".gpuijs", appDataName);
+mkdirSync(dataDir, { recursive: true });
+const indexedDBFile = process.env.GPUIJS_INDEXEDDB ?? path.join(dataDir, "indexeddb.sqlite");
+await installPersistentIndexedDB({
+  sqlite: nodeSqlite(new DatabaseSync(indexedDBFile)),
+  // In Bun/Node fake-indexeddb already schedules on real event-loop turns; the package's
+  // cooperative scheduler patch is only needed for React Native's microtask setImmediate.
+  sliceMs: false,
+  onCommitError: (error) => console.error("[gpuijs] IndexedDB commit failed", error),
+  onLoadError: (name, error) => console.error(`[gpuijs] IndexedDB load failed for ${name}`, error),
+});
+
+// Module scripts run before a page's DOMContentLoaded; schedule it once this module has finished,
+// so an app's own module can register its listeners first.
+setTimeout(() => {
+  readyState = "interactive";
+  g.document.dispatchEvent(new Event("readystatechange"));
+  g.document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
+  readyState = "complete";
+  g.document.dispatchEvent(new Event("readystatechange"));
+  g.dispatchEvent(new Event("load"));
+});
