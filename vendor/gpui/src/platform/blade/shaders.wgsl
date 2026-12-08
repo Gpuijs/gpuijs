@@ -327,6 +327,13 @@ fn mask_alpha(position: vec2<f32>, mask: ContentMask) -> f32 {
     return saturate(0.5 - quad_sdf(position, mask.bounds, mask.corner_radii));
 }
 
+// Coverage applied to a fragment's color: the alpha always, the rgb only when the blend is
+// premultiplied — under straight alpha the blender applies the alpha again, darkening twice.
+fn mask_color(color: vec4<f32>, coverage: f32) -> vec4<f32> {
+    let rgb_scale = select(1.0, coverage, globals.premultiplied_alpha != 0u);
+    return vec4<f32>(color.rgb * rgb_scale, color.a * coverage);
+}
+
 fn pick_corner_radius(center_to_point: vec2<f32>, radii: Corners) -> f32 {
     if (center_to_point.x < 0.0) {
         if (center_to_point.y < 0.0) {
@@ -437,7 +444,9 @@ fn gradient_color_at(background: Background, t0: f32) -> vec4<f32> {
     if (background.color_space == 1u) {
         return oklab_to_linear_srgb(mix(linear_srgb_to_oklab(color_a), linear_srgb_to_oklab(color_b), s));
     }
-    return srgba_to_linear(mix(color_a, color_b, s));
+    // Mixed in gamma sRGB, as CSS interpolates, and returned unconverted: solid fills reach the
+    // blend the same way, and converting only gradients painted them darker.
+    return mix(color_a, color_b, s);
 }
 
 fn gradient_color(background: Background, position: vec2<f32>, bounds: Bounds,
@@ -556,7 +565,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
 @fragment
 fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     let color = fs_quad_impl(input);
-    return color * mask_alpha(input.position.xy, b_quads[input.quad_id].content_mask);
+    return mask_color(color, mask_alpha(input.position.xy, b_quads[input.quad_id].content_mask));
 }
 
 fn fs_quad_impl(input: QuadVarying) -> vec4<f32> {
@@ -971,10 +980,16 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
     var shadow = b_shadows[instance_id];
 
     let margin = 3.0 * shadow.blur_radius;
-    // Set the bounds of the shadow and adjust its size based on the shadow's
-    // spread radius to achieve the spreading effect
-    shadow.bounds.origin -= vec2<f32>(margin);
-    shadow.bounds.size += 2.0 * vec2<f32>(margin);
+    if (shadow.inset != 0u) {
+        // An inset shadow shades the clip box around the blurred hole: the primitive must cover
+        // the clip box, not the hole (with blur 0 the hole is all of it, and nothing would draw).
+        shadow.bounds = shadow.clip_bounds;
+    } else {
+        // Set the bounds of the shadow and adjust its size based on the shadow's
+        // spread radius to achieve the spreading effect
+        shadow.bounds.origin -= vec2<f32>(margin);
+        shadow.bounds.size += 2.0 * vec2<f32>(margin);
+    }
 
     var out = ShadowVarying();
     out.position = to_device_position(unit_vertex, shadow.bounds);
@@ -987,7 +1002,7 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
 @fragment
 fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
     let color = fs_shadow_impl(input);
-    return color * mask_alpha(input.position.xy, b_shadows[input.shadow_id].content_mask);
+    return mask_color(color, mask_alpha(input.position.xy, b_shadows[input.shadow_id].content_mask));
 }
 
 fn fs_shadow_impl(input: ShadowVarying) -> vec4<f32> {
@@ -1173,7 +1188,7 @@ fn vs_underline(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
 @fragment
 fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     let color = fs_underline_impl(input);
-    return color * mask_alpha(input.position.xy, b_underlines[input.underline_id].content_mask);
+    return mask_color(color, mask_alpha(input.position.xy, b_underlines[input.underline_id].content_mask));
 }
 
 fn fs_underline_impl(input: UnderlineVarying) -> vec4<f32> {
@@ -1246,7 +1261,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 @fragment
 fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     let color = fs_mono_sprite_impl(input);
-    return color * mask_alpha(input.position.xy, b_mono_sprites[input.sprite_id].content_mask);
+    return mask_color(color, mask_alpha(input.position.xy, b_mono_sprites[input.sprite_id].content_mask));
 }
 
 fn fs_mono_sprite_impl(input: MonoSpriteVarying) -> vec4<f32> {
@@ -1299,7 +1314,7 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     let color = fs_poly_sprite_impl(input);
-    return color * mask_alpha(input.position.xy, b_poly_sprites[input.sprite_id].content_mask);
+    return mask_color(color, mask_alpha(input.position.xy, b_poly_sprites[input.sprite_id].content_mask));
 }
 
 fn fs_poly_sprite_impl(input: PolySpriteVarying) -> vec4<f32> {
