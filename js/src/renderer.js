@@ -2703,8 +2703,12 @@ export function createRenderer(send, sheets) {
     if ((msg.key === "Enter" || msg.key === " ") && focused && instances.has(focused.hid)) {
       const activatable = focused.tag === "summary" || focused.tag === "button" || (focused.tag === "a" && (focused.props.href || focused.hasAttribute?.("href")));
       if (activatable && !on(focused.props.disabled)) {
-        const event = fire(focused, "click", {});
-        if (!event.defaultPrevented) {
+        // The same pipeline as a host click: DOM listeners (Vue's, Solid's) hear it too.
+        const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, focused, msg, bubbles));
+        for (const e of dom) captureOutside(e);
+        const event = fire(focused, "click", {}, dom.some((e) => e.defaultPrevented));
+        for (const e of dom) bubbleDomEvent(e, focused);
+        if (!event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) {
           submitFrom(focused, { type: "click" });
           activate(focused);
         }
