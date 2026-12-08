@@ -250,6 +250,66 @@ test("Tab and Shift+Tab move focus through the focusable elements", async () => 
   expect(ids.b.isFocused()).toBe(true);
 });
 
+
+test("Tab skips hidden controls, reaches summaries and editors, and stays inside modal dialogs", async () => {
+  const seen = [];
+  const ids = {};
+  const reg = (k) => (n) => (ids[k] = n);
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h("input", { id: "first", ref: reg("first"), onFocus: () => seen.push("first") }),
+      h("button", { id: "hid", hidden: true, ref: reg("hid"), onFocus: () => seen.push("hid") }, "H"),
+      h(
+        "details",
+        { ref: reg("details") },
+        h("summary", { ref: reg("summary"), onFocus: () => seen.push("summary") }, "S"),
+        h("button", { id: "inside", ref: reg("inside"), onFocus: () => seen.push("inside") }, "I"),
+      ),
+      h("div", { contentEditable: true, ref: reg("editor"), onFocus: () => seen.push("editor") }),
+    ),
+  );
+  await tick();
+  const hid = ids.first.hid;
+  const tab = async (shiftKey = false) => {
+    r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey, id: hid });
+    await tick();
+  };
+  await tab();
+  expect(seen).toEqual(["first"]);
+  // The hidden button and the closed details' contents are skipped; its summary and the editor aren't.
+  await tab();
+  expect(seen).toEqual(["first", "summary"]);
+  await tab();
+  expect(seen).toEqual(["first", "summary", "editor"]);
+  await tab();
+  expect(ids.first.isFocused()).toBe(true);
+
+  // A modal dialog traps focus: page controls are no longer in the cycle.
+  ids.dialogOpen = true;
+  const { r: r2 } = setup(
+    h(
+      "div",
+      null,
+      h("button", { id: "page", ref: reg("page") }, "P"),
+      h(
+        "dialog",
+        { open: true, ref: (n) => n && (n.isModal = true) },
+        h("button", { id: "in-dialog", ref: reg("inDialog"), onFocus: () => seen.push("in-dialog") }, "D"),
+      ),
+    ),
+  );
+  await tick();
+  if (ids.inDialog) {
+    r2.dispatch({ t: "event", type: "keydown", key: "Tab", id: ids.inDialog.hid });
+    await tick();
+    r2.dispatch({ t: "event", type: "keydown", key: "Tab", id: ids.inDialog.hid });
+    await tick();
+    expect(ids.inDialog.isFocused()).toBe(true);
+  }
+});
+
 test("submit buttons and Enter submit their form", async () => {
   const submits = [];
   let button, input, outside;
