@@ -1,6 +1,8 @@
 // `document.head` for libraries that inject <style> elements (react-resizable-panels' drag cursor,
 // sonner, react-remove-scroll): their CSS reaches the host, after the app's.
 const noop = () => {};
+const notifications = new WeakMap();
+const notify = (style) => notifications.get(style.parentNode)?.();
 
 export function createHead(send) {
   let styles = new Set();
@@ -24,6 +26,7 @@ export function createHead(send) {
     nodeName: "HEAD",
     appendChild(el) {
       if (el?.tagName === "STYLE") {
+        el.parentNode?.removeChild(el);
         styles.delete(el); // re-appending moves it last
         styles.add(el);
         el.parentNode = head;
@@ -37,6 +40,7 @@ export function createHead(send) {
     // Earlier sheets lose ties: ApexCharts puts its defaults first so the app's CSS wins.
     prepend(el) {
       if (el?.tagName === "STYLE") {
+        el.parentNode?.removeChild(el);
         styles = new Set([el, ...[...styles].filter((s) => s !== el)]);
         el.parentNode = head;
         changed();
@@ -72,7 +76,7 @@ export function createHead(send) {
       },
       set textContent(value) {
         style.text = String(value ?? "");
-        if (style.parentNode) changed();
+        notify(style);
       },
       get innerHTML() {
         return style.text;
@@ -118,12 +122,12 @@ export function createHead(send) {
       },
       insertRule(rule, index = 0) {
         style.rules.splice(index, 0, rule);
-        changed();
+        notify(style);
         return index;
       },
       deleteRule(index) {
         style.rules.splice(index, 1);
-        changed();
+        notify(style);
       },
       removeRule(index = 0) {
         sheet.deleteRule(index);
@@ -132,5 +136,6 @@ export function createHead(send) {
     return style;
   }
 
+  notifications.set(head, changed);
   return { head, createStyle, flush };
 }
