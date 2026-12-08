@@ -87,10 +87,6 @@ These events aren't supported yet. See [Events](events.html#not-supported-yet).
 
 A focused text field keeps most keys to itself. App-wide shortcuts are best as menu item [accelerators](menus.html#accelerators), which work everywhere.
 
-### Tab doesn't move between fields
-
-Keyboard focus navigation isn't implemented yet.
-
 ### A password field shows its text
 
 `type="password"` isn't masked yet.

@@ -120,8 +120,10 @@ Text fields take focus when clicked. Any host node can be focused from JavaScrip
 
 The host matches `:focus`, `:focus-within` and `:focus-visible`. `:focus-visible` matches for text fields, and for other elements after keyboard use, as browsers decide.
 
+Tab moves focus as a browser's does: positive `tabindex` first in ascending order, then the interactive elements and `tabindex="0"` ones in tree order, wrapping at the end. `Shift+Tab` walks backwards. Disabled controls and `tabindex="-1"` are skipped.
+
 > [!NOTE]
-> Tab doesn't move focus between elements yet, and clicking a button doesn't focus it.
+> Clicking a button doesn't focus it.
 
 ## Default actions
 
