@@ -526,7 +526,7 @@ test("focus() moves the active element, runs onFocus/onBlur and tells the host",
   a.focus();
   b.focus();
   expect(r.activeElement()).toBe(b);
-  expect(sent.at(-1).ops).toEqual([{ focus: b.hid }]);
+  expect(sent.flatMap((c) => c.ops)).toContainEqual({ focus: b.hid });
   // The host echoes focus it applied; that must not fire twice. Then the user clicks away.
   r.dispatch({ t: "event", type: "focus", id: b.hid });
   r.dispatch({ t: "event", type: "blur", id: b.hid });

@@ -445,8 +445,10 @@ const HostNode = {
     propagate(event, this);
     return !event.defaultPrevented;
   },
-  focus() {
+  focus(options) {
     this.setFocus(this);
+    // Browsers scroll a focused element into view; `focus({ preventScroll: true })` opts out.
+    if (!options?.preventScroll) this.scrollIntoView({ block: "nearest" });
   },
   blur() {
     if (this.isFocused()) this.setFocus(null);
@@ -937,7 +939,8 @@ const HostNode = {
       if (where === "center") return pos + start + size / 2 - (viewStart + viewSize / 2);
       return start < viewStart ? pos + start - viewStart : end > viewEnd ? pos + Math.min(end - viewEnd, start - viewStart) : pos;
     };
-    box.scrollTo(place(box.scrollLeft, r.left, r.width, b.left, b.width, inline), place(box.scrollTop, r.top, r.height, b.top, b.height, block));
+    const to = [place(box.scrollLeft, r.left, r.width, b.left, b.width, inline), place(box.scrollTop, r.top, r.height, b.top, b.height, block)];
+    if (to[0] !== box.scrollLeft || to[1] !== box.scrollTop) box.scrollTo(...to);
   },
 };
 
