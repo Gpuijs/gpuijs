@@ -2669,11 +2669,22 @@ export function createRenderer(send, sheets) {
 
   // A key's default action once its listeners let it: Escape closes the topmost modal
   // dialog, and Tab moves focus through the focusable elements.
+  // A press in a native field is reported twice (by the input and by the window observer, which
+  // always also reports), so each press's default runs once, for its first report.
+  let lastKeyDefault = null;
   function keyDefault(msg, prevented) {
     if (prevented || editing.keydown(msg)) return;
+    if (msg.key !== "Escape" && msg.key !== "Tab") return;
+    const sig = msg.key + (msg.shiftKey ? "+shift" : "");
+    if (lastKeyDefault === sig) return;
+    lastKeyDefault = sig;
+    // Held keys repeat on a timer, not synchronously: a repeat is a new press.
+    setTimeout(() => {
+      if (lastKeyDefault === sig) lastKeyDefault = null;
+    }, 0);
     if (msg.key === "Escape") {
       [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
-    } else if (msg.key === "Tab") {
+    } else {
       tabNavigate(msg.shiftKey);
     }
   }

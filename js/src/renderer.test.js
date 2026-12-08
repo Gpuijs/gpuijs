@@ -226,19 +226,28 @@ test("Tab and Shift+Tab move focus through the focusable elements", async () => 
   );
   await tick();
   const hid = ids.a.hid;
+  const tab = async (shiftKey = false) => {
+    r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey, id: hid });
+    await tick();
+  };
   // Tab from nowhere starts at the first focusable; -1 and disabled are skipped.
-  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  await tab();
   expect(seen).toEqual(["a"]);
-  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
-  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  await tab();
+  await tab();
   expect(seen).toEqual(["a", "b", "c"]);
   expect(ids.c.isFocused()).toBe(true);
   // Shift+Tab walks back, and forward wraps around the end.
-  r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey: true, id: hid });
+  await tab(true);
   expect(ids.b.isFocused()).toBe(true);
-  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
-  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  await tab();
+  await tab();
   expect(ids.a.isFocused()).toBe(true);
+  // The same press reported twice (input + window observer) navigates only once.
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: hid });
+  await tick();
+  expect(ids.b.isFocused()).toBe(true);
 });
 
 test("submit buttons and Enter submit their form", async () => {
