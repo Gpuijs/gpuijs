@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { createHead } from "./head.js";
 import { attachHost, hostEvent } from "./native.js";
@@ -44,13 +45,13 @@ function connectOnce() {
         opened.delete(id);
       }
       const shell = hostEvent(msg);
-      if (!shell && target) target.renderer.dispatch(msg);
+      if (!shell && target) withWindow({ id }, () => target.renderer.dispatch(msg));
     }
     if (msg.t === "metrics") {
       setMetrics(msg);
       ready = true;
-      for (const win of windows.values()) {
-        if (win.pending) win.renderer.render(win.pending);
+      for (const [id, win] of windows) {
+        if (win.pending) withWindow({ id }, () => win.renderer.render(win.pending));
         win.pending = null;
       }
     }
@@ -90,24 +91,28 @@ attachHost({
     const id = win?.id ?? 1;
     const target = instance(id);
     open({}, id);
-    if (ready) target.renderer.render(element);
+    if (ready) withWindow({ id }, () => target.renderer.render(element));
     else target.pending = element;
   },
 });
 
-const renderer = (id = 1) => instance(id).renderer;
+const renderer = (id = currentWindow()) => instance(id).renderer;
 
 // Stock DOM runtimes ask one global `document` to create nodes. While they mount into a window,
 // those factories belong to that window's renderer; outside a mount the default first window keeps
-// the browser-compatible behavior.
+// the browser-compatible behavior. AsyncLocalStorage carries that scope through React's concurrent
+// work and framework effects, so a secondary window's components see their own `document.body`.
+const windowContext = new AsyncLocalStorage();
 let documentWindow = 1;
+const currentWindow = () => windowContext.getStore() ?? documentWindow;
 
 /** Runs `callback` with `document.createElement` and friends bound to `win`'s renderer. */
 export function withWindow(win, callback) {
+  const id = win?.id ?? 1;
   const previous = documentWindow;
-  documentWindow = win?.id ?? 1;
+  documentWindow = id;
   try {
-    return callback();
+    return windowContext.run(id, callback);
   } finally {
     documentWindow = previous;
   }
