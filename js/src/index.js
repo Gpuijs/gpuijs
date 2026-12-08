@@ -148,7 +148,7 @@ export class ResizeObserver {
     // The constructor may run outside a window's mount scope; the node itself decides which
     // renderer (and therefore which native window) must measure it.
     for (const win of windows.values()) if (win.renderer.owns?.(target)) return win.renderer;
-    return renderer(documentWindow);
+    return renderer();
   }
 
   #inner(owner) {
@@ -213,12 +213,12 @@ export function prefersDark() {
 
 /** `document.head`: <style> elements appended to it style the window, after the app's CSS. */
 export function head() {
-  return instance(documentWindow).styles.head;
+  return instance(currentWindow()).styles.head;
 }
 
 /** `document.createElement("style")`, for libraries that inject CSS at runtime. */
 export function createStyleElement() {
-  return instance(documentWindow).styles.createStyle();
+  return instance(currentWindow()).styles.createStyle();
 }
 
 /**
@@ -226,20 +226,20 @@ export function createStyleElement() {
  * flatpickr's calendar): a host node React doesn't own, shown once attached to one that is.
  */
 export function createElement(tag, svg = false) {
-  return renderer(documentWindow).createElement(tag, svg);
+  return renderer().createElement(tag, svg);
 }
 
 /** `document.createTextNode`, for library-built DOM. */
 export function createTextNode(text) {
-  return renderer(documentWindow).createTextNode(text);
+  return renderer().createTextNode(text);
 }
 
 /** `document.createComment`, for Vue's and Solid's anchors. */
 export function createComment(data) {
-  return renderer(documentWindow).createComment(data);
+  return renderer().createComment(data);
 }
 
 /** `document.createDocumentFragment`, for library-built DOM. */
 export function createDocumentFragment() {
-  return renderer(documentWindow).createDocumentFragment();
+  return renderer().createDocumentFragment();
 }
