@@ -971,6 +971,19 @@ fn matrix_transforms_decompose_to_the_renderer_transform() {
     }
 }
 
+
+#[test]
+fn a_keyframed_full_turn_keeps_its_winding() {
+    let c = inner(
+        "@keyframes spin { to { transform: rotate(360deg) } } .s { animation: spin 1s linear infinite }",
+        "s",
+    );
+    let a = c.animation.expect("animation");
+    let mut halfway = StyleRefinement::default();
+    a.sample(&Look::of(&halfway), 0.5).unwrap().apply(&mut halfway);
+    assert!((halfway.rotate.unwrap() - 180.0).abs() < 1e-3, "got {:?}", halfway.rotate);
+}
+
 #[test]
 fn keyframe_transform_composes_with_the_translate_property() {
     // tw-animate-css's `enter` keyframe as `animate-in zoom-in-95 fade-in-0` plays it, over a

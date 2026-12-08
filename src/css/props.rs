@@ -1483,6 +1483,10 @@ impl<'f> Builder<'f> {
                 // composition there (scale(0) still collapses its axis as before).
                 let (mut rotate, mut scale) = (None::<f32>, None::<Point<f32>>);
                 let mut skew = Point::<f32>::default();
+                // A matrix can't tell 360deg from 0deg, but keyframes need the winding to spin.
+                // Keep the summed angle while the list is only rotations and positive uniform scales
+                // (which commute with one another); anything more exact decomposes modulo 360deg.
+                let mut winding_ok = true;
                 for f in &list.0 {
                     let prefix = linear;
                     let mut translation = None;
@@ -1504,41 +1508,49 @@ impl<'f> Builder<'f> {
                         Transform::Scale(x, y) | Transform::Scale3d(x, y, _) => {
                             let (x, y) = (number(x), number(y));
                             linear = linear.multiply(Linear::scale(x, y));
+                            winding_ok &= x == y && x > 0.0;
                             scale_by(&mut scale, x, y);
                         }
                         Transform::ScaleX(x) => {
                             let x = number(x);
                             linear = linear.multiply(Linear::scale(x, 1.0));
+                            winding_ok &= x == 1.0;
                             scale_by(&mut scale, x, 1.0);
                         }
                         Transform::ScaleY(y) => {
                             let y = number(y);
                             linear = linear.multiply(Linear::scale(1.0, y));
+                            winding_ok &= y == 1.0;
                             scale_by(&mut scale, 1.0, y);
                         }
                         Transform::ScaleZ(_) => {}
                         Transform::Skew(x, y) => {
                             let (x, y) = (x.to_degrees(), y.to_degrees());
                             linear = linear.multiply(Linear::skew(x, y));
+                            winding_ok &= x == 0.0 && y == 0.0;
                             skew = point(skew.x + x, skew.y + y);
                         }
                         Transform::SkewX(x) => {
                             let x = x.to_degrees();
                             linear = linear.multiply(Linear::skew(x, 0.0));
+                            winding_ok &= x == 0.0;
                             skew.x += x;
                         }
                         Transform::SkewY(y) => {
                             let y = y.to_degrees();
                             linear = linear.multiply(Linear::skew(0.0, y));
+                            winding_ok &= y == 0.0;
                             skew.y += y;
                         }
                         Transform::Matrix(m) => {
-                            linear = linear.multiply(Linear {
+                            let matrix_linear = Linear {
                                 a: m.a,
                                 b: m.b,
                                 c: m.c,
                                 d: m.d,
-                            });
+                            };
+                            linear = linear.multiply(matrix_linear);
+                            winding_ok &= matrix_linear.is_identity();
                             if let Some((deg, skew_x, matrix_scale)) = matrix_parts(m.a, m.b, m.c, m.d) {
                                 *rotate.get_or_insert(0.0) += deg;
                                 skew.x += skew_x;
@@ -1582,7 +1594,10 @@ impl<'f> Builder<'f> {
                 let exact = matrix_parts(linear.a, linear.b, linear.c, linear.d);
                 let (rotate, scale, skew) = match exact {
                     Some((deg, skew_x, matrix_scale)) => (
-                        (deg != 0.0).then_some(deg),
+                        {
+                            let deg = if winding_ok { rotate.unwrap_or(deg) } else { deg };
+                            (deg != 0.0).then_some(deg)
+                        },
                         (matrix_scale.x != 1.0 || matrix_scale.y != 1.0).then_some(matrix_scale),
                         (skew_x != 0.0).then_some(point(skew_x, 0.0)),
                     ),
