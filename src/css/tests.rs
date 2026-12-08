@@ -1050,6 +1050,44 @@ fn independent_full_turn_keeps_winding_with_scale() {
     );
 }
 
+
+#[test]
+fn negative_scale_reflects_over_the_right_axis() {
+    // rotate: 30deg with scale: -1 1: recompose the renderer's rotate·skewX·scale and compare
+    // with R30 · S(-1, 1); a wrongly restored angle reflects over the other axis.
+    let c = inner(".a { rotate: 30deg; scale: -1 1 }", "a");
+    let deg = c.base.rotate.unwrap_or(0.0).to_radians();
+    let kx = c.base.skew.unwrap_or_default().x.to_radians().tan();
+    let sc = c.base.scale.unwrap_or(gpui::point(1.0, 1.0));
+    let (sin, cos) = deg.sin_cos();
+    let got = [
+        [cos * sc.x, (cos * kx - sin) * sc.y],
+        [sin * sc.x, (sin * kx + cos) * sc.y],
+    ];
+    let r30 = 30f32.to_radians();
+    let (s30, c30) = r30.sin_cos();
+    let want = [[-c30, -s30], [-s30, c30]];
+    for (got, want) in got.into_iter().flatten().zip(want.into_iter().flatten()) {
+        assert!((got - want).abs() < 1e-4, "{got} != {want}");
+    }
+}
+
+#[test]
+fn winding_survives_a_nonuniform_transform_scale() {
+    let c = inner(
+        "@keyframes r { to { rotate: 360deg; transform: scale(2, 1) } } .s { animation: r 1s linear infinite }",
+        "s",
+    );
+    let a = c.animation.expect("animation");
+    let mut halfway = StyleRefinement::default();
+    a.sample(&Look::of(&halfway), 0.5).unwrap().apply(&mut halfway);
+    assert!(
+        (halfway.rotate.unwrap_or(0.0) - 180.0).abs() < 1e-3,
+        "got {:?}",
+        halfway.rotate
+    );
+}
+
 #[test]
 fn independent_rotate_scale_and_transform_compose() {
     let scaled = inner(".a { transform: scale(2); scale: 3 }", "a");

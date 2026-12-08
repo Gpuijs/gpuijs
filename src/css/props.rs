@@ -838,18 +838,18 @@ impl<'f> Builder<'f> {
         // property because each is tracked apart until here.
         let linear = transform.map_or(individual, |t| individual.multiply(t.matrix));
         let exact = matrix_parts(linear.a, linear.b, linear.c, linear.d);
-        let winding = (self.rotate_property.unwrap_or(0.0)
-            + transform.and_then(|t| t.winding).unwrap_or(0.0));
-        let winding = Some(winding)
-            .filter(|w| *w != 0.0)
-            .filter(|_| transform.is_none_or(|t| t.winding.is_some()));
+        let winding = self.rotate_property.unwrap_or(0.0)
+            + transform.and_then(|t| t.winding).unwrap_or(0.0);
         match exact {
             Some((deg, skew_x, scale)) => {
-                // Overriding the decomposed angle with the unwrapped winding is only exact when
-                // the matrix is a pure rotate·scale (no skew); otherwise the decomposition's
-                // rotation is entangled with the skew and must stand.
-                let deg = if skew_x.abs() < 1e-5 {
-                    winding.unwrap_or(deg)
+                // Replacing the decomposed angle with the unwrapped winding is exact whenever
+                // they are the same rotation: R(w) = R(deg) iff they differ by whole turns.
+                // That keeps a spinner's 360deg (decomposed as 0) through any scale, while a
+                // negative scale's compensating half-turn — 180deg off, not a whole turn —
+                // keeps the decomposition's angle and reflects over the right axis.
+                let turns = (winding - deg).rem_euclid(360.0);
+                let deg = if turns < 1e-3 || 360.0 - turns < 1e-3 {
+                    winding
                 } else {
                     deg
                 };
