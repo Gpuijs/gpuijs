@@ -58,6 +58,8 @@ HANDLERS.keyup = ["onKeyUp"];
 const EVENT_ENTRIES = Object.entries(EVENTS);
 // Not reported by the host: synthesized here when a button or Enter submits a form.
 HANDLERS.submit = ["onSubmit"];
+// Nor is `invalid`: synthesized by constraint validation, which never runs native code here.
+HANDLERS.invalid = ["onInvalid"];
 // Editable content's `input` (see editing.js); a field's onInput comes with its `change`.
 HANDLERS.input = ["onInput"];
 // The DOM events each host mouse event becomes, in browser order, and whether they bubble.
@@ -1278,6 +1280,161 @@ export function createRenderer(send, sheets) {
     for (let n = source.parent; n; n = n.parent) if (n.tag === "form") return n;
     return null;
   };
+  // Constraint validation: what form libraries (react-hook-form, formik) read before they take
+  // over submission. Validatable controls are inputs/selects/textareas; buttons only submit.
+  const VALIDATABLE = new Set(["input", "select", "textarea"]);
+  const LISTED = new Set(["input", "select", "textarea", "button"]);
+  // Types barred from constraint validation in a browser.
+  const NONVALIDATING = new Set(["hidden", "submit", "button", "reset"]);
+  const controlType = (inst) => (inst.tag === "input" ? String(inst.props?.type ?? "text").toLowerCase() : inst.tag);
+  const propOrAttr = (inst, prop, attr = prop.toLowerCase()) => inst.props?.[prop] ?? (inst.hasAttribute(attr) ? inst.getAttribute(attr) : undefined);
+  const controlValid = (inst) => {
+    const flags = {
+      valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
+      rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false,
+      customError: Boolean(inst.customValidationMessage), valid: true,
+    };
+    const type = controlType(inst);
+    const value = String(inst.value ?? "");
+    const empty = value === "";
+    const checkbox = type === "checkbox" || type === "radio";
+    if ((propOrAttr(inst, "required") ?? false) !== false && propOrAttr(inst, "required") != null) {
+      if (checkbox ? !inst.checked : empty) flags.valueMissing = true;
+    }
+    if (!empty) {
+      if (type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) flags.typeMismatch = true;
+      if (type === "url") {
+        try {
+          new URL(value);
+        } catch {
+          flags.typeMismatch = true;
+        }
+      }
+      const pattern = propOrAttr(inst, "pattern");
+      if (inst.tag === "input" && pattern != null) {
+        try {
+          if (!new RegExp(`^(?:${pattern})$`, "u").test(value)) flags.patternMismatch = true;
+        } catch {}
+      }
+      const minLength = Number(propOrAttr(inst, "minLength") ?? propOrAttr(inst, "minlength"));
+      if (Number.isFinite(minLength) && propOrAttr(inst, "minLength") != null && value.length < minLength) flags.tooShort = true;
+      const maxLength = Number(propOrAttr(inst, "maxLength") ?? propOrAttr(inst, "maxlength"));
+      if (Number.isFinite(maxLength) && maxLength >= 0 && propOrAttr(inst, "maxLength") != null && value.length > maxLength) flags.tooLong = true;
+      if (type === "number" || type === "range") {
+        const num = Number(value);
+        if (Number.isNaN(num)) flags.badInput = true;
+        else {
+          const min = Number(propOrAttr(inst, "min"));
+          const max = Number(propOrAttr(inst, "max"));
+          if (propOrAttr(inst, "min") != null && Number.isFinite(min) && num < min) flags.rangeUnderflow = true;
+          if (propOrAttr(inst, "max") != null && Number.isFinite(max) && num > max) flags.rangeOverflow = true;
+        }
+      }
+    }
+    flags.valid = !Object.entries(flags).some(([k, v]) => k !== "valid" && v);
+    return flags;
+  };
+  const validationMessageFor = (inst) => {
+    if (!inst.willValidate) return "";
+    if (inst.customValidationMessage) return inst.customValidationMessage;
+    const v = controlValid(inst);
+    const type = controlType(inst);
+    if (v.valueMissing) return type === "checkbox" || type === "radio" ? "Please check this box if you want to proceed." : inst.tag === "select" ? "Please select an item in the list." : "Please fill out this field.";
+    if (v.typeMismatch) return type === "email" ? "Please enter an email address." : "Please enter a URL.";
+    if (v.patternMismatch) return "Please match the requested format.";
+    if (v.tooLong) return "Please shorten this text.";
+    if (v.tooShort) return "Please lengthen this text.";
+    if (v.rangeUnderflow) return `Value must be greater than or equal to ${propOrAttr(inst, "min")}.`;
+    if (v.rangeOverflow) return `Value must be less than or equal to ${propOrAttr(inst, "max")}.`;
+    if (v.badInput) return "Please enter a number.";
+    return "";
+  };
+  // A control's `invalid` event: it does not bubble. React's `onInvalid` hears it too.
+  const fireInvalid = (control) => {
+    const evt = domEvent("invalid", control, {}, false);
+    fire(control, "invalid", {}, evt.defaultPrevented);
+  };
+  const formControls = (form) => subtree(form).slice(1).filter((n) => LISTED.has(n.tag));
+  const validatable = (inst) => {
+    if (!VALIDATABLE.has(inst.tag) || NONVALIDATING.has(controlType(inst))) return false;
+    return !(inst.props?.disabled || inst.hasAttribute("disabled"));
+  };
+  // The DOM properties and methods of a form control, defined per instance because controls
+  // reach the tree through both React and library-built DOM.
+  const addControlApi = (inst) => {
+    Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true, configurable: true });
+    if (!VALIDATABLE.has(inst.tag)) return;
+    Object.defineProperties(inst, {
+      willValidate: { get: () => validatable(inst), enumerable: true },
+      validity: { get: () => controlValid(inst), enumerable: true },
+      validationMessage: { get: () => validationMessageFor(inst), enumerable: true },
+    });
+    inst.setCustomValidity = (message) => {
+      inst.customValidationMessage = String(message ?? "");
+    };
+    inst.checkValidity = () => {
+      if (!validatable(inst) || controlValid(inst).valid) return true;
+      fireInvalid(inst);
+      return false;
+    };
+    // No native validation UI to show: reporting is checking, with focus on the control.
+    inst.reportValidity = () => {
+      const ok = inst.checkValidity();
+      if (!ok) inst.focus();
+      return ok;
+    };
+  };
+  const addFormApi = (inst) => {
+    // `form.elements`: a live list of the form's controls, indexable by position or name.
+    Object.defineProperty(inst, "elements", {
+      get: () => {
+        const list = formControls(inst);
+        const namedItem = (name) => list.find((c) => c.props?.name === name || c.getAttribute("name") === name || c.props?.id === name || c.getAttribute("id") === name) ?? null;
+        return new Proxy(list, {
+          get: (target, key) => {
+            if (key === "namedItem") return namedItem;
+            if (Reflect.has(target, key)) return Reflect.get(target, key);
+            return typeof key === "string" ? (namedItem(key) ?? undefined) : undefined;
+          },
+        });
+      },
+      enumerable: true,
+    });
+    inst.checkValidity = () => {
+      let ok = true;
+      for (const c of formControls(inst)) if (validatable(c) && !controlValid(c).valid) {
+        fireInvalid(c);
+        ok = false;
+      }
+      return ok;
+    };
+    inst.reportValidity = () => {
+      let first = null;
+      for (const c of formControls(inst)) if (validatable(c) && !controlValid(c).valid) {
+        fireInvalid(c);
+        first ??= c;
+      }
+      first?.focus();
+      return !first;
+    };
+    // `form.requestSubmit()`: validate like a submit button would, then dispatch `submit`.
+    inst.requestSubmit = () => {
+      if (!validateForm(inst)) return;
+      const domSubmitted = domEvent("submit", inst, {}, true);
+      fire(inst, "submit", {}, domSubmitted.defaultPrevented);
+    };
+  };
+  // Every invalid control hears `invalid` and the first takes focus; submission stops there.
+  const validateForm = (form) => {
+    let first = null;
+    for (const c of formControls(form)) {
+      if (!validatable(c) || controlValid(c).valid) continue;
+      fireInvalid(c);
+      first ??= c;
+    }
+    first?.focus();
+    return !first;
+  };
   // Nodes whose `style` JS wrote since the last flush.
   const restyled = new Set();
   // Canvases drawn on in this task.
@@ -1445,8 +1602,11 @@ export function createRenderer(send, sheets) {
           set: (v) => (typeof v === "boolean" ? (v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop)) : inst.setAttribute(prop, v)),
         });
       }
-      if (["button", "input", "select", "textarea"].includes(type)) Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
-      if (type === "form") inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+      if (["button", "input", "select", "textarea"].includes(type)) addControlApi(inst);
+      if (type === "form") {
+        inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        addFormApi(inst);
+      }
       instances.set(inst.hid, inst);
       inst.wired = wire(inst);
       ops.push({ el: [inst.hid, type, inst.wired] });
@@ -1897,8 +2057,11 @@ export function createRenderer(send, sheets) {
       // DOM `type` is the control type; the internal tag is separate.
       // Only elements with a DOM `type` get the read-only accessor; it slows every other node.
       if (TYPED.has(type)) Object.defineProperty(inst, "type", { get: () => inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined), set() {}, enumerable: true });
-      if (["button", "input", "select", "textarea"].includes(type)) Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
-      if (type === "form") inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+      if (["button", "input", "select", "textarea"].includes(type)) addControlApi(inst);
+      if (type === "form") {
+        inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        addFormApi(inst);
+      }
       instances.set(inst.hid, inst);
       inst.wired = wire(inst);
       ops.push({ el: [inst.hid, type, inst.wired] });
@@ -2487,6 +2650,10 @@ export function createRenderer(send, sheets) {
     if (formId) form = [...instances.values()].find((i) => i.tag === "form" && i.props.id === formId);
     else for (let n = source.parent; n && !form; n = n.parent) if (n.tag === "form") form = n;
     if (!form) return;
+    // Constraint validation runs first, unless the form or submitter opts out; an invalid
+    // control blocks the submit event itself.
+    const noValidate = form.props?.noValidate || form.hasAttribute("novalidate") || source.props?.formNoValidate || source.hasAttribute?.("formnovalidate");
+    if (!noValidate && !validateForm(form)) return;
     // Dispatch the DOM event as well as gpuijs's React handlers: a react-dom app (rather than
     // gpuijs's own reconciler) listens for `submit` through its root listener.
     const domSubmitted = domEvent("submit", form, {}, true);

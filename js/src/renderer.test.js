@@ -240,6 +240,92 @@ test("submit buttons and Enter submit their form", async () => {
   expect(submits).toEqual(["form", "form", "form", "plain", "form"]);
 });
 
+
+test("forms validate their controls before submitting", async () => {
+  const events = [];
+  let form, input, email, button;
+  const { r } = setup(
+    h(
+      "form",
+      { ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+      h("input", { name: "title", required: true, minLength: 2, ref: (n) => (input = n), onInvalid: () => events.push("invalid title") }),
+      h("input", { name: "mail", type: "email", ref: (n) => (email = n) }),
+      h("button", { type: "submit", ref: (n) => (button = n) }, "Save"),
+    ),
+  );
+  await tick();
+
+  // form.elements is live, indexable by position and by name.
+  expect(form.elements.length).toBe(3);
+  expect(form.elements[0]).toBe(input);
+  expect(form.elements.namedItem("title")).toBe(input);
+  expect(form.elements.mail).toBe(email);
+
+  // An empty required control blocks the submit, hears `invalid` and takes focus.
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["invalid title"]);
+  expect(input.validity.valueMissing).toBe(true);
+  expect(input.validationMessage).toBe("Please fill out this field.");
+  expect(r.activeElement()).toBe(input);
+  expect(input.checkValidity()).toBe(false);
+  events.length = 0; // checkValidity fires `invalid` too, as in a browser
+
+  // Too short and a bad email fail their own checks; both pass once fixed.
+  input.value = "a";
+  expect(input.validity.tooShort).toBe(true);
+  email.value = "not-an-email";
+  expect(email.validity.typeMismatch).toBe(true);
+  expect(email.validationMessage).toBe("Please enter an email address.");
+  input.value = "ab";
+  email.value = "a@b.co";
+  expect(input.checkValidity()).toBe(true);
+  expect(form.checkValidity()).toBe(true);
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["submit"]);
+
+  // A custom message wins over the others until cleared.
+  input.setCustomValidity("Taken");
+  expect(input.validity.customError).toBe(true);
+  expect(input.validationMessage).toBe("Taken");
+  expect(input.checkValidity()).toBe(false);
+  input.setCustomValidity("");
+  expect(input.validity.valid).toBe(true);
+
+  // reportValidity focuses the first invalid control of the form.
+  input.value = "";
+  expect(form.reportValidity()).toBe(false);
+  expect(r.activeElement()).toBe(input);
+});
+
+test("number, pattern and novalidate constraints", async () => {
+  let form, num, code, button;
+  const { r } = setup(
+    h(
+      "form",
+      { ref: (n) => (form = n), noValidate: true, onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+      h("input", { name: "n", type: "number", min: 2, max: 5, required: true, ref: (n) => (num = n) }),
+      h("input", { name: "c", pattern: "[a-z]+", ref: (n) => (code = n) }),
+      h("button", { type: "submit", ref: (n) => (button = n) }, "Go"),
+    ),
+  );
+  await tick();
+  num.value = "1";
+  expect(num.validity.rangeUnderflow).toBe(true);
+  num.value = "9";
+  expect(num.validity.rangeOverflow).toBe(true);
+  num.value = "3";
+  expect(num.validity.valid).toBe(true);
+  code.value = "ABC";
+  expect(code.validity.patternMismatch).toBe(true);
+  code.value = "abc";
+  expect(code.validity.valid).toBe(true);
+  // noValidate: even an invalid form submits.
+  num.value = "";
+  const events = [];
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["submit"]);
+});
+
 test("submit buttons without handlers still ask the host for clicks", async () => {
   const { sent } = setup(
     h("div", null, h("button", { type: "submit", form: "f" }), h("button", null), h("button", { type: "button" })),
