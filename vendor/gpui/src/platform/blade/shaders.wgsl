@@ -1440,5 +1440,9 @@ fn fs_group_sprite(input: GroupSpriteVarying) -> @location(0) vec4<f32> {
         dot(group_locals.rows[3], color),
     ) + group_locals.offset;
     let clamped = saturate(recolored);
-    return vec4<f32>(clamped.rgb * clamped.a, clamped.a) * group_locals.translation_opacity.z;
+    // The blend multiplies rgb by alpha itself unless the surface is premultiplied, as
+    // `mask_color` does: scaling here too would apply the alpha twice.
+    let alpha = clamped.a * group_locals.translation_opacity.z;
+    let rgb_scale = select(1.0, alpha, globals.premultiplied_alpha != 0u);
+    return vec4<f32>(clamped.rgb * rgb_scale, alpha);
 }
