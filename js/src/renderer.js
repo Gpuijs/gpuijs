@@ -559,7 +559,14 @@ const HostNode = {
   },
   get tabIndex() {
     const v = parseInt(this.getAttribute("tabindex"));
-    return Number.isNaN(v) ? (INTERACTIVE.has(this.tag) ? 0 : -1) : v;
+    if (!Number.isNaN(v)) return v;
+    // Editing hosts and a disclosure's first summary are keyboard-focusable in a browser.
+    if (INTERACTIVE.has(this.tag) || this.isContentEditable) return 0;
+    if (this.tag === "summary" && this.parent?.tag === "details") {
+      const first = (this.parent.kids ?? []).find((k) => k.tag === "summary");
+      if (first === this) return 0;
+    }
+    return -1;
   },
   set tabIndex(v) {
     this.setAttribute("tabindex", v);
