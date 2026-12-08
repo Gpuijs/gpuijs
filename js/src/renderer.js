@@ -1369,7 +1369,13 @@ export function createRenderer(send, sheets) {
     const evt = domEvent("invalid", control, {}, false);
     fire(control, "invalid", {}, evt.defaultPrevented);
   };
-  const formControls = (form) => subtree(form).slice(1).filter((n) => LISTED.has(n.tag));
+  // A form's controls are its descendants plus anywhere-in-the-document controls whose `form`
+  // attribute names it, as in the DOM's `form.elements`.
+  const formControls = (form) => {
+    const inside = new Set(subtree(form).slice(1).filter((n) => LISTED.has(n.tag)));
+    const outside = [...instances.values()].filter((n) => LISTED.has(n.tag) && !inside.has(n) && ownerForm(n) === form);
+    return [...inside, ...outside];
+  };
   const validatable = (inst) => {
     if (!VALIDATABLE.has(inst.tag) || NONVALIDATING.has(controlType(inst))) return false;
     return !(inst.props?.disabled || inst.hasAttribute("disabled"));
