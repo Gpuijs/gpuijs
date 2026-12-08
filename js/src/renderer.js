@@ -357,10 +357,19 @@ const HostNode = {
   // An input's text. A script writing it (flatpickr shows the picked dates) shows it in the host.
   get value() {
     const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
-    // A select with no value set shows its first option, so that option is its value.
-    if (this.tag === "select" && this._value == null) {
-      const first = (this.kids ?? []).find((k) => k.tag === "option");
-      if (first) return first.props?.value ?? first.getAttribute?.("value") ?? (first.kids ?? []).map((k) => k.text ?? "").join("");
+    if (this.tag === "select") {
+      // Options can nest in <optgroup>; the effective value is always one of them.
+      const options = [];
+      const walk = (n) => {
+        for (const k of n.kids ?? []) (k.tag === "option" ? options.push(k) : walk(k));
+      };
+      walk(this);
+      const optionValue = (o) => String(o.props?.value ?? o.getAttribute?.("value") ?? (o.kids ?? []).map((k) => k.text ?? "").join(""));
+      // With nothing set, the select shows its first option, so that option is its value.
+      if (this._value == null) return options.length ? optionValue(options[0]) : "";
+      // A value no option has is no selection: the control shows its blank placeholder.
+      const current = String(this._value);
+      return options.some((o) => optionValue(o) === current) ? current : "";
     }
     return this._value ?? (field ? "" : undefined);
   },
