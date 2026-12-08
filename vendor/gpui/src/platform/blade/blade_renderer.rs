@@ -3,9 +3,9 @@
 
 use super::{BladeAtlas, BladeContext};
 use crate::{
-    Background, Bounds, ContentMask, Corners, DevicePixels, DrawOrder, GpuSpecs, Hsla,
-    MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene,
-    Shadow, Size, Underline,
+    Background, Bounds, ContentMask, Corners, DevicePixels, DrawOrder, GpuSpecs, GroupEffect,
+    Hsla, MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels,
+    Scene, Shadow, Size, Underline,
 };
 use blade_graphics as gpu;
 use blade_util::{BufferBelt, BufferBeltDescriptor};
@@ -97,6 +97,26 @@ struct ShaderPolySpritesData {
     t_sprite: gpu::TextureView,
     s_sprite: gpu::Sampler,
     b_poly_sprites: gpu::BufferPiece,
+}
+
+// gpuijs patch: `GroupSpriteParams` in shaders.wgsl. A group's compositing parameters: where
+// its offscreen pixels go, the CSS `filter` color matrix, and its opacity, all vec4-sized so
+// the uniform layout agrees.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GroupSpriteParams {
+    rotation_scale: [f32; 4],
+    translation_opacity: [f32; 4],
+    rows: [[f32; 4]; 4],
+    offset: [f32; 4],
+}
+
+#[derive(blade_macros::ShaderData)]
+struct ShaderGroupSpritesData {
+    globals: GlobalParams,
+    group_locals: GroupSpriteParams,
+    t_sprite: gpu::TextureView,
+    s_sprite: gpu::Sampler,
 }
 
 fn check_shader_struct_size<T>(shader: &gpu::Shader, name: &str) {
@@ -212,6 +232,7 @@ struct BladePipelines {
     mono_sprites: gpu::RenderPipeline,
     poly_sprites: gpu::RenderPipeline,
     surfaces: gpu::RenderPipeline,
+    groups: gpu::RenderPipeline,
 }
 
 impl BladePipelines {
@@ -238,6 +259,7 @@ impl BladePipelines {
         check_shader_struct_size::<Underline>(&shader, "Underline");
         check_shader_struct_size::<MonochromeSprite>(&shader, "MonochromeSprite");
         check_shader_struct_size::<BladePolychromeSprite>(&shader, "PolychromeSprite");
+        check_shader_struct_size::<GroupSpriteParams>(&shader, "GroupSpriteParams");
 
         // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
         let blend_mode = match surface_info.alpha {
@@ -385,6 +407,20 @@ impl BladePipelines {
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
             }),
+            groups: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "groups",
+                data_layouts: &[&ShaderGroupSpritesData::layout()],
+                vertex: shader.at("vs_group_sprite"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_group_sprite")),
+                color_targets,
+                multisample_state: gpu::MultisampleState::default(),
+            }),
         }
     }
 
@@ -397,6 +433,7 @@ impl BladePipelines {
         gpu.destroy_render_pipeline(&mut self.mono_sprites);
         gpu.destroy_render_pipeline(&mut self.poly_sprites);
         gpu.destroy_render_pipeline(&mut self.surfaces);
+        gpu.destroy_render_pipeline(&mut self.groups);
     }
 }
 
@@ -426,7 +463,12 @@ pub struct BladeRenderer {
     path_intermediate_msaa_texture: Option<gpu::Texture>,
     path_intermediate_msaa_texture_view: Option<gpu::TextureView>,
     rendering_parameters: RenderingParameters,
+    /// gpuijs patch: where groups draw before they are composited, one per nesting level.
+    group_textures: Vec<(gpu::Texture, gpu::TextureView)>,
 }
+
+/// gpuijs patch: how deep groups may nest and still composite; deeper groups draw uncomposited.
+const MAX_GROUP_DEPTH: usize = 3;
 
 impl BladeRenderer {
     pub fn new<I: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle>(
@@ -495,6 +537,17 @@ impl BladeRenderer {
             .unwrap()
         };
 
+        let group_textures = (0..MAX_GROUP_DEPTH)
+            .map(|_| {
+                create_group_texture(
+                    &context.gpu,
+                    surface.info().format,
+                    config.size.width.max(1),
+                    config.size.height.max(1),
+                )
+            })
+            .collect();
+
         Ok(Self {
             gpu: Arc::clone(&context.gpu),
             surface,
@@ -512,6 +565,7 @@ impl BladeRenderer {
             path_intermediate_msaa_texture,
             path_intermediate_msaa_texture_view,
             rendering_parameters,
+            group_textures,
         })
     }
 
@@ -593,6 +647,20 @@ impl BladeRenderer {
                 .unzip();
             self.path_intermediate_msaa_texture = path_intermediate_msaa_texture;
             self.path_intermediate_msaa_texture_view = path_intermediate_msaa_texture_view;
+            for (texture, view) in std::mem::take(&mut self.group_textures) {
+                self.gpu.destroy_texture_view(view);
+                self.gpu.destroy_texture(texture);
+            }
+            self.group_textures = (0..MAX_GROUP_DEPTH)
+                .map(|_| {
+                    create_group_texture(
+                        &self.gpu,
+                        self.surface.info().format,
+                        gpu_size.width.max(1),
+                        gpu_size.height.max(1),
+                    )
+                })
+                .collect();
         }
     }
 
@@ -718,12 +786,76 @@ impl BladeRenderer {
         self.gpu.destroy_texture(self.path_intermediate_texture);
         self.gpu
             .destroy_texture_view(self.path_intermediate_texture_view);
+        for (texture, view) in std::mem::take(&mut self.group_textures) {
+            self.gpu.destroy_texture_view(view);
+            self.gpu.destroy_texture(texture);
+        }
         if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
             self.gpu.destroy_texture(msaa_texture);
         }
         if let Some(msaa_view) = self.path_intermediate_msaa_texture_view {
             self.gpu.destroy_texture_view(msaa_view);
         }
+    }
+
+    /// gpuijs patch: composites a group's offscreen pixels into `target` with the group's
+    /// effect: the transform places them, the color matrix applies CSS `filter`, and the
+    /// opacity scales alpha. `source_depth` is the 1-based nesting level the group drew into.
+    fn composite_group(
+        &mut self,
+        effect: GroupEffect,
+        source_depth: usize,
+        target: gpu::TextureView,
+        globals: GlobalParams,
+    ) {
+        let (_, src_view) = self.group_textures[source_depth - 1];
+        let [r, g, b, a] = effect
+            .filter
+            .map(|(filter, _)| filter.matrix)
+            .unwrap_or(crate::Filter::IDENTITY.matrix);
+        let group_locals = GroupSpriteParams {
+            rotation_scale: [
+                effect.transform.rotation_scale[0][0],
+                effect.transform.rotation_scale[0][1],
+                effect.transform.rotation_scale[1][0],
+                effect.transform.rotation_scale[1][1],
+            ],
+            translation_opacity: [
+                effect.transform.translation[0],
+                effect.transform.translation[1],
+                effect.opacity,
+                0.0,
+            ],
+            rows: [
+                [r[0], r[1], r[2], r[3]],
+                [g[0], g[1], g[2], g[3]],
+                [b[0], b[1], b[2], b[3]],
+                [a[0], a[1], a[2], a[3]],
+            ],
+            offset: [r[4], g[4], b[4], a[4]],
+        };
+        let mut pass = self.command_encoder.render(
+            "group composite",
+            gpu::RenderTargetSet {
+                colors: &[gpu::RenderTarget {
+                    view: target,
+                    init_op: gpu::InitOp::Load,
+                    finish_op: gpu::FinishOp::Store,
+                }],
+                depth_stencil: None,
+            },
+        );
+        let mut encoder = pass.with(&self.pipelines.groups);
+        encoder.bind(
+            0,
+            &ShaderGroupSpritesData {
+                globals,
+                group_locals,
+                t_sprite: src_view,
+                s_sprite: self.atlas_sampler,
+            },
+        );
+        encoder.draw(0, 4, 0, 1);
     }
 
     pub fn draw(&mut self, scene: &Scene) {
@@ -748,11 +880,12 @@ impl BladeRenderer {
             pad: 0,
         };
 
+        let frame_view = frame.texture_view();
         let mut pass = self.command_encoder.render(
             "main",
             gpu::RenderTargetSet {
                 colors: &[gpu::RenderTarget {
-                    view: frame.texture_view(),
+                    view: frame_view,
                     init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
                     finish_op: gpu::FinishOp::Store,
                 }],
@@ -760,8 +893,70 @@ impl BladeRenderer {
             },
         );
 
+        // gpuijs patch: a group's batches draw into the offscreen texture of its nesting level,
+        // which is composited into the enclosing group's texture (or the surface) with the
+        // group's effect when the group's batches end. Groups nested deeper draw unaffected.
+        let mut groups: Vec<(usize, GroupEffect)> = Vec::new();
+        let mut current_target = frame_view;
+
         profiling::scope!("render pass");
         for batch in scene.batches() {
+            // gpuijs patch: bring the open group stack to what this batch draws under, closing
+            // (compositing) ended groups and opening (clearing) started ones.
+            let mut next: Vec<(usize, GroupEffect)> = scene.groups_at(batch.order()).collect();
+            next.truncate(MAX_GROUP_DEPTH);
+            if next.iter().map(|g| g.0).ne(groups.iter().map(|g| g.0)) {
+                drop(pass);
+                let common = groups
+                    .iter()
+                    .zip(&next)
+                    .take_while(|(a, b)| a.0 == b.0)
+                    .count();
+                while groups.len() > common {
+                    let (_, effect) = groups.pop().unwrap_or_else(|| unreachable!());
+                    let depth = groups.len();
+                    let target = match depth.checked_sub(1) {
+                        Some(d) => self.group_textures[d].1,
+                        None => frame_view,
+                    };
+                    self.composite_group(effect, depth + 1, target, globals);
+                }
+                // Every level opened here starts out empty.
+                let opened = next.len() > groups.len();
+                for depth in (groups.len() + 1)..next.len() {
+                    let view = self.group_textures[depth - 1].1;
+                    self.command_encoder.render(
+                        "group clear",
+                        gpu::RenderTargetSet {
+                            colors: &[gpu::RenderTarget {
+                                view,
+                                init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+                                finish_op: gpu::FinishOp::Store,
+                            }],
+                            depth_stencil: None,
+                        },
+                    );
+                }
+                groups = next;
+                current_target = match groups.len().checked_sub(1) {
+                    Some(d) => self.group_textures[d].1,
+                    None => frame_view,
+                };
+                pass = self.command_encoder.render(
+                    "main",
+                    gpu::RenderTargetSet {
+                        colors: &[gpu::RenderTarget {
+                            view: current_target,
+                            init_op: match opened {
+                                true => gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+                                false => gpu::InitOp::Load,
+                            },
+                            finish_op: gpu::FinishOp::Store,
+                        }],
+                        depth_stencil: None,
+                    },
+                );
+            }
             match batch {
                 PrimitiveBatch::Quads(quads) => {
                     let quads: Vec<_> = quads
@@ -808,7 +1003,7 @@ impl BladeRenderer {
                         "main",
                         gpu::RenderTargetSet {
                             colors: &[gpu::RenderTarget {
-                                view: frame.texture_view(),
+                                view: current_target,
                                 init_op: gpu::InitOp::Load,
                                 finish_op: gpu::FinishOp::Store,
                             }],
@@ -1003,6 +1198,16 @@ impl BladeRenderer {
         }
         drop(pass);
 
+        // gpuijs patch: groups still open at the last batch composite now.
+        while let Some((_, effect)) = groups.pop() {
+            let depth = groups.len();
+            let target = match depth.checked_sub(1) {
+                Some(d) => self.group_textures[d].1,
+                None => frame_view,
+            };
+            self.composite_group(effect, depth + 1, target, globals);
+        }
+
         self.command_encoder.present(frame);
         let sync_point = self.gpu.submit(&mut self.command_encoder);
 
@@ -1040,6 +1245,41 @@ fn create_path_intermediate_texture(
         texture,
         gpu::TextureViewDesc {
             name: "path intermediate view",
+            format,
+            dimension: gpu::ViewDimension::D2,
+            subresources: &Default::default(),
+        },
+    );
+    (texture, texture_view)
+}
+
+/// gpuijs patch: a viewport-sized texture a group paints into before compositing: renderable
+/// and sampleable.
+fn create_group_texture(
+    gpu: &gpu::Context,
+    format: gpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = gpu.create_texture(gpu::TextureDesc {
+        name: "group offscreen",
+        format,
+        size: gpu::Extent {
+            width,
+            height,
+            depth: 1,
+        },
+        array_layer_count: 1,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        usage: gpu::TextureUsage::COPY | gpu::TextureUsage::RESOURCE | gpu::TextureUsage::TARGET,
+        external: None,
+    });
+    let texture_view = gpu.create_texture_view(
+        texture,
+        gpu::TextureViewDesc {
+            name: "group offscreen view",
             format,
             dimension: gpu::ViewDimension::D2,
             subresources: &Default::default(),

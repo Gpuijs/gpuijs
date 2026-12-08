@@ -2607,8 +2607,7 @@ impl Window {
         let filter = style.filter.filter(|f| *f != Filter::IDENTITY);
         // Fully transparent paints nothing either way, without an offscreen pass. A filter
         // changes even a box alone, an image's pixels.
-        let group = cfg!(target_os = "macos")
-            && (has_children || filter.is_some() || transform.is_some())
+        let group = (has_children || filter.is_some() || transform.is_some())
             && (opacity.is_some_and(|o| o < 1.0) || transform.is_some() || filter.is_some())
             && opacity.is_none_or(|o| o > 0.0);
         if !group {

@@ -1385,3 +1385,60 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
 
     return ycbcr_to_RGB * y_cb_cr;
 }
+
+// --- group compositing (gpuijs patch) --- //
+
+// A group's pixels, drawn offscreen, are composited once with the group's effect: the
+// transform places them, the color matrix applies CSS `filter`, and the opacity scales alpha.
+// All fields vec4-sized so the Rust and uniform layouts agree.
+struct GroupSpriteParams {
+    // rotation_scale row-major: (m00, m01, m10, m11)
+    rotation_scale: vec4<f32>,
+    // translation x, y, then the group's opacity in z
+    translation_opacity: vec4<f32>,
+    // the filter color matrix, a row each
+    rows: array<vec4<f32>, 4>,
+    offset: vec4<f32>,
+}
+var<uniform> group_locals: GroupSpriteParams;
+
+struct GroupSpriteVarying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) texture_coords: vec2<f32>,
+}
+
+@vertex
+fn vs_group_sprite(@builtin(vertex_index) vertex_id: u32) -> GroupSpriteVarying {
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+    var viewport: Bounds;
+    viewport.origin = vec2<f32>(0.0, 0.0);
+    viewport.size = globals.viewport_size;
+    let rs = group_locals.rotation_scale;
+    let transform = TransformationMatrix(
+        mat2x2<f32>(vec2<f32>(rs.x, rs.y), vec2<f32>(rs.z, rs.w)),
+        group_locals.translation_opacity.xy,
+    );
+    var out = GroupSpriteVarying();
+    out.position = to_device_position_transformed(unit_vertex, viewport, transform);
+    out.texture_coords = unit_vertex;
+    return out;
+}
+
+// The group's premultiplied pixels, recolored by CSS `filter`'s color matrix (which works on
+// unpremultiplied color) and scaled by the group's opacity.
+@fragment
+fn fs_group_sprite(input: GroupSpriteVarying) -> @location(0) vec4<f32> {
+    let pixel = textureSample(t_sprite, s_sprite, input.texture_coords);
+    var color = vec4<f32>(0.0);
+    if (pixel.a > 0.0) {
+        color = vec4<f32>(pixel.rgb / pixel.a, pixel.a);
+    }
+    let recolored = vec4<f32>(
+        dot(group_locals.rows[0], color),
+        dot(group_locals.rows[1], color),
+        dot(group_locals.rows[2], color),
+        dot(group_locals.rows[3], color),
+    ) + group_locals.offset;
+    let clamped = saturate(recolored);
+    return vec4<f32>(clamped.rgb * clamped.a, clamped.a) * group_locals.translation_opacity.z;
+}
