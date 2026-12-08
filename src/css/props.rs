@@ -271,10 +271,6 @@ pub struct Builder<'f> {
     translate_property: [(f32, f32); 2],
     /// Whether `translate` was explicitly set. A zero is then a real keyframe value, not a missing one.
     translate_seen: bool,
-    /// The translation of the winning `transform` list, in the same form. They are kept separate
-    /// while declarations cascade: a later value of either property replaces that property only,
-    /// then the two compose in `finish`.
-    transform_translate: [(f32, f32); 2],
     /// The winning independent `rotate` and `scale` properties.
     rotate_property: Option<f32>,
     scale_property: Option<Point<f32>>,
@@ -721,7 +717,6 @@ impl<'f> Builder<'f> {
             order: 0,
             translate_property: [(0.0, 0.0); 2],
             translate_seen: false,
-            transform_translate: [(0.0, 0.0); 2],
             rotate_property: None,
             scale_property: None,
             transform_parts: None,
@@ -763,14 +758,63 @@ impl<'f> Builder<'f> {
     }
 
     pub fn finish(mut self) -> (StyleRefinement, Disp) {
-        // `translate` and the translations inside `transform` both move the box in the final
-        // coordinate space. Fold their fraction and px parts per axis; Taffy resolves Calc as
-        // fraction×size + px. Keeping both sources separate until here also means a cascading
-        // `transform: none` can't erase the independent `translate` property.
+        // Independent transforms compose in the order translate, rotate, scale, then the
+        // `transform` list. Their linear parts are matrices; keep the independent product apart
+        // from the winning transform list until here because declaration order between different
+        // properties does not change that order.
+        let individual = self
+            .rotate_property
+            .map_or(Linear::IDENTITY, Linear::rotate)
+            .multiply(
+                self.scale_property
+                    .map_or(Linear::IDENTITY, |s| Linear::scale(s.x, s.y)),
+            );
+        let transform = self.transform_parts.as_ref();
+
+        // Translations recorded inside `transform` sit wherever their function appeared in the
+        // list. The independent linear transform is outside the whole list, so it transforms even
+        // a first `translate()` or a matrix's x/y translation. Fold the resulting final offsets
+        // with the independent `translate` property; Taffy resolves Calc as fraction×size + px.
+        let mut sum_px = (0.0, 0.0);
+        let mut sum_frac = (0.0, 0.0);
+        let mut after_frac = (0.0, 0.0);
+        if let Some(t) = transform {
+            let final_linear = individual.multiply(t.matrix);
+            for translation in &t.translations {
+                let prefix = individual.multiply(translation.prefix);
+                let (tx, ty) = prefix.apply(translation.pixels.0, translation.pixels.1);
+                sum_px = (sum_px.0 + tx, sum_px.1 + ty);
+                let (x, y) = translation.fraction;
+                if x == 0.0 && y == 0.0 {
+                    continue;
+                }
+                if prefix.b.abs() < 1e-5 && prefix.c.abs() < 1e-5 {
+                    // A diagonal prefix (identity or pure scales) keeps the percentage axis-aligned;
+                    // fold it into the final offset, scaled by the prefix.
+                    sum_frac = (sum_frac.0 + prefix.a * x, sum_frac.1 + prefix.d * y);
+                } else if translation.prefix.approx(t.matrix) {
+                    // After the whole linear transform it moves along the transformed axes.
+                    after_frac = (after_frac.0 + x, after_frac.1 + y);
+                } else if let Some(inverse) = t.matrix.inverse() {
+                    // The independent linear cancels in final^-1 · prefix, so use transform-only
+                    // matrices here: after_frac is re-transformed by the full final linear later.
+                    let q = inverse.multiply(translation.prefix);
+                    if q.c.abs() < 1e-5 && q.b.abs() < 1e-5 {
+                        after_frac = (after_frac.0 + q.a * x, after_frac.1 + q.d * y);
+                    } else {
+                        // shortcut: a percentage through a partly-rotating intermediate matrix
+                        // mixes width with height, which DefiniteLength can't express.
+                        after_frac = (after_frac.0 + x, after_frac.1 + y);
+                    }
+                } else {
+                    after_frac = (after_frac.0 + x, after_frac.1 + y);
+                }
+            }
+        }
         let parts = |i: usize| {
             (
-                self.translate_property[i].0 + self.transform_translate[i].0,
-                self.translate_property[i].1 + self.transform_translate[i].1,
+                self.translate_property[i].0 + [sum_frac.0, sum_frac.1][i],
+                self.translate_property[i].1 + [sum_px.0, sum_px.1][i],
             )
         };
         let (x, y) = (parts(0), parts(1));
@@ -782,31 +826,33 @@ impl<'f> Builder<'f> {
             _ => Some(point(x, y)),
         };
         self.s.translate_px = None;
+        // A translate in % following a rotation (sonner's `rotate(30deg) translate(146%)`) is
+        // resolved against the laid-out size when painting.
+        self.s.translate_after = match length_pair(after_frac, (0.0, 0.0)) {
+            (x, y) if is_zero_length(x) && is_zero_length(y) => None,
+            (x, y) => Some(point(x, y)),
+        };
 
-        // Independent transforms compose in the order translate, rotate, scale, then the
-        // `transform` list. Rotation and scale are linear: multiply their matrices exactly,
-        // then use the same rotate/x-skew/scale decomposition matrix() uses. A later value of
-        // either property replaces only that property because each is tracked apart until here.
-        let individual = self
-            .rotate_property
-            .map_or(Linear::IDENTITY, Linear::rotate)
-            .multiply(
-                self.scale_property
-                    .map_or(Linear::IDENTITY, |s| Linear::scale(s.x, s.y)),
-            );
-        let transform = self.transform_parts;
+        // Multiply the linear matrices exactly, then use the same rotate/x-skew/scale
+        // decomposition matrix() uses. A later value of either property replaces only that
+        // property because each is tracked apart until here.
         let linear = transform.map_or(individual, |t| individual.multiply(t.matrix));
         let exact = matrix_parts(linear.a, linear.b, linear.c, linear.d);
-        let uniform = |s: Option<Point<f32>>| s.is_none_or(|s| s.x == s.y && s.x > 0.0);
-        let winding = uniform(self.scale_property)
-            .then(|| {
-                self.rotate_property.unwrap_or(0.0)
-                    + transform.and_then(|t| t.winding).unwrap_or(0.0)
-            })
+        let winding = (self.rotate_property.unwrap_or(0.0)
+            + transform.and_then(|t| t.winding).unwrap_or(0.0));
+        let winding = Some(winding)
+            .filter(|w| *w != 0.0)
             .filter(|_| transform.is_none_or(|t| t.winding.is_some()));
         match exact {
             Some((deg, skew_x, scale)) => {
-                let deg = winding.unwrap_or(deg);
+                // Overriding the decomposed angle with the unwrapped winding is only exact when
+                // the matrix is a pure rotate·scale (no skew); otherwise the decomposition's
+                // rotation is entangled with the skew and must stand.
+                let deg = if skew_x.abs() < 1e-5 {
+                    winding.unwrap_or(deg)
+                } else {
+                    deg
+                };
                 self.s.rotate = (deg != 0.0).then_some(deg);
                 self.s.scale = (scale.x != 1.0 || scale.y != 1.0).then_some(scale);
                 self.s.skew = (skew_x != 0.0).then_some(point(skew_x, 0.0));
@@ -823,6 +869,13 @@ impl<'f> Builder<'f> {
                     };
                     self.s.scale = scale.filter(|s| s.x != 1.0 || s.y != 1.0);
                     self.s.skew = (t.skew != Point::default()).then_some(t.skew);
+                } else {
+                    // No transform list: the singular matrix is the independent properties' own,
+                    // which need no decomposition — write them through (scale: 0 must collapse).
+                    self.s.rotate = self.rotate_property.filter(|r| *r != 0.0);
+                    self.s.scale = self
+                        .scale_property
+                        .filter(|s| s.x != 1.0 || s.y != 1.0);
                 }
             }
         }
@@ -1575,9 +1628,7 @@ impl<'f> Builder<'f> {
                 // order it is not. Percent translations can't fold into a px matrix, so remember
                 // where in the product they appeared and resolve them against the final matrix below.
                 let mut linear = Linear::IDENTITY;
-                let mut sum_px = (0.0, 0.0);
-                let mut sum_frac = (0.0, 0.0);
-                let mut frac_translates = Vec::new();
+                let mut translations = Vec::new();
                 // Singular matrices have no inverse decomposition; fall back to the old approximate
                 // composition there (scale(0) still collapses its axis as before).
                 let (mut rotate, mut scale) = (None::<f32>, None::<Point<f32>>);
@@ -1663,49 +1714,22 @@ impl<'f> Builder<'f> {
                     }
                     let Some((x, y)) = translation else { continue };
                     let (Some((xf, xp)), Some((yf, yp))) = (x, y) else { continue };
-                    let (tx, ty) = prefix.apply(xp, yp);
-                    sum_px = (sum_px.0 + tx, sum_px.1 + ty);
-                    if xf != 0.0 || yf != 0.0 {
-                        frac_translates.push((prefix, (xf, yf)));
-                    }
-                }
-                let mut after_frac = (0.0, 0.0);
-                for (prefix, (x, y)) in frac_translates {
-                    if prefix.is_identity() {
-                        // Before every linear transform it is already a final, axis-aligned offset.
-                        sum_frac = (sum_frac.0 + x, sum_frac.1 + y);
-                    } else if prefix.approx(linear) {
-                        // After the whole linear transform it moves along the transformed axes.
-                        after_frac = (after_frac.0 + x, after_frac.1 + y);
-                    } else if let Some(inverse) = linear.inverse() {
-                        let q = inverse.multiply(prefix);
-                        if q.c.abs() < 1e-5 && q.b.abs() < 1e-5 {
-                            after_frac = (after_frac.0 + q.a * x, after_frac.1 + q.d * y);
-                        } else {
-                            // shortcut: a percentage through a partly-rotating intermediate matrix
-                            // mixes width with height, which DefiniteLength can't express.
-                            after_frac = (after_frac.0 + x, after_frac.1 + y);
-                        }
-                    } else {
-                        after_frac = (after_frac.0 + x, after_frac.1 + y);
-                    }
+                    translations.push(TransformTranslation {
+                        prefix,
+                        fraction: (xf, yf),
+                        pixels: (xp, yp),
+                    });
                 }
                 // A later `transform` replaces only earlier `transform` translations and linear
                 // parts. The independent properties are added in `finish`, as CSS composes them.
-                self.transform_translate = [(sum_frac.0, sum_px.0), (sum_frac.1, sum_px.1)];
                 self.transform_parts = Some(TransformParts {
                     matrix: linear,
                     winding: winding_ok.then_some(rotate.unwrap_or(0.0)),
                     rotate,
                     scale,
                     skew,
+                    translations,
                 });
-                // A translate in % following a rotation (sonner's `rotate(30deg) translate(146%)`) is
-                // resolved against the laid-out size when painting.
-                self.s.translate_after = match length_pair(after_frac, (0.0, 0.0)) {
-                    (x, y) if is_zero_length(x) && is_zero_length(y) => None,
-                    (x, y) => Some(point(x, y)),
-                };
             }
             P::ContainerType(t) => {
                 self.contain_inline = matches!(t, ContainerType::InlineSize | ContainerType::Size)
@@ -2653,13 +2677,22 @@ impl Builder<'_> {
 
 /// The winning `transform` list's linear matrix, its unwrapped rotation when the list preserves
 /// one (a spinner's 360deg), and the old approximate parts used only when the matrix is singular.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct TransformParts {
     matrix: Linear,
     winding: Option<f32>,
     rotate: Option<f32>,
     scale: Option<Point<f32>>,
     skew: Point<f32>,
+    translations: Vec<TransformTranslation>,
+}
+
+/// One translate function's offsets and the transform-list matrix accumulated before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TransformTranslation {
+    prefix: Linear,
+    fraction: (f32, f32),
+    pixels: (f32, f32),
 }
 
 /// The linear part of a 2D affine transform: x' = a·x + c·y, y' = b·x + d·y.

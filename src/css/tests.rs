@@ -985,6 +985,71 @@ fn a_keyframed_full_turn_keeps_its_winding() {
 }
 
 
+
+#[test]
+fn independent_rotation_turns_transform_translations() {
+    let px_len = |l: DefiniteLength| match l {
+        DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => f32::from(p),
+        _ => f32::NAN,
+    };
+    for css in [
+        ".a { rotate: 90deg; transform: translate(10px, 0) }",
+        ".a { transform: translate(10px, 0); rotate: 90deg }",
+    ] {
+        let c = inner(css, "a");
+        let t = c.base.translate.expect("translation");
+        assert!(px_len(t.x).abs() < 1e-4, "x in {css}");
+        assert!((px_len(t.y) - 10.0).abs() < 1e-4, "y in {css}");
+    }
+
+    // A percentage at the end stays in the rotated local axes for the renderer to resolve.
+    let percent = inner(".a { rotate: 90deg; transform: translate(100%, 0) }", "a");
+    assert_eq!(percent.base.translate, None);
+    assert_eq!(
+        percent.base.translate_after,
+        Some(gpui::point(DefiniteLength::Fraction(1.0), pxd(0.0).unwrap()))
+    );
+}
+
+
+#[test]
+fn singular_independent_scale_collapses() {
+    // scale: 0 must collapse the element even though the matrix has no exact decomposition.
+    let zero = inner(".a { scale: 0 }", "a");
+    assert_eq!(zero.base.scale, Some(gpui::point(0.0, 0.0)));
+    let partial = inner(".a { rotate: 90deg; scale: 0 1 }", "a");
+    assert_eq!(partial.base.scale, Some(gpui::point(0.0, 1.0)));
+    assert!((partial.base.rotate.unwrap() - 90.0).abs() < 1e-4);
+}
+
+#[test]
+fn independent_scale_folds_leading_percentage_translation() {
+    // scale(2,1) before a leading translate(100%,0): the x percentage doubles exactly.
+    let c = inner(".a { scale: 2 1; transform: translate(100%, 0) }", "a");
+    assert_eq!(
+        c.base.translate,
+        Some(gpui::point(DefiniteLength::Fraction(2.0), pxd(0.0).unwrap()))
+    );
+    assert_eq!(c.base.translate_after, None);
+}
+
+#[test]
+fn independent_full_turn_keeps_winding_with_scale() {
+    // rotate: 360deg with a constant non-uniform scale must still spin halfway.
+    let c = inner(
+        "@keyframes rs { to { rotate: 360deg; scale: 2 1 } } .s { animation: rs 1s linear infinite }",
+        "s",
+    );
+    let a = c.animation.expect("animation");
+    let mut halfway = StyleRefinement::default();
+    a.sample(&Look::of(&halfway), 0.5).unwrap().apply(&mut halfway);
+    assert!(
+        (halfway.rotate.unwrap_or(0.0) - 180.0).abs() < 1e-3,
+        "got {:?}",
+        halfway.rotate
+    );
+}
+
 #[test]
 fn independent_rotate_scale_and_transform_compose() {
     let scaled = inner(".a { transform: scale(2); scale: 3 }", "a");
