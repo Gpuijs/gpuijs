@@ -904,7 +904,7 @@ fn translate_from_property_and_transform() {
 fn translate_after_rotate_moves_along_the_rotated_axes() {
     // sonner's spinner bars: the % translate needs the box size, so the renderer resolves it.
     let bar = inner(".b { transform: rotate(30deg) translate(146%) }", "b");
-    assert_eq!(bar.base.rotate, Some(30.0));
+    assert!((bar.base.rotate.unwrap() - 30.0).abs() < 1e-4);
     assert_eq!(bar.base.translate, None);
     let after = bar.base.translate_after.expect("kept for the renderer");
     assert_eq!(
@@ -935,19 +935,27 @@ fn matrix_transforms_decompose_to_the_renderer_transform() {
         other => panic!("px length, got {other:?}"),
     };
     let t = inner(".m { transform: matrix(1, 0, 0, 1, 10, 20) }", "m");
-    let after = t.base.translate_after.expect("matrix translation");
-    assert_eq!((px_len(after.x), px_len(after.y)), (10.0, 20.0));
+    let translate = t.base.translate.expect("matrix translation");
+    assert_eq!((px_len(translate.x), px_len(translate.y)), (10.0, 20.0));
+    assert_eq!(t.base.translate_after, None);
 
-    // rotate(30deg) translate(10px, 0) as one matrix. The inverse-rotated `after` is what the
-    // renderer turns back into exactly 10px right.
+    // rotate(30deg) and translate(10px, 0) as one matrix: the translation is the matrix's final
+    // 10px offset, untransformed by its rotation.
     let r30 = 30.0_f32.to_radians();
     let (cos, sin) = (r30.cos(), r30.sin());
     let css = format!(".m {{ transform: matrix({cos}, {sin}, {}, {cos}, 10, 0) }}", -sin);
     let m = inner(&css, "m");
     assert!((m.base.rotate.unwrap() - 30.0).abs() < 1e-4);
-    let after = m.base.translate_after.expect("matrix translation");
-    assert!((px_len(after.x) - 8.660254).abs() < 1e-4);
-    assert!((px_len(after.y) + 5.0).abs() < 1e-4);
+    let translate = m.base.translate.expect("matrix translation");
+    assert!((px_len(translate.x) - 10.0).abs() < 1e-4);
+    assert!(px_len(translate.y).abs() < 1e-4);
+    assert_eq!(m.base.translate_after, None);
+
+    // Transform-list order decides whether a matrix's translation is scaled.
+    let before = inner(".m { transform: matrix(1, 0, 0, 1, 10, 0) scale(2) }", "m");
+    assert!((px_len(before.base.translate.unwrap().x) - 10.0).abs() < 1e-4);
+    let after_scale = inner(".m { transform: scale(2) matrix(1, 0, 0, 1, 10, 0) }", "m");
+    assert!((px_len(after_scale.base.translate.unwrap().x) - 20.0).abs() < 1e-4);
 
     // An arbitrary invertible matrix reconstructs its four linear coefficients from rotate,
     // skewX and scale in the renderer's order (rotate · skew · scale).
@@ -1324,12 +1332,25 @@ fn rotate_scale_z_index_and_svg_paint() {
     let canvas = inner(".s { background-color: Canvas; color: CanvasText }", "s");
     assert_eq!((fill_color(&canvas.base.background), canvas.color), (Some(gpui::white()), gpui::black()));
     let k = inner(".k { transform: skew(10deg, 5deg) skewX(5deg) }", "k");
-    assert_eq!(k.base.skew, Some(gpui::point(15.0, 5.0)));
+    // Combined skews don't add as angles: recompose the renderer's rotate·skewX·scale and
+    // compare it with the two CSS skew matrices multiplied in transform-list order.
+    let deg = k.base.rotate.unwrap_or(0.0).to_radians();
+    let kx = k.base.skew.unwrap_or_default().x.to_radians().tan();
+    let sc = k.base.scale.unwrap_or(gpui::point(1.0, 1.0));
+    let (sin, cos) = deg.sin_cos();
+    let got = [
+        [cos * sc.x, (cos * kx - sin) * sc.y],
+        [sin * sc.x, (sin * kx + cos) * sc.y],
+    ];
+    let (x1, y1, x2) = (10f32.to_radians().tan(), 5f32.to_radians().tan(), 5f32.to_radians().tan());
+    let want = [[1.0, x1 + x2], [y1, y1 * x2 + 1.0]];
+    for (got, want) in got.into_iter().flatten().zip(want.into_iter().flatten()) {
+        assert!((got - want).abs() < 1e-4, "{got} != {want}");
+    }
     let t = inner(".t { transform: rotate(45deg) scale(2) }", "t");
-    assert_eq!(
-        (t.base.rotate, t.base.scale),
-        (Some(45.0), Some(gpui::point(2.0, 2.0)))
-    );
+    assert!((t.base.rotate.unwrap() - 45.0).abs() < 1e-4);
+    let scale = t.base.scale.unwrap();
+    assert!((scale.x - 2.0).abs() < 1e-4 && (scale.y - 2.0).abs() < 1e-4);
 }
 
 #[test]

@@ -1470,106 +1470,144 @@ impl<'f> Builder<'f> {
             }
             // Only the translate parts of a transform list; other functions are reported.
             P::Transform(list, _) => {
-                // The list composes as translate(`sum`), rotate, scale, translate(`after`), about the
-                // center. A translate following a rotation moves along the rotated axes: in px it
-                // folds into `sum`; in % of the box it needs the box's size, so it stays in `after`.
-                // shortcut: rotations and scales are each summed into one, as if every rotation came
-                // before every scale and before any `after` translate.
-                let mut sum = (Lp::Px(0.0), Lp::Px(0.0));
-                let mut after = (Lp::Px(0.0), Lp::Px(0.0));
+                // Transform functions compose as matrices from left to right. Track their linear
+                // parts exactly, and each translation by the linear part accumulated before it:
+                // in `scale(2) matrix(..., 10, 0)` the matrix's 10px is scaled; in the reverse
+                // order it is not. Percent translations can't fold into a px matrix, so remember
+                // where in the product they appeared and resolve them against the final matrix below.
+                let mut linear = Linear::IDENTITY;
+                let mut sum_px = (0.0, 0.0);
+                let mut sum_frac = (0.0, 0.0);
+                let mut frac_translates = Vec::new();
+                // Singular matrices have no inverse decomposition; fall back to the old approximate
+                // composition there (scale(0) still collapses its axis as before).
                 let (mut rotate, mut scale) = (None::<f32>, None::<Point<f32>>);
                 let mut skew = Point::<f32>::default();
                 for f in &list.0 {
-                    let (x, y) = match f {
-                        Transform::Translate(x, y) | Transform::Translate3d(x, y, _) => (self.lp(x), self.lp(y)),
-                        Transform::TranslateX(x) => (self.lp(x), Some(Lp::Px(0.0))),
-                        Transform::TranslateY(y) => (Some(Lp::Px(0.0)), self.lp(y)),
-                        Transform::TranslateZ(_) | Transform::Perspective(_) => continue,
+                    let prefix = linear;
+                    let mut translation = None;
+                    match f {
+                        Transform::Translate(x, y) | Transform::Translate3d(x, y, _) => {
+                            translation = Some((self.lp_parts(x), self.lp_parts(y)));
+                        }
+                        Transform::TranslateX(x) => {
+                            translation = Some((self.lp_parts(x), Some((0.0, 0.0))));
+                        }
+                        Transform::TranslateY(y) => {
+                            translation = Some((Some((0.0, 0.0)), self.lp_parts(y)));
+                        }
+                        Transform::TranslateZ(_) | Transform::Perspective(_) => {}
                         Transform::Rotate(a) | Transform::RotateZ(a) => {
+                            linear = linear.multiply(Linear::rotate(a.to_degrees()));
                             *rotate.get_or_insert(0.0) += a.to_degrees();
-                            continue;
                         }
                         Transform::Scale(x, y) | Transform::Scale3d(x, y, _) => {
-                            scale_by(&mut scale, number(x), number(y));
-                            continue;
+                            let (x, y) = (number(x), number(y));
+                            linear = linear.multiply(Linear::scale(x, y));
+                            scale_by(&mut scale, x, y);
                         }
                         Transform::ScaleX(x) => {
-                            scale_by(&mut scale, number(x), 1.0);
-                            continue;
+                            let x = number(x);
+                            linear = linear.multiply(Linear::scale(x, 1.0));
+                            scale_by(&mut scale, x, 1.0);
                         }
                         Transform::ScaleY(y) => {
-                            scale_by(&mut scale, 1.0, number(y));
-                            continue;
+                            let y = number(y);
+                            linear = linear.multiply(Linear::scale(1.0, y));
+                            scale_by(&mut scale, 1.0, y);
                         }
-                        Transform::ScaleZ(_) => continue,
-                        // shortcut: skews are summed like rotations, and a translate after one ignores it.
+                        Transform::ScaleZ(_) => {}
                         Transform::Skew(x, y) => {
-                            skew = point(skew.x + x.to_degrees(), skew.y + y.to_degrees());
-                            continue;
+                            let (x, y) = (x.to_degrees(), y.to_degrees());
+                            linear = linear.multiply(Linear::skew(x, y));
+                            skew = point(skew.x + x, skew.y + y);
                         }
                         Transform::SkewX(x) => {
-                            skew.x += x.to_degrees();
-                            continue;
+                            let x = x.to_degrees();
+                            linear = linear.multiply(Linear::skew(x, 0.0));
+                            skew.x += x;
                         }
                         Transform::SkewY(y) => {
-                            skew.y += y.to_degrees();
-                            continue;
+                            let y = y.to_degrees();
+                            linear = linear.multiply(Linear::skew(0.0, y));
+                            skew.y += y;
                         }
                         Transform::Matrix(m) => {
-                            let Some((deg, skew_x, matrix_scale, inverse)) = matrix_parts(m.a, m.b, m.c, m.d) else {
-                                warn_once("singular matrix() transforms");
-                                continue;
-                            };
-                            *rotate.get_or_insert(0.0) += deg;
-                            skew.x += skew_x;
-                            scale_by(&mut scale, matrix_scale.x, matrix_scale.y);
-                            // A matrix's translation is not transformed by its linear part. The
-                            // renderer applies `after` through that part, so store t / A instead.
-                            let (x, y) = inverse(m.e, m.f);
-                            after = (add(after.0, Lp::Px(x)), add(after.1, Lp::Px(y)));
-                            continue;
+                            linear = linear.multiply(Linear {
+                                a: m.a,
+                                b: m.b,
+                                c: m.c,
+                                d: m.d,
+                            });
+                            if let Some((deg, skew_x, matrix_scale)) = matrix_parts(m.a, m.b, m.c, m.d) {
+                                *rotate.get_or_insert(0.0) += deg;
+                                skew.x += skew_x;
+                                scale_by(&mut scale, matrix_scale.x, matrix_scale.y);
+                            }
+                            translation = Some((Some((0.0, m.e)), Some((0.0, m.f))));
                         }
                         _ => {
                             warn_once("transform functions other than translate, rotate, skew, scale and matrix");
-                            continue;
                         }
-                    };
-                    let (Some(x), Some(y)) = (x, y) else { continue };
-                    let s = scale.unwrap_or(point(1.0, 1.0));
-                    // Scaling keeps each axis's unit, so a scaled translate is still px or %.
-                    let (x, y) = (x.times(s.x), y.times(s.y));
-                    match (rotate.filter(|r| *r != 0.0), x, y) {
-                        (None, x, y) => sum = (add(sum.0, x), add(sum.1, y)),
-                        (Some(deg), Lp::Px(x), Lp::Px(y)) => {
-                            let (sin, cos) = deg.to_radians().sin_cos();
-                            sum = (
-                                add(sum.0, Lp::Px(x * cos - y * sin)),
-                                add(sum.1, Lp::Px(x * sin + y * cos)),
-                            );
-                        }
-                        (Some(_), x, y) => after = (add(after.0, x), add(after.1, y)),
+                    }
+                    let Some((x, y)) = translation else { continue };
+                    let (Some((xf, xp)), Some((yf, yp))) = (x, y) else { continue };
+                    let (tx, ty) = prefix.apply(xp, yp);
+                    sum_px = (sum_px.0 + tx, sum_px.1 + ty);
+                    if xf != 0.0 || yf != 0.0 {
+                        frac_translates.push((prefix, (xf, yf)));
                     }
                 }
+                let mut after_frac = (0.0, 0.0);
+                for (prefix, (x, y)) in frac_translates {
+                    if prefix.is_identity() {
+                        // Before every linear transform it is already a final, axis-aligned offset.
+                        sum_frac = (sum_frac.0 + x, sum_frac.1 + y);
+                    } else if prefix.approx(linear) {
+                        // After the whole linear transform it moves along the transformed axes.
+                        after_frac = (after_frac.0 + x, after_frac.1 + y);
+                    } else if let Some(inverse) = linear.inverse() {
+                        let q = inverse.multiply(prefix);
+                        if q.c.abs() < 1e-5 && q.b.abs() < 1e-5 {
+                            after_frac = (after_frac.0 + q.a * x, after_frac.1 + q.d * y);
+                        } else {
+                            // shortcut: a percentage through a partly-rotating intermediate matrix
+                            // mixes width with height, which DefiniteLength can't express.
+                            after_frac = (after_frac.0 + x, after_frac.1 + y);
+                        }
+                    } else {
+                        after_frac = (after_frac.0 + x, after_frac.1 + y);
+                    }
+                }
+                let exact = matrix_parts(linear.a, linear.b, linear.c, linear.d);
+                let (rotate, scale, skew) = match exact {
+                    Some((deg, skew_x, matrix_scale)) => (
+                        (deg != 0.0).then_some(deg),
+                        (matrix_scale.x != 1.0 || matrix_scale.y != 1.0).then_some(matrix_scale),
+                        (skew_x != 0.0).then_some(point(skew_x, 0.0)),
+                    ),
+                    None => (
+                        rotate.filter(|r| *r != 0.0),
+                        scale.filter(|s| s.x != 1.0 || s.y != 1.0),
+                        (skew != Point::default()).then_some(skew),
+                    ),
+                };
                 // No-op parts are left unset: a browser composes `transform` with the separate
                 // `translate`, `rotate` and `scale` properties rather than replacing them, and
                 // tw-animate-css writes a zero translate into every `enter`/`exit` keyframe —
                 // which must not cancel an element's own `translate: -50% -50%` centering.
-                let zero = |l: Lp| match l {
-                    Lp::Px(p) => p == 0.0,
-                    Lp::Fraction(f) => f == 0.0,
+                self.s.translate = match length_pair(sum_frac, sum_px) {
+                    (x, y) if is_zero_length(x) && is_zero_length(y) => None,
+                    (x, y) => Some(point(x, y)),
                 };
-                self.s.translate = match sum {
-                    (a, b) if zero(a) && zero(b) => None,
-                    _ => Some(point(sum.0.into(), sum.1.into())),
-                };
-                self.s.rotate = rotate.filter(|r| *r != 0.0);
-                self.s.scale = scale.filter(|s| s.x != 1.0 || s.y != 1.0);
-                self.s.skew = (skew != Point::default()).then_some(skew);
+                self.s.rotate = rotate;
+                self.s.scale = scale;
+                self.s.skew = skew;
                 // A translate in % following a rotation (sonner's `rotate(30deg) translate(146%)`) is
                 // resolved against the laid-out size when painting.
-                self.s.translate_after = match after {
-                    (a, b) if zero(a) && zero(b) => None,
-                    _ => Some(point(after.0.into(), after.1.into())),
+                self.s.translate_after = match length_pair(after_frac, (0.0, 0.0)) {
+                    (x, y) if is_zero_length(x) && is_zero_length(y) => None,
+                    (x, y) => Some(point(x, y)),
                 };
             }
             P::ContainerType(t) => {
@@ -2516,29 +2554,90 @@ impl Builder<'_> {
     }
 }
 
+/// The linear part of a 2D affine transform: x' = a·x + c·y, y' = b·x + d·y.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Linear {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+}
+
+impl Linear {
+    const IDENTITY: Self = Self { a: 1.0, b: 0.0, c: 0.0, d: 1.0 };
+
+    fn rotate(deg: f32) -> Self {
+        let (sin, cos) = deg.to_radians().sin_cos();
+        Self { a: cos, b: sin, c: -sin, d: cos }
+    }
+
+    fn scale(x: f32, y: f32) -> Self {
+        Self { a: x, b: 0.0, c: 0.0, d: y }
+    }
+
+    fn skew(x: f32, y: f32) -> Self {
+        Self { a: 1.0, b: y.to_radians().tan(), c: x.to_radians().tan(), d: 1.0 }
+    }
+
+    /// `self · rhs`, applied to a point as `self(rhs(p))` in matrix multiplication order.
+    fn multiply(self, rhs: Self) -> Self {
+        Self {
+            a: self.a * rhs.a + self.c * rhs.b,
+            b: self.b * rhs.a + self.d * rhs.b,
+            c: self.a * rhs.c + self.c * rhs.d,
+            d: self.b * rhs.c + self.d * rhs.d,
+        }
+    }
+
+    fn apply(self, x: f32, y: f32) -> (f32, f32) {
+        (self.a * x + self.c * y, self.b * x + self.d * y)
+    }
+
+    fn inverse(self) -> Option<Self> {
+        let det = self.a * self.d - self.b * self.c;
+        (det.abs() > 1e-12).then(|| Self {
+            a: self.d / det,
+            b: -self.b / det,
+            c: -self.c / det,
+            d: self.a / det,
+        })
+    }
+
+    fn is_identity(self) -> bool {
+        self.approx(Self::IDENTITY)
+    }
+
+    fn approx(self, other: Self) -> bool {
+        (self.a - other.a).abs() < 1e-5
+            && (self.b - other.b).abs() < 1e-5
+            && (self.c - other.c).abs() < 1e-5
+            && (self.d - other.d).abs() < 1e-5
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Lp {
     Px(f32),
     Fraction(f32),
 }
 
-impl Lp {
-    fn times(self, k: f32) -> Lp {
-        match self {
-            Lp::Px(p) => Lp::Px(p * k),
-            Lp::Fraction(f) => Lp::Fraction(f * k),
-        }
-    }
+/// x/y lengths from (fraction, px) pairs.
+fn length_pair(fractions: (f32, f32), pixels: (f32, f32)) -> (DefiniteLength, DefiniteLength) {
+    let one = |fraction: f32, pixels: f32| match (fraction != 0.0, pixels != 0.0) {
+        (true, true) => DefiniteLength::Calc(fraction, px(pixels)),
+        (true, false) => DefiniteLength::Fraction(fraction),
+        _ => DefiniteLength::Absolute(AbsoluteLength::Pixels(px(pixels))),
+    };
+    (one(fractions.0, pixels.0), one(fractions.1, pixels.1))
 }
 
-/// Two translates' sum along one axis.
-fn add(a: Lp, b: Lp) -> Lp {
-    match (a, b) {
-        (Lp::Px(a), Lp::Px(b)) => Lp::Px(a + b),
-        (Lp::Fraction(a), Lp::Fraction(b)) => Lp::Fraction(a + b),
-        (Lp::Px(0.0), b) => b,
-        // shortcut: px and % mixed across functions keeps the first; rare in practice.
-        (a, _) => a,
+fn is_zero_length(l: DefiniteLength) -> bool {
+    match l {
+        DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => p == px(0.0),
+        DefiniteLength::Absolute(AbsoluteLength::Rems(r)) => r.0 == 0.0,
+        DefiniteLength::Fraction(f) => f == 0.0,
+        DefiniteLength::Calc(f, p) => f == 0.0 && p == px(0.0),
+        DefiniteLength::Expr(_) => false,
     }
 }
 
@@ -2547,10 +2646,9 @@ fn scale_by(scale: &mut Option<Point<f32>>, x: f32, y: f32) {
     *s = point(s.x * x, s.y * y);
 }
 
-/// A 2D matrix's linear part as the rotate, x-skew and scale the renderer composes, plus its
-/// inverse for placing translations. `None` when the matrix is singular: those collapse axes in
-/// ways the decomposition can't represent.
-fn matrix_parts(a: f32, b: f32, c: f32, d: f32) -> Option<(f32, f32, Point<f32>, impl Fn(f32, f32) -> (f32, f32))> {
+/// A 2D matrix's linear part as the rotate, x-skew and scale the renderer composes. `None`
+/// when the matrix is singular: those collapse axes in ways the decomposition can't represent.
+fn matrix_parts(a: f32, b: f32, c: f32, d: f32) -> Option<(f32, f32, Point<f32>)> {
     if ![a, b, c, d].into_iter().all(f32::is_finite) {
         return None;
     }
@@ -2566,12 +2664,7 @@ fn matrix_parts(a: f32, b: f32, c: f32, d: f32) -> Option<(f32, f32, Point<f32>,
     let kx = (cos * c + sin * d) / sy;
     let skew = kx.atan().to_degrees();
     let rotate = b.atan2(a).to_degrees();
-    let det = a * d - b * c;
-    if det.abs() <= 1e-12 {
-        return None;
-    }
-    let inverse = move |x: f32, y: f32| ((d * x - c * y) / det, (-b * x + a * y) / det);
-    Some((rotate, skew, point(sx, sy), inverse))
+    Some((rotate, skew, point(sx, sy)))
 }
 
 
