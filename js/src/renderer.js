@@ -1298,9 +1298,19 @@ export function createRenderer(send, sheets) {
     const value = String(inst.value ?? "");
     const empty = value === "";
     const checkbox = type === "checkbox" || type === "radio";
-    if ((propOrAttr(inst, "required") ?? false) !== false && propOrAttr(inst, "required") != null) {
-      if (checkbox ? !inst.checked : empty) flags.valueMissing = true;
+    const required = propOrAttr(inst, "required") != null && propOrAttr(inst, "required") !== false;
+    if (required && checkbox && type === "checkbox" && !inst.checked) flags.valueMissing = true;
+    if (type === "radio") {
+      // A radio group is valid when any of its members is checked, and required when any is.
+      const name = propOrAttr(inst, "name");
+      const form = ownerForm(inst);
+      const group = [...instances.values()].filter(
+        (n) => n.tag === "input" && controlType(n) === "radio" && propOrAttr(n, "name") === name && ownerForm(n) === form,
+      );
+      const groupRequired = group.some((n) => propOrAttr(n, "required") != null && propOrAttr(n, "required") !== false);
+      if (groupRequired && !group.some((n) => n.checked)) flags.valueMissing = true;
     }
+    if (required && !checkbox && empty) flags.valueMissing = true;
     if (!empty) {
       if (type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) flags.typeMismatch = true;
       if (type === "url") {
