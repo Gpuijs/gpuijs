@@ -1072,6 +1072,21 @@ fn negative_scale_reflects_over_the_right_axis() {
     }
 }
 
+
+#[test]
+fn rotate_and_scale_none_are_no_transform_at_all() {
+    // `none` is the absence of a transform: no value, so no fixed containing block either.
+    // A cascade overwriting a real value with `none` clears it, while an explicit zero or one
+    // is a real (identity) transform.
+    let none = inner(".a { rotate: none; scale: none }", "a");
+    assert_eq!((none.base.rotate, none.base.scale), (None, None));
+    let cleared = inner(".a { rotate: 30deg; rotate: none; scale: 2; scale: none }", "a");
+    assert_eq!((cleared.base.rotate, cleared.base.scale), (None, None));
+    let identity = inner(".a { rotate: 0deg; scale: 1 }", "a");
+    assert_eq!(identity.base.rotate, Some(0.0));
+    assert_eq!(identity.base.scale, Some(gpui::point(1.0, 1.0)));
+}
+
 #[test]
 fn keyframes_can_return_rotate_and_scale_to_zero_and_one() {
     let c = inner(
