@@ -1446,3 +1446,102 @@ fn fs_group_sprite(input: GroupSpriteVarying) -> @location(0) vec4<f32> {
     let rgb_scale = select(1.0, alpha, globals.premultiplied_alpha != 0u);
     return vec4<f32>(clamped.rgb * rgb_scale, alpha);
 }
+
+// --- backdrop blur (gpuijs patch) --- //
+
+// CSS `backdrop-filter`/`filter: blur()`. Each pass draws the rectangle `dst_*` of its target
+// from the rectangle `src_*` of a source texture, reading only inside it (edge texels repeat
+// beyond it), so scratch textures need no clearing. Mirrors `BackdropPass` in
+// blade_renderer.rs: only vec2s and floats, so both layouts agree.
+struct BackdropPass {
+    dst_origin: vec2<f32>,
+    dst_size: vec2<f32>,
+    target_size: vec2<f32>,
+    src_origin: vec2<f32>,
+    src_size: vec2<f32>,
+    src_texture_size: vec2<f32>,
+    // Source texels per target pixel.
+    scale: vec2<f32>,
+    // Blur: one texel along the axis blurred.
+    direction: vec2<f32>,
+    // Composite: the box, its corner radii (top left, top right) and (bottom right, bottom left).
+    bounds_origin: vec2<f32>,
+    bounds_size: vec2<f32>,
+    radii_top: vec2<f32>,
+    radii_bottom: vec2<f32>,
+    // Blur: the standard deviation in x, in source texels. Composite: the box's opacity in y.
+    sigma_opacity: vec2<f32>,
+}
+var<uniform> backdrop_locals: BackdropPass;
+
+struct BackdropVarying {
+    @builtin(position) position: vec4<f32>,
+}
+
+@vertex
+fn vs_backdrop(@builtin(vertex_index) vertex_id: u32) -> BackdropVarying {
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+    let position = backdrop_locals.dst_origin + unit_vertex * backdrop_locals.dst_size;
+    let clip = position / backdrop_locals.target_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    var out = BackdropVarying();
+    out.position = vec4<f32>(clip, 0.0, 1.0);
+    return out;
+}
+
+// A point in source texels, kept inside the source rectangle, as texture coordinates.
+fn backdrop_coords(texel: vec2<f32>) -> vec2<f32> {
+    let low = backdrop_locals.src_origin + vec2<f32>(0.5, 0.5);
+    let high = max(low, backdrop_locals.src_origin + backdrop_locals.src_size - vec2<f32>(0.5, 0.5));
+    return clamp(texel, low, high) / backdrop_locals.src_texture_size;
+}
+
+// Half the size: one bilinear tap between four texels averages them.
+@fragment
+fn fs_backdrop_downsample(input: BackdropVarying) -> @location(0) vec4<f32> {
+    let texel = backdrop_locals.src_origin + (input.position.xy - backdrop_locals.dst_origin) * backdrop_locals.scale;
+    return textureSample(t_sprite, s_sprite, backdrop_coords(texel));
+}
+
+// One axis of a Gaussian out to 3 sigma. Each tap pair is read with one bilinear sample at
+// their weighted midpoint, halving the reads.
+@fragment
+fn fs_backdrop_blur(input: BackdropVarying) -> @location(0) vec4<f32> {
+    let center = backdrop_locals.src_origin + (input.position.xy - backdrop_locals.dst_origin);
+    let sigma = backdrop_locals.sigma_opacity.x;
+    let k = -0.5 / (sigma * sigma);
+    let radius = i32(ceil(sigma * 3.0));
+    var sum = textureSample(t_sprite, s_sprite, backdrop_coords(center));
+    var total = 1.0;
+    for (var i = 1; i <= radius; i += 2) {
+        let w1 = exp(k * f32(i * i));
+        var w2 = 0.0;
+        if (i < radius) {
+            w2 = exp(k * f32((i + 1) * (i + 1)));
+        }
+        let w = w1 + w2;
+        let offset = backdrop_locals.direction * ((f32(i) * w1 + f32(i + 1) * w2) / w);
+        sum += (textureSample(t_sprite, s_sprite, backdrop_coords(center + offset)) +
+                textureSample(t_sprite, s_sprite, backdrop_coords(center - offset))) * w;
+        total += 2.0 * w;
+    }
+    return sum / total;
+}
+
+// The blurred texels stretched back over the box, inside its rounded corners, scaled by the
+// box's opacity for the premultiplied blend.
+@fragment
+fn fs_backdrop_composite(input: BackdropVarying) -> @location(0) vec4<f32> {
+    var bounds: Bounds;
+    bounds.origin = backdrop_locals.bounds_origin;
+    bounds.size = backdrop_locals.bounds_size;
+    var radii: Corners;
+    radii.top_left = backdrop_locals.radii_top.x;
+    radii.top_right = backdrop_locals.radii_top.y;
+    radii.bottom_right = backdrop_locals.radii_bottom.x;
+    radii.bottom_left = backdrop_locals.radii_bottom.y;
+    if (quad_sdf(input.position.xy, bounds, radii) > 0.0) {
+        discard;
+    }
+    let texel = backdrop_locals.src_origin + (input.position.xy - backdrop_locals.dst_origin) * backdrop_locals.scale;
+    return textureSample(t_sprite, s_sprite, backdrop_coords(texel)) * backdrop_locals.sigma_opacity.y;
+}
