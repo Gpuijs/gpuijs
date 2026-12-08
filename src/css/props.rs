@@ -269,6 +269,8 @@ pub struct Builder<'f> {
     pub order: i32,
     /// The independent `translate` property's x/y parts as (fraction of the box, px).
     translate_property: [(f32, f32); 2],
+    /// Whether `translate` was explicitly set. A zero is then a real keyframe value, not a missing one.
+    translate_seen: bool,
     /// The translation of the winning `transform` list, in the same form. They are kept separate
     /// while declarations cascade: a later value of either property replaces that property only,
     /// then the two compose in `finish`.
@@ -712,6 +714,7 @@ impl<'f> Builder<'f> {
             bg_repeats: Vec::new(),
             order: 0,
             translate_property: [(0.0, 0.0); 2],
+            translate_seen: false,
             transform_translate: [(0.0, 0.0); 2],
         }
     }
@@ -764,7 +767,9 @@ impl<'f> Builder<'f> {
         let (x, y) = (parts(0), parts(1));
         let (x, y) = length_pair((x.0, y.0), (x.1, y.1));
         self.s.translate = match (is_zero_length(x), is_zero_length(y)) {
-            (true, true) => None,
+            // An explicitly set zero still matters in a keyframe: `None` would read as absent
+            // there and the element's base translate would show through again.
+            (true, true) if !self.translate_seen => None,
             _ => Some(point(x, y)),
         };
         self.s.translate_px = None;
@@ -1488,6 +1493,7 @@ impl<'f> Builder<'f> {
 
             // Effectively always true here, or purely cosmetic hints with no gpui equivalent.
             P::Translate(t) => {
+                self.translate_seen = true;
                 self.translate_property = match t {
                     Translate::None => [(0.0, 0.0); 2],
                     Translate::XYZ { x, y, .. } => {

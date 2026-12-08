@@ -984,6 +984,22 @@ fn a_keyframed_full_turn_keeps_its_winding() {
     assert!((halfway.rotate.unwrap() - 180.0).abs() < 1e-3, "got {:?}", halfway.rotate);
 }
 
+
+#[test]
+fn a_keyframe_can_animate_translate_to_zero() {
+    let c = inner(
+        "@keyframes out { to { translate: 0 0 } } .a { translate: 100px 0; animation: out 1s linear forwards }",
+        "a",
+    );
+    let a = c.animation.expect("animation");
+    let mut end = StyleRefinement::default();
+    a.sample(&Look::of(&c.base), 1.0).unwrap().apply(&mut end);
+    assert_eq!(
+        end.translate,
+        Some(gpui::point(pxd(0.0).unwrap(), pxd(0.0).unwrap()))
+    );
+}
+
 #[test]
 fn keyframe_transform_composes_with_the_translate_property() {
     // tw-animate-css's `enter` keyframe as `animate-in zoom-in-95 fade-in-0` plays it, over a
@@ -1473,9 +1489,12 @@ fn translate_property_and_transform_translations_compose() {
         Some(gpui::point(pxd(15.0).unwrap(), pxd(26.0).unwrap()))
     );
 
-    // Cancelling parts disappears rather than leaving a zero that would replace later values.
+    // Cancelling parts are an explicit zero, which a keyframe can animate towards.
     let cancel = inner(".a { translate: 50% 10px; transform: translate(-50%, -10px) }", "a");
-    assert_eq!(cancel.base.translate, None);
+    assert_eq!(
+        cancel.base.translate,
+        Some(gpui::point(pxd(0.0).unwrap(), pxd(0.0).unwrap()))
+    );
 
     // A rotated percentage translation remains separate: it is along the rotated axes, while the
     // independent translate stays final and axis-aligned.
