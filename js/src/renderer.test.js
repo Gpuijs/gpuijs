@@ -194,7 +194,11 @@ test("ResizeObserver asks the host to measure and reports host sizes", async () 
   expect(seen[0].borderBoxSize).toEqual([{ inlineSize: 30, blockSize: 40 }]);
   expect(seen[0].contentBoxSize).toEqual([{ inlineSize: 12, blockSize: 28 }]);
   expect(seen[0].devicePixelContentBoxSize).toEqual([{ inlineSize: 30, blockSize: 70 }]);
-  expect(node.getBoundingClientRect()).toMatchObject({ left: 5, top: 2, right: 35, bottom: 42 });
+  // Physical sizes use the host's laid-out edges, so fractional CSS edges don't produce fractional pixels.
+  r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 1, y: 2, width: 30, height: 20, padding: [0.2, 0.3, 0.2, 0.3], border: [0, 0, 0, 0], layoutPadding: [0.4, 0.4, 0.4, 0.4], layoutBorder: [0, 0, 0, 0], scale: 2.5 } });
+  expect(seen.at(-1).contentBoxSize).toEqual([{ inlineSize: 29.4, blockSize: 19.6 }]);
+  expect(seen.at(-1).devicePixelContentBoxSize).toEqual([{ inlineSize: 73, blockSize: 48 }]);
+  expect(node.getBoundingClientRect()).toMatchObject({ left: 1, top: 2, right: 31, bottom: 22 });
   // The host's rect is the border box; client sizes leave the borders out.
   r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 5, y: 2, width: 30, height: 40, border: [1, 2, 3, 4] } });
   expect([node.offsetWidth, node.clientWidth, node.clientHeight]).toEqual([30, 24, 36]);
