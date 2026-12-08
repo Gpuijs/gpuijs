@@ -119,10 +119,10 @@ A form is submitted when:
 
 The form is the button's `form` attribute (a form `id`), or its nearest `<form>` ancestor. Submitting runs React `onSubmit` handlers and nothing else. Vue's `@submit` and Solid's `onSubmit` don't fire yet: handle the button's click or the field's Enter key. There's no page to navigate, so calling `preventDefault()` is harmless but not needed.
 
-`FormData` built from a form element doesn't work, because host nodes aren't DOM forms. Keep field values in state, or use a form library that does (react-hook-form with controlled fields, TanStack Form).
+`new FormData(form)` reads the form's named, enabled inputs, selects and textareas. `form.elements` and constraint-validation APIs still aren't implemented, so form libraries work best with controlled fields.
 
 ## Form libraries
 
-Libraries that keep field values in framework state work: TanStack Form (the `next-shadcn-dashboard` example uses it), and react-hook-form through `Controller` or controlled inputs. Anything that reads values out of a DOM form (`new FormData(form)`, `form.elements`) doesn't.
+Libraries that keep field values in framework state work: TanStack Form (the `next-shadcn-dashboard` example uses it), and react-hook-form through `Controller` or controlled inputs. Code that needs `form.elements` or browser constraint validation doesn't yet.
 
 zod validation works. The browser environment defines `FileList` and `HTMLFormElement` classes so zod's `instanceof` checks don't throw.
