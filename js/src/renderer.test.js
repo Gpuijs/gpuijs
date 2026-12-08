@@ -188,11 +188,12 @@ test("ResizeObserver asks the host to measure and reports host sizes", async () 
   const ro = new r.ResizeObserver((entries) => seen.push(entries[0]));
   ro.observe(node);
   expect(sent.at(-1).ops).toEqual([{ set: [node.hid, expect.objectContaining({ measure: true })] }]);
-  r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 1, y: 2, width: 30, height: 40 } });
-  r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 5, y: 2, width: 30, height: 40 } });
+  r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 1, y: 2, width: 30, height: 40, padding: [2, 4, 6, 8], border: [1, 2, 3, 4], scale: 2.5 } });
+  r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 5, y: 2, width: 30, height: 40, padding: [2, 4, 6, 8], border: [1, 2, 3, 4], scale: 2.5 } });
   expect(seen.map((e) => e.contentRect.width)).toEqual([30]); // a move alone is not a resize
   expect(seen[0].borderBoxSize).toEqual([{ inlineSize: 30, blockSize: 40 }]);
-  expect(seen[0].devicePixelContentBoxSize).toEqual([{ inlineSize: 30 * (globalThis.devicePixelRatio || 1), blockSize: 40 * (globalThis.devicePixelRatio || 1) }]);
+  expect(seen[0].contentBoxSize).toEqual([{ inlineSize: 12, blockSize: 28 }]);
+  expect(seen[0].devicePixelContentBoxSize).toEqual([{ inlineSize: 30, blockSize: 70 }]);
   expect(node.getBoundingClientRect()).toMatchObject({ left: 5, top: 2, right: 35, bottom: 42 });
   // The host's rect is the border box; client sizes leave the borders out.
   r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 5, y: 2, width: 30, height: 40, border: [1, 2, 3, 4] } });

@@ -343,7 +343,7 @@ pub struct Root {
     frame: Cell<u64>,
     /// resvg's font database is loaded, so SVGs with text can be drawn without blocking.
     svg_fonts_ready: bool,
-    scale: Cell<f32>,
+    scale: Rc<Cell<f32>>,
     /// When each element's current `@keyframes` animation started, by animation name.
     animation_clocks: RefCell<IdMap<(String, Instant)>>,
     /// Newly shown overlays JS positions from their size (floating-ui popovers): kept invisible
@@ -582,7 +582,7 @@ impl Root {
             svg_parts: RefCell::default(),
             frame: Cell::new(0),
             svg_fonts_ready: false,
-            scale: Cell::new(1.0),
+            scale: Rc::new(Cell::new(1.0)),
             measured: Rc::default(),
             scrolls: Rc::default(),
             rects: Rc::default(),
@@ -2524,10 +2524,11 @@ impl Root {
             el = el.child(probe.absolute().top_0().left_0().size_full());
         }
         if props.measure {
-            let (bridge, measured, rects) = (
+            let (bridge, measured, rects, scale) = (
                 self.bridge.clone(),
                 self.measured.clone(),
                 self.rects.clone(),
+                self.scale.clone(),
             );
             let (padding, border) = box_edges(&c.base);
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
@@ -2537,7 +2538,7 @@ impl Root {
                     if measured.borrow_mut().insert(id, bounds) != Some(bounds) {
                         let (o, s) = (bounds.origin, bounds.size);
                         let [top, right, bottom, left] = border;
-                        let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border });
+                        let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "scale": scale.get() });
                         rects.borrow_mut().insert(id, rect.clone());
                         bridge.event(id, "resize", json!({ "rect": rect }));
                     }

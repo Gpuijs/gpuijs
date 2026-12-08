@@ -2023,10 +2023,15 @@ export function createRenderer(send, sheets) {
     }
     notify(target) {
       const rect = domRect(target.rect);
-      const box = [{ inlineSize: rect.width, blockSize: rect.height }];
-      const dpr = globalThis.devicePixelRatio || 1;
-      const deviceBox = [{ inlineSize: rect.width * dpr, blockSize: rect.height * dpr }];
-      this.#callback([{ target, contentRect: rect, borderBoxSize: box, contentBoxSize: box, devicePixelContentBoxSize: deviceBox }], this);
+      const borderBox = [{ inlineSize: rect.width, blockSize: rect.height }];
+      const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = target.rect?.padding ?? [];
+      const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = target.rect?.border ?? [];
+      const contentWidth = Math.max(0, rect.width - padLeft - padRight - borderLeft - borderRight);
+      const contentHeight = Math.max(0, rect.height - padTop - padBottom - borderTop - borderBottom);
+      const contentBox = [{ inlineSize: contentWidth, blockSize: contentHeight }];
+      const dpr = target.rect?.scale ?? globalThis.devicePixelRatio ?? 1;
+      const deviceBox = [{ inlineSize: contentWidth * dpr, blockSize: contentHeight * dpr }];
+      this.#callback([{ target, contentRect: rect, borderBoxSize: borderBox, contentBoxSize: contentBox, devicePixelContentBoxSize: deviceBox }], this);
     }
   }
 
