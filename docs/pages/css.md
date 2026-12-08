@@ -127,13 +127,13 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | Property | Notes |
 | --- | --- |
 | `background-color` | Yes |
-| `background-image` | `url()` of a local file, `linear-gradient()` with up to four stops (any angle or corner direction), and `radial-gradient()` drawn from the center at `farthest-corner` size |
+| `background-image` | `url()` of a local file, `linear-gradient()` with up to eight stops (any angle or corner direction), `radial-gradient()`, `conic-gradient()`, and repeating gradients. Radial gradients draw from the center at `farthest-corner` size; other positions or sizes draw at the center |
 | `background-size` | `cover`, `contain`, `100% 100%`, `auto` |
 | `background-position` | Keywords, lengths, percentages |
 | `box-shadow` | Multiple shadows, `inset` shadows, spread, blur. Animatable. |
 | `outline`, `outline-width`, `outline-style`, `outline-color`, `outline-offset` | Drawn as a ring outside the border |
 
-Conic and repeating gradients aren't drawn. Radial gradients at other positions or sizes draw at the center, at farthest-corner size. `background-repeat`, `background-clip`, `background-origin` and `background-attachment` are accepted and ignored.
+Radial gradients at other positions or sizes draw at the center, at farthest-corner size. `background-repeat`, `background-clip`, `background-origin` and `background-attachment` are accepted and ignored.
 
 ### Effects
 
@@ -198,6 +198,6 @@ The main things missing, in rough order of how often apps hit them:
 4. Multi-line `<textarea>`.
 5. `rowspan` in tables.
 6. Real 3D transforms and singular `matrix()` transforms.
-7. Conic and repeating gradients, and gradients with more than four stops.
+7. Gradients with more than eight stops, and color interpolation hints.
 8. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
 9. `::placeholder`, `::selection` and scrollbar styling.
