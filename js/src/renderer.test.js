@@ -297,6 +297,55 @@ test("forms validate their controls before submitting", async () => {
   expect(r.activeElement()).toBe(input);
 });
 
+
+test("validation reads controlled values, radio groups, select defaults and outside controls", async () => {
+  const events = [];
+  let form, input, select, outside, button, set;
+  function App() {
+    const [v, setV] = useState("");
+    set = setV;
+    return h(
+      "div",
+      null,
+      h(
+        "form",
+        { id: "f", ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+        h("input", { name: "title", required: true, value: v, onChange: () => {}, ref: (n) => (input = n) }),
+        h("input", { name: "g", type: "radio", required: true, value: "a" }),
+        h("input", { name: "g", type: "radio", value: "b", defaultChecked: true }),
+        h(
+          "select",
+          { name: "s", required: true, ref: (n) => (select = n) },
+          h("option", { value: "one" }, "One"),
+          h("option", { value: "two" }, "Two"),
+        ),
+        h("button", { type: "submit", ref: (n) => (button = n) }, "Go"),
+      ),
+      h("input", { name: "out", required: true, form: "f", ref: (n) => (outside = n) }),
+    );
+  }
+  const { r } = setup(h(App));
+  await tick();
+
+  // Radio group: one member checked validates the whole group; select defaults to its first option.
+  expect(select.value).toBe("one");
+  expect(select.validity.valid).toBe(true);
+
+  // The outside control belongs to the form: listed, and blocking while empty.
+  expect([...form.elements].includes(outside)).toBe(true);
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual([]); // blocked: controlled input and outside input are both empty
+
+  // A controlled update (a quick reply) is what validation reads afterwards.
+  set("hello");
+  await tick();
+  expect(input.value).toBe("hello");
+  expect(input.validity.valid).toBe(true);
+  outside.value = "x";
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["submit"]);
+});
+
 test("number, pattern and novalidate constraints", async () => {
   let form, num, code, button;
   const { r } = setup(
