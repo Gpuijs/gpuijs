@@ -401,7 +401,7 @@ const pointerDefaults = {
   pointerId: 1,
   width: 1,
   height: 1,
-  pressure: (e) => (/^(pointerdown|mousedown)$/.test(e.type) ? 0.5 : 0),
+  pressure: (e) => (e.buttons ? 0.5 : 0),
   tangentialPressure: 0,
   tiltX: 0,
   tiltY: 0,
