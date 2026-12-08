@@ -141,6 +141,8 @@ struct BackdropPass {
     mask_size: [f32; 2],
     mask_radii_top: [f32; 2],
     mask_radii_bottom: [f32; 2],
+    shadow_rg: [f32; 2],
+    shadow_ba: [f32; 2],
     sigma_opacity: [f32; 2],
 }
 
@@ -918,6 +920,68 @@ impl BladeRenderer {
         }
     }
 
+    /// gpuijs patch: the shared part of a blur: `src` of `source` halved into the scratch
+    /// textures until a few texels of blur remain, then blurred there in two 1-D passes.
+    /// Returns the scratch texture view holding the blurred texels, their rectangle in it, and
+    /// the downscaling factor.
+    fn blur_to_scratch(
+        &mut self,
+        source: gpu::TextureView,
+        src: [f32; 4],
+        src_texture_size: [f32; 2],
+        sigma: f32,
+        globals: GlobalParams,
+    ) -> (gpu::TextureView, [f32; 4], f32) {
+        let levels = backdrop_levels(sigma);
+        let scratch_size = [
+            self.surface_config.size.width.div_ceil(2).max(1) as f32,
+            self.surface_config.size.height.div_ceil(2).max(1) as f32,
+        ];
+        let pass = |dst: [f32; 4], target_size, src: [f32; 4], src_texture_size, scale| {
+            BackdropPass {
+                dst_origin: [dst[0], dst[1]],
+                dst_size: [dst[2], dst[3]],
+                target_size,
+                src_origin: [src[0], src[1]],
+                src_size: [src[2], src[3]],
+                src_texture_size,
+                scale: [scale, scale],
+                ..BackdropPass::default()
+            }
+        };
+        let scratch = [self.backdrop_textures[0].1, self.backdrop_textures[1].1];
+        let mut source = source;
+        let mut src = src;
+        let mut src_texture_size = src_texture_size;
+        for level in 0..levels {
+            let dest = scratch[level % 2];
+            let dst = [0., 0., (src[2] / 2.).ceil(), (src[3] / 2.).ceil()];
+            let p = pass(dst, scratch_size, src, src_texture_size, 2.);
+            run_backdrop_pass(
+                &mut self.command_encoder,
+                self.atlas_sampler,
+                &self.pipelines.backdrop_downsample,
+                &p,
+                source,
+                dest,
+                false,
+                globals,
+            );
+            source = dest;
+            src = dst;
+            src_texture_size = scratch_size;
+        }
+        // The rest of the blur, along x into the other texture and along y back.
+        let (low, other) = (scratch[(levels - 1) % 2], scratch[levels % 2]);
+        let mut p = pass(src, scratch_size, src, scratch_size, 1.);
+        p.sigma_opacity[0] = backdrop_sigma(sigma, levels);
+        p.direction = [1., 0.];
+        run_backdrop_pass(&mut self.command_encoder, self.atlas_sampler, &self.pipelines.backdrop_blur, &p, low, other, false, globals);
+        p.direction = [0., 1.];
+        run_backdrop_pass(&mut self.command_encoder, self.atlas_sampler, &self.pipelines.backdrop_blur, &p, other, low, false, globals);
+        (low, src, (1usize << levels) as f32)
+    }
+
     /// gpuijs patch: CSS `backdrop-filter`/`filter: blur()`: replaces `backdrop`'s area of
     /// `target` with itself blurred, mixed in at the backdrop's opacity. Its cost barely grows
     /// with the radius: the area is halved until a few texels of blur remain (each halving one
@@ -941,118 +1005,27 @@ impl BladeRenderer {
         if x1 <= x0 || y1 <= y0 || sigma <= 0. {
             return;
         }
-        let levels = backdrop_levels(sigma);
+        let (low, src, factor) =
+            self.blur_to_scratch(target, [x0, y0, x1 - x0, y1 - y0], [width, height], sigma, globals);
+
+        // Back over the box at full size, inside its corners: the area's top-left pixel corner
+        // is the first low texel's.
         let scratch_size = [
             self.surface_config.size.width.div_ceil(2).max(1) as f32,
             self.surface_config.size.height.div_ceil(2).max(1) as f32,
         ];
-        let pass = |dst: [f32; 4], target_size, src: [f32; 4], src_texture_size, scale| {
-            BackdropPass {
-                dst_origin: [dst[0], dst[1]],
-                dst_size: [dst[2], dst[3]],
-                target_size,
-                src_origin: [src[0], src[1]],
-                src_size: [src[2], src[3]],
-                src_texture_size,
-                scale: [scale, scale],
-                ..BackdropPass::default()
-            }
+        let mut p = BackdropPass {
+            dst_origin: [x0, y0],
+            dst_size: [x1 - x0, y1 - y0],
+            target_size: [width, height],
+            src_origin: [src[0], src[1]],
+            src_size: [src[2], src[3]],
+            src_texture_size: scratch_size,
+            scale: [1. / factor, 1. / factor],
+            bounds_origin: [backdrop.bounds.origin.x.0, backdrop.bounds.origin.y.0],
+            bounds_size: [backdrop.bounds.size.width.0, backdrop.bounds.size.height.0],
+            ..BackdropPass::default()
         };
-        let run = |encoder: &mut gpu::CommandEncoder,
-                   pipeline: &gpu::RenderPipeline,
-                   pass: &BackdropPass,
-                   source: gpu::TextureView,
-                   dest: gpu::TextureView,
-                   dest_size: [f32; 2],
-                   composite: bool| {
-            let mut render_pass = encoder.render(
-                "backdrop",
-                gpu::RenderTargetSet {
-                    colors: &[gpu::RenderTarget {
-                        view: dest,
-                        init_op: match composite {
-                            true => gpu::InitOp::Load,
-                            // Passes read only the rectangles they wrote.
-                            false => gpu::InitOp::DontCare,
-                        },
-                        finish_op: gpu::FinishOp::Store,
-                    }],
-                    depth_stencil: None,
-                },
-            );
-            let mut sub = render_pass.with(pipeline);
-            sub.bind(
-                0,
-                &ShaderBackdropData {
-                    globals,
-                    backdrop_locals: *pass,
-                    t_sprite: source,
-                    s_sprite: self.atlas_sampler,
-                },
-            );
-            sub.draw(0, 4, 0, 1);
-            let _ = dest_size;
-        };
-
-        // Halve the area `levels` times, ping-ponging between the scratch textures.
-        let scratch = [self.backdrop_textures[0].1, self.backdrop_textures[1].1];
-        let mut source = target;
-        let mut src = [x0, y0, x1 - x0, y1 - y0];
-        let mut src_texture_size = [width, height];
-        for level in 0..levels {
-            let dest = scratch[level % 2];
-            let dst = [0., 0., (src[2] / 2.).ceil(), (src[3] / 2.).ceil()];
-            let p = pass(dst, scratch_size, src, src_texture_size, 2.);
-            run(
-                &mut self.command_encoder,
-                &self.pipelines.backdrop_downsample,
-                &p,
-                source,
-                dest,
-                scratch_size,
-                false,
-            );
-            source = dest;
-            src = dst;
-            src_texture_size = scratch_size;
-        }
-        // The rest of the blur, along x into the other texture and along y back.
-        let (low, other) = (scratch[(levels - 1) % 2], scratch[levels % 2]);
-        let mut p = pass(src, scratch_size, src, scratch_size, 1.);
-        p.sigma_opacity[0] = backdrop_sigma(sigma, levels);
-        p.direction = [1., 0.];
-        run(
-            &mut self.command_encoder,
-            &self.pipelines.backdrop_blur,
-            &p,
-            low,
-            other,
-            scratch_size,
-            false,
-        );
-        p.direction = [0., 1.];
-        run(
-            &mut self.command_encoder,
-            &self.pipelines.backdrop_blur,
-            &p,
-            other,
-            low,
-            scratch_size,
-            false,
-        );
-
-        // Back over the box at full size, inside its corners: the area's top-left pixel corner
-        // is the first low texel's.
-        let factor = (1usize << levels) as f32;
-        let mut p = pass(
-            [x0, y0, x1 - x0, y1 - y0],
-            [width, height],
-            src,
-            scratch_size,
-            1. / factor,
-        );
-        p.bounds_origin = [backdrop.bounds.origin.x.0, backdrop.bounds.origin.y.0];
-        p.bounds_size = [backdrop.bounds.size.width.0, backdrop.bounds.size.height.0];
         let r = &backdrop.corner_radii;
         p.radii_top = [r.top_left.0, r.top_right.0];
         p.radii_bottom = [r.bottom_right.0, r.bottom_left.0];
@@ -1064,14 +1037,15 @@ impl BladeRenderer {
         p.mask_radii_top = [m.corner_radii.top_left.0, m.corner_radii.top_right.0];
         p.mask_radii_bottom = [m.corner_radii.bottom_right.0, m.corner_radii.bottom_left.0];
         p.sigma_opacity[1] = backdrop.opacity;
-        run(
+        run_backdrop_pass(
             &mut self.command_encoder,
+            self.atlas_sampler,
             &self.pipelines.backdrop_composite,
             &p,
             low,
             target,
-            [width, height],
             true,
+            globals,
         );
     }
 
@@ -1111,6 +1085,67 @@ impl BladeRenderer {
             };
             let (width, height) = (size.width as f32, size.height as f32);
             self.draw_backdrop(&blur, src_view, width, height, globals);
+        }
+        // CSS `filter: drop-shadow()`: the group's alpha silhouette in the shadow's color,
+        // blurred and offset, composited before the group itself.
+        if let Some(shadow) = filter.drop_shadow {
+            let size = self.surface_config.size;
+            let (width, height) = (size.width as f32, size.height as f32);
+            let area = area.intersect(&Bounds::new(
+                Point::default(),
+                crate::size(ScaledPixels(width), ScaledPixels(height)),
+            ));
+            let (x0, y0) = (area.origin.x.0.floor().max(0.), area.origin.y.0.floor().max(0.));
+            let x1 = (area.origin.x.0 + area.size.width.0).ceil().min(width);
+            let y1 = (area.origin.y.0 + area.size.height.0).ceil().min(height);
+            if x1 > x0 && y1 > y0 {
+                let rect = [x0, y0, x1 - x0, y1 - y0];
+                let scratch_size = [
+                    size.width.div_ceil(2).max(1) as f32,
+                    size.height.div_ceil(2).max(1) as f32,
+                ];
+                let (low, src_rect, factor, low_texture_size) = if shadow.blur.0 > 0. {
+                    let (low, src_rect, factor) =
+                        self.blur_to_scratch(src_view, rect, [width, height], shadow.blur.0, globals);
+                    (low, src_rect, factor, scratch_size)
+                } else {
+                    (src_view, rect, 1., [width, height])
+                };
+                let mut p = BackdropPass {
+                    dst_origin: [x0 + shadow.offset[0], y0 + shadow.offset[1]],
+                    dst_size: [rect[2], rect[3]],
+                    target_size: [width, height],
+                    src_origin: [src_rect[0], src_rect[1]],
+                    src_size: [src_rect[2], src_rect[3]],
+                    src_texture_size: low_texture_size,
+                    scale: [1. / factor, 1. / factor],
+                    // The shadow reaches past the box: the discard rectangle is the viewport.
+                    bounds_origin: [0., 0.],
+                    bounds_size: [width, height],
+                    mask_origin: [0., 0.],
+                    mask_size: [width, height],
+                    shadow_rg: {
+                        let rgb = shadow.color.to_rgb();
+                        [rgb.r, rgb.g]
+                    },
+                    shadow_ba: {
+                        let rgb = shadow.color.to_rgb();
+                        [rgb.b, rgb.a]
+                    },
+                    sigma_opacity: [1., 1.],
+                    ..BackdropPass::default()
+                };
+                run_backdrop_pass(
+                    &mut self.command_encoder,
+                    self.atlas_sampler,
+                    &self.pipelines.backdrop_composite,
+                    &p,
+                    low,
+                    target,
+                    true,
+                    globals,
+                );
+            }
         }
         let [r, g, b, a] = filter.matrix;
         let group_locals = GroupSpriteParams {
@@ -1619,6 +1654,46 @@ fn backdrop_sigma(sigma: f32, levels: usize) -> f32 {
     ((sigma * sigma - (n * n - 1.) / 12.).max(0.) / (n * n))
         .sqrt()
         .max(0.5)
+}
+
+/// gpuijs patch: one pass of a backdrop blur: a rectangle of `dest` sampled from `source`.
+/// A free function so the encoder and the pipelines borrow disjointly.
+fn run_backdrop_pass(
+    command_encoder: &mut gpu::CommandEncoder,
+    atlas_sampler: gpu::Sampler,
+    pipeline: &gpu::RenderPipeline,
+    pass: &BackdropPass,
+    source: gpu::TextureView,
+    dest: gpu::TextureView,
+    composite: bool,
+    globals: GlobalParams,
+) {
+    let mut render_pass = command_encoder.render(
+        "backdrop",
+        gpu::RenderTargetSet {
+            colors: &[gpu::RenderTarget {
+                view: dest,
+                init_op: match composite {
+                    true => gpu::InitOp::Load,
+                    // Passes read only the rectangles they wrote.
+                    false => gpu::InitOp::DontCare,
+                },
+                finish_op: gpu::FinishOp::Store,
+            }],
+            depth_stencil: None,
+        },
+    );
+    let mut sub = render_pass.with(pipeline);
+    sub.bind(
+        0,
+        &ShaderBackdropData {
+            globals,
+            backdrop_locals: *pass,
+            t_sprite: source,
+            s_sprite: atlas_sampler,
+        },
+    );
+    sub.draw(0, 4, 0, 1);
 }
 
 /// gpuijs patch: a viewport-sized texture a group paints into before compositing: renderable

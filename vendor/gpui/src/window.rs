@@ -2620,7 +2620,17 @@ impl Window {
         // overflowing it.
         let filter = filter.map(|mut f| {
             f.blur *= scale;
-            let area = bounds.scale(scale).dilate(ScaledPixels(f.blur.0 * 3.));
+            if let Some(shadow) = f.drop_shadow.as_mut() {
+                shadow.offset = [shadow.offset[0] * scale, shadow.offset[1] * scale];
+                shadow.blur *= scale;
+            }
+            // The shadow reaches its blur past the box, shifted by its offset.
+            let shadow_reach = f
+                .drop_shadow
+                .map_or(0., |s| s.blur.0 * 3. + s.offset[0].abs().max(s.offset[1].abs()));
+            let area = bounds
+                .scale(scale)
+                .dilate(ScaledPixels((f.blur.0 * 3.).max(shadow_reach)));
             (f, area)
         });
         let effect = GroupEffect {

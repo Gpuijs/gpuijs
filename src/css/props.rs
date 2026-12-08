@@ -1406,7 +1406,22 @@ impl<'f> Builder<'f> {
                 for f in filters {
                     match f {
                         Filter::Blur(l) => out.blur += px(self.length(l).unwrap_or(0.0).max(0.0)),
-                        Filter::DropShadow(_) | Filter::Url(_) => warn_once("filter: drop-shadow() or url()"),
+                        Filter::DropShadow(shadow) => {
+                            if out.drop_shadow.is_none() {
+                                let color = self
+                                    .color(&shadow.color)
+                                    .unwrap_or_else(|| gpui::black().into());
+                                out.drop_shadow = Some(gpui::DropShadowSpec {
+                                    offset: [
+                                        self.length(&shadow.x_offset).unwrap_or(0.0),
+                                        self.length(&shadow.y_offset).unwrap_or(0.0),
+                                    ],
+                                    blur: px(self.length(&shadow.blur).unwrap_or(0.0).max(0.0)),
+                                    color,
+                                });
+                            }
+                        }
+                        Filter::Url(_) => warn_once("filter: url()"),
                         f => out.matrix = compose(&color_matrix(f), &out.matrix),
                     }
                 }

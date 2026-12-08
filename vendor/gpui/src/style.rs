@@ -368,6 +368,19 @@ pub struct Filter {
     pub matrix: [[f32; 5]; 4],
     /// `blur()`'s standard deviation.
     pub blur: Pixels,
+    /// gpuijs patch: the first `drop-shadow()`: its offset, blur, and color.
+    pub drop_shadow: Option<DropShadowSpec>,
+}
+
+/// gpuijs patch: a CSS `drop-shadow()` filter, lengths in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DropShadowSpec {
+    /// Offset of the shadow behind the content.
+    pub offset: [f32; 2],
+    /// Standard deviation of the shadow's blur.
+    pub blur: Pixels,
+    /// The shadow's color.
+    pub color: Hsla,
 }
 
 impl Filter {
@@ -380,6 +393,7 @@ impl Filter {
             [0., 0., 0., 1., 0.],
         ],
         blur: Pixels::ZERO,
+        drop_shadow: None,
     };
 }
 

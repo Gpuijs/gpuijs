@@ -1475,7 +1475,12 @@ struct BackdropPass {
     mask_size: vec2<f32>,
     mask_radii_top: vec2<f32>,
     mask_radii_bottom: vec2<f32>,
-    // Blur: the standard deviation in x, in source texels. Composite: the box's opacity in y.
+    // Composite in shadow mode (sigma_opacity.x > 0.5): the drop shadow's color, channels
+    // packed two a field.
+    shadow_rg: vec2<f32>,
+    shadow_ba: vec2<f32>,
+    // Blur: the standard deviation in x, in source texels.
+    // Composite: shadow mode in x (0 plain, 1 drop shadow), the box's opacity in y.
     sigma_opacity: vec2<f32>,
 }
 var<uniform> backdrop_locals: BackdropPass;
@@ -1560,5 +1565,19 @@ fn fs_backdrop_composite(input: BackdropVarying) -> @location(0) vec4<f32> {
         discard;
     }
     let texel = backdrop_locals.src_origin + (input.position.xy - backdrop_locals.dst_origin) * backdrop_locals.scale;
-    return textureSample(t_sprite, s_sprite, backdrop_coords(texel)) * backdrop_locals.sigma_opacity.y;
+    let sample = textureSample(t_sprite, s_sprite, backdrop_coords(texel));
+    let opacity = backdrop_locals.sigma_opacity.y;
+    let premultiplied = globals.premultiplied_alpha != 0u;
+    // The blend multiplies rgb by alpha itself unless the surface is premultiplied, as the
+    // group composite does: scaling here too would apply the alpha twice.
+    if (backdrop_locals.sigma_opacity.x > 0.5) {
+        // `filter: drop-shadow()`: the source's alpha silhouette in the shadow's color.
+        let alpha = sample.a * backdrop_locals.shadow_ba.y * opacity;
+        let rgb_scale = select(1.0, alpha, premultiplied);
+        return vec4<f32>(vec3<f32>(backdrop_locals.shadow_rg.x, backdrop_locals.shadow_rg.y, backdrop_locals.shadow_ba.x) * rgb_scale, alpha);
+    }
+    let alpha = sample.a * opacity;
+    let unpremultiplied = sample.rgb / max(sample.a, 0.0001);
+    let rgb = select(unpremultiplied, sample.rgb * opacity, premultiplied);
+    return vec4<f32>(rgb, alpha);
 }
