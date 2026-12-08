@@ -2701,7 +2701,11 @@ export function createRenderer(send, sheets) {
     // Enter or Space presses the focused summary, button or link: its click handlers run, then
     // the click's default actions (a summary toggles its details), exactly as a mouse click's.
     if ((msg.key === "Enter" || msg.key === " ") && focused && instances.has(focused.hid)) {
-      const activatable = focused.tag === "summary" || focused.tag === "button" || (focused.tag === "a" && (focused.props.href || focused.hasAttribute?.("href")));
+      // Links answer Enter only: Space scrolls the page in a browser, it never clicks them.
+      const activatable =
+        focused.tag === "summary" ||
+        focused.tag === "button" ||
+        (msg.key === "Enter" && focused.tag === "a" && (focused.props.href || focused.hasAttribute?.("href")));
       if (activatable && !on(focused.props.disabled)) {
         // The same pipeline as a host click: DOM listeners (Vue's, Solid's) hear it too.
         const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, focused, msg, bubbles));
