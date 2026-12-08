@@ -2530,26 +2530,26 @@ impl Root {
                 self.rects.clone(),
                 self.scale.clone(),
             );
-            let (_, border) = box_edges(&c.base);
+            let shown = el.style();
+            let (_, border) = box_edges(shown);
             let specified_padding = [
-                c.base.padding.top,
-                c.base.padding.right,
-                c.base.padding.bottom,
-                c.base.padding.left,
+                shown.padding.top,
+                shown.padding.right,
+                shown.padding.bottom,
+                shown.padding.left,
             ];
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
             // padding box, which the borders grow to the border box JS reads.
             let probe = canvas(
                 move |bounds, layout, window, _| {
                     measured.borrow_mut().insert(id, bounds);
-                    let layout_padding = window.layout_parent_edges(layout).map(|(padding, _)| padding);
-                    let padding = match layout_padding {
-                        Some(resolved) => std::array::from_fn(|i| reported_padding(specified_padding[i], resolved[i])),
-                        None => specified_padding.map(|l| reported_padding(l, 0.0)),
-                    };
+                    let (layout_padding, layout_border) = window
+                        .layout_parent_edges(layout)
+                        .unwrap_or((specified_padding.map(|l| reported_padding(l, 0.0)), border));
+                    let padding: [f32; 4] = std::array::from_fn(|i| reported_padding(specified_padding[i], layout_padding[i]));
                     let (o, s) = (bounds.origin, bounds.size);
-                    let [top, right, bottom, left] = border;
-                    let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "scale": scale.get() });
+                    let [top, right, bottom, left] = layout_border;
+                    let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "layoutPadding": layout_padding, "layoutBorder": layout_border, "scale": scale.get() });
                     let mut rects = rects.borrow_mut();
                     let changed = rects.insert(id, rect.clone()).as_ref() != Some(&rect);
                     drop(rects);
