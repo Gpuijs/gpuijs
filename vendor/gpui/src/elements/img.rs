@@ -350,7 +350,9 @@ impl Element for Img {
                                 style.aspect_ratio = Some(image_size.width / image_size.height);
                             }
 
-                            if let Length::Auto = style.size.width {
+                            let width_auto = style.size.width == Length::Auto;
+                            let height_auto = style.size.height == Length::Auto;
+                            if width_auto {
                                 style.size.width = match style.size.height {
                                     Length::Definite(DefiniteLength::Absolute(abs_length)) => {
                                         let height_px = abs_length.to_pixels(window.rem_size());
@@ -360,13 +362,19 @@ impl Element for Img {
                                             .into(),
                                         )
                                     }
+                                    // A percentage height resolves later; leaving width auto lets
+                                    // the aspect ratio transfer it instead of leaking the natural
+                                    // width into the parent's intrinsic size.
+                                    _ if !height_auto => Length::Auto,
                                     _ => Length::Definite(image_size.width.into()),
                                 };
                             }
 
-                            if let Length::Auto = style.size.height {
+                            if height_auto {
                                 style.size.height = match style.size.width {
-                                    Length::Definite(DefiniteLength::Absolute(abs_length)) => {
+                                    Length::Definite(DefiniteLength::Absolute(abs_length))
+                                        if width_auto =>
+                                    {
                                         let width_px = abs_length.to_pixels(window.rem_size());
                                         Length::Definite(
                                             px(image_size.height.0 * width_px.0
@@ -374,6 +382,11 @@ impl Element for Img {
                                             .into(),
                                         )
                                     }
+                                    // With `width: 100%; height: auto`, the natural height must
+                                    // not become a definite size either: together with the aspect
+                                    // ratio it would give the image its natural width during
+                                    // intrinsic sizing and keep flexible containers from shrinking.
+                                    _ if !width_auto => Length::Auto,
                                     _ => Length::Definite(image_size.height.into()),
                                 };
                             }

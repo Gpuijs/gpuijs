@@ -115,21 +115,23 @@ pub fn listen() -> Option<(UnboundedReceiver<Command>, Replies)> {
     let writer = replies.clone();
     let (tx, rx) = unbounded();
     std::thread::spawn(move || {
-        let Ok((stream, _)) = listener.accept() else {
-            return;
-        };
-        if let Ok(mut slot) = writer.0.lock() {
-            *slot = stream.try_clone().ok();
-        }
-        for line in BufReader::new(stream).lines() {
-            let Ok(line) = line else { break };
-            match serde_json::from_str::<Command>(&line) {
-                Ok(command) => {
-                    if tx.unbounded_send(command).is_err() {
-                        break;
+        // One driver often performs several independent probes. Keep accepting after one
+        // disconnects instead of making the socket useless for the rest of the app's run.
+        for accepted in listener.incoming() {
+            let Ok(stream) = accepted else { break };
+            if let Ok(mut slot) = writer.0.lock() {
+                *slot = stream.try_clone().ok();
+            }
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { break };
+                match serde_json::from_str::<Command>(&line) {
+                    Ok(command) => {
+                        if tx.unbounded_send(command).is_err() {
+                            break;
+                        }
                     }
+                    Err(e) => eprintln!("[gpuijs bench] bad command {line:?}: {e}"),
                 }
-                Err(e) => eprintln!("[gpuijs bench] bad command {line:?}: {e}"),
             }
         }
     });
@@ -178,6 +180,16 @@ pub fn inject(
         Input::Click { x, y } => {
             let modifiers = Modifiers::default();
             let position = point(px(x), px(y));
+            // A real pointer arrives at the clicked position before the press. gpui's click
+            // recognizer uses hover state at release, so synthesize that arrival too.
+            window.simulate_platform_input(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button: None,
+                    modifiers,
+                }),
+                cx,
+            );
             window.simulate_platform_input(
                 PlatformInput::MouseDown(MouseDownEvent {
                     button: MouseButton::Left,

@@ -50,6 +50,28 @@ function MenuHoverCase() {
   );
 }
 
+
+function ThemeFlexCase() {
+  const names = ['Light', 'Dark', 'System'];
+  const [selectedTheme, setSelectedTheme] = useState('Light');
+  const [themeClicks, setThemeClicks] = useState('none');
+  return (
+    <div className="theme-repro" style={{ display: 'flex', width: 380, margin: '0 -4px' }}>
+      {names.map((name) => (
+        <div className={`theme-radio theme-radio-${name.toLowerCase()}`} key={name} style={{ display: 'block', padding: 4, position: 'relative', margin: 0 }}>
+          <label onClick={() => setThemeClicks(name)} style={{ display: 'flex', alignItems: 'center' }}>
+            <input type="radio" checked={selectedTheme === name} onChange={() => setSelectedTheme(name)} style={{ position: 'absolute', left: 12, marginTop: '50.5%' }} />
+            <span className={`theme-swatch-shell theme-swatch-${name.toLowerCase()}`} style={{ border: '1px solid #64748b', borderRadius: 4, overflow: 'hidden', paddingBottom: 4, width: '100%', margin: 0, display: 'block' }}>
+              <img src="/photo.png" alt="" style={{ width: '100%', borderBottom: '1px solid #64748b', marginBottom: 4, display: 'block' }} />
+              <span className="theme-value-label" style={{ marginLeft: 24, display: 'block' }}>{name} {themeClicks}</span>
+            </span>
+          </label>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function HoverCase() {
   const [log, setLog] = useState('none');
   const enter = (name: string) => () => setLog(`enter ${name}`);
@@ -329,6 +351,7 @@ const pages: Record<string, ReactNode> = {
     <>
       <Cell name="mouseenter adjacent nested" wide><HoverCase /></Cell>
       <Cell name="mouseenter open fixed menus" wide><MenuHoverCase /></Cell>
+      <Cell name="flex shrink percentage images" wide><ThemeFlexCase /></Cell>
     </>
   ),
   tables: (

@@ -778,6 +778,14 @@ test("clicking a label checks its radio, and a checkbox toggles itself", async (
   r.dispatch({ t: "event", type: "document", events: ["click"], id: 0, target: radio.hid });
   await tick();
   expect(level).toBe("Danger");
+  // Labels and checkables report clicks themselves: their activation behavior exists even
+  // when the page listens only for `change`.
+  expect(labels[0].wired.events).toContain("click");
+  expect(radio.wired.events).toContain("click");
+  expect(checkbox.wired.events).toContain("click");
+  r.dispatch({ t: "event", type: "click", id: labels[1].hid });
+  await tick();
+  expect(level).toBe("Primary");
 });
 
 test("relative image URLs resolve against the page's URL into public/, as a browser does", () => {

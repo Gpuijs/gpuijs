@@ -18104,6 +18104,8 @@ function createRenderer(send, sheets) {
     }
     if (inst.tag === "button" && (props.type ?? "submit") === "submit" && !out.events.includes("click"))
       out.events.push("click");
+    if ((checkable(inst) || inst.tag === "label") && !out.events.includes("click"))
+      out.events.push("click");
     const svg = inst.svg || SVG_TAGS.has(inst.tag);
     for (const [k, v] of Object.entries(props)) {
       if (v == null || typeof v === "function" || typeof v === "object")

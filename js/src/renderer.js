@@ -1652,6 +1652,10 @@ export function createRenderer(send, sheets) {
     }
     // Submit buttons need their clicks reported even without a handler: submitting is the default action.
     if (inst.tag === "button" && (props.type ?? "submit") === "submit" && !out.events.includes("click")) out.events.push("click");
+    // Checkable controls and labels have click activation behavior even when the page listens only
+    // for `change` (controlled radio groups do). Wire their clicks instead of relying on the
+    // document fallback's hit-target reconstruction.
+    if ((checkable(inst) || inst.tag === "label") && !out.events.includes("click")) out.events.push("click");
     const svg = inst.svg || SVG_TAGS.has(inst.tag);
     for (const [k, v] of Object.entries(props)) {
       if (v == null || typeof v === "function" || typeof v === "object") continue;
