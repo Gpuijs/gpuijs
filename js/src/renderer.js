@@ -2701,20 +2701,22 @@ export function createRenderer(send, sheets) {
     // Enter or Space presses the focused summary, button or link: its click handlers run, then
     // the click's default actions (a summary toggles its details), exactly as a mouse click's.
     if ((msg.key === "Enter" || msg.key === " ") && focused && instances.has(focused.hid)) {
+      // The pressed element is fixed now: a handler moving focus must not retarget the click.
+      const pressed = focused;
       // Links answer Enter only: Space scrolls the page in a browser, it never clicks them.
       const activatable =
-        focused.tag === "summary" ||
-        focused.tag === "button" ||
-        (msg.key === "Enter" && focused.tag === "a" && (focused.props.href || focused.hasAttribute?.("href")));
-      if (activatable && !on(focused.props.disabled)) {
+        pressed.tag === "summary" ||
+        pressed.tag === "button" ||
+        (msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href")));
+      if (activatable && !on(pressed.props.disabled)) {
         // The same pipeline as a host click: DOM listeners (Vue's, Solid's) hear it too.
-        const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, focused, msg, bubbles));
+        const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, pressed, msg, bubbles));
         for (const e of dom) captureOutside(e);
-        const event = fire(focused, "click", {}, dom.some((e) => e.defaultPrevented));
-        for (const e of dom) bubbleDomEvent(e, focused);
+        const event = fire(pressed, "click", {}, dom.some((e) => e.defaultPrevented));
+        for (const e of dom) bubbleDomEvent(e, pressed);
         if (!event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) {
-          submitFrom(focused, { type: "click" });
-          activate(focused);
+          submitFrom(pressed, { type: "click" });
+          activate(pressed);
         }
       }
       return;
