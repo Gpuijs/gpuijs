@@ -1469,6 +1469,12 @@ struct BackdropPass {
     bounds_size: vec2<f32>,
     radii_top: vec2<f32>,
     radii_bottom: vec2<f32>,
+    // Composite: the clip mask — the nearest clipping ancestor — its corner radii packed like
+    // the box's, so the blur stays inside a rounded `overflow: hidden` parent too.
+    mask_origin: vec2<f32>,
+    mask_size: vec2<f32>,
+    mask_radii_top: vec2<f32>,
+    mask_radii_bottom: vec2<f32>,
     // Blur: the standard deviation in x, in source texels. Composite: the box's opacity in y.
     sigma_opacity: vec2<f32>,
 }
@@ -1540,6 +1546,17 @@ fn fs_backdrop_composite(input: BackdropVarying) -> @location(0) vec4<f32> {
     radii.bottom_right = backdrop_locals.radii_bottom.x;
     radii.bottom_left = backdrop_locals.radii_bottom.y;
     if (quad_sdf(input.position.xy, bounds, radii) > 0.0) {
+        discard;
+    }
+    var mask: Bounds;
+    mask.origin = backdrop_locals.mask_origin;
+    mask.size = backdrop_locals.mask_size;
+    var mask_radii: Corners;
+    mask_radii.top_left = backdrop_locals.mask_radii_top.x;
+    mask_radii.top_right = backdrop_locals.mask_radii_top.y;
+    mask_radii.bottom_right = backdrop_locals.mask_radii_bottom.x;
+    mask_radii.bottom_left = backdrop_locals.mask_radii_bottom.y;
+    if (quad_sdf(input.position.xy, mask, mask_radii) > 0.0) {
         discard;
     }
     let texel = backdrop_locals.src_origin + (input.position.xy - backdrop_locals.dst_origin) * backdrop_locals.scale;

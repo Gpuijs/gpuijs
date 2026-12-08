@@ -137,6 +137,10 @@ struct BackdropPass {
     bounds_size: [f32; 2],
     radii_top: [f32; 2],
     radii_bottom: [f32; 2],
+    mask_origin: [f32; 2],
+    mask_size: [f32; 2],
+    mask_radii_top: [f32; 2],
+    mask_radii_bottom: [f32; 2],
     sigma_opacity: [f32; 2],
 }
 
@@ -1052,6 +1056,13 @@ impl BladeRenderer {
         let r = &backdrop.corner_radii;
         p.radii_top = [r.top_left.0, r.top_right.0];
         p.radii_bottom = [r.bottom_right.0, r.bottom_left.0];
+        // The blur stays inside the nearest clipping ancestor too: a rounded `overflow: hidden`
+        // parent clips it at the corners, not just at the rectangle.
+        let m = &backdrop.content_mask;
+        p.mask_origin = [m.bounds.origin.x.0, m.bounds.origin.y.0];
+        p.mask_size = [m.bounds.size.width.0, m.bounds.size.height.0];
+        p.mask_radii_top = [m.corner_radii.top_left.0, m.corner_radii.top_right.0];
+        p.mask_radii_bottom = [m.corner_radii.bottom_right.0, m.corner_radii.bottom_left.0];
         p.sigma_opacity[1] = backdrop.opacity;
         run(
             &mut self.command_encoder,
