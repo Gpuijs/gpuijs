@@ -1451,12 +1451,57 @@ fn dir_follows_the_nearest_dir_attribute_and_defaults_to_ltr() {
 }
 
 #[test]
+fn translate_property_and_transform_translations_compose() {
+    let both = inner(".a { translate: -50% 4px; transform: translateX(10px) translateY(2px) }", "a");
+    assert_eq!(
+        both.base.translate,
+        Some(gpui::point(
+            DefiniteLength::Calc(-0.5, px(10.0)),
+            pxd(6.0).unwrap(),
+        ))
+    );
+    assert_eq!(both.base.translate_px, None);
+
+    // Declaration order does not matter: these are different properties, which CSS composes.
+    let reverse = inner(".a { transform: translateX(10px) translateY(2px); translate: -50% 4px }", "a");
+    assert_eq!(reverse.base.translate, both.base.translate);
+
+    // A matrix's translation composes with the independent property too.
+    let matrix = inner(".a { translate: 5px 6px; transform: matrix(1, 0, 0, 1, 10, 20) }", "a");
+    assert_eq!(
+        matrix.base.translate,
+        Some(gpui::point(pxd(15.0).unwrap(), pxd(26.0).unwrap()))
+    );
+
+    // Cancelling parts disappears rather than leaving a zero that would replace later values.
+    let cancel = inner(".a { translate: 50% 10px; transform: translate(-50%, -10px) }", "a");
+    assert_eq!(cancel.base.translate, None);
+
+    // A rotated percentage translation remains separate: it is along the rotated axes, while the
+    // independent translate stays final and axis-aligned.
+    let rotated = inner(".a { translate: -50% 4px; transform: rotate(30deg) translate(146%) }", "a");
+    assert_eq!(
+        rotated.base.translate,
+        Some(gpui::point(DefiniteLength::Fraction(-0.5), pxd(4.0).unwrap()))
+    );
+    assert_eq!(
+        rotated.base.translate_after,
+        Some(gpui::point(DefiniteLength::Fraction(1.46), pxd(0.0).unwrap()))
+    );
+}
+
+#[test]
 fn mixed_calc_translate_keeps_both_parts() {
     // shadcn's tooltip arrow: `translate-y-[calc(-50%-2px)]`.
     let c = inner(".a { translate: 0 calc(-50% - 2px) }", "a");
-    let f = DefiniteLength::Fraction;
-    assert_eq!(c.base.translate, Some(gpui::point(f(0.0), f(-0.5))));
-    assert_eq!(c.base.translate_px, Some(gpui::point(px(0.0), px(-2.0))));
+    assert_eq!(
+        c.base.translate,
+        Some(gpui::point(
+            pxd(0.0).unwrap(),
+            DefiniteLength::Calc(-0.5, px(-2.0)),
+        ))
+    );
+    assert_eq!(c.base.translate_px, None);
     let plain = inner(".a { translate: 4px 50% }", "a");
     assert_eq!(plain.base.translate_px, None);
 }

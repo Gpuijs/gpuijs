@@ -267,6 +267,12 @@ pub struct Builder<'f> {
     bg_repeats: Vec<[bool; 2]>,
     /// Flex and grid items are laid out in `order`, then tree order.
     pub order: i32,
+    /// The independent `translate` property's x/y parts as (fraction of the box, px).
+    translate_property: [(f32, f32); 2],
+    /// The translation of the winning `transform` list, in the same form. They are kept separate
+    /// while declarations cascade: a later value of either property replaces that property only,
+    /// then the two compose in `finish`.
+    transform_translate: [(f32, f32); 2],
 }
 
 pub type GridAreas = std::rc::Rc<Vec<(String, [i16; 4])>>;
@@ -705,6 +711,8 @@ impl<'f> Builder<'f> {
             bg_at: [Vec::new(), Vec::new()],
             bg_repeats: Vec::new(),
             order: 0,
+            translate_property: [(0.0, 0.0); 2],
+            transform_translate: [(0.0, 0.0); 2],
         }
     }
 
@@ -743,6 +751,23 @@ impl<'f> Builder<'f> {
     }
 
     pub fn finish(mut self) -> (StyleRefinement, Disp) {
+        // `translate` and the translations inside `transform` both move the box in the final
+        // coordinate space. Fold their fraction and px parts per axis; Taffy resolves Calc as
+        // fraction×size + px. Keeping both sources separate until here also means a cascading
+        // `transform: none` can't erase the independent `translate` property.
+        let parts = |i: usize| {
+            (
+                self.translate_property[i].0 + self.transform_translate[i].0,
+                self.translate_property[i].1 + self.transform_translate[i].1,
+            )
+        };
+        let (x, y) = (parts(0), parts(1));
+        let (x, y) = length_pair((x.0, y.0), (x.1, y.1));
+        self.s.translate = match (is_zero_length(x), is_zero_length(y)) {
+            (true, true) => None,
+            _ => Some(point(x, y)),
+        };
+        self.s.translate_px = None;
         // shortcut: text clipped to a gradient is drawn in its midpoint color (a solid one exact).
         if self.clip_text
             && let Some(c) = self.gradient_mid.or(self.bg)
@@ -1463,10 +1488,25 @@ impl<'f> Builder<'f> {
 
             // Effectively always true here, or purely cosmetic hints with no gpui equivalent.
             P::Translate(t) => {
-                (self.s.translate, self.s.translate_px) = match t {
-                    Translate::None => (None, None),
-                    Translate::XYZ { x, y, .. } => self.translation(x, y),
-                }
+                self.translate_property = match t {
+                    Translate::None => [(0.0, 0.0); 2],
+                    Translate::XYZ { x, y, .. } => {
+                        let (lengths, extra) = self.translation(x, y);
+                        let mut out = [(0.0, 0.0); 2];
+                        if let Some(t) = lengths {
+                            let (x, y) = (length_parts(t.x), length_parts(t.y));
+                            out = [
+                                (x.0 + out[0].0, x.1 + out[0].1),
+                                (y.0 + out[1].0, y.1 + out[1].1),
+                            ];
+                        }
+                        if let Some(t) = extra {
+                            out[0].1 += f32::from(t.x);
+                            out[1].1 += f32::from(t.y);
+                        }
+                        out
+                    }
+                };
             }
             // Only the translate parts of a transform list; other functions are reported.
             P::Transform(list, _) => {
@@ -1607,14 +1647,9 @@ impl<'f> Builder<'f> {
                         (skew != Point::default()).then_some(skew),
                     ),
                 };
-                // No-op parts are left unset: a browser composes `transform` with the separate
-                // `translate`, `rotate` and `scale` properties rather than replacing them, and
-                // tw-animate-css writes a zero translate into every `enter`/`exit` keyframe —
-                // which must not cancel an element's own `translate: -50% -50%` centering.
-                self.s.translate = match length_pair(sum_frac, sum_px) {
-                    (x, y) if is_zero_length(x) && is_zero_length(y) => None,
-                    (x, y) => Some(point(x, y)),
-                };
+                // A later `transform` replaces only earlier `transform` translations. The
+                // independent `translate` property is added in `finish`, as CSS composes the two.
+                self.transform_translate = [(sum_frac.0, sum_px.0), (sum_frac.1, sum_px.1)];
                 self.s.rotate = rotate;
                 self.s.scale = scale;
                 self.s.skew = skew;
@@ -2636,14 +2671,32 @@ pub enum Lp {
     Fraction(f32),
 }
 
-/// x/y lengths from (fraction, px) pairs.
-fn length_pair(fractions: (f32, f32), pixels: (f32, f32)) -> (DefiniteLength, DefiniteLength) {
-    let one = |fraction: f32, pixels: f32| match (fraction != 0.0, pixels != 0.0) {
+/// One length as (fraction of its axis, px). Expressions are already evaluated by the callers
+/// that produce translations; anything still symbolic contributes nothing here.
+fn length_parts(l: DefiniteLength) -> (f32, f32) {
+    match l {
+        DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => (0.0, f32::from(p)),
+        DefiniteLength::Absolute(AbsoluteLength::Rems(r)) => (0.0, r.0 * REM),
+        DefiniteLength::Fraction(f) => (f, 0.0),
+        DefiniteLength::Calc(f, p) => (f, f32::from(p)),
+        DefiniteLength::Expr(_) => (0.0, 0.0),
+    }
+}
+
+fn parts_length(fraction: f32, pixels: f32) -> DefiniteLength {
+    match (fraction != 0.0, pixels != 0.0) {
         (true, true) => DefiniteLength::Calc(fraction, px(pixels)),
         (true, false) => DefiniteLength::Fraction(fraction),
         _ => DefiniteLength::Absolute(AbsoluteLength::Pixels(px(pixels))),
-    };
-    (one(fractions.0, pixels.0), one(fractions.1, pixels.1))
+    }
+}
+
+/// x/y lengths from (fraction, px) pairs.
+fn length_pair(fractions: (f32, f32), pixels: (f32, f32)) -> (DefiniteLength, DefiniteLength) {
+    (
+        parts_length(fractions.0, pixels.0),
+        parts_length(fractions.1, pixels.1),
+    )
 }
 
 fn is_zero_length(l: DefiniteLength) -> bool {
