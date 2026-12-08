@@ -109,6 +109,24 @@ const box = (s: CSSProperties, children?: ReactNode) => (
 );
 
 const pages: Record<string, ReactNode> = {
+  probe: (
+    <>
+      <Cell name="rgba .5 over white">{box({ background: '#fff' }, <div style={{ height: '100%', background: 'rgba(37,99,235,.5)' }} />)}</Cell>
+      <Cell name="rgba .5 over black">{box({ background: '#000' }, <div style={{ height: '100%', background: 'rgba(255,255,255,.5)' }} />)}</Cell>
+      <Cell name="opaque over black">{box({ background: '#000' }, <div style={{ height: '100%', background: '#2563eb' }} />)}</Cell>
+      <Cell name="rgba over linear">{box({ background: 'linear-gradient(90deg,#111,#fff)' }, <div style={{ height: '100%', background: 'rgba(37,99,235,.5)' }} />)}</Cell>
+      <Cell name="repeating-linear only" s={{ background: 'repeating-linear-gradient(90deg,#111 0 8px,#fff 8px 16px)' }} />
+      <Cell name="box-shadow simple" s={{ boxShadow: '0 4px 10px rgba(0,0,0,.35)' }} />
+      <Cell name="shadow blur 30 opaque" s={{ boxShadow: '0 0 30px #000' }} />
+      <Cell name="shadow blur 10 down" s={{ boxShadow: '0 20px 10px #000' }} />
+      <Cell name="box-shadow offset color" s={{ boxShadow: '8px 8px 0 #ef4444' }} />
+      <Cell name="shadow spread only" s={{ boxShadow: '0 0 0 6px #f97316' }} />
+      <Cell name="outline solid" s={{ outline: '3px solid #ef4444', outlineOffset: 2 }} />
+      <Cell name="outline dashed offset" s={{ outline: '3px dashed #dc2626', outlineOffset: 4 }} />
+      <Cell name="conic gradient" s={{ background: 'conic-gradient(#ef4444, #3b82f6, #22c55e, #ef4444)' }} />
+      <Cell name="opacity .5 child solid">{box({ background: '#000' }, <div style={{ height: '100%', background: '#2563eb', opacity: 0.5 }} />)}</Cell>
+    </>
+  ),
   box: (
     <>
       <Cell name="border solid 4px" s={{ border: '4px solid #2563eb' }} />

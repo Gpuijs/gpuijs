@@ -33,9 +33,9 @@ const settle = 1500;
 const app = import.meta.dir;
 const out = path.join(app, '.gpuijs/compare');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const dark = Bun.spawnSync(['defaults', 'read', '-g', 'AppleInterfaceStyle']).stdout.toString().trim() === 'Dark';
+const dark = process.platform === 'darwin' && Bun.spawnSync(['defaults', 'read', '-g', 'AppleInterfaceStyle']).stdout.toString().trim() === 'Dark';
 
-const pages = ['box', 'text', 'flex', 'grid', 'position', 'backgrounds', 'effects', 'sizing', 'interaction', 'tables', 'cascade', 'selectors'];
+const pages = ['probe', 'box', 'text', 'flex', 'grid', 'position', 'backgrounds', 'effects', 'sizing', 'interaction', 'tables', 'cascade', 'selectors'];
 const scenarios: Scenario[] = pages.map((p) => ({ name: p, route: `/${p}` }));
 
 // ---- gpuijs: the host's bench socket ----
@@ -88,21 +88,38 @@ async function gpuijs(route: string): Promise<Target> {
     },
     // A window behind others is occluded, and an occluded window draws nothing.
     async front() {
-      Bun.spawnSync(['osascript', '-l', 'JavaScript', '-e', `ObjC.import("AppKit"); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${host}).activateWithOptions(3)`]);
+      if (process.platform === 'darwin') {
+        Bun.spawnSync(['osascript', '-l', 'JavaScript', '-e', `ObjC.import("AppKit"); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${host}).activateWithOptions(3)`]);
+      } else {
+        const win = Bun.spawnSync(['bash', '-c', `wmctrl -lp | awk '$3 == ${host} {print $1; exit}'`]).stdout.toString().trim();
+        if (win) Bun.spawnSync(['wmctrl', '-i', '-a', win]);
+      }
       await sleep(500);
     },
     errors: () => log.match(/^\w*Error: .*$/gm) ?? [],
     log: () => log,
     async screenshot(file) {
-      // The viewport: the window's bounds below its title bar.
-      const bounds = Bun.spawnSync([
-        'osascript', '-l', 'JavaScript', '-e',
-        `ObjC.import("CoreGraphics"); const w = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0))).find((w) => w.kCGWindowOwnerPID === ${host} && w.kCGWindowLayer === 0); w ? [w.kCGWindowBounds.X, w.kCGWindowBounds.Y + ${titleBar}, ${width}, ${height}].join(",") : ""`
-      ]).stdout.toString().trim();
-      if (!bounds) throw new Error('gpuijs: no window on screen');
-      Bun.spawnSync(['screencapture', '-x', '-R', bounds, file]);
-      // The capture is in the display's color space; Chrome's screenshots are sRGB.
-      Bun.spawnSync(['sips', '--matchTo', '/System/Library/ColorSync/Profiles/sRGB Profile.icc', file], { stdout: 'ignore' });
+      if (process.platform === 'darwin') {
+        // The viewport: the window's bounds below its title bar.
+        const bounds = Bun.spawnSync([
+          'osascript', '-l', 'JavaScript', '-e',
+          `ObjC.import("CoreGraphics"); const w = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0))).find((w) => w.kCGWindowOwnerPID === ${host} && w.kCGWindowLayer === 0); w ? [w.kCGWindowBounds.X, w.kCGWindowBounds.Y + ${titleBar}, ${width}, ${height}].join(",") : ""`
+        ]).stdout.toString().trim();
+        if (!bounds) throw new Error('gpuijs: no window on screen');
+        Bun.spawnSync(['screencapture', '-x', '-R', bounds, file]);
+        // The capture is in the display's color space; Chrome's screenshots are sRGB.
+        Bun.spawnSync(['sips', '--matchTo', '/System/Library/ColorSync/Profiles/sRGB Profile.icc', file], { stdout: 'ignore' });
+      } else {
+        // The X window of the process, cropped to its client area (no title bar on Linux gpui windows).
+        const win = Bun.spawnSync(['bash', '-c', `wmctrl -lp | awk '$3 == ${host} {print $1; exit}'`]).stdout.toString().trim();
+        if (!win) throw new Error('gpuijs: no window on screen');
+        const geo = Bun.spawnSync(['bash', '-c', `xdotool search --pid ${host} | head -1`]).stdout.toString().trim();
+        const g = Bun.spawnSync(['xdotool', 'getwindowgeometry', '--shell', geo]).stdout.toString();
+        const x = +(g.match(/^X=(\d+)/m)?.[1] ?? 0), y = +(g.match(/^Y=(\d+)/m)?.[1] ?? 0);
+        const w = +(g.match(/^WIDTH=(\d+)/m)?.[1] ?? width), h = +(g.match(/^HEIGHT=(\d+)/m)?.[1] ?? height);
+        const shot = Bun.spawnSync(['import', '-window', 'root', '-crop', `${w}x${h}+${x}+${y}`, file]);
+        if (shot.exitCode !== 0) throw new Error('gpuijs: capture failed');
+      }
     },
     async close() {
       socket!.end();
@@ -115,7 +132,7 @@ async function gpuijs(route: string): Promise<Target> {
 
 // ---- Chrome: headless, over the DevTools protocol ----
 
-const chromePath = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const chromePath = process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome';
 
 async function chrome(url: string): Promise<Target> {
   const profile = mkdtempSync(path.join(tmpdir(), 'gpuijs-compare-chrome-'));
@@ -134,7 +151,7 @@ async function chrome(url: string): Promise<Target> {
   if (!ws) throw new Error('chrome: no page to attach to');
   const cdp = await devtools(ws);
   // gpuijs draws at the display's scale (2x on a Retina Mac).
-  await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false });
+  await cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: process.platform === 'darwin' ? 2 : 1, mobile: false });
   await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: dark ? 'dark' : 'light' }] });
   const errors: string[] = [];
   await cdp('Runtime.enable');

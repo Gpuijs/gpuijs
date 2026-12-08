@@ -406,6 +406,29 @@ fn prepare_gradient_color(tag: u32, color_space: u32,
     return result;
 }
 
+// gpuijs patch: the color at `t` (0 at the start of the gradient line, 1 at its end) between the
+// gradient's stops, interpolated in its color space. Mirrors `gradient_color_at` in the metal shader.
+fn gradient_color_at(background: Background, t0: f32) -> vec4<f32> {
+    var t = t0;
+    let n = clamp(background.stop_count, 2u, 8u);
+    if (background.repeat > 0.0) {
+        t = fract(t / background.repeat);
+    }
+    var i = 0u;
+    while (i + 2u < n && t > background.colors[i + 1u].percentage) {
+        i++;
+    }
+    let a = background.colors[i];
+    let b = background.colors[i + 1u];
+    let s = clamp((t - a.percentage) / max(b.percentage - a.percentage, 1e-6), 0.0, 1.0);
+    let color_a = hsla_to_rgba(a.color);
+    let color_b = hsla_to_rgba(b.color);
+    if (background.color_space == 1u) {
+        return oklab_to_linear_srgb(mix(linear_srgb_to_oklab(color_a), linear_srgb_to_oklab(color_b), s));
+    }
+    return srgba_to_linear(mix(color_a, color_b, s));
+}
+
 fn gradient_color(background: Background, position: vec2<f32>, bounds: Bounds,
     solid_color: vec4<f32>, color0: vec4<f32>, color1: vec4<f32>) -> vec4<f32> {
     var background_color = vec4<f32>(0.0);
@@ -415,46 +438,38 @@ fn gradient_color(background: Background, position: vec2<f32>, bounds: Bounds,
             return solid_color;
         }
         case 1u: {
-            // Linear gradient background.
-            // -90 degrees to match the CSS gradient angle.
+            // gpuijs patch: the CSS gradient line, through the center at the angle (clockwise from
+            // the top), as long as the box's projection onto it, so its ends touch the corners.
             let angle = background.gradient_angle_or_pattern_height;
-            let radians = (angle % 360.0 - 90.0) * M_PI_F / 180.0;
-            var direction = vec2<f32>(cos(radians), sin(radians));
-            let stop0_percentage = background.colors[0].percentage;
-            let stop1_percentage = background.colors[1].percentage;
-
-            // Expand the short side to be the same as the long side
-            if (bounds.size.x > bounds.size.y) {
-                direction.y *= bounds.size.y / bounds.size.x;
-            } else {
-                direction.x *= bounds.size.x / bounds.size.y;
-            }
-
-            // Get the t value for the linear gradient with the color stop percentages.
+            let radians = angle * M_PI_F / 180.0;
+            let direction = vec2<f32>(sin(radians), -cos(radians));
             let half_size = bounds.size / 2.0;
             let center = bounds.origin + half_size;
-            let center_to_point = position - center;
-            var t = dot(center_to_point, direction) / length(direction);
-            // Check the direct to determine the use x or y
-            if (abs(direction.x) > abs(direction.y)) {
-                t = (t + half_size.x) / bounds.size.x;
+            let line = abs(bounds.size.x * direction.x) + abs(bounds.size.y * direction.y);
+            let t = dot(position - center, direction) / max(line, 1e-6) + 0.5;
+            background_color = gradient_color_at(background, t);
+        }
+        // gpuijs patch: a radial gradient about the center, reaching the farthest corner as a circle
+        // or as an ellipse with the box's proportions.
+        case 3u: {
+            let half_size = bounds.size / 2.0;
+            let center = bounds.origin + half_size;
+            let d = position - center;
+            var t: f32;
+            if (background.gradient_angle_or_pattern_height > 0.5) {
+                t = length(d) / length(half_size);
             } else {
-                t = (t + half_size.y) / bounds.size.y;
+                t = length(d / half_size) / 1.41421356;
             }
-
-            // Adjust t based on the stop percentages
-            t = (t - stop0_percentage) / (stop1_percentage - stop0_percentage);
-            t = clamp(t, 0.0, 1.0);
-
-            switch (background.color_space) {
-                default: {
-                    background_color = srgba_to_linear(mix(color0, color1, t));
-                }
-                case 1u: {
-                    let oklab_color = mix(color0, color1, t);
-                    background_color = oklab_to_linear_srgb(oklab_color);
-                }
-            }
+            background_color = gradient_color_at(background, t);
+        }
+        // gpuijs patch: a conic gradient about the center.
+        case 4u: {
+            let center = bounds.origin + bounds.size / 2.0;
+            let d = position - center;
+            let turn = atan2(d.x, -d.y) / (2.0 * M_PI_F);
+            let t = fract(turn - background.gradient_angle_or_pattern_height / 360.0);
+            background_color = gradient_color_at(background, t);
         }
         case 2u: {
             let gradient_angle_or_pattern_height = background.gradient_angle_or_pattern_height;
@@ -967,21 +982,35 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
 
     let corner_radius = pick_corner_radius(center_to_point, shadow.corner_radii);
 
-    // The signal is only non-zero in a limited range, so don't waste samples
-    let low = center_to_point.y - half_size.y;
-    let high = center_to_point.y + half_size.y;
-    let start = clamp(-3.0 * shadow.blur_radius, low, high);
-    let end = clamp(3.0 * shadow.blur_radius, low, high);
+    var alpha: f32;
+    if (shadow.blur_radius == 0.0) {
+        // gpuijs patch: an unblurred shadow is a crisp copy of the box (the gaussian loop is
+        // degenerate at sigma 0).
+        let distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
+        alpha = saturate(0.5 - distance);
+    } else {
+        // The signal is only non-zero in a limited range, so don't waste samples
+        let low = center_to_point.y - half_size.y;
+        let high = center_to_point.y + half_size.y;
+        let start = clamp(-3.0 * shadow.blur_radius, low, high);
+        let end = clamp(3.0 * shadow.blur_radius, low, high);
 
-    // Accumulate samples (we can get away with surprisingly few samples)
-    let step = (end - start) / 4.0;
-    var y = start + step * 0.5;
-    var alpha = 0.0;
-    for (var i = 0; i < 4; i += 1) {
-        let blur = blur_along_x(center_to_point.x, center_to_point.y - y,
-            shadow.blur_radius, corner_radius, half_size);
-        alpha +=  blur * gaussian(y, shadow.blur_radius) * step;
-        y += step;
+        // Accumulate samples (we can get away with surprisingly few samples)
+        let step = (end - start) / 4.0;
+        var y = start + step * 0.5;
+        alpha = 0.0;
+        for (var i = 0; i < 4; i += 1) {
+            let blur = blur_along_x(center_to_point.x, center_to_point.y - y,
+                shadow.blur_radius, corner_radius, half_size);
+            alpha +=  blur * gaussian(y, shadow.blur_radius) * step;
+            y += step;
+        }
+    }
+
+    // gpuijs patch: inset, the padding box is shaded wherever the blurred hole doesn't cover.
+    if (shadow.inset != 0u) {
+        let clip_distance = quad_sdf(input.position.xy, shadow.clip_bounds, shadow.clip_radii);
+        alpha = saturate(0.5 - clip_distance) * (1.0 - alpha);
     }
 
     return blend_color(input.color, alpha);
