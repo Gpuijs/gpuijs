@@ -642,8 +642,8 @@ impl BladeRenderer {
             create_group_texture(
                 &context.gpu,
                 surface.info().format,
-                (config.size.width / 2).max(1),
-                (config.size.height / 2).max(1),
+                config.size.width.div_ceil(2).max(1),
+                config.size.height.div_ceil(2).max(1),
             )
         });
 
@@ -769,8 +769,8 @@ impl BladeRenderer {
                 create_group_texture(
                     &self.gpu,
                     self.surface.info().format,
-                    (gpu_size.width / 2).max(1),
-                    (gpu_size.height / 2).max(1),
+                    gpu_size.width.div_ceil(2).max(1),
+                    gpu_size.height.div_ceil(2).max(1),
                 )
             });
         }
@@ -939,8 +939,8 @@ impl BladeRenderer {
         }
         let levels = backdrop_levels(sigma);
         let scratch_size = [
-            self.surface_config.size.width as f32 / 2.,
-            self.surface_config.size.height as f32 / 2.,
+            self.surface_config.size.width.div_ceil(2).max(1) as f32,
+            self.surface_config.size.height.div_ceil(2).max(1) as f32,
         ];
         let pass = |dst: [f32; 4], target_size, src: [f32; 4], src_texture_size, scale| {
             BackdropPass {
