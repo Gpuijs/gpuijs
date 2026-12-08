@@ -1515,8 +1515,22 @@ impl<'f> Builder<'f> {
                             skew.y += y.to_degrees();
                             continue;
                         }
+                        Transform::Matrix(m) => {
+                            let Some((deg, skew_x, matrix_scale, inverse)) = matrix_parts(m.a, m.b, m.c, m.d) else {
+                                warn_once("singular matrix() transforms");
+                                continue;
+                            };
+                            *rotate.get_or_insert(0.0) += deg;
+                            skew.x += skew_x;
+                            scale_by(&mut scale, matrix_scale.x, matrix_scale.y);
+                            // A matrix's translation is not transformed by its linear part. The
+                            // renderer applies `after` through that part, so store t / A instead.
+                            let (x, y) = inverse(m.e, m.f);
+                            after = (add(after.0, Lp::Px(x)), add(after.1, Lp::Px(y)));
+                            continue;
+                        }
                         _ => {
-                            warn_once("transform functions other than translate, rotate, skew and scale");
+                            warn_once("transform functions other than translate, rotate, skew, scale and matrix");
                             continue;
                         }
                     };
@@ -2532,6 +2546,34 @@ fn scale_by(scale: &mut Option<Point<f32>>, x: f32, y: f32) {
     let s = scale.get_or_insert(point(1.0, 1.0));
     *s = point(s.x * x, s.y * y);
 }
+
+/// A 2D matrix's linear part as the rotate, x-skew and scale the renderer composes, plus its
+/// inverse for placing translations. `None` when the matrix is singular: those collapse axes in
+/// ways the decomposition can't represent.
+fn matrix_parts(a: f32, b: f32, c: f32, d: f32) -> Option<(f32, f32, Point<f32>, impl Fn(f32, f32) -> (f32, f32))> {
+    if ![a, b, c, d].into_iter().all(f32::is_finite) {
+        return None;
+    }
+    let sx = a.hypot(b);
+    if sx <= 1e-6 {
+        return None;
+    }
+    let (cos, sin) = (a / sx, b / sx);
+    let sy = -sin * c + cos * d;
+    if sy.abs() <= 1e-6 {
+        return None;
+    }
+    let kx = (cos * c + sin * d) / sy;
+    let skew = kx.atan().to_degrees();
+    let rotate = b.atan2(a).to_degrees();
+    let det = a * d - b * c;
+    if det.abs() <= 1e-12 {
+        return None;
+    }
+    let inverse = move |x: f32, y: f32| ((d * x - c * y) / det, (-b * x + a * y) / det);
+    Some((rotate, skew, point(sx, sy), inverse))
+}
+
 
 impl From<Lp> for DefiniteLength {
     fn from(l: Lp) -> Self {

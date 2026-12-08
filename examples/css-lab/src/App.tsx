@@ -261,6 +261,8 @@ const pages: Record<string, ReactNode> = {
       <Cell name="translate + rotate">{box({}, <div className="swatch" style={{ transform: 'translateX(40px) rotate(45deg)', marginTop: 12 }} />)}</Cell>
       <Cell name="rotate text">{box({ display: 'grid', placeItems: 'center' }, <div style={{ transform: 'rotate(-10deg)', fontWeight: 700 }}>tilted text</div>)}</Cell>
       <Cell name="skew(-15deg, 5deg)">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'skew(-15deg, 5deg)', width: 60 }} />)}</Cell>
+      <Cell name="matrix rotate + translate">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'matrix(0.866, 0.5, -0.5, 0.866, 10, 4)', width: 44 }} />)}</Cell>
+      <Cell name="matrix scale + skew">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'matrix(1.2, 0.2, 0.35, 0.9, 0, 0)', width: 44 }} />)}</Cell>
       <Cell name="sticky in scroll box">{box({ overflow: 'auto' }, <><div style={{ position: 'sticky', top: 0, background: '#111827', color: '#fff', fontSize: 11 }}>sticky header</div><div style={{ height: 120 }}>content</div></>)}</Cell>
       <Cell name="badge ::after absolute"><div className="badge demo" style={{ width: 40, height: 28 }} /></Cell>
       <Cell name="individual translate/scale" s={{ translate: '20px 6px', scale: '0.8', width: 60 }} />

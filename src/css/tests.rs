@@ -929,6 +929,41 @@ fn translate_after_rotate_moves_along_the_rotated_axes() {
 }
 
 #[test]
+fn matrix_transforms_decompose_to_the_renderer_transform() {
+    let px_len = |l: DefiniteLength| match l {
+        DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => f32::from(p),
+        other => panic!("px length, got {other:?}"),
+    };
+    let t = inner(".m { transform: matrix(1, 0, 0, 1, 10, 20) }", "m");
+    let after = t.base.translate_after.expect("matrix translation");
+    assert_eq!((px_len(after.x), px_len(after.y)), (10.0, 20.0));
+
+    // rotate(30deg) translate(10px, 0) as one matrix. The inverse-rotated `after` is what the
+    // renderer turns back into exactly 10px right.
+    let r30 = 30.0_f32.to_radians();
+    let (cos, sin) = (r30.cos(), r30.sin());
+    let css = format!(".m {{ transform: matrix({cos}, {sin}, {}, {cos}, 10, 0) }}", -sin);
+    let m = inner(&css, "m");
+    assert!((m.base.rotate.unwrap() - 30.0).abs() < 1e-4);
+    let after = m.base.translate_after.expect("matrix translation");
+    assert!((px_len(after.x) - 8.660254).abs() < 1e-4);
+    assert!((px_len(after.y) + 5.0).abs() < 1e-4);
+
+    // An arbitrary invertible matrix reconstructs its four linear coefficients from rotate,
+    // skewX and scale in the renderer's order (rotate · skew · scale).
+    let m = inner(".m { transform: matrix(2, 0.5, 1, 1.5, 0, 0) }", "m");
+    let deg = m.base.rotate.unwrap().to_radians();
+    let (sin, cos) = deg.sin_cos();
+    let kx = m.base.skew.unwrap().x.to_radians().tan();
+    let s = m.base.scale.unwrap();
+    let a = [(cos) * s.x, (cos * kx - sin) * s.y, (sin) * s.x, (sin * kx + cos) * s.y];
+    let want = [2.0, 1.0, 0.5, 1.5];
+    for (got, want) in a.into_iter().zip(want) {
+        assert!((got - want).abs() < 1e-4, "{got} != {want}");
+    }
+}
+
+#[test]
 fn keyframe_transform_composes_with_the_translate_property() {
     // tw-animate-css's `enter` keyframe as `animate-in zoom-in-95 fade-in-0` plays it, over a
     // dialog centered by Tailwind v4's `translate` property (not by `transform`).
