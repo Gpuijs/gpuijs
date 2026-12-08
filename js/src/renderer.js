@@ -2692,7 +2692,18 @@ export function createRenderer(send, sheets) {
   // Tab moves focus as a browser's does: positive `tabindex` first in ascending order, then the
   // interactive elements and `tabindex="0"` ones in tree order. `Shift+Tab` walks backwards.
   function tabNavigate(backward) {
-    const focusable = (n) => n.isConnected && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag) && on(n.props.disabled));
+    // Hidden means no box, so nothing to focus: a closed dialog or details (their summary
+    // excepted), a `hidden` attribute or `display: none` on the node or an ancestor.
+    const hidden = (n) => {
+      for (let e = n; e?.tag; e = e.parent) {
+        if (e !== n && e.tag === "details" && !e.open && !(n.tag === "summary" && n.parent === e)) return true;
+        if (e.tag === "dialog" && !e.open) return true;
+        if (on(e.props.hidden) || e.hasAttribute?.("hidden")) return true;
+        if ((e.props.style?.display ?? e.style?.display) === "none") return true;
+      }
+      return false;
+    };
+    const focusable = (n) => n.isConnected && !hidden(n) && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag) && on(n.props.disabled));
     // A modal dialog traps focus: Tab cycles inside it, as the pointer is blocked outside it.
     const modal = [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal);
     const order = subtree(modal ?? body).filter((n) => n !== body && focusable(n));
