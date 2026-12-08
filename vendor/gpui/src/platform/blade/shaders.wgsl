@@ -316,6 +316,17 @@ fn blur_along_x(x: f32, y: f32, sigma: f32, corner: f32, half_size: vec2<f32>) -
 }
 
 // Selects corner radius based on quadrant.
+// gpuijs patch: the content mask's coverage at a fragment — 1 inside, fading over its rounded
+// corners, as metal's `mask_alpha`. Clipping to the rectangle itself happens in the vertex
+// shader's clip distances; this adds the corners.
+fn mask_alpha(position: vec2<f32>, mask: ContentMask) -> f32 {
+    if (mask.corner_radii.top_left == 0.0 && mask.corner_radii.top_right == 0.0 &&
+        mask.corner_radii.bottom_right == 0.0 && mask.corner_radii.bottom_left == 0.0) {
+        return 1.0;
+    }
+    return saturate(0.5 - quad_sdf(position, mask.bounds, mask.corner_radii));
+}
+
 fn pick_corner_radius(center_to_point: vec2<f32>, radii: Corners) -> f32 {
     if (center_to_point.x < 0.0) {
         if (center_to_point.y < 0.0) {
@@ -544,6 +555,11 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
 
 @fragment
 fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
+    let color = fs_quad_impl(input);
+    return color * mask_alpha(input.position.xy, b_quads[input.quad_id].content_mask);
+}
+
+fn fs_quad_impl(input: QuadVarying) -> vec4<f32> {
     // Alpha clip first, since we don't have `clip_distance`.
     if (any(input.clip_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
@@ -970,6 +986,11 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
 
 @fragment
 fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
+    let color = fs_shadow_impl(input);
+    return color * mask_alpha(input.position.xy, b_shadows[input.shadow_id].content_mask);
+}
+
+fn fs_shadow_impl(input: ShadowVarying) -> vec4<f32> {
     // Alpha clip first, since we don't have `clip_distance`.
     if (any(input.clip_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
@@ -1151,6 +1172,11 @@ fn vs_underline(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
 
 @fragment
 fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
+    let color = fs_underline_impl(input);
+    return color * mask_alpha(input.position.xy, b_underlines[input.underline_id].content_mask);
+}
+
+fn fs_underline_impl(input: UnderlineVarying) -> vec4<f32> {
     const WAVE_FREQUENCY: f32 = 2.0;
     const WAVE_HEIGHT_RATIO: f32 = 0.8;
 
@@ -1198,6 +1224,7 @@ struct MonoSpriteVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) sprite_id: u32,
     @location(3) clip_distances: vec4<f32>,
 }
 
@@ -1211,12 +1238,18 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
     out.color = hsla_to_rgba(sprite.color);
+    out.sprite_id = instance_id;
     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask.bounds, sprite.transformation);
     return out;
 }
 
 @fragment
 fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
+    let color = fs_mono_sprite_impl(input);
+    return color * mask_alpha(input.position.xy, b_mono_sprites[input.sprite_id].content_mask);
+}
+
+fn fs_mono_sprite_impl(input: MonoSpriteVarying) -> vec4<f32> {
     let sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
     let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
 
@@ -1265,6 +1298,11 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
+    let color = fs_poly_sprite_impl(input);
+    return color * mask_alpha(input.position.xy, b_poly_sprites[input.sprite_id].content_mask);
+}
+
+fn fs_poly_sprite_impl(input: PolySpriteVarying) -> vec4<f32> {
     let sample = textureSample(t_sprite, s_sprite, input.tile_position);
     // Alpha clip after using the derivatives.
     if (any(input.clip_distances < vec4<f32>(0.0))) {

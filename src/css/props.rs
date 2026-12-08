@@ -2588,10 +2588,12 @@ impl<'f> Builder<'f> {
             };
             // Transparent `0 0 #0000` placeholders (Tailwind stacks five) are kept so lists line up for
             // transitions; the renderer drops them before painting.
+            // A CSS blur radius is the length the edge fades over: twice the gaussian sigma the
+            // shader convolves with (per spec, the standard deviation is half the blur radius).
             let shadow = BoxShadow {
                 color,
                 offset: point(px(x), px(y)),
-                blur_radius: px(blur),
+                blur_radius: px(blur / 2.0),
                 spread_radius: px(spread),
             };
             if s.inset { &mut inset } else { &mut out }.push(shadow);
