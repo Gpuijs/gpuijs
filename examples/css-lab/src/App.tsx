@@ -1,6 +1,7 @@
 // One page per area of CSS, opened by path (/box, /text...; ROUTE=/text in gpuijs). Each cell names
 // the feature it shows, so a difference against the browser points straight at a property.
 import type { CSSProperties, ReactNode } from 'react';
+import { useState } from 'react';
 
 import './lab.css';
 
@@ -11,6 +12,56 @@ function Cell({ name, s, className, children, wide, tall }: CellProps) {
     <div className={['cell', wide && 'wide', tall && 'tall'].filter(Boolean).join(' ')}>
       <div className="name">{name}</div>
       {children ?? <div className={className ?? 'demo'} style={s} />}
+    </div>
+  );
+}
+
+
+
+function MenuHoverCase() {
+  const [open, setOpen] = useState<string | null>(null);
+  const names = ['File', 'Edit', 'View'];
+  return (
+    <div style={{ width: 120, height: 54 }}>
+      <div className="menu-hover-bar" style={{ display: 'flex', height: 28 }}>
+        {names.map((name) => (
+          <div className={`menu-wrap-${name.toLowerCase()}`} key={name} style={{ width: 40, height: 28, position: 'relative' }}>
+            {open === name && (
+              <div className="menu-foldout-container" style={{ position: 'fixed', top: 148, left: 0, width: '100%', height: 'calc(100% - 148px)' }}>
+                <div className="menu-overlay" style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,.04)' }} onClick={() => setOpen(null)} />
+                <div className="menu-foldout" style={{ position: 'absolute', top: 0, left: 0, width: 90, height: '100%', background: 'white', border: '1px solid #999' }}>
+                  <div style={{ padding: 5 }}>{name} menu item</div>
+                </div>
+              </div>
+            )}
+            <button
+              className={`menu-button-${name.toLowerCase()}`}
+              style={{ width: 40, height: 28, padding: 0 }}
+              onClick={() => setOpen((current) => (current === name ? null : name))}
+              onMouseEnter={() => open !== null && setOpen(name)}
+            >
+              <span>{name}</span>
+            </button>
+          </div>
+        ))}
+      </div>
+      <output className="menu-open-name" style={{ fontSize: 11 }}>{open ?? 'none'}</output>
+    </div>
+  );
+}
+
+function HoverCase() {
+  const [log, setLog] = useState('none');
+  const enter = (name: string) => () => setLog(`enter ${name}`);
+  return (
+    <div style={{ display: 'flex', gap: 0, alignItems: 'center', width: 120 }}>
+      <button className="hover-a" style={{ width: 40, height: 30, padding: 0 }} onMouseEnter={enter('a')}>
+        <span style={{ display: 'block', width: '100%' }}>A<span style={{ paddingLeft: 4 }}>x</span></span>
+      </button>
+      <button className="hover-b" style={{ width: 40, height: 30, padding: 0 }} onMouseEnter={enter('b')}>
+        <span style={{ display: 'block', width: '100%' }}>B<span style={{ paddingLeft: 4 }}>x</span></span>
+      </button>
+      <output className="hover-result" style={{ marginLeft: 6, fontSize: 11 }}>{log}</output>
     </div>
   );
 }
@@ -272,6 +323,12 @@ const pages: Record<string, ReactNode> = {
       <Cell name="margin 0 auto center">{box({}, <div style={{ width: 50, height: 20, margin: '0 auto', background: '#f97316' }} />)}</Cell>
       <Cell name="float left">{box({ fontSize: 11 }, <><div className="swatch" style={{ float: 'left', marginRight: 4 }} />{lorem}</>)}</Cell>
       <Cell name="columns: 2">{box({ columns: 2, columnGap: 8, fontSize: 10 }, lorem + ' ' + lorem)}</Cell>
+    </>
+  ),
+  interaction: (
+    <>
+      <Cell name="mouseenter adjacent nested" wide><HoverCase /></Cell>
+      <Cell name="mouseenter open fixed menus" wide><MenuHoverCase /></Cell>
     </>
   ),
   tables: (

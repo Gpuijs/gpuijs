@@ -35,7 +35,7 @@ const out = path.join(app, '.gpuijs/compare');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const dark = Bun.spawnSync(['defaults', 'read', '-g', 'AppleInterfaceStyle']).stdout.toString().trim() === 'Dark';
 
-const pages = ['box', 'text', 'flex', 'grid', 'position', 'backgrounds', 'effects', 'sizing', 'tables', 'selectors'];
+const pages = ['box', 'text', 'flex', 'grid', 'position', 'backgrounds', 'effects', 'sizing', 'interaction', 'tables', 'selectors'];
 const scenarios: Scenario[] = pages.map((p) => ({ name: p, route: `/${p}` }));
 
 // ---- gpuijs: the host's bench socket ----

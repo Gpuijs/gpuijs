@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, TextOverflow, px};
 
 use super::cascade::{Changes, Computed, StyleCache, compute, restyle};
-use super::props::{AppRegion, Disp, Paint};
+use super::props::{AppRegion, Disp, Float, Paint};
 use super::{Env, Stylesheet};
 use crate::protocol::{Op, Props};
 use crate::transition::Look;
@@ -262,6 +262,21 @@ fn svg_mask_image_replaces_the_solid_icon_background() {
     let c = inner(css, "x");
     assert!(c.mask_image.is_some());
     assert_eq!(c.base.background, None);
+}
+
+
+#[test]
+fn float_blockifies_to_inline_level_for_float_column_layouts() {
+    let c = inner(".x { float: left; width: 31% }", "x");
+    assert_eq!(c.float, Some(Float::Left));
+    assert_eq!(c.disp, Disp::InlineBlock);
+}
+
+
+#[test]
+fn percentage_clip_path_polygons_are_kept_for_replaced_images() {
+    let c = inner(".x { clip-path: polygon(50% 0, 100% 0%, 100% 100%, 50% 100%) }", "x");
+    assert_eq!(c.clip_polygon, Some(vec![(0.5, 0.0), (1.0, 0.0), (1.0, 1.0), (0.5, 1.0)]));
 }
 
 #[test]

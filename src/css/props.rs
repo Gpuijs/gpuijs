@@ -97,6 +97,13 @@ impl Disp {
     }
 }
 
+/// CSS `float`, which the block-flow renderer approximates as inline-level placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Float {
+    Left,
+    Right,
+}
+
 /// Values lengths and colors resolve against.
 #[derive(Clone, Copy)]
 pub struct Ctx {
@@ -194,6 +201,10 @@ pub struct Builder<'f> {
     pub gradient_mid: Option<Hsla>,
     /// `width: fit-content` and friends: size to content instead of stretching.
     pub fit_width: bool,
+    /// `float: left` or `right`.
+    pub float: Option<Float>,
+    /// `clip-path: polygon()` as normalized point coordinates.
+    pub clip_polygon: Option<Vec<(f32, f32)>>,
     /// `position: fixed`.
     pub fixed: bool,
     /// `position: sticky`.
@@ -259,6 +270,40 @@ pub struct Builder<'f> {
 }
 
 pub type GridAreas = std::rc::Rc<Vec<(String, [i16; 4])>>;
+
+/// A `clip-path: polygon()` point coordinate as a fraction of the reference box. Only percentages
+/// (and zero, which needs no unit) are supported by the SVG image clipping path.
+fn clip_coordinate(text: &str) -> Option<f32> {
+    let text = text.trim();
+    if let Some(percent) = text.strip_suffix('%') {
+        return percent.trim().parse::<f32>().ok().map(|n| n / 100.0);
+    }
+    match text {
+        "0" | "0px" => Some(0.0),
+        _ => None,
+    }
+}
+
+/// `polygon(x y, x y, …)` as normalized point coordinates; `None` when it uses lengths or another shape.
+fn clip_polygon(text: &str) -> Option<Vec<(f32, f32)>> {
+    let inner = text.trim().strip_prefix("polygon(")?.strip_suffix(')')?.trim();
+    let inner = ["nonzero,", "evenodd,"]
+        .iter()
+        .find_map(|rule| inner.strip_prefix(rule).map(str::trim))
+        .unwrap_or(inner);
+    if inner.is_empty() {
+        return None;
+    }
+    inner
+        .split(',')
+        .map(|point| {
+            let mut xy = point.trim().split_whitespace();
+            let x = clip_coordinate(xy.next()?)?;
+            let y = clip_coordinate(xy.next()?)?;
+            Some((x, y))
+        })
+        .collect()
+}
 
 /// Where an image sits in its box: how it is fitted, and its position as fractions of the room
 /// left around it (`object-fit`/`-position`, or `background-size`/`-position`).
@@ -621,6 +666,8 @@ impl<'f> Builder<'f> {
             bg: None,
             gradient_mid: None,
             fit_width: false,
+            float: None,
+            clip_polygon: None,
             fixed: false,
             sticky: false,
             field_grows: false,
@@ -965,6 +1012,15 @@ impl<'f> Builder<'f> {
                     _ => None,
                 })
             }
+            P::MaskRepeat(repeats, _) => {
+                // Mask layers are drawn once, centered and contained. That is exactly
+                // `no-repeat`; actual tiling is not composited by this simple mask path.
+                if repeats.iter().any(|r| {
+                    r.x != BackgroundRepeatKeyword::NoRepeat || r.y != BackgroundRepeatKeyword::NoRepeat
+                }) {
+                    warn_once("mask-repeat other than no-repeat");
+                }
+            }
             P::Opacity(a) => self.s.opacity = Some(a.0),
             P::BoxShadow(shadows, _) => self.box_shadow(shadows),
             P::BackgroundSize(sizes) => {
@@ -1216,6 +1272,8 @@ impl<'f> Builder<'f> {
                 };
             }
             // `inset(50%)` or more clips the whole box away (Tailwind's sr-only): as if hidden.
+            // Percentage polygons are kept for replaced SVG images, which the renderer can clip
+            // by rewriting the SVG markup; other shapes are not composited by gpui.
             P::ClipPath(..) => {
                 let text = super::value_text(p);
                 let fully_inset = text
@@ -1223,10 +1281,12 @@ impl<'f> Builder<'f> {
                     .and_then(|r| r.trim_end_matches(')').trim().strip_suffix('%'))
                     .and_then(|n| n.parse::<f32>().ok())
                     .is_some_and(|n| n >= 50.0);
-                match fully_inset {
-                    true => self.s.visibility = Some(Visibility::Hidden),
-                    false if text != "none" => warn_once("clip-path"),
-                    false => {}
+                if fully_inset {
+                    self.s.visibility = Some(Visibility::Hidden);
+                } else if let Some(points) = clip_polygon(&text) {
+                    self.clip_polygon = Some(points);
+                } else if text != "none" {
+                    warn_once("clip-path");
                 }
             }
             P::OverflowWrap(w) | P::WordWrap(w) => {
@@ -1251,6 +1311,13 @@ impl<'f> Builder<'f> {
             }
             // Only meaningful with `display: -webkit-box`, which is the line-clamp idiom.
             P::BoxOrient(..) => {}
+            P::Custom(c) if c.name.as_ref() == "float" => {
+                self.float = match super::value_text(p).trim() {
+                    "left" | "inline-start" => Some(Float::Left),
+                    "right" | "inline-end" => Some(Float::Right),
+                    _ => None,
+                };
+            }
             // shortcut: one string (or none); counters, attr() and images generate nothing.
             P::Custom(c) if c.name.as_ref() == "content" => self.content = content_text(&super::value_text(p)),
             // shortcut: `counter-set` starts a counter over, as `counter-reset` does.

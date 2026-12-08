@@ -13,7 +13,7 @@ use lightningcss::stylesheet::{ParserOptions, StyleAttribute};
 use lightningcss::values::color::{CssColor, RGBA};
 use static_self::IntoOwned;
 
-use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, GridAreas, ListStyle, Paint, Placement, REM, TableStyle, TextCase, Ws};
+use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, Float, GridAreas, ListStyle, Paint, Placement, REM, TableStyle, TextCase, Ws};
 use super::{
     ACTIVE, ContainerQuery, Entry, Env, FOCUS, FOCUS_VISIBLE, HOVER, Pseudo, States, Stylesheet, media_matches,
     select, value_text,
@@ -54,6 +54,10 @@ pub struct Computed {
     /// A block-level `width: fit-content` box in block flow; gpui's block layout always stretches,
     /// so the renderer wraps it in a row that lets it shrink to its content.
     pub fit_block: bool,
+    /// `float: left` or `right`.
+    pub float: Option<Float>,
+    /// `clip-path: polygon()` as normalized point coordinates.
+    pub clip_polygon: Option<Vec<(f32, f32)>>,
     /// `position: fixed`: placed against the window, outside the scrolling page.
     pub fixed: bool,
     /// `position: sticky` (its `top` is kept in `base.inset.top`).
@@ -145,6 +149,8 @@ struct Cascaded {
     disp: Disp,
     inherited: Inherited,
     fit_block: bool,
+    float: Option<Float>,
+    clip_polygon: Option<Vec<(f32, f32)>>,
     transition: Option<Transition>,
     /// `container-type` makes it a query container, with these `container-name`s.
     container: Option<Vec<String>>,
@@ -700,6 +706,8 @@ impl Walk<'_> {
             disp,
             mut inherited,
             fit_block,
+            float,
+            clip_polygon,
             transition,
             fixed,
             sticky,
@@ -807,6 +815,8 @@ impl Walk<'_> {
             group: group.and_then(|g| Some((g, Box::new(with_group(0, Some(g))?.style)))),
             base: style,
             fit_block,
+            float,
+            clip_polygon,
             transition,
             fixed,
             sticky,
@@ -1019,18 +1029,20 @@ impl Walk<'_> {
         }
         let ctx = b.ctx;
         let field_grows = b.field_grows;
-        let (bg, gradient_mid, fit, transition, fixed, sticky, app_region) = (
+        let transition = b.transition();
+        let animation = b.animation();
+        let (bg, gradient_mid, fit, float, clip_polygon, fixed, sticky, app_region) = (
             b.bg,
             b.gradient_mid,
             b.fit_width,
-            b.transition(),
+            b.float,
+            b.clip_polygon.clone(),
             b.fixed,
             b.sticky,
             b.app_region,
         );
         let container = b.contain_inline.then(|| b.container_names.clone());
-        let (z_index, fill, stroke, animation) =
-            (b.z_index, b.fill.take(), b.stroke.take(), b.animation());
+        let (z_index, fill, stroke) = (b.z_index, b.fill.take(), b.stroke.take());
         let content = b.content.clone();
         let counters = b.counters.take().map(Rc::new);
         let presentation = std::mem::take(&mut b.presentation);
@@ -1043,7 +1055,13 @@ impl Walk<'_> {
             .take()
             .map(|url| (url, b.bg.unwrap_or(b.ctx.color)));
         let bg_image = b.bg_url.take().map(|url| (url, b.bg_place));
-        let (mut style, disp) = b.finish();
+        let (mut style, mut disp) = b.finish();
+        // gpui has no float layout yet. Treating a floated block as inline-level is the
+        // closest useful approximation for the common float-as-columns pattern: consecutive
+        // floated boxes share wrapping line boxes instead of stacking vertically.
+        if float.is_some() && matches!(disp, Disp::Block | Disp::Inline) {
+            disp = Disp::InlineBlock;
+        }
         if mask_image.is_some() {
             // These masks exist to color an empty icon box; painting its background color
             // as a solid rectangle would hide the icon shape the mask provides.
@@ -1120,6 +1138,8 @@ impl Walk<'_> {
                 grid_areas,
             },
             fit_block,
+            float,
+            clip_polygon,
             transition,
             container,
             content,
@@ -1157,6 +1177,8 @@ fn generated(c: Cascaded) -> Computed {
         group: None,
         base: c.style,
         fit_block: c.fit_block,
+        float: c.float,
+        clip_polygon: c.clip_polygon,
         transition: c.transition,
         fixed: c.fixed,
         sticky: c.sticky,
@@ -1249,6 +1271,7 @@ fn resolve<'a>(
                         | "border-collapse"
                         | "table-layout"
                         | "field-sizing"
+                        | "float"
                         | "zoom"
                 ) =>
             {
@@ -1285,8 +1308,7 @@ fn resolve<'a>(
             Property::Custom(c)
                 if matches!(
                     c.name.as_ref(),
-                    "float"
-                        | "columns"
+                    "columns"
                         | "column-count"
                         | "column-width"
                         | "writing-mode"

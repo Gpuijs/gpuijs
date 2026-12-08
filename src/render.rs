@@ -1117,7 +1117,14 @@ impl Root {
                 return None;
             };
             // shortcut: local file paths and data: URLs only; URLs need an http client registered with gpui.
-            let source = data_image(src).map_or_else(|| PathBuf::from(src).into(), ImageSource::from);
+            let file = file_url_path(src).unwrap_or_else(|| PathBuf::from(src));
+            let mut source = data_image(src).map_or_else(|| file.into(), ImageSource::from);
+            if let Some(points) = &c.clip_polygon {
+                match clipped_svg_image(src, points) {
+                    Some(clipped) => source = clipped,
+                    None => warn_once("clip-path on an image that is not SVG"),
+                }
+            }
             let mut image = img(source)
                 .object_fit(c.image.fit)
                 .object_position(point(c.image.at.0, c.image.at.1));
@@ -4152,7 +4159,7 @@ fn box_outline(
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, counter_value, data_image, decode_base64, fixed_order, layer_z, z_priority};
+    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, layer_z, z_priority};
     use crate::css::props::Ws;
     use gpui::HighlightStyle;
 
@@ -4304,6 +4311,22 @@ mod tests {
         assert!(data_image("data:text/plain,hi").is_none());
     }
 
+
+    #[test]
+    fn clip_path_polygon_is_baked_into_svg_markup() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="228" height="120"><rect width="228" height="120"/></svg>"#;
+        let clipped = clip_svg_markup(svg, &[(0.5, 0.0), (1.0, 0.0), (1.0, 1.0), (0.5, 1.0)]).unwrap();
+        assert!(clipped.contains(r#"<polygon points="114,0 228,0 228,120 114,120"/>"#));
+        assert!(clipped.contains(r#"<g clip-path="url(#gpuijs-clip)"><rect"#));
+        assert!(clipped.ends_with("</g></svg>"));
+    }
+
+    #[test]
+    fn file_urls_decode_to_local_paths() {
+        assert_eq!(file_url_path("file:///tmp/a%20b.svg"), Some(std::path::PathBuf::from("/tmp/a b.svg")));
+        assert_eq!(file_url_path("https://example.test/x.svg"), None);
+    }
+
     #[test]
     fn box_outline_rotates_after_translating() {
         let near = |a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)| {
@@ -4448,6 +4471,114 @@ fn css_mask_image(url: &str, color: Hsla) -> Option<ImageSource> {
         ImageFormat::Svg,
         svg.into_bytes(),
     ))))
+}
+
+/// A local file URL as a filesystem path. JS passes `encodePathAsUrl()` values through unchanged
+/// when they are already `file:` URLs, as Electron also accepts them.
+fn file_url_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    String::from_utf8(percent_decode(rest)).ok().map(PathBuf::from)
+}
+
+/// An SVG image with a CSS percentage polygon baked into its markup as an SVG `clipPath`. gpui's
+/// scene graph clips only rectangles and rounded rectangles, so clipping a replaced SVG before it
+/// is rasterized covers the common split-image swatch case without renderer-specific masking.
+fn clipped_svg_image(url: &str, points: &[(f32, f32)]) -> Option<ImageSource> {
+    let image = if url.starts_with("data:") {
+        data_image(url)?
+    } else {
+        let path = file_url_path(url).or_else(|| css_asset(url))?;
+        let bytes = std::fs::read(path).ok()?;
+        if !bytes.windows(4).any(|w| w == b"<svg") {
+            return None;
+        }
+        Arc::new(Image::from_bytes(ImageFormat::Svg, bytes))
+    };
+    if image.format != ImageFormat::Svg {
+        return None;
+    }
+    let svg = String::from_utf8(image.bytes.clone()).ok()?;
+    let svg = clip_svg_markup(&svg, points)?;
+    Some(ImageSource::from(Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        svg.into_bytes(),
+    ))))
+}
+
+fn xml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    for quote in ['"', '\''] {
+        let key = format!("{name}={quote}");
+        if let Some(start) = tag.find(&key) {
+            let start = start + key.len();
+            let end = tag[start..].find(quote)? + start;
+            return Some(&tag[start..end]);
+        }
+    }
+    None
+}
+
+fn svg_size(tag: &str) -> Option<(f32, f32)> {
+    let number = |name: &str| {
+        xml_attr(tag, name)?
+            .trim()
+            .trim_end_matches("px")
+            .parse::<f32>()
+            .ok()
+    };
+    if let (Some(w), Some(h)) = (number("width"), number("height")) {
+        return Some((w, h));
+    }
+    let view_box = xml_attr(tag, "viewBox")?;
+    let values: Vec<f32> = view_box
+        .split([',', ' '])
+        .filter(|v| !v.is_empty())
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    match values.as_slice() {
+        [_, _, w, h] => Some((*w, *h)),
+        _ => None,
+    }
+}
+
+fn clip_number(n: f32) -> String {
+    let mut s = format!("{n:.3}");
+    while s.contains('.') && s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+/// `svg` with `points` (fractions of the image box) applied as a user-space clip path.
+fn clip_svg_markup(svg: &str, points: &[(f32, f32)]) -> Option<String> {
+    if points.len() < 3 {
+        return None;
+    }
+    let svg_start = svg.find("<svg")?;
+    let open_end = svg[svg_start..].find('>')? + svg_start;
+    let tag = &svg[svg_start..=open_end];
+    let (width, height) = svg_size(tag)?;
+    let point_text = points
+        .iter()
+        .map(|(x, y)| format!("{},{}", clip_number(x * width), clip_number(y * height)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let close = svg.rfind("</svg>")?;
+    let mut out = String::with_capacity(svg.len() + 220);
+    out.push_str(&svg[..=open_end]);
+    out.push_str("<defs><clipPath id=\"gpuijs-clip\"><polygon points=\"");
+    out.push_str(&point_text);
+    out.push_str("\"/></clipPath></defs><g clip-path=\"url(#gpuijs-clip)\">");
+    out.push_str(&svg[open_end + 1..close]);
+    out.push_str("</g>");
+    out.push_str(&svg[close..]);
+    Some(out)
 }
 
 /// A CSS `url()` image: a `data:` URL's, or a file's (see `css_asset`).
