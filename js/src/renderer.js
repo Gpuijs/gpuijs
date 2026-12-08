@@ -357,6 +357,11 @@ const HostNode = {
   // An input's text. A script writing it (flatpickr shows the picked dates) shows it in the host.
   get value() {
     const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
+    // A select with no value set shows its first option, so that option is its value.
+    if (this.tag === "select" && this._value == null) {
+      const first = (this.kids ?? []).find((k) => k.tag === "option");
+      if (first) return first.props?.value ?? first.getAttribute?.("value") ?? (first.kids ?? []).map((k) => k.text ?? "").join("");
+    }
     return this._value ?? (field ? "" : undefined);
   },
   set value(v) {
