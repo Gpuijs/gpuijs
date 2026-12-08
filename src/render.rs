@@ -2183,9 +2183,11 @@ impl Root {
                 self.animating.set(true);
                 self.animated.borrow_mut().insert(id);
             } else if self.transition_reported.borrow().get(&id) != Some(since) {
-                // Finished this frame: a `transitionend` per property, as the DOM fires.
+                // Finished this frame: a `transitionend` per property that changed, as the DOM
+                // fires — the real property names even for `transition-property: all`.
                 self.transition_reported.borrow_mut().insert(id, *since);
-                for property in &t.properties {
+                let to = Look::of(target).resolved(c.color);
+                for property in from.moving(&to, t) {
                     self.bridge.event(
                         id,
                         "transitionend",
