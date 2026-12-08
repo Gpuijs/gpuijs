@@ -1236,6 +1236,9 @@ export function createRenderer(send, sheets) {
   let nextId = 2;
   let ops = [];
   let priority = NoEventPriority;
+  // Set when the native window closes: layout can no longer be answered, so measuring must not
+  // block the whole JS side waiting for the host.
+  let hostClosed = false;
   // The element with focus, as `document.activeElement` reports it (null means <body>).
   let focused = null;
   // Pressed mouse buttons, as DOM pointer events' `buttons` (drag code ends a drag on a move with none).
@@ -1656,7 +1659,7 @@ export function createRenderer(send, sheets) {
   // Blocks until the host has laid out everything sent so far, then takes every measured rect: a
   // browser's forced layout. Outside the host (tests) there is nothing to wait for.
   function syncLayout() {
-    if (!process.env.GPUIJS_SYNC) return;
+    if (hostClosed || !process.env.GPUIJS_SYNC) return;
     sheets?.flush();
     flushStyleWrites();
     send({ t: "sync" });
@@ -2460,6 +2463,11 @@ export function createRenderer(send, sheets) {
     ResizeObserver,
     /** Whether `node` belongs to this renderer's window. */
     owns: (node) => node?.dom === dom,
+    /** Marks the native window closed: pending callbacks stop and forced layout becomes a no-op. */
+    close() {
+      hostClosed = true;
+      frameCallbacks.clear();
+    },
     /** `document.activeElement`: the focused host node, or <body>. */
     activeElement: () => focused ?? body,
     setRootClass(className) {

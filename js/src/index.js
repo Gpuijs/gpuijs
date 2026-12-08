@@ -41,6 +41,7 @@ function connectOnce() {
       // dropped too, rather than opening an empty native window again.
       if (closing) {
         closed.add(id);
+        target?.renderer.close();
         windows.delete(id);
         opened.delete(id);
       }
