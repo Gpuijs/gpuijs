@@ -1865,7 +1865,9 @@ impl Root {
         };
         // gpui can't rotate or scale a box; an SVG box is turned inside its own image instead.
         let mut style = self.shown(id, c);
-        let transform = (style.rotate.is_some() || style.scale.is_some()).then(|| {
+        let transform = (style.rotate.is_some_and(|r| r != 0.0)
+            || style.scale.is_some_and(|s| s.x != 1.0 || s.y != 1.0))
+        .then(|| {
             let scale = style.scale.unwrap_or(gpui::point(1.0, 1.0));
             let background = style
                 .background
@@ -2060,7 +2062,7 @@ impl Root {
     /// gpui can't rotate or scale a box. A plain one (no content or border, a solid background:
     /// sonner's spinner bars) is painted as a transformed path instead, taking `style`'s background.
     fn transformed_fill(&self, id: u64, style: &mut StyleRefinement) -> Option<AnyElement> {
-        if style.rotate.is_none() && style.scale.is_none() && style.skew.is_none() {
+        if identity_transform(style) {
             return None;
         }
         let border = &style.border_widths;
@@ -4178,6 +4180,15 @@ fn box_outline(
         }
     }
     out
+}
+
+/// Whether the transform values leave every point in place (`rotate: 0`, `scale: 1`, no skew):
+/// visually a no-op, so the plain render paths apply. (`fixed` positioning still treats them as
+/// transforms, as CSS does — that check is `fixed_containing_block`'s, not this one.)
+fn identity_transform(style: &StyleRefinement) -> bool {
+    style.rotate.unwrap_or(0.0) == 0.0
+        && style.scale.is_none_or(|s| s.x == 1.0 && s.y == 1.0)
+        && style.skew.is_none_or(|s| s.x == 0.0 && s.y == 0.0)
 }
 
 #[cfg(test)]
