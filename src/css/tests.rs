@@ -2114,6 +2114,22 @@ fn selection_colors_cascade_and_inherit() {
 }
 
 #[test]
+fn marker_pseudo_styles_the_marker_text() {
+    let out = styles(
+        r#"div::marker { color: rgb(255, 0, 0); font-size: 24px; content: "\2192 " }"#,
+        "",
+        "",
+        None,
+        WIDE,
+    );
+    let marker = out[&3].marker.as_ref().expect("::marker style");
+    assert_eq!(marker.content.as_deref(), Some("\u{2192}"));
+    let text = marker.text.as_ref().expect("text refinement");
+    assert_eq!(text.color, rgb(1.0, 0.0, 0.0));
+    assert!(text.font_size.is_some());
+}
+
+#[test]
 fn hidden_border_sides_keep_the_drawn_sides_color() {
     // FullCalendar: gray borders, with the sides it hides reset by a shorthand (to currentColor).
     let css = ".c { color: #000; border: 1px solid #ddd } .h { border-left: 0 !important; border-right: 0 !important }";
@@ -2870,3 +2886,5 @@ fn webkit_scrollbar_is_per_element_and_absent_without_rules() {
     let none = inner(css, "b");
     assert!(none.webkit_scrollbar.is_none());
 }
+
+

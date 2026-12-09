@@ -93,6 +93,8 @@ pub enum Pseudo {
     ScrollbarThumb,
     /// Not a box: `::-webkit-scrollbar-track`'s background.
     ScrollbarTrack,
+    /// Not a box: `::marker`'s color, font and content, for the list item's marker text.
+    Marker,
 }
 
 #[derive(Clone)]
@@ -311,6 +313,7 @@ impl Stylesheet {
             Some(PseudoElement::Placeholder(_)) => Some(Pseudo::Placeholder),
             Some(PseudoElement::Backdrop(_)) => Some(Pseudo::Backdrop),
             Some(PseudoElement::Selection(_)) => Some(Pseudo::Selection),
+            Some(PseudoElement::Marker) => Some(Pseudo::Marker),
             Some(PseudoElement::WebKitScrollbar(part)) => match part {
                 lightningcss::selector::WebKitScrollbarPseudoElement::Scrollbar => Some(Pseudo::Scrollbar),
                 lightningcss::selector::WebKitScrollbarPseudoElement::Thumb => Some(Pseudo::ScrollbarThumb),
@@ -319,7 +322,7 @@ impl Stylesheet {
                 // host paints.
                 _ => return,
             },
-            Some(_) => return, // ::marker... have no box to style here.
+            Some(_) => return, // ::first-line... have no box to style here.
         };
         // :has() keeps the specificity of the full selector, as in CSS.
         let specificity = selector.specificity();

@@ -52,7 +52,9 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `::before`, `::after` | Yes, with string `content` |
 | `::placeholder` | Yes: its `color`, `opacity` and font properties, for an empty text field's placeholder text. With no color it inherits the field's color at half opacity |
 | `::selection` | Yes: its `color` and `background-color`, for selected text in text fields and `contenteditable` content. Inherited like `color`, so a rule on an ancestor styles selected text below it. Other properties (such as `text-shadow`) aren't applied |
-| Other pseudo-elements (`::marker`, `::-webkit-scrollbar`) | Skipped. `::backdrop` styles a modal dialog's backdrop; see [Elements](elements.html#dialog) |
+| `::marker` | Yes: its `color` and font properties style the list item's marker text, and a string `content` re-labels the marker |
+| `::-webkit-scrollbar`, `::-webkit-scrollbar-thumb`, `::-webkit-scrollbar-track` | Yes: bar thickness, thumb color and radius, track color, for the overlay scrollbars |
+| Other pseudo-elements | Skipped. `::backdrop` styles a modal dialog's backdrop; see [Elements](elements.html#dialog) |
 
 Selectors that the matcher can't evaluate are skipped whole, not misapplied: `:nth-col()`, `:nth-child(… of …)` and `&` outside a nested rule.
 
