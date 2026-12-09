@@ -364,10 +364,11 @@ fn clipboard(req: u64, op: &str, text: Option<String>, bridge: &Bridge, cx: &mut
 /// derives events from (`maximize`, `enter-full-screen`...).
 pub fn window_state(name: &str, window: &Window) -> Value {
     let b = window.bounds();
-    json!({
+    let mut state = json!({
         "name": name,
         "focused": window.is_window_active(),
         "maximized": window.is_maximized(),
+        "minimized": window.is_minimized(),
         "fullScreen": window.is_fullscreen(),
         "bounds": {
             "x": f32::from(b.origin.x),
@@ -375,13 +376,21 @@ pub fn window_state(name: &str, window: &Window) -> Value {
             "width": f32::from(b.size.width),
             "height": f32::from(b.size.height),
         },
-    })
+    });
+    // gpuijs patch: shown (not withdrawn), where the platform tracks it —
+    // a minimized or covered window is still shown. Absent where it does
+    // not, and JS keeps its optimistic `show()`/`hide()` tracking there.
+    if let Some(shown) = window.is_window_shown() {
+        state["visible"] = json!(shown);
+    }
+    state
 }
 
 fn window_op(window: AnyWindowHandle, op: &str, arg: &Value, cx: &mut App) {
     let _ = window.update(cx, |_, window, _| match op {
         "setTitle" => window.set_window_title(arg.as_str().unwrap_or_default()),
         "minimize" => window.minimize_window(),
+        "restore" => window.unminimize_window(),
         "zoom" => window.zoom_window(),
         "maximize" if !window.is_maximized() => window.zoom_window(),
         "unmaximize" if window.is_maximized() => window.zoom_window(),

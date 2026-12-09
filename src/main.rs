@@ -362,8 +362,15 @@ fn open_window(
                 root.window_event(name, window)
             })
             .detach();
+            // A snapshot hint, not an event name: JS derives `resize`/`move`
+            // (and the state events) from what changed since the last snapshot,
+            // so a move isn't reported as a resize and focus doesn't look like one.
             cx.observe_window_bounds(window, |root: &mut Root, window, _| {
-                root.window_event("resize", window)
+                root.window_event("bounds", window)
+            })
+            .detach();
+            cx.observe_window_state_change(window, |root: &mut Root, window, _| {
+                root.window_event("state-change", window)
             })
             .detach();
             let root = cx.weak_entity();

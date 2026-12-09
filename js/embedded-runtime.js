@@ -12575,6 +12575,7 @@ var nextWindowId = 1;
 var initialState = () => ({
   focused: false,
   maximized: false,
+  minimized: false,
   fullScreen: false,
   visible: true,
   alwaysOnTop: false,
@@ -12587,6 +12588,10 @@ class Window extends EventEmitter {
     this.id = nextWindowId++;
     this.title = options.title ?? appName();
     this.state = initialState();
+    this._reportedBounds = null;
+    this._reportedVisible = null;
+    this._pendingVisibleChange = false;
+    this._pendingBlurTimer = null;
     this.destroyed = false;
     windows.set(this.id, this);
     if (host.windowStarted?.(this.id) && Object.keys(options).length) {
@@ -12620,6 +12625,12 @@ class Window extends EventEmitter {
   minimize() {
     this.call("minimize");
   }
+  isMinimized() {
+    return this.state.minimized;
+  }
+  restore() {
+    this.call("restore");
+  }
   maximize() {
     this.call("maximize");
   }
@@ -12651,12 +12662,22 @@ class Window extends EventEmitter {
     return this.state.focused;
   }
   show() {
+    const was = this.state.visible;
     this.state.visible = true;
+    if (!was)
+      this._pendingVisibleChange = true;
     this.call("show");
+    if (!was && !this.destroyed)
+      this.emit("show");
   }
   hide() {
+    const was = this.state.visible;
     this.state.visible = false;
+    if (was)
+      this._pendingVisibleChange = true;
     this.call("hide");
+    if (was && !this.destroyed)
+      this.emit("hide");
   }
   isVisible() {
     return this.state.visible && !this.destroyed;
@@ -12694,6 +12715,21 @@ class Window extends EventEmitter {
       host.send({ t: "win", op, arg, window: this.id });
   }
 }
+var BLUR_HOLD_MS = 50;
+function flushPendingBlur(win) {
+  if (!win._pendingBlurTimer)
+    return;
+  clearTimeout(win._pendingBlurTimer);
+  win._pendingBlurTimer = null;
+  if (win.destroyed)
+    return;
+  win.emit("blur");
+  app.emit("browser-window-blur", {}, win);
+}
+function flushAllPendingBlurs() {
+  for (const win of windows.values())
+    flushPendingBlur(win);
+}
 function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const current = windows.get(windowId ?? 1);
   if (!current || current.destroyed)
@@ -12701,26 +12737,73 @@ function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const prev = current.state;
   current.state = { ...prev, ...next };
   if (name === "close") {
+    clearTimeout(current._pendingBlurTimer);
+    current._pendingBlurTimer = null;
     current.emit("close", { preventDefault() {} });
     current.destroyed = true;
     windows.delete(current.id);
     current.emit("closed");
     return;
   }
-  if (name === "focus") {
+  const prevBounds = current._reportedBounds;
+  const hasBaseline = !!prevBounds && (prevBounds.width !== 0 || prevBounds.height !== 0);
+  const sizeChanged = hasBaseline && next.bounds && (next.bounds.width !== prevBounds.width || next.bounds.height !== prevBounds.height);
+  const moved = hasBaseline && next.bounds && (next.bounds.x !== prevBounds.x || next.bounds.y !== prevBounds.y);
+  if (next.bounds)
+    current._reportedBounds = { ...next.bounds };
+  const withdrawnNow = "visible" in next && !next.visible;
+  const focusedNow = ("focused" in next ? next.focused : prev.focused) && !current.state.minimized && !withdrawnNow;
+  current.state.focused = focusedNow;
+  let visibleEvent = null;
+  if ("visible" in next) {
+    const reportedVisible = current._reportedVisible;
+    current._reportedVisible = next.visible;
+    if (reportedVisible === null) {
+      if (current._pendingVisibleChange)
+        current.state.visible = prev.visible;
+    } else if (next.visible === reportedVisible || current._pendingVisibleChange && next.visible !== prev.visible) {
+      current.state.visible = prev.visible;
+    } else if (next.visible !== prev.visible) {
+      visibleEvent = next.visible ? "show" : "hide";
+    }
+    if (next.visible === prev.visible)
+      current._pendingVisibleChange = false;
+  }
+  if (name === "ready-to-show") {
+    current.emit("ready-to-show");
+  } else if (!["focus", "blur", "bounds", "state-change", "resize", "move"].includes(name)) {
+    current.emit(name);
+  }
+  if (sizeChanged)
+    current.emit("resize");
+  if (moved)
+    current.emit("move");
+  if ("maximized" in next && next.maximized !== prev.maximized)
+    current.emit(next.maximized ? "maximize" : "unmaximize");
+  if ("fullScreen" in next && next.fullScreen !== prev.fullScreen)
+    current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
+  if ("minimized" in next && next.minimized !== prev.minimized)
+    current.emit(next.minimized ? "minimize" : "restore");
+  if (visibleEvent)
+    current.emit(visibleEvent);
+  const minimizedNow = "minimized" in next && next.minimized && !prev.minimized;
+  if (focusedNow && !prev.focused) {
+    flushAllPendingBlurs();
     for (const other of windows.values())
       if (other !== current)
         other.state.focused = false;
-  }
-  current.emit(name);
-  if (next.maximized !== prev.maximized)
-    current.emit(next.maximized ? "maximize" : "unmaximize");
-  if (next.fullScreen !== prev.fullScreen)
-    current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
-  if (name === "focus")
+    current.emit("focus");
     app.emit("browser-window-focus", {}, current);
-  if (name === "blur")
-    app.emit("browser-window-blur", {}, current);
+  } else if (!focusedNow && prev.focused) {
+    if (minimizedNow) {
+      current.emit("blur");
+      app.emit("browser-window-blur", {}, current);
+    } else {
+      current._pendingBlurTimer = setTimeout(() => flushPendingBlur(current), BLUR_HOLD_MS);
+    }
+  } else if (minimizedNow) {
+    flushPendingBlur(current);
+  }
 }
 var ROLES = {
   undo: ["undo", "Undo", "CmdOrCtrl+Z"],

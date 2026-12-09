@@ -51,6 +51,8 @@ pub(crate) struct Callbacks {
     should_close: Option<Box<dyn FnMut() -> bool>>,
     close: Option<Box<dyn FnOnce()>>,
     appearance_changed: Option<Box<dyn FnMut()>>,
+    /// gpuijs patch: see `PlatformWindow::on_window_state_change`.
+    window_state_change: Option<Box<dyn FnMut()>>,
 }
 
 struct RawWindow {
@@ -384,11 +386,22 @@ impl WaylandWindowStatePtr {
 
                 if let Some(mut configure) = state.in_progress_configure.take() {
                     let got_unmaximized = state.maximized && !configure.maximized;
+                    // gpuijs patch: tell observers when maximized/fullscreen
+                    // changed, even if this configure carries no new size.
+                    let was = (state.maximized, state.fullscreen);
                     state.fullscreen = configure.fullscreen;
                     state.maximized = configure.maximized;
+                    let state_changed = was != (state.maximized, state.fullscreen);
                     state.tiling = configure.tiling;
                     // Limit interactive resizes to once per vblank
                     if configure.resizing && state.resize_throttle {
+                        drop(state);
+                        if state_changed
+                            && let Some(ref mut fun) =
+                                self.callbacks.borrow_mut().window_state_change
+                        {
+                            fun();
+                        }
                         return;
                     } else if configure.resizing {
                         state.resize_throttle = true;
@@ -409,6 +422,12 @@ impl WaylandWindowStatePtr {
                     drop(state);
                     if let Some(size) = configure.size {
                         self.resize(size);
+                    }
+                    // gpuijs patch: see `was` above.
+                    if state_changed
+                        && let Some(ref mut fun) = self.callbacks.borrow_mut().window_state_change
+                    {
+                        fun();
                     }
                 }
             }
@@ -1015,6 +1034,12 @@ impl PlatformWindow for WaylandWindow {
 
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.callbacks.borrow_mut().appearance_changed = Some(callback);
+    }
+
+    // gpuijs patch: see `PlatformWindow::on_window_state_change`. Minimized
+    // state isn't reported on Wayland, so only maximized/fullscreen fire it.
+    fn on_window_state_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().window_state_change = Some(callback);
     }
 
     fn draw(&self, scene: &Scene) {

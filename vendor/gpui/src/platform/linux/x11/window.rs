@@ -7,7 +7,7 @@ use crate::{
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowDecorations, WindowKind, WindowParams, X11ClientStatePtr, px, size,
+    WindowDecorations, WindowKind, WindowParams, X11ClientStatePtr, point, px, size,
 };
 
 use blade_graphics as gpu;
@@ -65,6 +65,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_FULLSCREEN,
         _NET_WM_STATE_HIDDEN,
+        _NET_WM_STATE_ABOVE, // gpuijs patch: `set_always_on_top`
         _NET_WM_STATE_FOCUSED,
         _NET_ACTIVE_WINDOW,
         _NET_WM_SYNC_REQUEST,
@@ -245,6 +246,10 @@ pub struct Callbacks {
     should_close: Option<Box<dyn FnMut() -> bool>>,
     close: Option<Box<dyn FnOnce()>>,
     appearance_changed: Option<Box<dyn FnMut()>>,
+    /// gpuijs patch: see `PlatformWindow::on_window_state_change`.
+    window_state_change: Option<Box<dyn FnMut()>>,
+    /// gpuijs patch: see `PlatformWindow::on_visibility_change`.
+    visibility_change: Option<Box<dyn FnMut(bool)>>,
 }
 
 pub struct X11WindowState {
@@ -265,6 +270,18 @@ pub struct X11WindowState {
     maximized_vertical: bool,
     maximized_horizontal: bool,
     hidden: bool,
+    /// gpuijs patch: withdrawn by `hide_window` and not since shown again
+    /// (`activate`/`map_window`/a WM map). Distinct from `hidden` above,
+    /// which is the WM's minimized state: a minimized window the WM unmaps
+    /// is not withdrawn, and an unmapped-by-us window is. This is the flag
+    /// Electron's `isVisible()` reads.
+    withdrawn: bool,
+    /// gpuijs patch: last Map/UnmapNotify reality, so a map that shows a
+    /// withdrawn window (or an unmap of one) fires one state-change.
+    mapped: bool,
+    /// gpuijs patch: last occlusion visibility reported through
+    /// `visibility_change` (gpui's `Window::visible` starts `true`).
+    visible_reported: bool,
     active: bool,
     hovered: bool,
     fullscreen: bool,
@@ -678,6 +695,9 @@ impl X11WindowState {
                 maximized_vertical: false,
                 maximized_horizontal: false,
                 hidden: false,
+                withdrawn: false,
+                mapped: false,
+                visible_reported: true,
                 appearance,
                 handle,
                 background_appearance: WindowBackgroundAppearance::Opaque,
@@ -750,8 +770,9 @@ impl Drop for X11Window {
 }
 
 enum WmHintPropertyState {
-    // Remove = 0,
-    // Add = 1,
+    // gpuijs patch: `Remove`/`Add` for always-on-top.
+    Remove = 0,
+    Add = 1,
     Toggle = 2,
 }
 
@@ -880,6 +901,17 @@ impl X11Window {
     }
 }
 
+/// gpuijs patch: what a ConfigureNotify changed — `(resized, moved)`.
+/// A top-left corner resize changes size and origin in the same event;
+/// both must be reported (the snapshot JS diffs carries both), or the
+/// origin is lost until some later move-only event happens to repaint it.
+fn bounds_change(old: Bounds<Pixels>, new: Bounds<Pixels>) -> (bool, bool) {
+    (
+        new.size.width != old.size.width || new.size.height != old.size.height,
+        new.origin != old.origin,
+    )
+}
+
 impl X11WindowStatePtr {
     pub fn should_close(&self) -> bool {
         let mut cb = self.callbacks.borrow_mut();
@@ -893,9 +925,29 @@ impl X11WindowStatePtr {
     }
 
     pub fn property_notify(&self, event: xproto::PropertyNotifyEvent) -> anyhow::Result<()> {
+        // gpuijs patch: `_NET_WM_STATE` is how the WM reports maximized,
+        // fullscreen and minimized (hidden); tell observers when it changes,
+        // as no resize/move/focus callback need accompany it.
         let mut state = self.state.borrow_mut();
         if event.atom == state.atoms._NET_WM_STATE {
+            let before = (
+                !state.hidden && state.maximized_vertical && state.maximized_horizontal,
+                state.fullscreen,
+                state.hidden,
+            );
             self.set_wm_properties(state)?;
+            let state = self.state.borrow();
+            let after = (
+                !state.hidden && state.maximized_vertical && state.maximized_horizontal,
+                state.fullscreen,
+                state.hidden,
+            );
+            drop(state);
+            if after != before
+                && let Some(ref mut fun) = self.callbacks.borrow_mut().window_state_change
+            {
+                fun();
+            }
         } else if event.atom == state.atoms._GTK_EDGE_CONSTRAINTS {
             self.set_edge_constraints(state)?;
         }
@@ -1070,21 +1122,43 @@ impl X11WindowStatePtr {
 
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
         let mut resize_args = None;
-        let is_resize;
+        let is_move;
         {
             let mut state = self.state.borrow_mut();
-            let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
+            let mut bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
 
-            is_resize = bounds.size.width != state.bounds.size.width
-                || bounds.size.height != state.bounds.size.height;
+            // The resize callback below fires for every ConfigureNotify (it
+            // is gpui's bounds-changed signal; observers diff the snapshot),
+            // so only the move needs deciding here.
+            let (is_resize, mut moved) = bounds_change(state.bounds, bounds);
 
-            // If it's a resize event (only width/height changed), we ignore `bounds.origin`
-            // because it contains wrong values.
-            if is_resize {
-                state.bounds.size = bounds.size;
-            } else {
-                state.bounds = bounds;
+            // A resize's origin cannot simply be dropped (that loses every
+            // top-left corner resize's new position, and a maximize's), nor
+            // simply trusted: probed on KWin, a client-initiated resize
+            // (`setSize`) draws a ConfigureNotify whose origin is (0, 0)
+            // for one step before the WM's own, correct ConfigureNotify —
+            // the "wrong values" the old code dropped the origin over. So
+            // when size and origin both change, replace the origin with
+            // the server's own root position of this window
+            // (TranslateCoordinates), which is right in both cases: the
+            // genuine corner-resize/maximize origin, and the unchanged
+            // origin behind a bogus (0, 0). A WM repeating the old origin
+            // alongside a new size never reaches this (no move), and the
+            // move-only path keeps trusting its origin as it always has.
+            if is_resize && moved
+                && let Ok(reply) = get_reply(
+                    || "X11 TranslateCoordinates failed.",
+                    self.xcb.translate_coordinates(self.x_window, state.x_root_window, 0, 0),
+                )
+            {
+                bounds.origin = point(
+                    px(reply.dst_x as f32 / state.scale_factor),
+                    px(reply.dst_y as f32 / state.scale_factor),
+                );
+                moved = bounds.origin != state.bounds.origin;
             }
+            is_move = moved;
+            state.bounds = bounds;
 
             let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
             if true {
@@ -1109,7 +1183,7 @@ impl X11WindowStatePtr {
             fun(content_size, scale_factor)
         }
 
-        if !is_resize && let Some(ref mut fun) = callbacks.moved {
+        if is_move && let Some(ref mut fun) = callbacks.moved {
             fun();
         }
 
@@ -1119,6 +1193,55 @@ impl X11WindowStatePtr {
     pub fn set_active(&self, focus: bool) {
         if let Some(ref mut fun) = self.callbacks.borrow_mut().active_status_change {
             fun(focus);
+        }
+    }
+
+    /// gpuijs patch: the WM mapped the window (MapNotify): it is shown
+    /// however it was mapped, so a withdrawn window stops being withdrawn.
+    /// Observers hear a state-change when that — or the map itself — is new,
+    /// as a re-show via `activate` may arrive with no focus event to carry
+    /// the new shown state in a snapshot.
+    pub fn note_mapped(&self) {
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            let changed = !state.mapped || state.withdrawn;
+            state.mapped = true;
+            state.withdrawn = false;
+            changed
+        };
+        if changed && let Some(ref mut fun) = self.callbacks.borrow_mut().window_state_change {
+            fun();
+        }
+    }
+
+    /// gpuijs patch: the WM unmapped the window (UnmapNotify). An unmap of a
+    /// withdrawn window is reported (its shown state is `false`); an unmap
+    /// for a minimize is not — `hidden` carries that, and the window is
+    /// still shown. Occlusion is `set_visible`'s separate concern.
+    pub fn note_unmapped(&self) {
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            let changed = state.mapped && state.withdrawn;
+            state.mapped = false;
+            changed
+        };
+        if changed && let Some(ref mut fun) = self.callbacks.borrow_mut().window_state_change {
+            fun();
+        }
+    }
+
+    /// gpuijs patch: occlusion visibility changed (mapped and not fully
+    /// obscured, as `client.rs` computes for its refresh loop) — gpui's
+    /// `Window::visible`, once per change.
+    pub fn set_visible(&self, visible: bool) {
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            let changed = state.visible_reported != visible;
+            state.visible_reported = visible;
+            changed
+        };
+        if changed && let Some(ref mut fun) = self.callbacks.borrow_mut().visibility_change {
+            fun(visible);
         }
     }
 
@@ -1284,6 +1407,14 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
+        // gpuijs patch: re-map a window `hide_window` unmapped, so showing
+        // it again works; mapping a mapped window is a no-op at the server.
+        // It is shown again from here on (`is_shown`): the MapNotify (and
+        // the focus it brings) confirm that to observers, but a snapshot
+        // taken in between must already read shown, or a window reopened
+        // by `focus()` still reports hidden.
+        self.0.state.borrow_mut().withdrawn = false;
+        self.0.xcb.map_window(self.0.x_window).log_err();
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
             32,
@@ -1366,6 +1497,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn map_window(&mut self) -> anyhow::Result<()> {
+        self.0.state.borrow_mut().withdrawn = false;
         check_reply(
             || "X11 MapWindow failed.",
             self.0.xcb.map_window(self.0.x_window),
@@ -1397,6 +1529,114 @@ impl PlatformWindow for X11Window {
                 xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
                 message,
             ),
+        )
+        .log_err();
+    }
+
+    // gpuijs patch: `_NET_WM_STATE_HIDDEN` is set by the WM while minimized.
+    fn is_minimized(&self) -> bool {
+        self.0.state.borrow().hidden
+    }
+
+    // gpuijs patch: restore a minimized window the two ways a client may ask:
+    // ICCCM `WM_CHANGE_STATE` with NormalState (the inverse of `minimize`'s
+    // IconicState), and EWMH `_NET_ACTIVE_WINDOW`, which restores a minimized
+    // window as it activates it. Removing `_NET_WM_STATE_HIDDEN` on its own
+    // is ignored by KWin for an iconic window.
+    fn unminimize(&self) {
+        // Restoring shows the window (it asks the WM to map+activate it),
+        // so it stops being withdrawn even if it was hidden first.
+        self.0.state.borrow_mut().withdrawn = false;
+        let state = self.0.state.borrow();
+        const WINDOW_NORMAL_STATE: u32 = 0;
+        for message in [
+            ClientMessageEvent::new(
+                32,
+                self.0.x_window,
+                state.atoms.WM_CHANGE_STATE,
+                [WINDOW_NORMAL_STATE, 0, 0, 0, 0],
+            ),
+            ClientMessageEvent::new(
+                32,
+                self.0.x_window,
+                state.atoms._NET_ACTIVE_WINDOW,
+                [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0],
+            ),
+        ] {
+            check_reply(
+                || "X11 SendEvent to unminimize a window failed.",
+                self.0.xcb.send_event(
+                    false,
+                    state.x_root_window,
+                    xproto::EventMask::SUBSTRUCTURE_REDIRECT
+                        | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+                    message,
+                ),
+            )
+            .log_err();
+        }
+        xcb_flush(&self.0.xcb);
+    }
+
+    fn on_window_state_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().window_state_change = Some(callback);
+    }
+
+    // gpuijs patch: shown unless withdrawn by `hide_window` (below). A
+    // minimized window is unmapped by the WM but not withdrawn.
+    fn is_shown(&self) -> Option<bool> {
+        Some(!self.0.state.borrow().withdrawn)
+    }
+
+    fn on_visibility_change(&self, callback: Box<dyn FnMut(bool)>) {
+        self.0.callbacks.borrow_mut().visibility_change = Some(callback);
+    }
+
+    // gpuijs patch: unmaps the window and withdraws it. `activate` re-maps
+    // and un-withdraws it (see there), which is what showing it again goes
+    // through.
+    fn hide_window(&self) {
+        self.0.state.borrow_mut().withdrawn = true;
+        check_reply(
+            || "X11 UnmapWindow failed.",
+            self.0.xcb.unmap_window(self.0.x_window),
+        )
+        .log_err();
+        xcb_flush(&self.0.xcb);
+    }
+
+    // gpuijs patch: moves the window within its display, in device pixels.
+    fn move_window(&self, origin: Point<Pixels>) {
+        let state = self.0.state.borrow();
+        let origin = point(
+            DevicePixels((origin.x.0 * state.scale_factor) as i32),
+            DevicePixels((origin.y.0 * state.scale_factor) as i32),
+        );
+        check_reply(
+            || "X11 ConfigureWindow failed. move",
+            self.0.xcb.configure_window(
+                self.0.x_window,
+                &xproto::ConfigureWindowAux::new()
+                    .x(origin.x.0 as i32)
+                    .y(origin.y.0 as i32),
+            ),
+        )
+        .log_err();
+        xcb_flush(&self.0.xcb);
+    }
+
+    // gpuijs patch: `_NET_WM_STATE_ABOVE` add/remove.
+    fn set_always_on_top(&self, on_top: bool) {
+        let state = self.0.state.borrow();
+        self.set_wm_hints(
+            || "X11 SendEvent to set always-on-top failed.",
+            if on_top {
+                WmHintPropertyState::Add
+            } else {
+                WmHintPropertyState::Remove
+            },
+            state.atoms._NET_WM_STATE_ABOVE,
+            xproto::AtomEnum::NONE.into(),
         )
         .log_err();
     }
@@ -1662,5 +1902,27 @@ impl PlatformWindow for X11Window {
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.0.state.borrow().renderer.gpu_specs().into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bounds_change;
+    use crate::{Bounds, Pixels, point, px, size};
+
+    fn at(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    #[test]
+    fn a_configure_notify_can_resize_and_move_at_once() {
+        let old = at(100., 100., 400., 300.);
+        // A top-left corner resize: origin and size change together, and
+        // both answers must be yes or the new origin is dropped.
+        assert_eq!(bounds_change(old, at(60., 70., 440., 330.)), (true, true));
+        // A bottom-right resize and a pure move each change only one.
+        assert_eq!(bounds_change(old, at(100., 100., 500., 300.)), (true, false));
+        assert_eq!(bounds_change(old, at(120., 100., 400., 300.)), (false, true));
+        assert_eq!(bounds_change(old, old), (false, false));
     }
 }
