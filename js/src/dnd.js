@@ -45,7 +45,7 @@ function allowedOps(effectAllowed) {
 
 export function createDragSession(hooks) {
   let pending = null; // { source, x, y }: pressed on a draggable, threshold not crossed
-  let session = null; // { source, dt, current, allowed, effect, requested, x, y }
+  let session = null; // { source, dt, current, allowed, effect, requested, mods, x, y }
   // A real drag eats the click that follows its release, as in a browser.
   let suppressClick = false;
 
@@ -59,6 +59,9 @@ export function createDragSession(hooks) {
     dataTransfer: dt,
     relatedTarget,
   });
+
+  // The modifier keys `negotiate` reads.
+  const modsOf = (msg) => ({ ctrlKey: Boolean(msg?.ctrlKey), shiftKey: Boolean(msg?.shiftKey) });
 
   // One drag event. The transfer's mode follows the event, as in the spec: writable
   // while the source fills it (`dragstart`), hidden while moving, readable at `drop`.
@@ -91,6 +94,7 @@ export function createDragSession(hooks) {
     if (type === "dragover") session.allowed = res.defaultPrevented || session.enterAccepted;
     else if (res.defaultPrevented) session.allowed = true;
     session.effect = session.allowed ? negotiate(dt, msg) : "none";
+    session.mods = modsOf(msg);
     dt._setDropEffect(session.effect);
   }
 
@@ -134,6 +138,19 @@ export function createDragSession(hooks) {
     // A release with no preceding move over its element (synthetic streams do this):
     // enter and over it first, so its handlers decide the drop as they would have.
     if (known && target && target !== session.current && hooks.isAlive(target)) over(target, msg);
+    // A modifier pressed/released since the last move renegotiated nothing (no move
+    // fired `dragenter`/`dragover`): re-run the negotiation with the release's keys
+    // when they differ from the last negotiated ones, so the drop and `dragend`
+    // report the operation for the key state at release (their event fields already
+    // carry the release message's modifiers). Acceptance is unchanged — only a
+    // canceled `dragenter`/`dragover` grants it. (An `over` just above already
+    // negotiated with these keys, so `mods` then matches and this does not re-run.)
+    const mods = modsOf(msg);
+    if (session.allowed && (!session.mods || session.mods.ctrlKey !== mods.ctrlKey || session.mods.shiftKey !== mods.shiftKey)) {
+      session.effect = negotiate(dt, msg);
+      session.mods = mods;
+      dt._setDropEffect(session.effect);
+    }
     const dropped = Boolean(session.allowed && session.effect !== "none" && session.current && hooks.isAlive(session.current));
     let result = dropped ? session.effect : "none";
     if (dropped) {
@@ -187,7 +204,7 @@ export function createDragSession(hooks) {
         return false;
       }
       const dt = new DataTransfer();
-      session = { source: pending.source, dt, current: null, allowed: false, effect: "none", requested: null, enterAccepted: false, x: pending.x, y: pending.y };
+      session = { source: pending.source, dt, current: null, allowed: false, effect: "none", requested: null, mods: null, enterAccepted: false, x: pending.x, y: pending.y };
       pending = null;
       // Canceling `dragstart` aborts the session outright: no dragend, and the rest of
       // the press (release, click) goes to the page as ordinary pointer events again.

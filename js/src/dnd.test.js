@@ -546,3 +546,55 @@ test("issue 5: withdrawing dragover acceptance on the same target cancels the dr
   r.dispatch(up(zone, src, 120));
   expect(log).toEqual(["dragover", "dragover", "dragend:none"]);
 });
+
+test("stale modifiers: releasing Shift before mouse-up renegotiates the drop to copy", async () => {
+  const log = [];
+  let src, zone;
+  const noMods = { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false };
+  const shiftMods = { ctrlKey: false, metaKey: false, shiftKey: true, altKey: false };
+  function App() {
+    return h("div", null,
+      h("span", {
+        id: "src", draggable: true, ref: (n) => { src = n; },
+        onDragStart: (e) => { e.dataTransfer.setData("text/plain", "x"); e.dataTransfer.effectAllowed = "copyMove"; },
+        onDragEnd: (e) => log.push(`dragend:${e.dataTransfer.dropEffect}:shift=${e.shiftKey}`),
+      }),
+      h("div", {
+        id: "zone", ref: (n) => { zone = n; },
+        onDragOver: (e) => e.preventDefault(),
+        onDrop: (e) => { log.push(`drop:${e.dataTransfer.dropEffect}:shift=${e.shiftKey}`); e.preventDefault(); },
+      }));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  r.dispatch(down(src, src));
+  r.dispatch(move(zone, 100, 0, shiftMods)); // Shift held: negotiates move
+  r.dispatch(up(zone, src, 100, 0, noMods)); // Shift released with no further move
+  expect(log).toEqual(["drop:copy:shift=false", "dragend:copy:shift=false"]);
+});
+
+test("stale modifiers: pressing Shift just before mouse-up renegotiates the drop to move", async () => {
+  const log = [];
+  let src, zone;
+  const noMods = { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false };
+  const shiftMods = { ctrlKey: false, metaKey: false, shiftKey: true, altKey: false };
+  function App() {
+    return h("div", null,
+      h("span", {
+        id: "src", draggable: true, ref: (n) => { src = n; },
+        onDragStart: (e) => { e.dataTransfer.setData("text/plain", "x"); e.dataTransfer.effectAllowed = "copyMove"; },
+        onDragEnd: (e) => log.push(`dragend:${e.dataTransfer.dropEffect}:shift=${e.shiftKey}`),
+      }),
+      h("div", {
+        id: "zone", ref: (n) => { zone = n; },
+        onDragOver: (e) => e.preventDefault(),
+        onDrop: (e) => { log.push(`drop:${e.dataTransfer.dropEffect}:shift=${e.shiftKey}`); e.preventDefault(); },
+      }));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  r.dispatch(down(src, src));
+  r.dispatch(move(zone, 100, 0, noMods)); // no modifiers: negotiates copy
+  r.dispatch(up(zone, src, 100, 0, shiftMods)); // Shift pressed with no further move
+  expect(log).toEqual(["drop:move:shift=true", "dragend:move:shift=true"]);
+});

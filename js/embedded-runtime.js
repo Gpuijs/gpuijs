@@ -14582,6 +14582,7 @@ function createDragSession(hooks) {
     dataTransfer: dt,
     relatedTarget
   });
+  const modsOf = (msg) => ({ ctrlKey: Boolean(msg?.ctrlKey), shiftKey: Boolean(msg?.shiftKey) });
   function send(type, target, msg, dt, relatedTarget = null) {
     dt._dragMode(type === "dragstart" ? "readwrite" : type === "drop" ? "readonly" : "protected");
     if (type === "dragenter" || type === "dragover")
@@ -14608,6 +14609,7 @@ function createDragSession(hooks) {
     else if (res.defaultPrevented)
       session.allowed = true;
     session.effect = session.allowed ? negotiate(dt, msg) : "none";
+    session.mods = modsOf(msg);
     dt._setDropEffect(session.effect);
   }
   function cursor() {
@@ -14641,6 +14643,12 @@ function createDragSession(hooks) {
     const { source, dt } = session;
     if (known && target && target !== session.current && hooks.isAlive(target))
       over(target, msg);
+    const mods = modsOf(msg);
+    if (session.allowed && (!session.mods || session.mods.ctrlKey !== mods.ctrlKey || session.mods.shiftKey !== mods.shiftKey)) {
+      session.effect = negotiate(dt, msg);
+      session.mods = mods;
+      dt._setDropEffect(session.effect);
+    }
     const dropped = Boolean(session.allowed && session.effect !== "none" && session.current && hooks.isAlive(session.current));
     let result = dropped ? session.effect : "none";
     if (dropped) {
@@ -14688,7 +14696,7 @@ function createDragSession(hooks) {
         return false;
       }
       const dt = new DataTransfer;
-      session = { source: pending.source, dt, current: null, allowed: false, effect: "none", requested: null, enterAccepted: false, x: pending.x, y: pending.y };
+      session = { source: pending.source, dt, current: null, allowed: false, effect: "none", requested: null, mods: null, enterAccepted: false, x: pending.x, y: pending.y };
       pending = null;
       if (send("dragstart", session.source, msg, dt).defaultPrevented) {
         session = null;
