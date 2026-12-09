@@ -274,6 +274,61 @@ fn scrollbar_width_and_color_resolve_var() {
 }
 
 #[test]
+fn color_scheme_drives_light_dark_system_colors_and_ua_controls() {
+    use super::props::ColorScheme;
+    const DARK_MEDIA: Env = Env { width: 1024.0, height: 768.0, dark: true };
+    let bg = |css: &str, env: Env| {
+        let s = styles(css, "outer", "c", None, env);
+        (
+            fill_color(&s[&3].base.background),
+            s[&3].dark,
+            s[&3].color_scheme,
+        )
+    };
+    let shades = ".c { background-color: light-dark(white, black) }";
+    // The element's own scheme, declared after the color that uses it.
+    assert_eq!(
+        bg(".c { color: light-dark(black, white); background-color: light-dark(white, black); color-scheme: dark }", WIDE),
+        (Some(gpui::black()), true, ColorScheme { light: false, dark: true }),
+        "dark-only in a light system: the dark shade, even for `color` written first"
+    );
+    assert_eq!(text_color(&inner(".c { color: light-dark(black, white); color-scheme: dark }", "c")), rgb(1.0, 1.0, 1.0));
+    // Inherited: the parent's scheme is the child's used scheme.
+    assert_eq!(
+        bg(&format!(".outer {{ color-scheme: dark }} {shades}"), WIDE),
+        (Some(gpui::black()), true, ColorScheme { light: false, dark: true })
+    );
+    // A lone light scheme holds in a dark system.
+    assert_eq!(
+        bg(&format!(".c {{ color-scheme: light }} {shades}"), DARK_MEDIA),
+        (Some(gpui::white()), false, ColorScheme { light: true, dark: false })
+    );
+    // Both schemes: the media preference decides.
+    assert_eq!(bg(&format!(".outer {{ color-scheme: light dark }} {shades}"), DARK_MEDIA).0, Some(gpui::black()));
+    assert_eq!(bg(&format!(".outer {{ color-scheme: light dark }} {shades}"), WIDE).0, Some(gpui::white()));
+    // `normal` and `initial` reset an inherited scheme to the media's.
+    assert_eq!(bg(&format!(".outer {{ color-scheme: dark }} .c {{ color-scheme: normal }} {shades}"), WIDE).0, Some(gpui::white()));
+    assert_eq!(bg(&format!(".outer {{ color-scheme: dark }} .c {{ color-scheme: initial }} {shades}"), WIDE).0, Some(gpui::white()));
+    // Through a variable, as theme scaffolds write it.
+    assert_eq!(bg(&format!(":root {{ --s: dark }} .c {{ color-scheme: var(--s) }} {shades}"), WIDE).0, Some(gpui::black()));
+    // System colors follow the used scheme too.
+    let c = inner(".c { color-scheme: dark; background-color: Canvas; color: CanvasText }", "c");
+    assert_eq!(fill_color(&c.base.background), rgb(0x12 as f32 / 255.0, 0x12 as f32 / 255.0, 0x12 as f32 / 255.0));
+    assert_eq!(c.color, gpui::white());
+    // The UA sheet's unstyled controls: light in a light scheme, dark under `color-scheme: dark`.
+    let sheet = Stylesheet::parse("body { color-scheme: dark }").unwrap();
+    let mut tree = Tree::default();
+    tree.apply(Op::El(2, "input".into(), Props::default()));
+    tree.apply(Op::Append(BODY, 2));
+    let out = compute(&tree, &sheet, &WIDE, &|_| Some(0.5));
+    assert_eq!(fill_color(&out[&2].base.background), rgb(0x3b as f32 / 255.0, 0x3b as f32 / 255.0, 0x3b as f32 / 255.0), "a dark-scheme field");
+    assert_eq!(out[&2].color, gpui::white());
+    let out = compute(&tree, &Stylesheet::parse("").unwrap(), &WIDE, &|_| Some(0.5));
+    assert_eq!(fill_color(&out[&2].base.background), Some(gpui::white()), "unchanged in a light scheme");
+    assert_eq!(out[&2].color, gpui::black());
+}
+
+#[test]
 fn rtl_direction_makes_ellipsis_truncate_from_the_start() {
     let css = ".outer { direction: rtl } .c { text-overflow: ellipsis }";
     let s = styles(css, "outer", "c", None, WIDE);

@@ -82,8 +82,10 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   platform/mac/metal_renderer.rs, shaders.metal); initial Linux rendering: Blade WGSL storage
 #   layouts matching the patched scene structs, explicit host-side GPU layouts where WGSL vector
 #   alignment differs from Rust scalar alignment (platform/blade/blade_renderer.rs, shaders.wgsl),
-#   and an opaque X11 visual for opaque windows so Vulkan presentation does not depend on
-#   compositor alpha support (platform/linux/x11/window.rs).
+#   an opaque X11 visual for opaque windows so Vulkan presentation does not depend on
+#   compositor alpha support (platform/linux/x11/window.rs), and the Linux appearance seeded
+#   from GTK_THEME with a gtk-theme portal fallback when the portal has no color-scheme
+#   (platform/linux/platform.rs, platform/linux/xdg_desktop_portal.rs).
 # - xattr: `ENODATA` as the Linux/Android `ENOATTR` equivalent (src/sys/mod.rs).
 [patch.crates-io]
 taffy = { path = "vendor/taffy" }

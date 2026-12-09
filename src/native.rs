@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use gpui::{
-    Action, AnyWindowHandle, App, Bounds, DummyKeyboardMapper, KeyBinding, Keystroke, Menu,
-    MenuItem, OsAction, PathPromptOptions, PromptLevel, SystemMenuType, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, point, px, size,
+    Action, AnyWindowHandle, App, Bounds, ClipboardItem, DummyKeyboardMapper, KeyBinding,
+    Keystroke, Menu, MenuItem, OsAction, PathPromptOptions, PromptLevel, SystemMenuType,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -130,6 +130,14 @@ pub enum Call {
         kind: String,
         #[serde(default)]
         options: Value,
+    },
+    /// `navigator.clipboard.writeText` (`write`, with `text`) or `readText` (`read`);
+    /// `clipboard` answers with `req` and the text read, or an `error`.
+    Clipboard {
+        req: u64,
+        op: String,
+        #[serde(default)]
+        text: Option<String>,
     },
 }
 
@@ -267,7 +275,24 @@ pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: 
         Call::Dialog { req, kind, options } => {
             dialog(req, &kind, &options, window, bridge, cx);
         }
+        Call::Clipboard { req, op, text } => clipboard(req, &op, text, bridge, cx),
     }
+}
+
+/// `navigator.clipboard`: the same gpui clipboard the editing path uses (`src/input.rs`).
+/// A read with no text on the clipboard answers `null`, which JS reads as `""`.
+fn clipboard(req: u64, op: &str, text: Option<String>, bridge: &Bridge, cx: &mut App) {
+    let result = match op {
+        "write" => {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.unwrap_or_default()));
+            json!({})
+        }
+        "read" => json!({ "text": cx.read_from_clipboard().and_then(|item| item.text()) }),
+        other => json!({ "error": format!("unknown clipboard op: {other}") }),
+    };
+    let mut result = result;
+    result["req"] = json!(req);
+    bridge.event(HTML, "clipboard", result);
 }
 
 /// The window's state, which JS's `Window` reports from (`isMaximized()`, `getBounds()`...) and
@@ -533,8 +558,24 @@ fn dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::{dialog_file_types, keystroke};
+    use super::{Call, dialog_file_types, keystroke};
     use serde_json::json;
+
+    #[test]
+    fn clipboard_calls_parse_as_written() {
+        let Call::Clipboard { req, op, text } =
+            serde_json::from_str(r#"{"t":"clipboard","req":7,"op":"write","text":"hi"}"#).unwrap()
+        else {
+            panic!("not a clipboard call");
+        };
+        assert_eq!((req, op.as_str(), text.as_deref()), (7, "write", Some("hi")));
+        let Call::Clipboard { req, op, text } =
+            serde_json::from_str(r#"{"t":"clipboard","req":8,"op":"read"}"#).unwrap()
+        else {
+            panic!("not a clipboard call");
+        };
+        assert_eq!((req, op.as_str(), text), (8, "read", None));
+    }
 
     #[test]
     fn accelerators_become_keystrokes() {

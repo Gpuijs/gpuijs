@@ -123,7 +123,17 @@ impl LinuxCommon {
             background_executor,
             foreground_executor: ForegroundExecutor::new(dispatcher),
             text_system,
-            appearance: WindowAppearance::Light,
+            // gpuijs patch: seed from GTK_THEME, so a window opened before the desktop
+            // portal answers starts in the right scheme instead of flashing light
+            // (the portal's first event then corrects it either way). Same guess as
+            // `appearance_from_gtk_theme` in xdg_desktop_portal.rs.
+            appearance: if std::env::var("GTK_THEME")
+                .is_ok_and(|theme| theme.to_ascii_lowercase().contains("dark"))
+            {
+                WindowAppearance::Dark
+            } else {
+                WindowAppearance::Light
+            },
             auto_hide_scrollbars: false,
             callbacks,
             signal,

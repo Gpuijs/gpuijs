@@ -10,7 +10,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `!important` | Yes, including against inline styles |
 | Inline styles (`style` prop, `el.style`) | Yes |
 | Cascade layers (`@layer`, statements and blocks, nested) | Yes. Unlayered rules beat every layer, and the UA stylesheet sits in the lowest. |
-| Inheritance | Yes: `color`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events`, custom properties and `::selection`'s colors inherit |
+| Inheritance | Yes: `color`, `color-scheme`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events`, custom properties and `::selection`'s colors inherit |
 | `inherit`, `initial`, `unset`, `revert` | Yes |
 | Custom properties and `var()` with fallbacks | Yes, including nested fallbacks. Cycles resolve to the fallback. |
 | `@property` | Yes: `inherits` and `initial-value` are honoured |
@@ -21,7 +21,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 
 | Rule | Support |
 | --- | --- |
-| `@media` | `width`, `height`, `min-*`/`max-*` and range syntax (`(width >= 768px)`), `prefers-color-scheme` (follows macOS, live), `prefers-reduced-motion` (`no-preference` matches), `hover: hover`, `pointer: fine` (and the `any-` forms), `color`. `and`, `or`, `not` and `only` work, and `em`/`rem` resolve against 16px. |
+| `@media` | `width`, `height`, `min-*`/`max-*` and range syntax (`(width >= 768px)`), `prefers-color-scheme` (follows the system appearance — macOS, or on Linux the desktop color scheme — live), `prefers-reduced-motion` (`no-preference` matches), `hover: hover`, `pointer: fine` (and the `any-` forms), `color`. `and`, `or`, `not` and `only` work, and `em`/`rem` resolve against 16px. |
 | `@container` | Size conditions against the nearest container (or the nearest one with that name). The window size stands in before the first layout. |
 | `@supports` | Evaluated: a declaration is supported when lightningcss can parse it into a typed value |
 | `@layer` | Yes |
@@ -68,7 +68,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | --- | --- |
 | Lengths | `px`, `rem` (16px), `em`, `%`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `svh`/`lvh`/`dvh` and friends (all the window size), `pt`, `in`, `cm`, `mm` |
 | Math | `calc()` (lengths mixed with percentages), `min()`, `max()`, `clamp()`, `abs()` |
-| Colors | Named colors, hex, `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()`, `currentColor`, `transparent`, `light-dark()` (follows the macOS appearance) |
+| Colors | Named colors, hex, `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()`, `currentColor`, `transparent`, `light-dark()` (follows the element's used `color-scheme`, which defaults to the system appearance) |
 | Angles and times | `deg`, `rad`, `grad`, `turn`, `s`, `ms` |
 | Easing | `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `cubic-bezier()`, `steps()` |
 
@@ -86,7 +86,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `aspect-ratio` | Yes |
 | `overflow`, `overflow-x`, `overflow-y` | `visible`, `hidden`, `clip`, `scroll`, `auto`. Clipping one axis clips both. A box that overflows on a `scroll`/`auto` axis paints an overlay scrollbar thumb on that axis; see [Scrolling](layout.html#scrolling). |
 | `scrollbar-width` | `auto` (a 10px overlay thumb), `thin` (6px), `none` (no thumb painted; scrolling still works). Inherited. |
-| `scrollbar-color` | `auto`, or `<thumb-color> <track-color>`: the thumb takes the first color, and a track in the second is painted behind it (overlay scrollbars normally have none). Inherited. |
+| `scrollbar-color` | `auto`, or `<thumb-color> <track-color>`: the thumb takes the first color, and a track in the second is painted behind it (overlay scrollbars normally have none). With `auto` the thumb is a translucent gray that follows the element's used `color-scheme` (a lighter gray in a dark scheme). Inherited. |
 | `visibility` | `visible`, and `hidden` (`collapse` acts as `hidden`) |
 
 ### Layout
@@ -111,6 +111,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | Property | Notes |
 | --- | --- |
 | `color` | Yes |
+| `color-scheme` | `normal`, `light`, `dark`, `light dark` (an `only` is accepted and changes nothing). Inherited. One scheme alone pins the used scheme — `light-dark()`, the system colors, the UA defaults for form controls and `dialog`, and an uncolored scrollbar thumb resolve against it however the system is set; `light dark` and `normal` follow the system appearance |
 | `font-family` | Installed fonts, including on an inline span inside a paragraph (it lays out as its own inline boxes, as a span of another size does). `system-ui`, `-apple-system` and `BlinkMacSystemFont` map to the system UI font. |
 | `font-size`, `font-weight`, `font-style` | Yes |
 | `line-height` | Numbers, lengths and percentages |
@@ -190,7 +191,7 @@ A list composes as translate, rotate, scale, then any translate that came after 
 
 These parse without a warning but change nothing. Most have no effect in gpuijs, or are always effectively on:
 
-`box-sizing`, `appearance`, `user-select`, `resize`, `vertical-align`, `text-indent`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `color-scheme`, `print-color-adjust`, `background-repeat`, `background-clip`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
+`box-sizing`, `appearance`, `user-select`, `resize`, `vertical-align`, `text-indent`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `print-color-adjust`, `background-repeat`, `background-clip`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
 
 ## Known gaps
 
