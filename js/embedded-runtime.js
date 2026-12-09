@@ -12972,6 +12972,105 @@ var dialog = {
   showSaveDialog: dialogCall("save"),
   showMessageBox: dialogCall("message")
 };
+var notifications2 = new Map;
+var byTag = new Map;
+var nextNotificationId = 1;
+
+class Notification extends EventTarget {
+  static get permission() {
+    return "granted";
+  }
+  static requestPermission(callback) {
+    return Promise.resolve("granted").then((permission) => {
+      callback?.(permission);
+      return permission;
+    });
+  }
+  constructor(title, options = {}) {
+    super();
+    if (title === undefined)
+      throw new TypeError("Failed to construct 'Notification': 1 argument required, but only 0 present.");
+    options = options ?? {};
+    this.title = String(title);
+    this.body = options.body != null ? String(options.body) : "";
+    this.icon = options.icon != null ? String(options.icon) : "";
+    this.tag = options.tag != null ? String(options.tag) : "";
+    this.silent = !!options.silent;
+    this.data = options.data ?? null;
+    for (const type of ["click", "close", "show", "error"]) {
+      let handler = null;
+      Object.defineProperty(this, `on${type}`, {
+        configurable: true,
+        enumerable: true,
+        get: () => handler,
+        set: (fn) => {
+          if (handler)
+            this.removeEventListener(type, handler);
+          handler = typeof fn === "function" ? fn : null;
+          if (handler)
+            this.addEventListener(type, handler);
+        }
+      });
+    }
+    this._id = nextNotificationId++;
+    this._nativeId = null;
+    this._closed = false;
+    notifications2.set(this._id, this);
+    if (this.tag) {
+      const replaced = byTag.get(this.tag);
+      if (replaced && replaced !== this && !replaced._closed)
+        replaced._finish("close", { replaced: true });
+      byTag.set(this.tag, this);
+    }
+    const scoped = host?.scopedWindow?.();
+    const win = (scoped != null ? Window.fromId(scoped) : null) ?? Window.getFocusedWindow() ?? Window.getAllWindows()[0];
+    request({
+      t: "notification",
+      op: "show",
+      nid: this._id,
+      appName: appName(),
+      title: this.title,
+      body: this.body,
+      icon: this.icon,
+      tag: this.tag,
+      silent: this.silent,
+      window: win?.id ?? 0
+    }).then((result) => {
+      if (result?.error)
+        throw new Error(result.error);
+      this._nativeId = result?.nativeId ?? null;
+      if (!this._closed)
+        this.dispatchEvent(new Event("show"));
+    }).catch(() => {
+      if (!this._closed)
+        this._finish("error");
+    });
+  }
+  close() {
+    if (this._closed)
+      return;
+    host?.send({ t: "notification", op: "close", nid: this._id, window: 0 });
+    this._finish("close", { reason: 3 });
+  }
+  _finish(type, extra = {}) {
+    if (this._closed)
+      return;
+    this._closed = true;
+    notifications2.delete(this._id);
+    if (this.tag && byTag.get(this.tag) === this)
+      byTag.delete(this.tag);
+    this.dispatchEvent(Object.assign(new Event(type), extra));
+  }
+}
+function notificationEvent({ nid, name, ...extra }) {
+  const current = notifications2.get(nid);
+  if (!current || current._closed)
+    return;
+  if (name === "click")
+    current.dispatchEvent(Object.assign(new Event("click"), extra));
+  else if (name === "close")
+    current._finish("close", extra);
+}
 var richCopy = null;
 var clipboardError = (message, name = "NotAllowedError") => Object.assign(new Error(message), { name });
 var asText = async (value) => typeof value === "string" ? value : value instanceof Blob ? await value.text() : String(value);
@@ -13053,6 +13152,16 @@ function hostEvent(msg) {
     case "window":
       windowEvent(msg);
       return true;
+    case "notification": {
+      const { t, id, type, req, window: _window, ...rest } = msg;
+      if (req != null && pending.has(req)) {
+        pending.get(req)?.(rest);
+        pending.delete(req);
+      } else {
+        notificationEvent(rest);
+      }
+      return true;
+    }
     case "app":
       app.emit(msg.name, {}, false);
       if (msg.name === "window-all-closed" && app.listenerCount("window-all-closed") === 0)
@@ -20025,29 +20134,13 @@ function open(windowOptions = {}, id = 1) {
   if (process.env.GPUIJS_CSS)
     send({ t: "css", text: readFileSync3(process.env.GPUIJS_CSS, "utf8"), window: id });
 }
-var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "clipboard"]);
+var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard"]);
 function toHost(msg) {
   connectOnce();
   if (!SHELL_MESSAGES.has(msg.t))
     open({}, msg.window || 1);
   send(msg);
 }
-attachHost({
-  start: open,
-  started: () => !!send,
-  windowStarted: (id) => opened.has(id),
-  send: toHost,
-  render(element, win) {
-    const id = win?.id ?? 1;
-    const target = instance(id);
-    open({}, id);
-    if (ready)
-      withWindow({ id }, () => target.renderer.render(element));
-    else
-      target.pending = element;
-  }
-});
-var renderer = (id = currentWindow()) => instance(id).renderer;
 var windowContext = new AsyncLocalStorage;
 var documentWindow = 1;
 var currentWindow = () => windowContext.getStore() ?? documentWindow;
@@ -20061,6 +20154,23 @@ function withWindow(win, callback) {
     documentWindow = previous;
   }
 }
+attachHost({
+  start: open,
+  started: () => !!send,
+  windowStarted: (id) => opened.has(id),
+  scopedWindow: () => windowContext.getStore() ?? null,
+  send: toHost,
+  render(element, win) {
+    const id = win?.id ?? 1;
+    const target = instance(id);
+    open({}, id);
+    if (ready)
+      withWindow({ id }, () => target.renderer.render(element));
+    else
+      target.pending = element;
+  }
+});
+var renderer = (id = currentWindow()) => instance(id).renderer;
 function body() {
   return renderer().body;
 }
@@ -25010,6 +25120,7 @@ g.Image = function Image(width, height) {
 for (const name of ["WebGLRenderingContext", "WebGL2RenderingContext", "WebGLBuffer", "WebGLFramebuffer", "WebGLProgram", "WebGLQuery", "WebGLRenderbuffer", "WebGLSampler", "WebGLShader", "WebGLSync", "WebGLTexture", "WebGLTransformFeedback", "WebGLVertexArrayObject", "WebGLUniformLocation", "WebGLActiveInfo", "WebGLShaderPrecisionFormat"]) {
   g[name] = exports_webgl[name];
 }
+g.Notification = Notification;
 g.Audio = function Audio(src) {
   const audio = g.document.createElement("audio");
   if (src != null)
@@ -25283,6 +25394,7 @@ export {
   ClipboardItem,
   Menu,
   MenuItem,
+  Notification,
   ResizeObserver,
   Window,
   activeElement,

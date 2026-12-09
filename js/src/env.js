@@ -8,6 +8,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import {
+  Notification,
   ResizeObserver,
   Window,
   activeElement,
@@ -499,6 +500,10 @@ g.Image = function Image(width, height) {
 for (const name of ["WebGLRenderingContext", "WebGL2RenderingContext", "WebGLBuffer", "WebGLFramebuffer", "WebGLProgram", "WebGLQuery", "WebGLRenderbuffer", "WebGLSampler", "WebGLShader", "WebGLSync", "WebGLTexture", "WebGLTransformFeedback", "WebGLVertexArrayObject", "WebGLUniformLocation", "WebGLActiveInfo", "WebGLShaderPrecisionFormat"]) {
   g[name] = webgl[name];
 }
+
+// `new Notification(title, options)`: a desktop notification (Linux; an `error` event
+// elsewhere), carried out by the host like dialogs (native.js).
+g.Notification = Notification;
 
 // `new Audio(url)`: an <audio> outside the page, which plays all the same.
 g.Audio = function Audio(src) {

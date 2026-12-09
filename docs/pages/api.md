@@ -17,7 +17,7 @@ import {
   ResizeObserver, requestAnimationFrame, cancelAnimationFrame, visibilityState,
   setRootClass, setRootAttribute, prefersDark,
   measureText, assetPath, fetchAsset,
-  Window, Menu, MenuItem, app, dialog, clipboard, ClipboardItem,
+  Window, Menu, MenuItem, app, dialog, Notification, clipboard, ClipboardItem,
 } from "@gpuijs/core/react" // or gpuijs/vue, gpuijs/solid
 ```
 
@@ -192,7 +192,44 @@ Downloads a remote URL into the asset cache. It resolves to the local file path,
 | `Menu`, `MenuItem` | [Menus](menus.html) |
 | `app` | [Dialogs and app: app](dialogs.html#app) |
 | `dialog` | [Dialogs and app: dialog](dialogs.html#dialog) |
+| `Notification` | [Notification](#notification) |
 | `clipboard`, `ClipboardItem` | [Browser environment: navigator.clipboard](environment.html) |
+
+### `Notification`
+
+```ts
+new Notification(title: string, options?: {
+  body?: string,    // secondary text
+  icon?: string,    // a freedesktop icon name or absolute path (see below)
+  tag?: string,     // a new notification with a live tag replaces it
+  silent?: boolean, // ask the desktop not to play a sound
+  data?: unknown,   // kept in JS, readable on the instance
+}): Notification
+Notification.permission: "granted"
+Notification.requestPermission(callback?: (permission: "granted") => void): Promise<"granted">
+notification.close(): void
+```
+
+A desktop notification, following the web Notifications API subset toast libraries (sonner and friends) use. Constructing shows it; the instance has `title`, `body`, `icon`, `tag`, `silent` and `data`, and is an `EventTarget` (`addEventListener`, plus `onclick`/`onclose`/`onshow`/`onerror`):
+
+| Event | When |
+| --- | --- |
+| `show` | The desktop accepted the notification |
+| `click` | The user clicked its body. `event.action` is `"default"`. The window that created it is focused first. |
+| `close` | It went away. `event.reason` is the desktop's: `1` expired, `2` dismissed by the user, `3` closed by `close()`. A notification replaced by tag has `event.replaced === true` instead. |
+| `error` | The desktop could not show it (see below) |
+
+Differences from browsers, honestly:
+
+- **Permission is always `"granted"`** and `requestPermission()` resolves it at once. There's no prompt: the app owns the desktop session, so showing a notification needs nothing more. Code that asks first, as browser code must, works unchanged.
+- **Linux only, for now.** Notifications go to the `org.freedesktop.Notifications` service on the session bus, so a desktop notification daemon must be running (the usual GNOME/KDE/Xfce ones are). With no bus or daemon, the instance fires `error`. On macOS there is no notification machinery wired yet (it needs `UNUserNotificationCenter` and bundle entitlements), so showing fires `error` there too.
+- **`icon` is passed through** as the freedesktop `app_icon`: an icon-theme name or an absolute path. `http(s)` URLs are not fetched.
+- **`silent`** maps to the daemon's `suppress-sound` hint; whether a sound plays is still the daemon's call.
+- **`body` is plain text.** When the daemon advertises `body-markup` (queried once per connection), the host XML-escapes the body before sending it, so tags and entities in it display literally instead of being interpreted as markup.
+- Only the body click (`"default"` action) is offered — no custom action buttons.
+- `close()` dismisses the desktop entry and fires `close` locally at once; the daemon's own confirmation is not waited for.
+
+The global `Notification` is the same class (see [Browser environment](environment.html)), so `new Notification(...)` works in apps that never import it.
 
 ## Host nodes
 

@@ -10,6 +10,7 @@ mod media;
 #[path = "media_stub.rs"]
 mod media;
 mod native;
+mod notify;
 mod protocol;
 mod render;
 mod scrollbar;

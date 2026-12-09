@@ -5,7 +5,7 @@ import { attachHost, hostEvent } from "./native.js";
 import { createRenderer } from "./renderer.js";
 import { setMetrics } from "./text.js";
 
-export { ClipboardItem, Menu, MenuItem, Window, app, clipboard, dialog } from "./native.js";
+export { ClipboardItem, Menu, MenuItem, Notification, Window, app, clipboard, dialog } from "./native.js";
 export { assetPath, fetchAsset, trackStops } from "./renderer.js";
 export { measureText } from "./text.js";
 import { connect } from "./transport.js";
@@ -74,7 +74,7 @@ function open(windowOptions = {}, id = 1) {
   if (process.env.GPUIJS_CSS) send({ t: "css", text: readFileSync(process.env.GPUIJS_CSS, "utf8"), window: id });
 }
 
-const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "clipboard"]);
+const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard"]);
 
 function toHost(msg) {
   connectOnce();
@@ -82,22 +82,6 @@ function toHost(msg) {
   if (!SHELL_MESSAGES.has(msg.t)) open({}, msg.window || 1);
   send(msg);
 }
-
-attachHost({
-  start: open,
-  started: () => !!send,
-  windowStarted: (id) => opened.has(id),
-  send: toHost,
-  render(element, win) {
-    const id = win?.id ?? 1;
-    const target = instance(id);
-    open({}, id);
-    if (ready) withWindow({ id }, () => target.renderer.render(element));
-    else target.pending = element;
-  },
-});
-
-const renderer = (id = currentWindow()) => instance(id).renderer;
 
 // Stock DOM runtimes ask one global `document` to create nodes. While they mount into a window,
 // those factories belong to that window's renderer; outside a mount the default first window keeps
@@ -118,6 +102,26 @@ export function withWindow(win, callback) {
     documentWindow = previous;
   }
 }
+
+attachHost({
+  start: open,
+  started: () => !!send,
+  windowStarted: (id) => opened.has(id),
+  // The window whose renderer scope this code is running in (see `withWindow` above), or
+  // `null` outside one. Notification uses it to focus the originating window on click,
+  // not whichever is focused now.
+  scopedWindow: () => windowContext.getStore() ?? null,
+  send: toHost,
+  render(element, win) {
+    const id = win?.id ?? 1;
+    const target = instance(id);
+    open({}, id);
+    if (ready) withWindow({ id }, () => target.renderer.render(element));
+    else target.pending = element;
+  },
+});
+
+const renderer = (id = currentWindow()) => instance(id).renderer;
 
 /** The `<body>` node; portals (`createPortal(el, body())`) render into the window through it. */
 export function body() {

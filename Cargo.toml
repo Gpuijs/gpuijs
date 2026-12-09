@@ -17,6 +17,11 @@ serde_json = "1.0.154"
 static-self = "=0.1.2"
 unicode-segmentation = "1.13.3"
 
+# Desktop notifications (src/notify.rs): the freedesktop Notifications service on the session
+# bus. Same zbus version vendored gpui's ashpd portals already pull in transitively on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5.19"
+
 # AVFoundation playback for <video> and <audio> (src/media.rs), with the crates gpui uses for it.
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
