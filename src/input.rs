@@ -164,6 +164,11 @@ impl TextInput {
         }
     }
 
+    /// The props this entity was last synced from (see `selection_applies_now` in render.rs).
+    pub fn props(&self) -> &Props {
+        &self.props
+    }
+
     pub fn set_props(&mut self, props: Props, cx: &mut Context<Self>) {
         if accepts_value(&self.props, &props, self.seq, &self.content) {
             self.content = props.value.clone().unwrap_or_default().into();
@@ -700,6 +705,29 @@ fn accepts_value(old: &Props, new: &Props, sent_seq: u64, content: &str) -> bool
     new.value != old.value
         && new.seq.unwrap_or(0) >= sent_seq
         && new.value.as_deref().unwrap_or("") != content
+}
+
+/// The value a slider shows after new props arrive: a fresh JS value overtakes the shown one
+/// (the `accepts_value` rule), and a limits/step change re-derives the shown value from that
+/// same (unchanged) controlled value under the new limits. Re-sanitizing the shown value
+/// instead would lose it: tightened limits clamp the thumb, and relaxed limits would then
+/// leave it clamped while JS's value getter — which sanitizes the controlled value under the
+/// current limits on every read — reports the original. A render older than the last step
+/// reported (`seq` behind) is stale and never re-derives, so a drag awaiting JS is kept
+/// (re-sanitized, as before). With no value at all and nothing reported yet, the shown value
+/// is the midpoint, which likewise re-derives under the new limits.
+fn range_value_after_props(old: &Props, new: &Props, sent_seq: u64, shown: f64) -> f64 {
+    if accepts_value(old, new, sent_seq, &format_range_value(shown)) {
+        return sanitize_range_value(new, new.value.as_deref());
+    }
+    if new.seq.unwrap_or(0) >= sent_seq && range_spec(old) != range_spec(new) {
+        match &new.value {
+            Some(_) => return sanitize_range_value(new, new.value.as_deref()),
+            None if sent_seq == 0 => return sanitize_range_value(new, None),
+            None => {}
+        }
+    }
+    sanitize_range(range_spec(new), shown)
 }
 
 impl EntityInputHandler for TextInput {
@@ -1247,15 +1275,9 @@ impl RangeInput {
     }
 
     pub fn set_props(&mut self, props: Props, cx: &mut Context<Self>) {
-        let spec = range_spec(&props);
-        // A value JS sent overtakes the shown one when it is not older than the last step we
-        // reported (the same rule as text fields); otherwise the shown value is re-sanitized
-        // under the (possibly changed) limits, so a max shrunk below it moves the thumb.
-        let next = if accepts_value(&self.props, &props, self.seq, &format_range_value(self.value)) {
-            sanitize_range_value(&props, props.value.as_deref())
-        } else {
-            sanitize_range(spec, self.value)
-        };
+        // See `range_value_after_props`: fresh values and limits changes track the controlled
+        // value under the current limits; only a stale render keeps (re-sanitized) shown value.
+        let next = range_value_after_props(&self.props, &props, self.seq, self.value);
         if next != self.value {
             self.value = next;
             cx.notify();
@@ -1579,6 +1601,56 @@ mod tests {
         assert_eq!(format_range_value(0.30000000000000004), "0.3");
         assert_eq!(format_range_value(2.5), "2.5");
         assert_eq!(format_range_value(sanitize_range(spec(0.0, 1.0, Some(0.1)), 0.37)), "0.4");
+    }
+
+    #[test]
+    fn slider_limits_tighten_then_relax_track_the_controlled_value() {
+        // A controlled slider at 80 under max=100: tightening max to 50 clamps the shown
+        // value, but relaxing it again must restore the controlled value — the thumb tracks
+        // what JS's value getter (sanitizing the controlled value under current limits)
+        // reports, in both directions.
+        let slider = |value: Option<&str>, max: f64, step: Option<f64>, seq: u64| {
+            let mut attrs: Vec<(String, String)> = vec![
+                ("type".into(), "range".into()),
+                ("max".into(), max.to_string()),
+            ];
+            if let Some(step) = step {
+                attrs.push(("step".into(), step.to_string()));
+            }
+            Props {
+                attrs: attrs.into_iter().collect(),
+                value: value.map(Into::into),
+                seq: Some(seq),
+                ..Default::default()
+            }
+        };
+        let wide = slider(Some("80"), 100.0, None, 0);
+        let shown = sanitize_range_value(&wide, wide.value.as_deref());
+        assert_eq!(shown, 80.0);
+        let tight = slider(Some("80"), 50.0, None, 0);
+        let shown = range_value_after_props(&wide, &tight, 0, shown);
+        assert_eq!(shown, 50.0, "tightened limits clamp the thumb");
+        let relaxed = slider(Some("80"), 100.0, None, 0);
+        assert_eq!(
+            range_value_after_props(&tight, &relaxed, 0, shown),
+            80.0,
+            "relaxed limits restore the controlled value, not the clamped thumb position"
+        );
+        // A step change re-snaps the controlled value under the new grid.
+        let stepped = slider(Some("83"), 100.0, Some(10.0), 0);
+        assert_eq!(range_value_after_props(&wide, &stepped, 0, 83.0), 80.0);
+        // A stale render (its seq is behind the last step reported) never re-derives: a
+        // drag awaiting JS keeps its value, only re-sanitized under the new limits.
+        assert_eq!(range_value_after_props(&tight, &relaxed, 3, 60.0), 60.0);
+        assert_eq!(range_value_after_props(&wide, &tight, 3, 60.0), 50.0);
+        // No controlled value and nothing reported yet: the midpoint tracks the limits.
+        let none_wide = slider(None, 100.0, None, 0);
+        let none_tight = slider(None, 50.0, None, 0);
+        let mid = range_value_after_props(&none_wide, &none_tight, 0, 50.0);
+        assert_eq!(mid, 25.0);
+        assert_eq!(range_value_after_props(&none_tight, &none_wide, 0, mid), 50.0);
+        // No controlled value after the user moved it: the native value stays authoritative.
+        assert_eq!(range_value_after_props(&slider(None, 50.0, None, 2), &slider(None, 100.0, None, 2), 2, 25.0), 25.0);
     }
 
     #[test]

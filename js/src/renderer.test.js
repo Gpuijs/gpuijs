@@ -416,6 +416,73 @@ test("submit buttons and Enter submit their form", async () => {
   expect(submits).toEqual(["form", "form", "form", "plain", "form"]);
 });
 
+test("a document click released off a submit button does not submit", async () => {
+  const submits = [];
+  const targets = [];
+  let form, button, span, outside;
+  const { r } = setup(
+    h(
+      "form",
+      { ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), submits.push("submit")) },
+      h("button", { ref: (n) => (button = n) }, h("span", { ref: (n) => (span = n) }, "Save")),
+      h("div", { ref: (n) => (outside = n) }, "Elsewhere"),
+    ),
+  );
+  await tick();
+  form.addEventListener("click", (e) => targets.push(e.target === button ? "button" : e.target === outside ? "outside" : e.target === form ? "form" : e.target.tag));
+  // The host's document bundle: `target` is the press box, `hit` where the release landed.
+  const release = (target, hit) =>
+    r.dispatch({ t: "event", type: "document", id: 0, target: target.hid, ...(hit ? { hit: hit.hid } : {}), events: ["pointerup", "mouseup", "click"] });
+
+  // Dragged off the button onto a sibling in the form: the click targets their common
+  // ancestor (the form), so the button neither submits nor is the click's target.
+  release(button, outside);
+  expect(submits).toEqual([]);
+  expect(targets).toEqual(["form"]);
+
+  // Released on the button itself, or on its padding from a press on its span: submits.
+  release(button, button);
+  release(span, button);
+  expect(submits).toEqual(["submit", "submit"]);
+
+  // No recorded release (an older host bundle): the press box stays the click target.
+  release(button, null);
+  expect(submits).toEqual(["submit", "submit", "submit"]);
+});
+
+test("a submit button with disabled=\"\" does not submit", async () => {
+  const submits = [];
+  let button, setDisabled;
+  function App() {
+    const [d, setD] = useState("");
+    setDisabled = setD;
+    return h(
+      "form",
+      { onSubmit: (e) => (e.preventDefault(), submits.push("submit")) },
+      h("button", { disabled: d, ref: (n) => (button = n) }, "Go"),
+    );
+  }
+  const { r } = setup(h(App));
+  await tick();
+  expect(button.hasAttribute("disabled")).toBe(true);
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  r.dispatch({ t: "document", id: 0, type: "document", target: button.hid, events: ["click"] });
+  expect(submits).toEqual([], "disabled=\"\" is disabled: neither a reported nor a document-fallback click submits");
+
+  setDisabled(false);
+  await tick();
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  expect(submits).toEqual(["submit"]);
+
+  // A script writing the attribute disables it the same way.
+  button.setAttribute("disabled", "");
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  expect(submits).toEqual(["submit"]);
+  button.removeAttribute("disabled");
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  expect(submits).toEqual(["submit", "submit"]);
+});
+
 
 test("forms validate their controls before submitting", async () => {
   const events = [];
@@ -2038,6 +2105,60 @@ test("setRangeText truncates to maxLength and refuses readonly/disabled fields",
   expect(error?.name).toBe("InvalidStateError");
 });
 
+test("a selection set on a freshly mounted field rides after its mount commit", async () => {
+  let input;
+  const { sent } = setup(h("input", { ref: (n) => (input = n), defaultValue: "hello" }));
+  await tick();
+  const flat = sent.flat();
+  const mountAt = flat.findIndex((m) => m.ops?.some((o) => o.el?.[0] === input.hid));
+  expect(mountAt).toBeGreaterThanOrEqual(0);
+  sent.length = 0;
+  input.setRangeText("HELLO", 0, 5, "select");
+  // The value commit precedes the selection write on the wire (the host defers a write
+  // whose entity has not synced that commit yet, rather than clamping it to stale text).
+  const after = sent.flat();
+  const valueAt = after.findIndex((m) => m.ops?.some((o) => o.set?.[0] === input.hid && o.set[1].value === "HELLO"));
+  const selAt = after.findIndex((m) => m.t === "setselection" && m.start === 0 && m.end === 5);
+  expect(valueAt).toBeGreaterThanOrEqual(0);
+  expect(selAt).toBeGreaterThan(valueAt);
+  expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["HELLO", 0, 5]);
+});
+
+test("a mixed-case Range input is a slider on both sides of the wire", async () => {
+  let input;
+  const { r, sent } = setup(h("input", { type: "Range", value: "30", min: "0", max: "100", ref: (n) => (input = n) }));
+  await tick();
+  expect(input.value).toBe("30");
+  expect(input.selectionStart).toBeNull();
+  sent.length = 0;
+  r.dispatch({ t: "event", id: input.hid, type: "change", value: "42", seq: 1 });
+  expect(input.value).toBe("42");
+  await tick();
+  // A range host step is written back as the field's value (as for lowercase `range`).
+  expect(sent.flatMap((m) => m.ops ?? []).some((op) => op.set?.[0] === input.hid && op.set[1].value === "42")).toBe(true);
+});
+
+test("mixed-case SUBMIT and Checkbox types keep their behavior", async () => {
+  const submits = [];
+  const changes = [];
+  let button, box;
+  const { r } = setup(
+    h(
+      "form",
+      { onSubmit: (e) => (e.preventDefault(), submits.push("submit")) },
+      h("button", { type: "SUBMIT", ref: (n) => (button = n) }, "Go"),
+      h("input", { type: "Checkbox", ref: (n) => (box = n), onChange: (e) => changes.push(e.target.checked) }),
+    ),
+  );
+  await tick();
+  expect(button.wired.events).toContain("click");
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  expect(submits).toEqual(["submit"]);
+  r.dispatch({ t: "event", id: box.hid, type: "click" });
+  expect(box.checked).toBe(true);
+  expect(changes).toEqual([true]);
+});
+
 test("a range's value sanitizes (clamp, snap, midpoint) and host steps fire onInput and onChange", async () => {
   let input;
   const seen = [];
@@ -2170,6 +2291,48 @@ test("Solid-style submit handlers fire: $$submit delegation, the compiled listen
   calls.length = 0;
   delegated.form.dispatchEvent(new Event("submit"));
   expect(calls).toEqual(["delegated"]);
+});
+
+test("a React-rendered form runs an assigned onsubmit and the lowercase onsubmit prop", async () => {
+  const calls = [];
+  let assigned, propForm, assignedButton, propButton;
+  const assignedFn = (e) => (calls.push(["assigned", e.target === assigned, e.defaultPrevented]), false);
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h(
+        "form",
+        {
+          ref: (n) => (assigned = n),
+          onSubmit: (e) => calls.push(["react", e.defaultPrevented]),
+        },
+        h("button", { ref: (n) => (assignedButton = n) }, "Go"),
+      ),
+      h(
+        "form",
+        {
+          ref: (n) => (propForm = n),
+          onsubmit: (e) => calls.push(["prop", e.target === propForm]),
+        },
+        h("button", { ref: (n) => (propButton = n) }, "Go"),
+      ),
+    ),
+  );
+  await tick();
+  assigned.onsubmit = assignedFn;
+  expect(assigned.onsubmit).toBe(assignedFn);
+
+  // The assigned IDL handler runs (returning false cancels, seeded into the React handler).
+  r.dispatch({ t: "event", id: assignedButton.hid, type: "click" });
+  expect(calls).toEqual([["assigned", true, false], ["react", true]]);
+
+  // The lowercase prop spelling (non-React JSX) names the same handler, on click and
+  // through a script-dispatched submit.
+  calls.length = 0;
+  r.dispatch({ t: "event", id: propButton.hid, type: "click" });
+  propForm.dispatchEvent(new Event("submit"));
+  expect(calls).toEqual([["prop", true], ["prop", true]]);
 });
 
 test("a real Vue app's @submit fires on click and Enter", async () => {

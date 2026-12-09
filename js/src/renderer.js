@@ -59,8 +59,11 @@ for (const [prop, type] of Object.entries(EVENTS)) if (!NON_BUBBLING_TYPES.inclu
 EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keydown";
 HANDLERS.keyup = ["onKeyUp"];
 const EVENT_ENTRIES = Object.entries(EVENTS);
-// Not reported by the host: synthesized here when a button or Enter submits a form.
-HANDLERS.submit = ["onSubmit"];
+// Not reported by the host: synthesized here when a button or Enter submits a form. The
+// lowercase spelling is read too: non-React JSX/`h()` props arrive as `onsubmit`, and it
+// names the same handler (an `onsubmit = fn` assignment registers a DOM listener instead,
+// which `dispatchSubmit`'s DOM dispatch already runs).
+HANDLERS.submit = ["onSubmit", "onsubmit"];
 // Nor is `invalid`: synthesized by constraint validation, which never runs native code here.
 HANDLERS.invalid = ["onInvalid"];
 // Editable content's `input` (see editing.js); a field's onInput comes with its `change`.
@@ -380,7 +383,9 @@ function propagate(event, target, outerCaptured = false) {
 // shared by the control accessors on `HostNode` below. Offsets are JS string (UTF-16) units,
 // as the DOM's are; the host converts to and from its byte offsets.
 function inputTypeOf(n) {
-  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").toLowerCase();
+  // HTML input types are ASCII case-insensitive (`type="Range"` is a slider); the host
+  // trims too, so normalize the same way everywhere a type is checked.
+  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
 }
 const SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
 function selectionSupported(n) {
@@ -1293,7 +1298,7 @@ const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSett
 const FIELDS = new Set(["input", "textarea", "select"]);
 const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
 const LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
-const checkable = (n) => n.tag === "input" && (n.props.type === "checkbox" || n.props.type === "radio");
+const checkable = (n) => n.tag === "input" && (inputTypeOf(n) === "checkbox" || inputTypeOf(n) === "radio");
 const POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "mouseenter", "mouseleave"]);
 const HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
 const subtree = (n) => [n, ...(n.kids ?? []).filter((k) => k.tag).flatMap(subtree)];
@@ -1545,7 +1550,7 @@ export function createRenderer(send, sheets) {
   const LISTED = new Set(["input", "select", "textarea", "button"]);
   // Types barred from constraint validation in a browser.
   const NONVALIDATING = new Set(["hidden", "submit", "button", "reset"]);
-  const controlType = (inst) => (inst.tag === "input" ? String(inst.props?.type ?? "text").toLowerCase() : inst.tag);
+  const controlType = (inst) => (inst.tag === "input" ? inputTypeOf(inst) : inst.tag);
   const propOrAttr = (inst, prop, attr = prop.toLowerCase()) => inst.props?.[prop] ?? (inst.hasAttribute(attr) ? inst.getAttribute(attr) : undefined);
   const controlValid = (inst) => {
     const flags = {
@@ -2199,7 +2204,7 @@ export function createRenderer(send, sheets) {
       if (globalThis.__gpuiDocumentEvents?.has(domType) && hostType && !out.events.includes(hostType)) out.events.push(hostType);
     }
     // Submit buttons need their clicks reported even without a handler: submitting is the default action.
-    if (inst.tag === "button" && (props.type ?? "submit") === "submit" && !out.events.includes("click")) out.events.push("click");
+    if (inst.tag === "button" && String(props.type ?? "submit").trim().toLowerCase() === "submit" && !out.events.includes("click")) out.events.push("click");
     // Checkable controls and labels have click activation behavior even when the page listens only
     // for `change` (controlled radio groups do). Wire their clicks instead of relying on the
     // document fallback's hit-target reconstruction.
@@ -2791,6 +2796,15 @@ export function createRenderer(send, sheets) {
     if (msg.type !== "mousemove") captured = null;
   }
 
+  // The nearest common inclusive ancestor of two nodes (the press and release boxes): a
+  // browser's click target when the press and the release land on different elements.
+  function commonAncestor(a, b) {
+    const ancestors = new Set();
+    for (let n = a; n; n = n.parent) ancestors.add(n);
+    for (let n = b; n; n = n.parent) if (ancestors.has(n)) return n;
+    return a;
+  }
+
   function dispatchTo(msg) {
     let target = instances.get(msg.id);
     if (!target) return;
@@ -2834,7 +2848,7 @@ export function createRenderer(send, sheets) {
       target.seq = msg.seq;
       // The host already shows what was typed; only library-built inputs keep it as an attribute,
       // and a range, which the host draws from the value it is sent.
-      if (target.imperative || target.props?.type === "range") target.value = msg.value;
+      if (target.imperative || isRangeInput(target)) target.value = msg.value;
       else target._value = msg.value;
       if (msg.selStart != null) {
         target._selectionStart = msg.selStart;
@@ -2872,16 +2886,23 @@ export function createRenderer(send, sheets) {
         // Pointer events no element reported bubble from the innermost box the host saw under the
         // pointer (else <body>) to `document`.
         const from = (msg.target != null && instances.get(msg.target)) || body;
+        // The host also reports where the release landed (`hit`, the deepest box under it).
+        // A browser's click targets the nearest common ancestor of the press and release
+        // boxes, so a press on a submit button released outside it clicks their shared
+        // ancestor (the form), not the button: it must not submit or activate the button.
+        // No recorded release keeps the press box as the click target, as before.
+        const hit = msg.hit != null ? instances.get(msg.hit) : null;
+        const clickTarget = hit ? commonAncestor(from, hit) : from;
         const seen = [];
         for (const type of msg.events) {
           // A click bundled into a drag's release (or following an Escape-cancelled
           // drag as this bundle) must not fire, though its release still does.
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick())) continue;
-          const event = domEvent(type, from, msg, true);
+          const event = domEvent(type, type === "click" ? clickTarget : from, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
-            submitFrom(from, { type: "click" });
-            activate(from);
+            submitFrom(clickTarget, { type: "click" });
+            activate(clickTarget);
           }
         }
         // A press no element reported can still start a drag (its innermost box is
@@ -3118,7 +3139,7 @@ export function createRenderer(send, sheets) {
     }
   }
   function toggle(input) {
-    const radio = input.props.type === "radio";
+    const radio = inputTypeOf(input) === "radio";
     if (on(input.props.disabled) || (radio && input.checked)) return;
     // Uncontrolled radios in the group give up their check; React re-renders controlled ones.
     if (radio && input.props.name != null)
@@ -3229,8 +3250,10 @@ export function createRenderer(send, sheets) {
   }
 
   // One submit dispatch for every framework: the DOM event (Vue's and Solid's `addEventListener`
-  // handlers, and a react-dom app's root listener), delegated `$$submit` handlers, then the
-  // React `onSubmit` handlers, seeded with whether the DOM side prevented it.
+  // handlers, a react-dom app's root listener, and an assigned `form.onsubmit`, whose setter
+  // registers it as a DOM listener), delegated `$$submit` handlers, then the React `onSubmit`
+  // handlers (and the lowercase `onsubmit` prop spelling), seeded with whether the DOM side
+  // prevented it.
   function dispatchSubmit(form) {
     const domSubmitted = domEvent("submit", form, {}, true);
     delegatedSubmit(form, domSubmitted);
@@ -3242,7 +3265,10 @@ export function createRenderer(send, sheets) {
     let source = null;
     if (msg.type === "click") {
       for (let n = target; n && !source; n = n.parent) if (n.tag === "button") source = n;
-      if (source && ((source.props.type ?? "submit") !== "submit" || source.props.disabled)) return;
+      // A button's type is ASCII case-insensitive, and `disabled` is a presence attribute:
+      // `disabled=""` (or any value) disables, so "" must not read as false here.
+      const buttonType = String(source?.props?.type ?? source?.getAttribute?.("type") ?? "submit").trim().toLowerCase();
+      if (source && (buttonType !== "submit" || on(source.props?.disabled) || source.hasAttribute?.("disabled"))) return;
     } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
       source = target;
     }

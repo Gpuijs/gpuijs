@@ -17245,7 +17245,7 @@ for (const [prop, type] of Object.entries(EVENTS2))
 EVENTS2.onKeyUp = EVENTS2.onKeyUpCapture = "keydown";
 HANDLERS.keyup = ["onKeyUp"];
 var EVENT_ENTRIES = Object.entries(EVENTS2);
-HANDLERS.submit = ["onSubmit"];
+HANDLERS.submit = ["onSubmit", "onsubmit"];
 HANDLERS.invalid = ["onInvalid"];
 HANDLERS.input = ["onInput"];
 var DRAG_HANDLER_PROPS = {
@@ -17540,7 +17540,7 @@ function propagate(event, target, outerCaptured = false) {
   at2(event, null, 0);
 }
 function inputTypeOf(n) {
-  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").toLowerCase();
+  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
 }
 var SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
 function selectionSupported(n) {
@@ -18500,7 +18500,7 @@ var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle
 var FIELDS = new Set(["input", "textarea", "select"]);
 var INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
 var LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
-var checkable = (n) => n.tag === "input" && (n.props.type === "checkbox" || n.props.type === "radio");
+var checkable = (n) => n.tag === "input" && (inputTypeOf(n) === "checkbox" || inputTypeOf(n) === "radio");
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "mouseenter", "mouseleave"]);
 var HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
 var subtree = (n) => [n, ...(n.kids ?? []).filter((k) => k.tag).flatMap(subtree)];
@@ -18728,7 +18728,7 @@ function createRenderer(send, sheets) {
   const VALIDATABLE = new Set(["input", "select", "textarea"]);
   const LISTED = new Set(["input", "select", "textarea", "button"]);
   const NONVALIDATING = new Set(["hidden", "submit", "button", "reset"]);
-  const controlType = (inst) => inst.tag === "input" ? String(inst.props?.type ?? "text").toLowerCase() : inst.tag;
+  const controlType = (inst) => inst.tag === "input" ? inputTypeOf(inst) : inst.tag;
   const propOrAttr = (inst, prop, attr = prop.toLowerCase()) => inst.props?.[prop] ?? (inst.hasAttribute(attr) ? inst.getAttribute(attr) : undefined);
   const controlValid = (inst) => {
     const flags = {
@@ -19382,7 +19382,7 @@ function createRenderer(send, sheets) {
       if (globalThis.__gpuiDocumentEvents?.has(domType) && hostType && !out.events.includes(hostType))
         out.events.push(hostType);
     }
-    if (inst.tag === "button" && (props.type ?? "submit") === "submit" && !out.events.includes("click"))
+    if (inst.tag === "button" && String(props.type ?? "submit").trim().toLowerCase() === "submit" && !out.events.includes("click"))
       out.events.push("click");
     if ((checkable(inst) || inst.tag === "label") && !out.events.includes("click"))
       out.events.push("click");
@@ -19942,6 +19942,15 @@ function createRenderer(send, sheets) {
     if (msg.type !== "mousemove")
       captured = null;
   }
+  function commonAncestor(a, b) {
+    const ancestors = new Set;
+    for (let n = a;n; n = n.parent)
+      ancestors.add(n);
+    for (let n = b;n; n = n.parent)
+      if (ancestors.has(n))
+        return n;
+    return a;
+  }
   function dispatchTo(msg) {
     let target = instances.get(msg.id);
     if (!target)
@@ -19986,7 +19995,7 @@ function createRenderer(send, sheets) {
     }
     if (msg.type === "change") {
       target.seq = msg.seq;
-      if (target.imperative || target.props?.type === "range")
+      if (target.imperative || isRangeInput(target))
         target.value = msg.value;
       else
         target._value = msg.value;
@@ -20024,15 +20033,17 @@ function createRenderer(send, sheets) {
     try {
       if (msg.type === "document") {
         const from = msg.target != null && instances.get(msg.target) || body;
+        const hit = msg.hit != null ? instances.get(msg.hit) : null;
+        const clickTarget = hit ? commonAncestor(from, hit) : from;
         const seen = [];
         for (const type of msg.events) {
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick()))
             continue;
-          const event = domEvent(type, from, msg, true);
+          const event = domEvent(type, type === "click" ? clickTarget : from, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
-            submitFrom(from, { type: "click" });
-            activate(from);
+            submitFrom(clickTarget, { type: "click" });
+            activate(clickTarget);
           }
         }
         if (msg.events.includes("mousedown") && !seen.some((e) => e.defaultPrevented))
@@ -20256,7 +20267,7 @@ function createRenderer(send, sheets) {
     }
   }
   function toggle(input) {
-    const radio = input.props.type === "radio";
+    const radio = inputTypeOf(input) === "radio";
     if (on(input.props.disabled) || radio && input.checked)
       return;
     if (radio && input.props.name != null) {
@@ -20363,7 +20374,8 @@ function createRenderer(send, sheets) {
       for (let n = target;n && !source; n = n.parent)
         if (n.tag === "button")
           source = n;
-      if (source && ((source.props.type ?? "submit") !== "submit" || source.props.disabled))
+      const buttonType = String(source?.props?.type ?? source?.getAttribute?.("type") ?? "submit").trim().toLowerCase();
+      if (source && (buttonType !== "submit" || on(source.props?.disabled) || source.hasAttribute?.("disabled")))
         return;
     } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
       source = target;

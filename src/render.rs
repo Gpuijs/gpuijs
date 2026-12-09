@@ -37,7 +37,7 @@ use crate::media::{self, Player};
 use crate::scrollbar;
 use crate::sticky::Sticky;
 use crate::native;
-use crate::protocol::{Msg, Op};
+use crate::protocol::{Msg, Op, Props};
 use crate::svg;
 use crate::transition::Look;
 use crate::tree::{self, BODY, HTML, IdMap, IdSet, Tree};
@@ -114,6 +114,22 @@ fn dark_appearance(appearance: WindowAppearance) -> bool {
         appearance,
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     )
+}
+
+/// Whether a node's `type` attribute is `expected`: HTML enumerated types are ASCII
+/// case-insensitive (`type="Range"` is a slider, `type="SUBMIT"` a submit button), so
+/// every host-side type check goes through this one normalization.
+fn type_is(props: &Props, expected: &str) -> bool {
+    props.attrs.get("type").is_some_and(|t| t.trim().eq_ignore_ascii_case(expected))
+}
+
+/// Whether a JS selection write can be applied to a field's native entity right away: the
+/// entity exists and was synced from the tree's current props. A field mounted by the commit
+/// just before the write (no entity yet), or one whose value that commit changed (the entity
+/// still holds the old text `sync_inputs` will replace at the next render), is not current:
+/// applying then would drop the write or clamp it against stale text.
+fn selection_applies_now(entity_props: Option<&Props>, tree_props: Option<&Props>) -> bool {
+    matches!((entity_props, tree_props), (Some(a), Some(b)) if a == b)
 }
 
 /// The modifier keys held, as a DOM event's `ctrlKey`/`metaKey`/`shiftKey`/`altKey`
@@ -480,6 +496,9 @@ pub struct Root {
     reported: Rc<Reported>,
     /// Focus JS asked for, applied at the next render where the window is at hand.
     pending_focus: Option<Option<u64>>,
+    /// Selection writes JS sent before the field's entity held the tree's current text
+    /// (see `selection_applies_now`), applied after `sync_inputs` at the next render.
+    pending_selections: IdMap<(usize, usize, bool)>,
     /// The SVG shape under the pointer and its ancestors inside the drawing: their `:hover` paints apply.
     svg_hover: Vec<u64>,
     /// A non-input element JS focused; it shows `:focus` styles until focus moves.
@@ -706,6 +725,7 @@ impl Root {
             open_select: None,
             reported: Rc::default(),
             pending_focus: None,
+            pending_selections: IdMap::default(),
             svg_hover: Vec::new(),
             js_focused: None,
             editables: RefCell::default(),
@@ -919,9 +939,22 @@ impl Root {
                 return;
             }
             Msg::SetSelection { id, start, end, backward } => {
-                if let Some(input) = self.inputs.get(&id) {
-                    let entity = input.entity.clone();
-                    entity.update(cx, |input, cx| input.set_selection_utf16(start, end, backward, cx));
+                // The entity may not hold the tree's current text yet: `sync_inputs` runs at
+                // render time, after the commit that mounted the field or changed its value
+                // (a `setRangeText`) arrived. Applying now would drop the write on a new
+                // field or clamp it against the stale text, so defer it to just after that
+                // sync (see `apply_pending_selections`).
+                let entity_props = self.inputs.get(&id).map(|input| input.entity.read(cx).props().clone());
+                let tree_props = self.tree.nodes.get(&id).map(|node| node.props.clone());
+                if selection_applies_now(entity_props.as_ref(), tree_props.as_ref()) {
+                    if let Some(input) = self.inputs.get(&id) {
+                        let entity = input.entity.clone();
+                        entity.update(cx, |input, cx| input.set_selection_utf16(start, end, backward, cx));
+                    }
+                } else if tree_props.is_some() {
+                    // Latest write wins, as JS's own `_selectionStart`/`End` already moved.
+                    self.pending_selections.insert(id, (start, end, backward));
+                    self.dirty = true;
                 }
                 return;
             }
@@ -1126,7 +1159,14 @@ impl Root {
     /// Keeps one native input entity per `<input>` node, pushing new props into it.
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tree = &self.tree;
-        self.inputs.retain(|id, _| tree.nodes.contains_key(id));
+        // A field whose `type` flipped to a checkable/range kind in place stops being a text
+        // field: its entity goes (the slider sync gives it a range entity instead).
+        self.inputs.retain(|id, _| {
+            tree.nodes.get(id).is_some_and(|node| {
+                node.tag != "input"
+                    || !(type_is(&node.props, "checkbox") || type_is(&node.props, "radio") || type_is(&node.props, "range"))
+            })
+        });
         self.states.retain(|id, _| tree.nodes.contains_key(id));
         self.animation_clocks
             .borrow_mut()
@@ -1148,10 +1188,7 @@ impl Root {
                 continue;
             };
             // Checkboxes and radios are boxes; JS toggles them on click.
-            let checkable = matches!(
-                node.props.attrs.get("type").map(String::as_str),
-                Some("checkbox" | "radio" | "range")
-            );
+            let checkable = type_is(&node.props, "checkbox") || type_is(&node.props, "radio") || type_is(&node.props, "range");
             if matches!(node.tag.as_str(), "input" | "textarea")
                 && !checkable
                 && !self.inputs.contains_key(&n)
@@ -1209,9 +1246,7 @@ impl Root {
         let tree = &self.tree;
         let is_range = |id: u64| {
             let node = tree.nodes.get(&id);
-            node.is_some_and(|n| {
-                n.tag == "input" && n.props.attrs.get("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("range"))
-            })
+            node.is_some_and(|n| n.tag == "input" && type_is(&n.props, "range"))
         };
         self.ranges.retain(|id, _| is_range(*id));
         let mut ids: Vec<u64> = self.ranges.keys().copied().collect();
@@ -1249,6 +1284,24 @@ impl Root {
                     ];
                     self.ranges.insert(id, RangeEntry { entity, focus, accent, inert, _subscriptions });
                 }
+            }
+        }
+    }
+
+    /// Applies selection writes deferred by `Msg::SetSelection` (see `pending_selections`):
+    /// called right after `sync_inputs`, so each write clamps against the field's current
+    /// text and lands before this frame builds (and before any following keystroke edits).
+    fn apply_pending_selections(&mut self, cx: &mut Context<Self>) {
+        if self.pending_selections.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_selections);
+        for (id, (start, end, backward)) in pending {
+            // A field removed (or turned into a non-text control) since the write has no
+            // entity to apply it to; the write goes with it.
+            if let Some(input) = self.inputs.get(&id) {
+                let entity = input.entity.clone();
+                entity.update(cx, |input, cx| input.set_selection_utf16(start, end, backward, cx));
             }
         }
     }
@@ -1303,6 +1356,12 @@ impl Root {
         if c.disp == Disp::None {
             return None;
         }
+        // A range is a slider (its type read case-insensitively, as `sync_ranges` registers
+        // it): checked before text fields so a mixed-case `type="Range"` can never render
+        // through a text entity the older spelling mistake might have created.
+        if node.tag == "input" && type_is(&node.props, "range") {
+            return Some(self.range(id, c));
+        }
         if let Some(input) = self.inputs.get(&id) {
             input.inert.set(c.no_pointer);
             *input.placeholder_style.borrow_mut() = c.placeholder.clone();
@@ -1325,9 +1384,6 @@ impl Root {
         }
         if node.tag == "select" {
             return Some(self.select(id, c));
-        }
-        if node.tag == "input" && node.props.attrs.get("type").is_some_and(|t| t == "range") {
-            return Some(self.range(id, c));
         }
         if matches!(node.tag.as_str(), "progress" | "meter") {
             return Some(self.gauge(id, c));
@@ -2603,7 +2659,7 @@ impl Root {
         let props = &self.tree.get(id).props;
         let mut el = div().id(("n", id));
         *el.style() = visible_shadows(self.shown(id, c));
-        if matches!(props.attrs.get("type").map(String::as_str), Some("checkbox" | "radio"))
+        if (type_is(props, "checkbox") || type_is(props, "radio"))
             && props.attrs.contains_key("checked")
             && let Some(accent) = c.accent
         {
@@ -4221,6 +4277,7 @@ impl Render for Root {
         if self.dirty || self.env != Some(env) {
             self.sync_inputs(window, cx);
             self.sync_ranges(window, cx);
+            self.apply_pending_selections(cx);
             if self.env != Some(env) {
                 self.style_cache = StyleCache::default();
                 self.changes.all = true;
@@ -4478,13 +4535,16 @@ impl Render for Root {
                         if !up.up.get() {
                             events.extend(["pointerup", "mouseup"]);
                         }
-                        // shortcut: a release no element turned into a click still clicks `document`,
-                        // even after a drag; fine for dismiss logic, the only listener this serves.
+                        // A release no element turned into a click still clicks `document`
+                        // (dismiss logic listens there), even after a drag off the pressed box.
                         if !up.click.get() {
                             events.push("click");
                         }
-                        // From the pressed box: a click there may check a box or its label's radio.
-                        // `hit` is where the release actually landed (for drag targeting).
+                        // From the pressed box, with `hit` where the release actually landed:
+                        // JS targets that click at their nearest common ancestor, as a browser
+                        // does, so a drag off a submit button clicks the shared ancestor and
+                        // does not submit, while a click there may still check a box or its
+                        // label's radio when press and release share the label.
                         if !events.is_empty() {
                             bridge.document_from(window, up.down_target.get(), up.up_target.get(), &events);
                         }
@@ -4749,9 +4809,36 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FontClaim, FontFace, Paragraph, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, deepest, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, modifiers_json, place_table_cells, reported_padding, sfnt_bytes, split_words, table_group_ends, valid_sfnt, with_hit, z_priority, dark_appearance};
+    use super::{FontClaim, FontFace, Paragraph, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, deepest, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, modifiers_json, place_table_cells, reported_padding, selection_applies_now, sfnt_bytes, split_words, table_group_ends, type_is, valid_sfnt, with_hit, z_priority, dark_appearance};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, Modifiers, px};
+
+    #[test]
+    fn input_types_read_case_insensitively_and_selections_wait_for_a_synced_field() {
+        use crate::protocol::Props;
+        let with_type = |t: &str| Props {
+            attrs: [("type".to_string(), t.to_string())].into(),
+            ..Default::default()
+        };
+        // HTML enumerated types are ASCII case-insensitive, everywhere they are checked.
+        assert!(type_is(&with_type("range"), "range"));
+        assert!(type_is(&with_type("Range"), "range"));
+        assert!(type_is(&with_type(" RANGE "), "range"));
+        assert!(type_is(&with_type("Checkbox"), "checkbox"));
+        assert!(type_is(&with_type("SUBMIT"), "submit"));
+        assert!(!type_is(&with_type("text"), "range"));
+        assert!(!type_is(&Props::default(), "range"));
+
+        // A selection write applies at once only to an entity synced from the tree's
+        // current props: a newly mounted field (no entity) and a field whose value a
+        // just-arrived commit changed (stale entity) must wait for `sync_inputs`.
+        let fresh = Props { value: Some("new".into()), ..with_type("text") };
+        let stale = Props { value: Some("old".into()), ..with_type("text") };
+        assert!(selection_applies_now(Some(&fresh), Some(&fresh)));
+        assert!(!selection_applies_now(Some(&stale), Some(&fresh)), "stale text would clamp the write wrongly");
+        assert!(!selection_applies_now(None, Some(&fresh)), "a newly mounted field has no entity yet");
+        assert!(!selection_applies_now(Some(&fresh), None));
+    }
 
     #[test]
     fn pointer_payloads_carry_modifiers_and_the_deepest_hit() {
