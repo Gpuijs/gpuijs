@@ -1725,16 +1725,25 @@ impl Interactivity {
                     window.with_content_mask(
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
-                            let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
-                            } else {
-                                None
-                            };
+                            // gpuijs patch: hit-test where this element paints. `with_group`
+                            // groups the painting whenever a transform is present, so prepaint
+                            // keys on the transform alone (computed exactly as in paint) and
+                            // keeps it active for this element's hitbox and for everything
+                            // prepainted inside it. Hitboxes inserted by child elements thus
+                            // record the accumulated transform with no changes of their own.
+                            let transform = window.css_transform(&style, bounds);
+                            window.with_hit_transform(transform, |window| {
+                                let hitbox = if self.should_insert_hitbox(&style, window, cx) {
+                                    Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                } else {
+                                    None
+                                };
 
-                            let scroll_offset =
-                                self.clamp_scroll_position(bounds, &style, window, cx);
-                            let result = f(&style, scroll_offset, hitbox, window, cx);
-                            (result, element_state)
+                                let scroll_offset =
+                                    self.clamp_scroll_position(bounds, &style, window, cx);
+                                let result = f(&style, scroll_offset, hitbox, window, cx);
+                                (result, element_state)
+                            })
                         },
                     )
                 })

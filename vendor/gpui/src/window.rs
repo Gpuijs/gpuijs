@@ -534,6 +534,14 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    /// gpuijs patch: the inverse of the CSS transform accumulated over this hitbox's
+    /// ancestors (and the hitbox's own element) when it was inserted, in logical pixels,
+    /// so `hit_test` can map a window-space position back into this hitbox's local space
+    /// before testing `bounds`. `None` means no transform was active, and the bounds are
+    /// tested directly as before; `Some(None)` means the accumulated transform was
+    /// singular (e.g. `scale(0)`), so the hitbox can never be hit; `Some(Some(inverse))`
+    /// is that inverse.
+    pub(crate) inverse_transform: Option<Option<TransformationMatrix>>,
 }
 
 impl Hitbox {
@@ -779,8 +787,7 @@ impl Frame {
         let mut set_hover_hitbox_count = false;
         let mut hit_test = HitTest::default();
         for hitbox in self.hitboxes.iter().rev() {
-            let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
-            if bounds.contains(&position) {
+            if hitbox_contains(hitbox, position) {
                 hit_test.ids.push(hitbox.id);
                 if !set_hover_hitbox_count
                     && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
@@ -842,6 +849,11 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+    /// gpuijs patch: device-pixel CSS transforms (from `css_transform`) of the elements
+    /// currently being prepainted, outermost first, pushed by `with_hit_transform` around
+    /// a div's own hitbox and its children. `insert_hitbox` records the inverse of their
+    /// composition on the hitbox, so hit-testing follows the transformed painting.
+    pub(crate) hit_transform_stack: Vec<TransformationMatrix>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
@@ -1254,6 +1266,7 @@ impl Window {
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
+            hit_transform_stack: Vec::new(),
             element_opacity: 1.0,
             requested_autoscroll: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -2589,6 +2602,42 @@ impl Window {
         result
     }
 
+    /// gpuijs patch: the device-pixel CSS transform `with_group` paints `style` at
+    /// `bounds` through, from this window's rem size and scale factor. Prepaint asks for
+    /// the same matrix to hit-test with, so the two phases cannot disagree on it.
+    pub(crate) fn css_transform(
+        &self,
+        style: &Style,
+        bounds: Bounds<Pixels>,
+    ) -> Option<TransformationMatrix> {
+        css_transform(style, bounds, self.rem_size(), self.scale_factor())
+    }
+
+    /// gpuijs patch: runs `f` with `transform` — a device-pixel matrix from
+    /// `css_transform`, exactly as `with_group` gets it in paint — accumulated for
+    /// hit-testing. A div's prepaint pushes its transform before inserting its own
+    /// hitbox and keeps it active while prepainting its children, so hitboxes inserted
+    /// anywhere below it (by the div, or by child elements such as text and lists)
+    /// record the composition of every transformed ancestor. Only called during the
+    /// prepaint phase; the stack is empty again when a frame's prepaint ends, so
+    /// deferred, prompt, drag and tooltip subtrees (prepainted at the root, and painted
+    /// outside any ancestor group) start from no transform, as they paint.
+    pub(crate) fn with_hit_transform<R>(
+        &mut self,
+        transform: Option<TransformationMatrix>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_prepaint();
+        if let Some(transform) = transform {
+            self.hit_transform_stack.push(transform);
+            let result = f(self);
+            self.hit_transform_stack.pop();
+            result
+        } else {
+            f(self)
+        }
+    }
+
     /// gpuijs patch: CSS `opacity` and transforms — `f` paints as one group composited once, at
     /// the style's opacity and through its `rotate`, `scale` and `translate_after` (about
     /// `transform_origin`), so overlapping children don't show through each other. Groups nest.
@@ -2603,7 +2652,7 @@ impl Window {
         f: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let opacity = style.opacity;
-        let transform = css_transform(style, bounds, self.rem_size(), self.scale_factor());
+        let transform = self.css_transform(style, bounds);
         let filter = style.filter.filter(|f| *f != Filter::IDENTITY);
         // Fully transparent paints nothing either way, without an offscreen pass. A filter
         // changes even a box alone, an image's pixels.
@@ -3685,6 +3734,10 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            inverse_transform: hit_transform_inverse(
+                &self.hit_transform_stack,
+                self.scale_factor,
+            ),
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
@@ -5480,6 +5533,69 @@ pub fn outline(
     }
 }
 
+/// gpuijs patch: the inverse to record on a hitbox inserted under `stack` — the
+/// device-pixel CSS transforms of its transformed ancestors and its own element,
+/// outermost first — in logical pixels, for `TransformationMatrix::apply` on a
+/// window-space `Point<Pixels>`.
+///
+/// Composition order matches painting. Both group renderers (blade's and Metal's
+/// `composite_group`) draw a group's primitives into an offscreen texture and composite
+/// the finished groups innermost-first — a point painted in the deepest group is placed
+/// by the innermost transform into its parent group's texture, then by the next
+/// transform out, and so on — i.e. outermost∘…∘innermost applied to the point. With
+/// `compose` meaning "first `other`, then `self`", folding outermost-first as
+/// `acc.compose(next)` builds exactly that: `unit.compose(outer)` is `outer`, then
+/// composing the next transform in applies it before everything already accumulated.
+///
+/// `css_transform` works in device pixels, so the inverse's translation is divided by
+/// the scale factor to land in logical pixels (its linear part is scale-free):
+/// device `p -> R·p + t` is logical `p -> R·p + t/scale`. An empty stack records `None`
+/// (no transform, the pre-existing fast path in `Frame::hit_test`); a singular
+/// composition records `Some(None)` (never hit).
+fn hit_transform_inverse(
+    stack: &[TransformationMatrix],
+    scale_factor: f32,
+) -> Option<Option<TransformationMatrix>> {
+    if stack.is_empty() {
+        return None;
+    }
+    if !scale_factor.is_finite() || scale_factor == 0.0 {
+        return Some(None);
+    }
+    let forward = stack
+        .iter()
+        .copied()
+        .fold(TransformationMatrix::unit(), |acc, transform| {
+            acc.compose(transform)
+        });
+    Some(forward.inverse().map(|mut inverse| {
+        inverse.translation[0] /= scale_factor;
+        inverse.translation[1] /= scale_factor;
+        inverse
+    }))
+}
+
+/// gpuijs patch: whether `position` (window space) hits `hitbox`. An untransformed
+/// hitbox keeps the original test exactly. A transformed one inverse-maps the position
+/// into the hitbox's local space and tests `bounds` there, while the content mask —
+/// captured untransformed, as an ancestor clip in window space — is still tested in
+/// window space. A singular transform never hits.
+fn hitbox_contains(hitbox: &Hitbox, position: Point<Pixels>) -> bool {
+    match hitbox.inverse_transform {
+        None => hitbox
+            .bounds
+            .intersect(&hitbox.content_mask.bounds)
+            .contains(&position),
+        Some(None) => false,
+        Some(Some(inverse_transform)) => {
+            hitbox.content_mask.bounds.contains(&position)
+                && hitbox
+                    .bounds
+                    .contains(&inverse_transform.apply(position))
+        }
+    }
+}
+
 /// gpuijs patch: the device-pixel transform that CSS `rotate`, `scale` and `translate_after` give
 /// a box at `bounds`, about its `transform_origin` (default the center): p -> O + A(p - O) + A·after,
 /// with A = rotate·skew·scale. `None` when they leave the box in place.
@@ -5525,4 +5641,418 @@ fn css_transform(
         rotation_scale: a,
         translation: [origin.0 - ao.0 + aa.0, origin.1 - ao.1 + aa.1],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ActionRegistry, Keymap, TestAppContext};
+    use std::cell::RefCell;
+
+    fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    fn window_mask() -> Bounds<Pixels> {
+        bounds(-200., -200., 500., 500.)
+    }
+
+    fn hitbox(
+        id: u64,
+        bounds: Bounds<Pixels>,
+        mask: Bounds<Pixels>,
+        behavior: HitboxBehavior,
+        inverse_transform: Option<Option<TransformationMatrix>>,
+    ) -> Hitbox {
+        Hitbox {
+            id: HitboxId(id),
+            bounds,
+            content_mask: ContentMask {
+                bounds: mask,
+                corner_radii: Corners::default(),
+            },
+            behavior,
+            inverse_transform,
+        }
+    }
+
+    fn rotate_90() -> TransformationMatrix {
+        TransformationMatrix {
+            rotation_scale: [[0., -1.], [1., 0.]],
+            translation: [0., 0.],
+        }
+    }
+
+    #[test]
+    fn hit_transform_inverse_of_empty_stack_is_none() {
+        assert_eq!(hit_transform_inverse(&[], 1.0), None);
+        assert_eq!(hit_transform_inverse(&[], 2.0), None);
+    }
+
+    #[test]
+    fn hit_transform_inverse_of_singular_stack_never_hits() {
+        let scale_zero = TransformationMatrix {
+            rotation_scale: [[0., 0.], [0., 0.]],
+            translation: [10., 10.],
+        };
+        assert_eq!(
+            hit_transform_inverse(&[scale_zero], 1.0),
+            Some(None)
+        );
+        // A singular inner transform makes the whole composition singular.
+        assert_eq!(
+            hit_transform_inverse(&[rotate_90(), scale_zero], 1.0),
+            Some(None)
+        );
+        // No usable scale factor either.
+        assert_eq!(hit_transform_inverse(&[rotate_90()], 0.0), Some(None));
+    }
+
+    #[test]
+    fn hit_transform_inverse_converts_device_pixels_to_logical() {
+        // Device pixels at a 2x scale factor: scale(2) and translate by (10, 20) device
+        // pixels, which is (5, 10) logical pixels after the scale.
+        let device = TransformationMatrix {
+            rotation_scale: [[2., 0.], [0., 2.]],
+            translation: [10., 20.],
+        };
+        let inverse = hit_transform_inverse(&[device], 2.0)
+            .expect("transformed")
+            .expect("invertible");
+        assert_eq!(inverse.rotation_scale, [[0.5, 0.], [0., 0.5]]);
+        assert_eq!(inverse.translation, [-2.5, -5.]);
+        // Logical forward is (x, y) -> (2x + 5, 2y + 10); its inverse round-trips.
+        let local = point(px(3.), px(4.));
+        let window = point(px(11.), px(18.));
+        assert_eq!(inverse.apply(window), local);
+    }
+
+    #[test]
+    fn hit_transform_inverse_composes_outermost_first() {
+        // Stack is outermost first: translate(100, 0), then rotate(90°) inside it.
+        // Painting applies the innermost first: (10, 0) -> rotate -> (0, 10) ->
+        // translate -> (100, 10). The recorded inverse must map (100, 10) back.
+        let outer = TransformationMatrix {
+            rotation_scale: [[1., 0.], [0., 1.]],
+            translation: [100., 0.],
+        };
+        let inverse = hit_transform_inverse(&[outer, rotate_90()], 1.0)
+            .expect("transformed")
+            .expect("invertible");
+        assert_eq!(inverse.apply(point(px(100.), px(10.))), point(px(10.), px(0.)));
+        // The wrong composition order would place (10, 0) at (-0, 110) instead.
+        assert_ne!(inverse.apply(point(px(0.), px(110.))), point(px(10.), px(0.)));
+    }
+
+    #[test]
+    fn hitbox_contains_without_transform_is_unchanged() {
+        let hitbox = hitbox(
+            1,
+            bounds(10., 10., 20., 20.),
+            bounds(0., 0., 25., 100.),
+            HitboxBehavior::Normal,
+            None,
+        );
+        assert!(hitbox_contains(&hitbox, point(px(15.), px(15.))));
+        // Inside the bounds but outside the mask.
+        assert!(!hitbox_contains(&hitbox, point(px(26.), px(15.))));
+        // Inside the mask but outside the bounds.
+        assert!(!hitbox_contains(&hitbox, point(px(5.), px(15.))));
+    }
+
+    #[test]
+    fn hitbox_contains_with_singular_transform_never_hits() {
+        let hitbox = hitbox(
+            1,
+            bounds(10., 10., 20., 20.),
+            window_mask(),
+            HitboxBehavior::Normal,
+            Some(None),
+        );
+        assert!(!hitbox_contains(&hitbox, point(px(15.), px(15.))));
+    }
+
+    #[test]
+    fn hitbox_contains_rotated() {
+        // Local bounds (0,0,20x10) rotated 90° about the origin land at window
+        // x in [-10, 0], y in [0, 20].
+        let inverse = hit_transform_inverse(&[rotate_90()], 1.0)
+            .expect("transformed")
+            .expect("invertible");
+        let hitbox = hitbox(
+            1,
+            bounds(0., 0., 20., 10.),
+            window_mask(),
+            HitboxBehavior::Normal,
+            Some(Some(inverse)),
+        );
+        // Where the rotated box is drawn: local (10, 5) -> window (-5, 10).
+        assert!(hitbox_contains(&hitbox, point(px(-5.), px(10.))));
+        // Inside the original rectangle, but the rotated box is not drawn there.
+        assert!(!hitbox_contains(&hitbox, point(px(5.), px(5.))));
+        // Past the rotated box's far end: local (25, 5).
+        assert!(!hitbox_contains(&hitbox, point(px(-5.), px(25.))));
+    }
+
+    #[test]
+    fn hitbox_contains_scaled_at_scale_factor() {
+        // At scale factor 2, device scale(2) + device translation (10, 20) is the
+        // logical transform (x, y) -> (2x + 5, 2y + 10): local (0,0,10x10) is drawn at
+        // window x in [5, 25], y in [10, 30].
+        let device = TransformationMatrix {
+            rotation_scale: [[2., 0.], [0., 2.]],
+            translation: [10., 20.],
+        };
+        let inverse = hit_transform_inverse(&[device], 2.0)
+            .expect("transformed")
+            .expect("invertible");
+        let hitbox = hitbox(
+            1,
+            bounds(0., 0., 10., 10.),
+            window_mask(),
+            HitboxBehavior::Normal,
+            Some(Some(inverse)),
+        );
+        assert!(hitbox_contains(&hitbox, point(px(20.), px(20.))));
+        assert!(!hitbox_contains(&hitbox, point(px(2.), px(2.))));
+        assert!(!hitbox_contains(&hitbox, point(px(30.), px(20.))));
+    }
+
+    #[test]
+    fn hitbox_contains_nested_transforms() {
+        // Outer translate(100, 0), inner rotate(90°): local (10, 5) is drawn at
+        // window (95, 10) — see hit_transform_inverse_composes_outermost_first.
+        let outer = TransformationMatrix {
+            rotation_scale: [[1., 0.], [0., 1.]],
+            translation: [100., 0.],
+        };
+        let inverse = hit_transform_inverse(&[outer, rotate_90()], 1.0)
+            .expect("transformed")
+            .expect("invertible");
+        let hitbox = hitbox(
+            1,
+            bounds(0., 0., 20., 10.),
+            window_mask(),
+            HitboxBehavior::Normal,
+            Some(Some(inverse)),
+        );
+        assert!(hitbox_contains(&hitbox, point(px(95.), px(10.))));
+        // Where the wrong composition order would draw it.
+        assert!(!hitbox_contains(&hitbox, point(px(-5.), px(110.))));
+        // The untransformed spot.
+        assert!(!hitbox_contains(&hitbox, point(px(10.), px(5.))));
+    }
+
+    #[test]
+    fn hitbox_contains_mask_stays_in_window_space() {
+        // The ancestors' clip is kept in window space: a point where the rotated box
+        // is drawn but which the (untransformed) mask excludes does not hit.
+        let inverse = hit_transform_inverse(&[rotate_90()], 1.0)
+            .expect("transformed")
+            .expect("invertible");
+        let hitbox = hitbox(
+            1,
+            bounds(0., 0., 20., 10.),
+            bounds(0., 0., 100., 100.),
+            HitboxBehavior::Normal,
+            Some(Some(inverse)),
+        );
+        assert!(!hitbox_contains(&hitbox, point(px(-5.), px(10.))));
+    }
+
+    #[test]
+    fn frame_hit_test_follows_transform_and_blocking() {
+        let inverse = hit_transform_inverse(&[rotate_90()], 1.0)
+            .expect("transformed")
+            .expect("invertible");
+        let back = hitbox(
+            1,
+            bounds(-100., -100., 400., 400.),
+            window_mask(),
+            HitboxBehavior::Normal,
+            None,
+        );
+        let front = hitbox(
+            2,
+            bounds(0., 0., 20., 10.),
+            window_mask(),
+            HitboxBehavior::BlockMouse,
+            Some(Some(inverse)),
+        );
+        let mut frame = Frame::new(DispatchTree::new(
+            Rc::new(RefCell::new(Keymap::new(vec![]))),
+            Rc::new(ActionRegistry::default()),
+        ));
+        frame.hitboxes = vec![back.clone(), front];
+
+        // On the rotated box where it is drawn: the front hitbox hits and blocks the back.
+        let hit_test = frame.hit_test(point(px(-5.), px(10.)));
+        let expected: SmallVec<[HitboxId; 8]> = SmallVec::from_slice(&[HitboxId(2)]);
+        assert_eq!(hit_test.ids, expected);
+        assert_eq!(hit_test.hover_hitbox_count, 1);
+
+        // On the front box's original rectangle, where it is not drawn: only the back hits.
+        let hit_test = frame.hit_test(point(px(5.), px(5.)));
+        let expected: SmallVec<[HitboxId; 8]> = SmallVec::from_slice(&[HitboxId(1)]);
+        assert_eq!(hit_test.ids, expected);
+        assert_eq!(hit_test.hover_hitbox_count, 1);
+    }
+
+    /// End to end through prepaint: a div rotated 90° about its center, with a child at
+    /// its top-left corner, is clickable where it is drawn — not in its untransformed
+    /// rectangle. The child hitbox picks up the ancestor's transform from the stack.
+    #[crate::test]
+    fn transformed_div_hit_test(cx: &mut TestAppContext) {
+        use crate::{
+            Context, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement,
+            Render, Styled, div,
+        };
+        use std::rc::Rc;
+
+        struct View {
+            hits: Rc<RefCell<Vec<&'static str>>>,
+        }
+
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let outer_hits = self.hits.clone();
+                let inner_hits = self.hits.clone();
+                let plain_hits = self.hits.clone();
+
+                // A 100x50 box at (0, 100), rotated 90° about its center (50, 125):
+                // drawn at window x in [25, 75], y in [75, 175]. Its 20x20 child at the
+                // local top-left corner is drawn around window (65, 85) for local (10, 110).
+                let mut rotated = div()
+                    .w(px(100.))
+                    .h(px(50.))
+                    .mt(px(100.))
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        outer_hits.borrow_mut().push("outer")
+                    })
+                    .child(
+                        div().w(px(20.)).h(px(20.)).on_mouse_down(
+                            MouseButton::Left,
+                            move |_, _, _| inner_hits.borrow_mut().push("inner"),
+                        ),
+                    );
+                rotated.style().rotate = Some(90.);
+
+                div()
+                    .w(px(400.))
+                    .h(px(400.))
+                    .child(rotated)
+                    .child(
+                        div().w(px(50.)).h(px(50.)).on_mouse_down(
+                            MouseButton::Left,
+                            move |_, _, _| plain_hits.borrow_mut().push("plain"),
+                        ),
+                    )
+            }
+        }
+
+        let hits: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let (_, cx) = cx.add_window_view(|_, _| View {
+            hits: hits.clone(),
+        });
+
+        // Where the rotated child is drawn.
+        cx.simulate_click(point(px(65.), px(85.)), Modifiers::default());
+        assert!(
+            hits.borrow().contains(&"inner"),
+            "rotated child should be clicked where drawn, got {:?}",
+            hits.borrow()
+        );
+        hits.borrow_mut().clear();
+
+        // Where the child's untransformed rectangle is: nothing there is drawn anymore.
+        cx.simulate_click(point(px(10.), px(110.)), Modifiers::default());
+        assert!(
+            hits.borrow().is_empty(),
+            "the untransformed spot should hit nothing, got {:?}",
+            hits.borrow()
+        );
+
+        // An untransformed sibling below still hits where it always did. It is laid out
+        // after the rotated box (margin 100 + height 50), so around (25, 175).
+        cx.simulate_click(point(px(25.), px(175.)), Modifiers::default());
+        assert!(
+            hits.borrow().contains(&"plain"),
+            "untransformed sibling should still be clicked, got {:?}",
+            hits.borrow()
+        );
+    }
+
+    /// Nested transforms compose outermost-first, as the group renderers composite
+    /// innermost-first: an outer `scale(2, 1)` around an inner `rotate(90°)` places
+    /// the inner box where the wrong composition order would not. Bounds below are in
+    /// the layout (pre-transform) space the test's margins produce.
+    #[crate::test]
+    fn nested_transformed_div_hit_test(cx: &mut TestAppContext) {
+        use crate::{
+            Context, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement,
+            Render, Styled, div,
+        };
+        use std::rc::Rc;
+
+        struct View {
+            hits: Rc<RefCell<Vec<&'static str>>>,
+        }
+
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let outer_hits = self.hits.clone();
+                let inner_hits = self.hits.clone();
+
+                // Outer 100x100 at (100, 100), scaled (2, 1) about its center
+                // (150, 150). Inner 50x50 at its top-left corner (100, 100), rotated
+                // 90° about its center (125, 125). The inner box is drawn at window
+                // x in [50, 150], y in [100, 150]; the outer at x in [50, 250],
+                // y in [100, 200].
+                let mut inner = div()
+                    .w(px(50.))
+                    .h(px(50.))
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        inner_hits.borrow_mut().push("inner")
+                    });
+                inner.style().rotate = Some(90.);
+
+                let mut outer = div()
+                    .w(px(100.))
+                    .h(px(100.))
+                    .ml(px(100.))
+                    .mt(px(100.))
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        outer_hits.borrow_mut().push("outer")
+                    })
+                    .child(inner);
+                outer.style().scale = Some(point(2., 1.));
+
+                div().w(px(500.)).h(px(500.)).child(outer)
+            }
+        }
+
+        let hits: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let (_, cx) = cx.add_window_view(|_, _| View {
+            hits: hits.clone(),
+        });
+
+        // (60, 120) is inside the drawn inner box only under the correct
+        // outermost∘innermost composition: the wrong order maps it outside the inner
+        // bounds (to y=190 in inner space), missing the inner handler.
+        cx.simulate_click(point(px(60.), px(120.)), Modifiers::default());
+        assert!(
+            hits.borrow().contains(&"inner"),
+            "nested transforms should compose outermost-first, got {:?}",
+            hits.borrow()
+        );
+        hits.borrow_mut().clear();
+
+        // (160, 120) is inside the drawn outer box but outside the drawn inner box.
+        cx.simulate_click(point(px(160.), px(120.)), Modifiers::default());
+        assert!(
+            hits.borrow().contains(&"outer") && !hits.borrow().contains(&"inner"),
+            "outer-only spot should hit only the outer handler, got {:?}",
+            hits.borrow()
+        );
+    }
 }

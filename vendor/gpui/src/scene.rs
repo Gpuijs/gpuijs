@@ -873,6 +873,47 @@ impl TransformationMatrix {
         }
     }
 
+    /// The inverse transformation, mapping a transformed point back to its original
+    /// position: `inverse.apply(transform.apply(p)) == p` for every `p`. The linear part
+    /// is inverted with the adjugate over the determinant and the translation becomes
+    /// the negated transformed translation, `-R⁻¹t`.
+    ///
+    /// gpuijs patch: returns `None` for a singular matrix (a determinant of zero, e.g.
+    /// `scale(0)`, or a non-finite one), which collapses every point onto a line or a
+    /// point and so has no inverse. Used to hit-test CSS-transformed groups.
+    pub fn inverse(&self) -> Option<Self> {
+        let [[a, b], [c, d]] = self.rotation_scale;
+        let det = a * d - b * c;
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let inv_det = 1.0 / det;
+        let rotation_scale = [[d * inv_det, -b * inv_det], [-c * inv_det, a * inv_det]];
+        let translation = [
+            -(rotation_scale[0][0] * self.translation[0]
+                + rotation_scale[0][1] * self.translation[1]),
+            -(rotation_scale[1][0] * self.translation[0]
+                + rotation_scale[1][1] * self.translation[1]),
+        ];
+        let inverse = Self {
+            rotation_scale,
+            translation,
+        };
+        // A tiny determinant can overflow the inverse to infinity; such a matrix has
+        // no usable inverse either.
+        if inverse
+            .rotation_scale
+            .iter()
+            .flatten()
+            .chain(inverse.translation.iter())
+            .all(|value| value.is_finite())
+        {
+            Some(inverse)
+        } else {
+            None
+        }
+    }
+
     /// Apply transformation to a point, mainly useful for debugging
     pub fn apply(&self, point: Point<Pixels>) -> Point<Pixels> {
         let input = [point.x.0, point.y.0];
@@ -1105,6 +1146,124 @@ impl PathVertex<Pixels> {
             st_position: self.st_position,
             content_mask: self.content_mask.scale(factor),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Radians, px};
+
+    fn assert_point_close(actual: Point<Pixels>, expected: Point<Pixels>) {
+        assert!(
+            (actual.x - expected.x).abs() < px(0.001)
+                && (actual.y - expected.y).abs() < px(0.001),
+            "expected {expected:?}, got {actual:?}"
+        );
+    }
+
+    fn assert_round_trip(transform: TransformationMatrix) {
+        let inverse = transform.inverse().expect("matrix should be invertible");
+        for point in [
+            point(px(0.), px(0.)),
+            point(px(3.), px(-2.)),
+            point(px(-7.5), px(11.25)),
+        ] {
+            assert_point_close(inverse.apply(transform.apply(point)), point);
+            assert_point_close(transform.apply(inverse.apply(point)), point);
+        }
+        // The inverse of the inverse is the original again.
+        let restored = inverse.inverse().expect("inverse should be invertible");
+        for i in 0..2 {
+            for k in 0..2 {
+                assert!(
+                    (restored.rotation_scale[i][k] - transform.rotation_scale[i][k]).abs()
+                        < 0.001
+                );
+            }
+            assert!((restored.translation[i] - transform.translation[i]).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn inverse_of_unit_is_unit() {
+        assert_eq!(
+            TransformationMatrix::unit().inverse(),
+            Some(TransformationMatrix::unit())
+        );
+        assert_round_trip(TransformationMatrix::unit());
+    }
+
+    #[test]
+    fn inverse_of_translation() {
+        let transform = TransformationMatrix::unit()
+            .translate(point(ScaledPixels(10.), ScaledPixels(-4.)));
+        assert_round_trip(transform);
+        let inverse = transform.inverse().unwrap();
+        assert_eq!(inverse.translation, [-10., 4.]);
+        assert_eq!(inverse.rotation_scale, [[1., 0.], [0., 1.]]);
+    }
+
+    #[test]
+    fn inverse_of_rotation_90_degrees() {
+        let transform =
+            TransformationMatrix::unit().rotate(Radians(std::f32::consts::FRAC_PI_2));
+        assert_round_trip(transform);
+        let inverse = transform.inverse().unwrap();
+        // Rotating by -90 degrees: (x, y) -> (y, -x).
+        assert_point_close(
+            inverse.apply(point(px(2.), px(5.))),
+            point(px(5.), px(-2.)),
+        );
+    }
+
+    #[test]
+    fn inverse_of_scale() {
+        let transform = TransformationMatrix {
+            rotation_scale: [[2., 0.], [0., 0.5]],
+            translation: [3., -1.],
+        };
+        assert_round_trip(transform);
+        let inverse = transform.inverse().unwrap();
+        assert_eq!(inverse.rotation_scale, [[0.5, 0.], [0., 2.]]);
+        assert_eq!(inverse.translation, [-1.5, 2.]);
+        // A flip is invertible too.
+        let flip = TransformationMatrix {
+            rotation_scale: [[-1., 0.], [0., 1.]],
+            translation: [10., 0.],
+        };
+        assert_round_trip(flip);
+    }
+
+    #[test]
+    fn inverse_of_composed_transform() {
+        // A composed transform mixing translation, rotation and scale.
+        let transform = TransformationMatrix::unit()
+            .translate(point(ScaledPixels(4.), ScaledPixels(7.)))
+            .rotate(Radians(0.7))
+            .scale(Size {
+                width: 1.5,
+                height: 0.25,
+            });
+        assert_round_trip(transform);
+    }
+
+    #[test]
+    fn inverse_of_singular_matrix_is_none() {
+        // scale(0) on one or both axes collapses the plane.
+        for rotation_scale in [[[0., 0.], [0., 1.]], [[1., 0.], [0., 0.]], [[0., 0.], [0., 0.]]] {
+            let transform = TransformationMatrix {
+                rotation_scale,
+                translation: [5., 5.],
+            };
+            assert_eq!(transform.inverse(), None);
+        }
+        // Rows that are multiples of each other are singular however they got there.
+        let skew_singular = TransformationMatrix {
+            rotation_scale: [[1., 2.], [2., 4.]],
+            translation: [0., 0.],
+        };
+        assert_eq!(skew_singular.inverse(), None);
     }
 }
 
