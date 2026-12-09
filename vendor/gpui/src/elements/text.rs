@@ -601,11 +601,12 @@ impl TextLayout {
                 cx,
             )
             .log_err();
-            line.paint(
+            line.paint_with_style(
                 line_origin,
                 line_height,
                 text_style.text_align,
                 Some(bounds),
+                text_style.text_gradient.as_ref(),
                 window,
                 cx,
             )

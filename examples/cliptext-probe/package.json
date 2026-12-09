@@ -1,0 +1,9 @@
+{
+  "name": "cliptext-probe",
+  "private": true,
+  "dependencies": {
+    "@gpuijs/core": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}

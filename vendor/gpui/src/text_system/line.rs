@@ -76,6 +76,8 @@ impl ShapedLine {
             &self.decoration_runs,
             &[],
             px(0.),
+            None,
+            None,
             window,
             cx,
         )?;
@@ -150,6 +152,43 @@ impl WrappedLine {
             &self.decoration_runs,
             &self.wrap_boundaries,
             self.layout.first_line_indent,
+            None,
+            None,
+            window,
+            cx,
+        )?;
+
+        Ok(())
+    }
+
+    /// gpuijs patch: paint with the element's box and text style at hand, so a
+    /// `background-clip: text` gradient tints each glyph by its position along the line.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_with_style(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        align: TextAlign,
+        bounds: Option<Bounds<Pixels>>,
+        gradient: Option<&crate::TextGradient>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<()> {
+        let align_width = match bounds {
+            Some(bounds) => Some(bounds.size.width),
+            None => self.layout.wrap_width,
+        };
+        paint_line(
+            origin,
+            &self.layout.unwrapped_layout,
+            line_height,
+            align,
+            align_width,
+            &self.decoration_runs,
+            &self.wrap_boundaries,
+            self.layout.first_line_indent,
+            gradient,
+            bounds,
             window,
             cx,
         )?;
@@ -189,6 +228,44 @@ impl WrappedLine {
     }
 }
 
+/// gpuijs patch: the gradient's color where `at` (a glyph origin, in window space) projects
+/// onto the gradient line, whose endpoints are fractions of the element's box.
+fn gradient_color(g: &crate::TextGradient, at: Point<Pixels>, b: Bounds<Pixels>) -> Option<Hsla> {
+    let end = |f: (f32, f32)| point(b.origin.x + b.size.width * f.0, b.origin.y + b.size.height * f.1);
+    let (s, e) = (end(g.start), end(g.end));
+    let dir = e - s;
+    let len2 = f32::from(dir.x) * f32::from(dir.x) + f32::from(dir.y) * f32::from(dir.y);
+    if len2 <= f32::EPSILON {
+        return g.stops.last().map(|(_, c)| *c);
+    }
+    let rel = at - s;
+    let t = ((f32::from(rel.x) * f32::from(dir.x) + f32::from(rel.y) * f32::from(dir.y)) / len2).clamp(0., 1.);
+    let mut stops = g.stops.iter().peekable();
+    let mut prev = stops.next()?;
+    if t <= prev.0 {
+        return Some(prev.1);
+    }
+    for stop in stops {
+        if t <= stop.0 {
+            let span = stop.0 - prev.0;
+            let f = if span > 0. { (t - prev.0) / span } else { 1. };
+            let mix = |a: f32, b_: f32| a + (b_ - a) * f;
+            // shortcut: stops mix in linear rgb, close enough for the gradients used as text.
+            let (ca, cb) = (prev.1.to_rgb(), stop.1.to_rgb());
+            return Some(crate::rgba(
+                ((mix(ca.r, cb.r) * 255.) as u32) << 24
+                    | ((mix(ca.g, cb.g) * 255.) as u32) << 16
+                    | ((mix(ca.b, cb.b) * 255.) as u32) << 8
+                    | (mix(ca.a, cb.a) * 255.) as u32,
+            )
+            .into());
+        }
+        prev = stop;
+    }
+    g.stops.last().map(|(_, c)| *c)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_line(
     origin: Point<Pixels>,
     layout: &LineLayout,
@@ -198,6 +275,8 @@ fn paint_line(
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
     first_line_indent: Pixels,
+    gradient: Option<&crate::TextGradient>,
+    gradient_box: Option<Bounds<Pixels>>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
@@ -385,6 +464,14 @@ fn paint_line(
                             layout.font_size,
                         )?;
                     } else {
+                        // gpuijs patch: a `background-clip: text` gradient tints each glyph by
+                        // where its origin projects onto the gradient line, in the element's
+                        // box. Intra-glyph color variation is not resolved — glyphs are small
+                        // enough for the tint to read as the gradient.
+                        let color = match (gradient, gradient_box) {
+                            (Some(g), Some(b)) => gradient_color(g, glyph_origin, b).unwrap_or(color),
+                            _ => color,
+                        };
                         window.paint_glyph(
                             glyph_origin + baseline_offset,
                             run.font_id,

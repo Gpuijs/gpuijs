@@ -259,6 +259,9 @@ pub struct Builder<'f> {
     pub field_grows: bool,
     /// `background-clip: text`: the background paints the text instead of the box.
     clip_text: bool,
+    /// The first linear gradient layer's angle and raw stops, captured in `bg_layers` before
+    /// they are consumed: `finish` resolves `background-clip: text` after they are gone.
+    clip_gradient: Option<(f32, Vec<(Hsla, Option<Lp>)>)>,
     /// `content`, which a `::before`/`::after` box needs to exist: its text.
     pub content: Option<String>,
     pub counters: Option<Counters>,
@@ -779,6 +782,7 @@ impl<'f> Builder<'f> {
             sticky: false,
             field_grows: false,
             clip_text: false,
+            clip_gradient: None,
             app_region: None,
             counters: None,
             content: None,
@@ -1005,12 +1009,33 @@ impl<'f> Builder<'f> {
                 }
             }
         }
-        // shortcut: text clipped to a gradient is drawn in its midpoint color (a solid one exact).
-        if self.clip_text
-            && let Some(c) = self.gradient_mid.or(self.bg)
-        {
-            self.text().color = Some(c);
-            self.s.background = None;
+        // `background-clip: text` over a linear gradient: glyphs tint per position along the
+        // gradient line (see paint_line). Other backgrounds draw text in their midpoint color
+        // (a solid one exact).
+        if self.clip_text {
+            let linear = self.clip_gradient.clone().map(|(angle, stops)| (angle, self.flat_stops(&stops)));
+            let gradient = linear.and_then(|(angle, stops)| {
+                if stops.len() < 2 || stops.iter().any(|s| s.color.a < 1.0) {
+                    // Translucent stops flatten over the backdrop in `flat_stops`; rather than
+                    // sampling those, fall to the midpoint shortcut below.
+                    return None;
+                }
+                // CSS angles run clockwise from "to top": 90deg points right, 180 down.
+                let rad = angle.to_radians();
+                let (dx, dy) = (rad.sin(), -rad.cos());
+                Some(gpui::TextGradient {
+                    start: (0.5 - dx * 0.5, 0.5 - dy * 0.5),
+                    end: (0.5 + dx * 0.5, 0.5 + dy * 0.5),
+                    stops: stops.iter().map(|s| (s.percentage, s.color)).collect(),
+                })
+            });
+            if let Some(g) = gradient {
+                self.text().text_gradient = Some(g);
+                self.s.background = None;
+            } else if let Some(c) = self.gradient_mid.or(self.bg) {
+                self.text().color = Some(c);
+                self.s.background = None;
+            }
         }
         if self.position_static {
             // Static isn't positioned: no insets, and z-index doesn't raise it (taffy's default is relative).
@@ -2975,6 +3000,12 @@ impl<'f> Builder<'f> {
     pub fn bg_layers(&mut self) -> Vec<BgLayer> {
         fn cycle<T: Copy>(v: &[T], i: usize, default: T) -> T {
             if v.is_empty() { default } else { v[i % v.len()] }
+        }
+        if self.clip_text && self.clip_gradient.is_none() {
+            self.clip_gradient = self.bg_layers.iter().flatten().find_map(|l| match l.shape {
+                BgShape::Linear(angle) => Some((angle, l.stops.clone())),
+                _ => None,
+            });
         }
         let layers: Vec<BgLayer> = std::mem::take(&mut self.bg_layers)
             .into_iter()
