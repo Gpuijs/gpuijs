@@ -43,6 +43,20 @@ test("the host's plain events are instances of the event class their type belong
   ]);
 });
 
+test("navigator.clipboard is the async clipboard API, and without a host its calls reject", () => {
+  const out = run(`
+    const c = navigator.clipboard;
+    const item = new ClipboardItem({ "text/plain": "x", "text/html": "<b>x</b>" });
+    let rejected = "";
+    try { await c.writeText("x"); } catch (e) { rejected = e.message; }
+    console.log(JSON.stringify([
+      typeof c.writeText, typeof c.readText, typeof c.write, typeof c.read,
+      typeof ClipboardItem, item.types, rejected.includes("GPUIJS_SOCKET"),
+    ]));
+  `);
+  expect(out).toEqual(["function", "function", "function", "function", "function", ["text/plain", "text/html"], true]);
+});
+
 test("sibling framework modules see document while IndexedDB initializes", () => {
   const dir = mkdtempSync(join(tmpdir(), "gpuijs-env-order-"));
   try {

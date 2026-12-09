@@ -27,6 +27,7 @@ import {
   trackStops,
   visibilityState,
 } from "./index.js";
+import { ClipboardItem, clipboard } from "./native.js";
 import { createStorage } from "./storage.js";
 import { installPersistentIndexedDB } from "react-native-indexeddb-sqlite";
 import { nodeSqlite } from "react-native-indexeddb-sqlite/node";
@@ -754,6 +755,10 @@ g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path.join(process.
 
 g.navigator ??= {};
 g.navigator.language ??= "en-US";
+// The system clipboard, through the host. No focus or permission check: this app owns the
+// desktop's clipboard while it runs, so a read just returns what is there.
+g.navigator.clipboard ??= clipboard;
+g.ClipboardItem ??= ClipboardItem;
 
 // gpuijs has no address bar: history is a list of entries; ROUTE=/calendar opens a page directly.
 const entries = [{ state: null, url: process.env.ROUTE ?? "/" }];

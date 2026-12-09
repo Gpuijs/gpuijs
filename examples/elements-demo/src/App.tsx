@@ -5,7 +5,82 @@ export function App() {
     <div className="flex flex-col gap-6 p-6 text-sm text-neutral-900">
       <DetailsCard />
       <DialogCard />
+      <SortableCard />
     </div>
+  )
+}
+
+// In-app HTML5 drag and drop: a sortable list. Each row is `draggable`; `dragstart`
+// fills the transfer, `dragover` on a row cancels (allowing the drop) and marks the
+// insertion point, and `drop` reorders. Escape cancels, and no click follows a drag.
+function SortableCard() {
+  const [items, setItems] = useState(["Alpha", "Beta", "Gamma", "Delta"])
+  const [over, setOver] = useState<number | null>(null)
+  const [log, setLog] = useState<string[]>([])
+  const note = (line: string) => setLog((l) => [line, ...l].slice(0, 3))
+
+  const dropAt = (name: string, index: number) => {
+    setItems((list) => {
+      const from = list.indexOf(name)
+      if (from < 0) return list
+      const next = list.filter((x) => x !== name)
+      // `index` counts rows before the dragged one left: dropping below it lands after.
+      next.splice(from < index ? index - 1 : index, 0, name)
+      return next
+    })
+    note(`drop: ${name} -> ${index}`)
+  }
+
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border border-neutral-300 bg-white p-4">
+      <h2 className="text-base font-semibold">Sortable list (HTML5 drag and drop)</h2>
+      <ul
+        className="flex flex-col"
+        onDragOver={(e) => {
+          // The list's empty tail accepts a drop at the end, like a row does.
+          e.preventDefault()
+          e.dataTransfer.dropEffect = "move"
+        }}
+        onDrop={(e) => {
+          // A drop on a row bubbles here after the row's own handler: only the tail is ours.
+          if (e.target !== e.currentTarget) return
+          e.preventDefault()
+          dropAt(e.dataTransfer.getData("text/plain"), items.length)
+        }}
+      >
+        {items.map((name, i) => (
+          <li
+            key={name}
+            draggable
+            className={`cursor-grab rounded border border-neutral-200 px-3 py-2 ${over === i ? "border-t-2 border-t-blue-600" : ""}`}
+            onDragStart={(e) => {
+              e.dataTransfer.setData("text/plain", name)
+              e.dataTransfer.effectAllowed = "move"
+              note(`dragstart: ${name}`)
+            }}
+            onDragOver={(e) => {
+              e.preventDefault()
+              e.dataTransfer.dropEffect = "move"
+              setOver(i)
+            }}
+            onDragLeave={() => setOver((o) => (o === i ? null : o))}
+            onDrop={(e) => {
+              e.preventDefault()
+              dropAt(e.dataTransfer.getData("text/plain"), i)
+              setOver(null)
+            }}
+            onDragEnd={() => {
+              setOver(null)
+              note("dragend")
+            }}
+          >
+            {name}
+          </li>
+        ))}
+      </ul>
+      <div className="font-mono text-xs text-neutral-500">{log.join(" · ")}</div>
+      <p className="text-neutral-500">Drag a row onto another (or below the list) to reorder it.</p>
+    </section>
   )
 }
 

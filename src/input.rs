@@ -336,14 +336,15 @@ impl TextInput {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let range = clamp_range_to_text(&self.content, self.selected_range.clone());
         if !range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.content[range].to_string()));
+            // Editing copy/cut ignore the result, as before: no JS promise to reject.
+            let _ = cx.write_to_clipboard(ClipboardItem::new_string(self.content[range].to_string()));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         let range = clamp_range_to_text(&self.content, self.selected_range.clone());
         if !range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.content[range].to_string()));
+            let _ = cx.write_to_clipboard(ClipboardItem::new_string(self.content[range].to_string()));
             self.replace_text_in_range(None, "", window, cx)
         }
     }

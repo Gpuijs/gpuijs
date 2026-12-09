@@ -16,6 +16,7 @@ import {
   NoEventPriority,
 } from "react-reconciler/constants.js";
 import { styleToCss } from "./style.js";
+import { createDragSession } from "./dnd.js";
 import { createEditing, isContentEditable } from "./editing.js";
 import { DetailsNode, DialogNode, ImageNode, imageSize } from "./elements.js";
 import { CanvasNode, MediaNode, mediaUpdate, skia } from "./media.js";
@@ -64,6 +65,19 @@ HANDLERS.submit = ["onSubmit"];
 HANDLERS.invalid = ["onInvalid"];
 // Editable content's `input` (see editing.js); a field's onInput comes with its `change`.
 HANDLERS.input = ["onInput"];
+// HTML5 drag and drop (see dnd.js): synthesized from pointer events, never reported
+// by the host, so these props ask the host only for the pointer events driving them
+// (see `wire`) and their handlers run through `fireDrag`.
+const DRAG_HANDLER_PROPS = {
+  dragstart: ["onDragStart"],
+  drag: ["onDrag"],
+  dragend: ["onDragEnd"],
+  dragenter: ["onDragEnter"],
+  dragover: ["onDragOver"],
+  dragleave: ["onDragLeave"],
+  drop: ["onDrop"],
+};
+for (const [type, props] of Object.entries(DRAG_HANDLER_PROPS)) HANDLERS[type] = props;
 // The DOM events each host mouse event becomes, in browser order, and whether they bubble.
 // They reach listeners added with addEventListener on elements, then `document`.
 const DOM_EVENTS = {
@@ -83,6 +97,10 @@ for (const [wire, types] of Object.entries(DOM_EVENTS)) for (const [type] of typ
 // Vue's v-model and Solid's onInput listen for it.
 // shortcut: keyup follows keydown at once; ask the host for real key-ups if timing matters.
 WIRE_FOR_DOM.keyup = "keydown";
+// Drag events are synthesized in JS from pointer events (dnd.js); a listener for one
+// asks the host for the pointer event that drives it: presses for a source, moves
+// while over a target, the release for the drop.
+Object.assign(WIRE_FOR_DOM, { dragstart: "mousedown", drag: "mousemove", dragend: "mouseup", dragenter: "mousemove", dragover: "mousemove", dragleave: "mousemove", drop: "mouseup" });
 // The host reports every scroll container's offset as it changes: no wiring.
 Object.assign(DOM_EVENTS, {
   animationend: [["animationend", true]],
@@ -129,7 +147,7 @@ for (const type of ["toggle", "cancel", "close", "load"]) {
 HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
 // React prop -> attribute, for attributes selectors or the host read.
-const ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+const ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
 // Attribute name -> canonical prop key (the one get/set/removeAttribute use).
 const ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
 // Prop spellings frameworks disagree on (React `rowSpan`, Vue/Solid `rowspan`): the other input lands on the canonical prop.
@@ -572,6 +590,14 @@ const HostNode = {
   set hidden(v) {
     this.toggleAttribute("hidden", Boolean(v));
   },
+  // The drag source flag for HTML5 drag and drop (dnd.js), reflected as in the DOM:
+  // `draggable="true"`/`""` reads true, absent or `"false"` reads false.
+  get draggable() {
+    return isDraggableNode(this);
+  },
+  set draggable(v) {
+    this.setAttribute("draggable", v ? "true" : "false");
+  },
   // No shadow DOM here; Lexical walks `activeElement.shadowRoot` until it's null.
   shadowRoot: null,
   get isContentEditable() {
@@ -984,7 +1010,7 @@ const HostNode = {
 };
 
 // `el.onclick = f`: one listener per type, replaced by the next assignment; `false` returned cancels.
-for (const type of "click dblclick auxclick contextmenu mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel keydown keyup keypress input change submit reset focus blur focusin focusout wheel scroll load error toggle durationchange loadedmetadata loadeddata canplay canplaythrough play playing pause timeupdate seeked ended volumechange ratechange".split(" ")) {
+for (const type of "click dblclick auxclick contextmenu mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel dragstart drag dragend dragenter dragover dragleave drop keydown keyup keypress input change submit reset focus blur focusin focusout wheel scroll load error toggle durationchange loadedmetadata loadeddata canplay canplaythrough play playing pause timeupdate seeked ended volumechange ratechange".split(" ")) {
   Object.defineProperty(HostNode, "on" + type, {
     get() {
       return this.handlers?.[type]?.f ?? null;
@@ -1120,7 +1146,7 @@ function matchComplex(node, steps, i = steps.length - 1) {
 
 const PRESSES = new Set(["mousedown", "mouseup", "click"]);
 // Host events that aren't input; the rest get a `settled` once handled (`NOT_INPUT` in src/render.rs).
-const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "window", "app", "media"]);
+const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media"]);
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
 const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
@@ -1157,6 +1183,14 @@ function setReflectedSpan(n, prop, v) {
 }
 // A boolean prop or attribute is on: React's `true`, or a script's `disabled=""`.
 const on = (v) => v === "" || Boolean(v);
+
+// Whether an element is a drag source: `draggable="true"` (or `""`), as a React prop
+// (`draggable` / `draggable={true}`) or a script's attribute write. Pure JS: the
+// attribute reaches the host only so `[draggable]` selectors match.
+function isDraggableNode(n) {
+  const v = n?.props?.draggable ?? n?.getAttribute?.("draggable");
+  return v === true || v === "" || String(v).toLowerCase() === "true";
+}
 
 // A text node a library made (`document.createTextNode`, `el.textContent = ...`).
 const TextNode = {
@@ -1972,6 +2006,17 @@ export function createRenderer(send, sheets) {
     for (const [prop, type] of EVENT_ENTRIES) {
       if (typeof props[prop] === "function" && !out.events.includes(type)) out.events.push(type);
     }
+    // HTML5 drag and drop (dnd.js) rides on pointer events: a source (`draggable`, or a
+    // `dragstart` handler) needs its press, the moves that cross the drag threshold and
+    // the release; a drop target's handlers need the moves over it and the release.
+    // (DOM drag listeners get the same wiring through `WIRE_FOR_DOM` below.)
+    {
+      const hasDragProp = (types) => types.some((t) => DRAG_HANDLER_PROPS[t].some((p) => typeof props[p] === "function" || typeof props[p + "Capture"] === "function"));
+      const wants = [];
+      if (isDraggableNode(inst) || hasDragProp(["dragstart", "drag", "dragend"])) wants.push("mousedown", "mousemove", "mouseup");
+      if (hasDragProp(["dragenter", "dragover", "dragleave", "drop"])) wants.push("mousemove", "mouseup");
+      for (const type of wants) if (!out.events.includes(type)) out.events.push(type);
+    }
     // An <svg> is one image to the host: it reports what its elements listen for, and JS finds
     // the element under the pointer (see `svgTarget`).
     const listening = inst.tag === "svg" ? subtree(inst) : [inst];
@@ -2394,6 +2439,100 @@ export function createRenderer(send, sheets) {
     scheduleFrame();
   }
 
+  // HTML5 drag and drop (dnd.js): the session fires its events through the same
+  // pipeline as a host event — `document` capture listeners, React handlers, then
+  // DOM listeners bubbling to `document`/`window` — and reports whether any of them
+  // canceled it (the `dragstart` abort and the drop-allowed test both read that).
+  function fireDrag(type, target, msg) {
+    const cancelable = ["dragstart", "dragenter", "dragover", "drop"].includes(type);
+    const domEv = makeDomEvent(type, { bubbles: true, cancelable }, {
+      clientX: msg.clientX ?? 0,
+      clientY: msg.clientY ?? 0,
+      ctrlKey: Boolean(msg.ctrlKey),
+      metaKey: Boolean(msg.metaKey),
+      shiftKey: Boolean(msg.shiftKey),
+      altKey: Boolean(msg.altKey),
+      button: 0,
+      buttons: type === "dragend" ? 0 : 1,
+      dataTransfer: msg.dataTransfer,
+      relatedTarget: msg.relatedTarget ?? null,
+    });
+    // A native DragEvent (where one exists) would not carry our transfer; ours must win.
+    if (msg.dataTransfer && domEv.dataTransfer !== msg.dataTransfer) {
+      try {
+        Object.defineProperty(domEv, "dataTransfer", { value: msg.dataTransfer, configurable: true });
+      } catch {}
+    }
+    Object.defineProperty(domEv, "target", { value: target, configurable: true });
+    const path = [];
+    for (let n = target; n; n = n.parent) path.push(n);
+    Object.defineProperty(domEv, "composedPath", { value: () => [...path, globalThis.document, globalThis].filter(Boolean), configurable: true });
+    captureOutside(domEv);
+    const prev = priority;
+    priority = type === "dragover" || type === "drag" ? ContinuousEventPriority : DiscreteEventPriority;
+    try {
+      const event = fire(target, type, msg, domEv.defaultPrevented);
+      bubbleDomEvent(domEv, target);
+      return { defaultPrevented: event.defaultPrevented || domEv.defaultPrevented };
+    } finally {
+      priority = prev;
+    }
+  }
+
+  // The drag cursor rides the injected-styles channel (as react-resizable-panels'
+  // drag cursor does): one `* { cursor: ... !important }` sheet while a drag runs,
+  // swapped between the copy/link/not-allowed cursors the host can show. `move` has
+  // no gpui cursor, so it shows `grabbing`.
+  let dragCursorStyle = null;
+  function setDragCursor(effect) {
+    if (!sheets) return;
+    if (!effect) {
+      if (dragCursorStyle) {
+        sheets.head.removeChild(dragCursorStyle);
+        dragCursorStyle = null;
+      }
+      return;
+    }
+    dragCursorStyle ??= sheets.createStyle();
+    if (dragCursorStyle.parentNode !== sheets.head) sheets.head.appendChild(dragCursorStyle);
+    const css = effect === "move" ? "grabbing" : effect === "link" ? "alias" : effect;
+    const text = `*{cursor:${css}!important}`;
+    if (dragCursorStyle.textContent !== text) dragCursorStyle.textContent = text;
+  }
+
+  // The source a press on `target` would drag: the innermost draggable ancestor-or-self.
+  // A press starting in a text field never climbs out of it (the field keeps the press).
+  function dragSourceOf(target) {
+    for (let n = target; n?.tag; n = n.parent) {
+      if (isDraggableNode(n)) return n;
+      if (n === target && FIELDS.has(n.tag)) return null;
+    }
+    return null;
+  }
+
+  const dnd = createDragSession({
+    fireDrag,
+    sourceOf: dragSourceOf,
+    isAlive: (n) => Boolean(n?.tag && instances.has(n.hid)),
+    setCursor: setDragCursor,
+  });
+
+  // The node under the pointer for a host message a drag cares about, from the raw
+  // message (before pointer capture or press-target rewriting can lose it): `hit`
+  // is the deepest hit element the host saw (regardless of wired listeners — an
+  // unwired row inside a wired list), so delegated drag handlers get the row as
+  // `event.target` and can `closest()` from it. Without it, moves report their
+  // innermost wired ancestor (inside an <svg>, the drawn element under the point),
+  // a release its own wired element, and the `document` fallback the press stamp
+  // for a release (not the release box — `known: false` there) or <body> for a move
+  // no element reported. Ordinary (non-drag) routing is untouched: `dispatchTo`
+  // still resolves `id`/`target` as before.
+  function dragTargetOf(msg) {
+    let node = (msg.hit != null && instances.get(msg.hit)) || (msg.type === "document" ? instances.get(msg.target) ?? body : instances.get(msg.id) ?? body);
+    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup" || msg.type === "document")) node = svgTarget(node, msg.clientX, msg.clientY) ?? node;
+    return node;
+  }
+
   // Host event -> React handlers, bubbling through instance parents like react-dom.
   // Pointer capture: moves and the release go to the capturing node wherever the pointer is, and
   // the release ends it (vaul captures on press and ends its drag on the release).
@@ -2433,6 +2572,40 @@ export function createRenderer(send, sheets) {
     }
     if (msg.type === "benchSettle") return setTimeout(() => send({ t: "bench", req: msg.req }), 0);
     if (captured && !instances.has(captured.hid)) captured = null;
+    // HTML5 drag (dnd.js) sees pointer messages before pointer capture rewrites them,
+    // with their real targets — the capture node is not the element under the pointer.
+    // Moves/releases it consumes become drag events; everything else falls through.
+    if (msg.type === "mousedown") {
+      // A press while a drag is pending/running means its release was never delivered
+      // here (released over another window, say): abandon the stale session.
+      if (dnd.interested()) dnd.reset();
+      dnd.notePress();
+    }
+    if (msg.type === "keydown" && msg.key === "Escape" && dnd.escape(msg)) return;
+    {
+      const up = msg.type === "mouseup" || (msg.type === "document" && msg.events?.includes("pointerup"));
+      const move = msg.type === "mousemove" || (msg.type === "document" && !up && msg.events?.includes("pointermove"));
+      if ((up || move) && dnd.interested()) {
+        const done = up
+          ? dnd.up(dragTargetOf(msg), msg, {
+              // A `document` release is normally stamped with the press box, not the
+              // release box (`known: false`); the host's `hit` is the release box.
+              known: msg.type !== "document" || (msg.hit != null && instances.has(msg.hit)),
+              // Only a click actually bundled into this message was swallowed with
+              // it; a click the host sends separately must still be suppressed.
+              bundledClick: msg.type === "document" && msg.events?.includes("click"),
+            })
+          : dnd.move(dragTargetOf(msg), msg);
+        if (done) {
+          if (up) captured = null;
+          return;
+        }
+      }
+    }
+    // The click after a real drag is suppressed (a bundled document click is handled
+    // in `dispatchTo`, where the other events of its bundle still fire). A script's
+    // own `el.click()` carries no host position/target and is not the drag's click.
+    if (msg.type === "click" && (dnd.active() || ((msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))) return;
     if (!captured) return dispatchTo(msg);
     if (msg.type === "mousemove" || msg.type === "mouseup") {
       dispatchTo({ ...msg, id: captured.hid, target: null });
@@ -2515,10 +2688,18 @@ export function createRenderer(send, sheets) {
         // Pointer events no element reported bubble from the innermost box the host saw under the
         // pointer (else <body>) to `document`.
         const from = (msg.target != null && instances.get(msg.target)) || body;
+        const seen = [];
         for (const type of msg.events) {
+          // A click bundled into a drag's release (or following an Escape-cancelled
+          // drag as this bundle) must not fire, though its release still does.
+          if (type === "click" && (dnd.active() || dnd.takeSuppressClick())) continue;
           const event = domEvent(type, from, msg, true);
+          seen.push(event);
           if (type === "click" && !event.defaultPrevented) activate(from);
         }
+        // A press no element reported can still start a drag (its innermost box is
+        // the stamp): pending like any other, unless a listener canceled it.
+        if (msg.events.includes("mousedown") && !seen.some((e) => e.defaultPrevented)) dnd.begin(from, msg);
         return;
       }
       if (target === html) {
@@ -2561,6 +2742,9 @@ export function createRenderer(send, sheets) {
         keyDefault(msg, preventedHere, "input");
       }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target);
+      // An uncanceled press on a draggable element may become a drag (dnd.js);
+      // canceling `mousedown` (React or DOM) is the opt-out, as in a browser.
+      if (msg.type === "mousedown" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) dnd.begin(target, msg);
     } finally {
       priority = prev;
     }
@@ -2693,6 +2877,9 @@ export function createRenderer(send, sheets) {
       propertyName: msg.propertyName,
       elapsedTime: msg.elapsedTime,
       pseudoElement: msg.pseudoElement,
+      // Drag events carry the session's transfer (and the target left/entered); see dnd.js.
+      ...(msg.dataTransfer ? { dataTransfer: msg.dataTransfer } : {}),
+      ...(msg.relatedTarget !== undefined ? { relatedTarget: msg.relatedTarget } : {}),
       defaultPrevented: prevented,
       preventDefault() {
         event.defaultPrevented = true;
@@ -2883,6 +3070,7 @@ export function createRenderer(send, sheets) {
     close() {
       hostClosed = true;
       frameCallbacks.clear();
+      dnd.reset();
     },
     /** `document.activeElement`: the focused host node, or <body>. */
     activeElement: () => focused ?? body,

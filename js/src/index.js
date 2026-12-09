@@ -5,7 +5,7 @@ import { attachHost, hostEvent } from "./native.js";
 import { createRenderer } from "./renderer.js";
 import { setMetrics } from "./text.js";
 
-export { Menu, MenuItem, Notification, Window, app, dialog } from "./native.js";
+export { ClipboardItem, Menu, MenuItem, Notification, Window, app, clipboard, dialog } from "./native.js";
 export { assetPath, fetchAsset, trackStops } from "./renderer.js";
 export { measureText } from "./text.js";
 import { connect } from "./transport.js";
@@ -74,7 +74,7 @@ function open(windowOptions = {}, id = 1) {
   if (process.env.GPUIJS_CSS) send({ t: "css", text: readFileSync(process.env.GPUIJS_CSS, "utf8"), window: id });
 }
 
-const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification"]);
+const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard"]);
 
 function toHost(msg) {
   connectOnce();

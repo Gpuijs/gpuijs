@@ -13,6 +13,11 @@ Event handlers work as they do in the browser, with capture and bubbling phases,
 | `onMouseEnter`, `onPointerEnter` | The pointer enters the element (doesn't bubble) |
 | `onMouseLeave`, `onPointerLeave` | The pointer leaves the element (doesn't bubble) |
 | `onContextMenu` | The right mouse button is pressed |
+| `onDragStart` | A drag of a `draggable` element starts (past a few px of movement with the button held); canceling it aborts the drag |
+| `onDragEnter`, `onDragOver`, `onDragLeave` | The pointer enters, moves over, or leaves an element during a drag; canceling enter/over is what allows a drop there |
+| `onDrag` | The pointer moves during a drag (on the source) |
+| `onDrop` | The button is released over an element whose `dragenter`/`dragover` was canceled |
+| `onDragEnd` | The drag ends, on the source — after a drop, a missed drop, or Escape |
 | `onKeyDown` | A key is pressed while the element, or something inside it, has focus |
 | `onChange`, `onInput` | A text field's value changes, a checkbox or radio toggles, or a `<select>` option is picked |
 | `onFocus`, `onBlur` | The element or a descendant gains or loses focus (these bubble, as React's do) |
@@ -26,7 +31,7 @@ The `Mouse` and `Pointer` names map to the same host events. The pointer is alwa
 
 ### Not supported yet
 
-`onKeyPress`, `onDoubleClick`, `onDrag*`, `onDrop`, `onTouch*` and `onCopy`/`onPaste` never fire.
+`onKeyPress`, `onDoubleClick`, `onTouch*` and `onCopy`/`onPaste` never fire. (In-app HTML5 drag and drop does fire — see [Drag and drop](#drag-and-drop).)
 
 `onScroll` fires when the host scrolls a container, and `scrollTop`/`scrollLeft` read the current offset. `onWheel` is reported as the host scrolls — it isn't cancelable, so `preventDefault()` doesn't stop the scrolling itself. `onKeyUp` fires right after its key-down rather than on the physical release.
 
@@ -46,6 +51,8 @@ React handlers get a lightweight synthetic event:
 | `pointerType` | Always `"mouse"` |
 | `defaultPrevented`, `preventDefault()`, `isDefaultPrevented()` | Cancel the default action (see below) |
 | `stopPropagation()`, `isPropagationStopped()` | Stop the event in its current phase |
+| `dataTransfer` | For drag events: the session's `DataTransfer` (see [Drag and drop](#drag-and-drop)) |
+| `relatedTarget` | For `dragenter`/`dragleave`: the element entered from / left to |
 | `nativeEvent` | The event itself |
 | `persist()` | Does nothing, as in React 17+ |
 
@@ -89,6 +96,18 @@ Adding a DOM listener for one of the pointer types (or `keydown`) on a host node
 ### Pointer capture
 
 `el.setPointerCapture()`, `releasePointerCapture()` and `hasPointerCapture()` work. While a node holds capture, pointer moves and the release go to it wherever the pointer is, and the release ends the capture. Drag handles, sliders and drawers (vaul) rely on this.
+
+### Drag and drop
+
+In-app HTML5 drag and drop works for elements with `draggable` (`draggable={true}`, `draggable="true"`, or `el.draggable = true`; the innermost draggable ancestor of the pressed element is the source, unless the press started in a text field, which keeps it). Pressing one and moving a few px with the button held fires `dragstart` on the source with a fresh `DataTransfer` to fill (`e.dataTransfer.setData("text/plain", id)`); canceling `dragstart` — or the `mousedown` — aborts the drag and the press stays ordinary.
+
+While dragging, `dragenter`/`dragleave` fire as the element under the pointer changes (each bubbling from its target, with the other as `relatedTarget`), `dragover` fires on every move over the current element, and `drag` fires on the source. **A drop only happens where `dragenter` or `dragover` was canceled** (`e.preventDefault()`); releasing anywhere else fires no `drop`. `dragend` always fires on the source when the session ends, with `dataTransfer.dropEffect` set to the operation performed (`"copy"`/`"link"`/`"move"`, or `"none"` when there was no drop). Escape cancels a running drag the same way (a `keydown` to the page is not delivered for it, and the release's click is suppressed). During a drag the ordinary `mousemove`/`mouseup` do not fire, and no `click` follows the release.
+
+`DataTransfer` follows the browser modes: `setData` works in `dragstart`; during `dragenter`/`dragover`/`dragleave` the data is protected — `types` and `items` (the string items set) are visible but `getData` returns `""`; in `drop` it reads back. `effectAllowed` (set by the source in `dragstart`) and the `dropEffect` a target sets while handling `dragover` negotiate per spec: a requested operation the source did not allow performs no drop, and with no requested operation the modifiers (Ctrl/Shift) or the allowed set decide. The cursor follows the result — copy, alias (link), grabbing (move: GPUI has no move cursor), and not-allowed where no drop is allowed — through an injected `* { cursor: ... !important }` sheet like react-resizable-panels'.
+
+DOM listeners (`addEventListener("dragstart", …)` and friends, as Vue, Solid and SortableJS use) receive the same events, bubbling to `document` and `window`. Pointer-capture libraries (dnd-kit, vaul-style drags) are unaffected: they never set `draggable`.
+
+Not in v1: dropping OS files into the window (`dataTransfer.files` is always empty), dragging out to other apps, custom drag images (no drag preview is rendered; `setDragImage` is accepted and ignored), and cross-window drags (a drag stays in the window it started in; a release delivered to another window never drops, and the next press in the source window abandons the stale session). `<img>` and link default-draggable behavior is not implemented — set `draggable` explicitly.
 
 ### Events on `document`
 

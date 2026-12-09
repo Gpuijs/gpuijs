@@ -13,7 +13,7 @@ use lightningcss::stylesheet::{ParserOptions, StyleAttribute};
 use lightningcss::values::color::{CssColor, RGBA};
 use static_self::IntoOwned;
 
-use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, Float, GridAreas, ListStyle, Paint, Placement, REM, ScrollbarWidth, TableStyle, TextCase, Ws};
+use super::props::{AppRegion, BgLayer, Builder, ColorScheme, Counters, Ctx, Disp, Float, GridAreas, ListStyle, Paint, Placement, REM, ScrollbarWidth, TableStyle, TextCase, Ws};
 use super::{
     ACTIVE, ContainerQuery, Entry, Env, FOCUS, FOCUS_VISIBLE, HOVER, Pseudo, States, Stylesheet, media_matches,
     select, value_text,
@@ -33,6 +33,11 @@ pub struct Computed {
     pub scrollbar_width: ScrollbarWidth,
     /// Inherited `scrollbar-color` as (thumb, track); `None` is `auto`.
     pub scrollbar_color: Option<(Hsla, Hsla)>,
+    /// Inherited `color-scheme`: the schemes this element supports.
+    pub color_scheme: ColorScheme,
+    /// Whether this element's used color scheme is dark (`color-scheme` against the
+    /// media preference): what `light-dark()` and the system colors resolved against.
+    pub dark: bool,
     /// Inherited inline base direction.
     pub rtl: bool,
     /// `text-transform` for the text directly inside it.
@@ -174,6 +179,7 @@ struct Cascaded {
     bg_image: Option<(String, Placement)>,
     bg_layers: Rc<[BgLayer]>,
     order: i32,
+    dark: bool,
 }
 
 #[derive(Clone)]
@@ -185,6 +191,7 @@ struct Inherited {
     accent: Option<Hsla>,
     scrollbar_width: ScrollbarWidth,
     scrollbar_color: Option<(Hsla, Hsla)>,
+    color_scheme: ColorScheme,
     /// `::selection` colors in scope; see `Computed::selection`.
     selection: Option<(Option<Hsla>, Option<Hsla>)>,
     rtl: bool,
@@ -250,6 +257,7 @@ impl Inherited {
             && self.accent == other.accent
             && self.scrollbar_width == other.scrollbar_width
             && self.scrollbar_color == other.scrollbar_color
+            && self.color_scheme == other.color_scheme
             && self.selection == other.selection
             && self.rtl == other.rtl
             && self.case == other.case
@@ -277,6 +285,7 @@ struct MemoKey {
     accent: Option<[u32; 4]>,
     scrollbar_width: ScrollbarWidth,
     scrollbar_color: Option<([u32; 4], [u32; 4])>,
+    color_scheme: ColorScheme,
     /// The inherited `::selection` colors: a cascade passes them down, so they key it.
     selection: Option<(Option<[u32; 4]>, Option<[u32; 4]>)>,
     rtl: bool,
@@ -410,6 +419,7 @@ pub fn restyle_in_place(
         accent: None,
         scrollbar_width: ScrollbarWidth::Auto,
         scrollbar_color: None,
+        color_scheme: ColorScheme::default(),
         selection: None,
         rtl: false,
         case: TextCase::None,
@@ -753,6 +763,7 @@ impl Walk<'_> {
             bg_image,
             bg_layers,
             order,
+            dark,
         } = self.memo_cascade(&base, &inline, parent);
         // A modal dialog participates in the browser top layer even when an author
         // class (Desktop's `.tooltip-host`) sets another `position`. gpui marks
@@ -826,6 +837,8 @@ impl Walk<'_> {
             accent: inherited.accent,
             scrollbar_width: inherited.scrollbar_width,
             scrollbar_color: inherited.scrollbar_color,
+            color_scheme: inherited.color_scheme,
+            dark,
             rtl: inherited.rtl,
             case: inherited.case,
             ws: inherited.ws,
@@ -959,6 +972,7 @@ impl Walk<'_> {
             accent: parent.accent.map(hsla_bits),
             scrollbar_width: parent.scrollbar_width,
             scrollbar_color: parent.scrollbar_color.map(|(t, b)| (hsla_bits(t), hsla_bits(b))),
+            color_scheme: parent.color_scheme,
             selection: parent
                 .selection
                 .map(|(fg, bg)| (fg.map(hsla_bits), bg.map(hsla_bits))),
@@ -1069,12 +1083,29 @@ impl Walk<'_> {
             rtl: parent.rtl,
             vw: self.env.width,
             vh: self.env.height,
-            dark: self.env.dark,
+            media_dark: self.env.dark,
+            color_scheme: parent.color_scheme,
+            dark: parent.color_scheme.used_dark(self.env.dark),
             backdrop: parent.backdrop,
         };
         let mut b = Builder::new(ctx, self.fonts);
         b.parent_areas = parent.grid_areas.clone();
-        let rest: Vec<&Property> = resolved.iter().filter(|p| !b.apply_early(p)).collect();
+        // The winning `color-scheme` (the last in cascade order) before anything else,
+        // wherever it was declared: this element's `light-dark()`s and system colors
+        // resolve against its used scheme. Losing declarations must not be applied
+        // at all — re-applying one in the early pass below would resolve an earlier
+        // `color` against the losing scheme — so exclude `color-scheme` there too.
+        if let Some(p) = resolved
+            .iter()
+            .rev()
+            .find(|p| matches!(p, Property::ColorScheme(_)))
+        {
+            b.apply_early(p);
+        }
+        let rest: Vec<&Property> = resolved
+            .iter()
+            .filter(|p| !matches!(p, Property::ColorScheme(_)) && !b.apply_early(p))
+            .collect();
         for p in rest {
             b.apply(p);
         }
@@ -1130,8 +1161,18 @@ impl Walk<'_> {
                     let props = resolve(block.declarations.iter(), &lookup, parent.backdrop);
                     let mut kb = Builder::new(ctx, self.fonts);
                     kb.keyframe = true;
-                    let rest: Vec<&Property> =
-                        props.iter().filter(|p| !kb.apply_early(p)).collect();
+                    // As in the base cascade: only the winning `color-scheme`, first.
+                    if let Some(p) = props
+                        .iter()
+                        .rev()
+                        .find(|p| matches!(p, Property::ColorScheme(_)))
+                    {
+                        kb.apply_early(p);
+                    }
+                    let rest: Vec<&Property> = props
+                        .iter()
+                        .filter(|p| !matches!(p, Property::ColorScheme(_)) && !kb.apply_early(p))
+                        .collect();
                     for p in rest {
                         kb.apply(p);
                     }
@@ -1182,6 +1223,7 @@ impl Walk<'_> {
                 accent: ctx.accent,
                 scrollbar_width: ctx.scrollbar_width,
                 scrollbar_color: ctx.scrollbar_color,
+                color_scheme: ctx.color_scheme,
                 selection: parent.selection,
                 rtl: ctx.rtl,
                 case: ctx.case,
@@ -1211,6 +1253,7 @@ impl Walk<'_> {
             bg_image,
             bg_layers,
             order,
+            dark: ctx.dark,
         }
     }
 }
@@ -1222,6 +1265,8 @@ fn generated(c: Cascaded) -> Computed {
         accent: c.inherited.accent,
         scrollbar_width: c.inherited.scrollbar_width,
         scrollbar_color: c.inherited.scrollbar_color,
+        color_scheme: c.inherited.color_scheme,
+        dark: c.dark,
         rtl: c.inherited.rtl,
         case: c.inherited.case,
         ws: c.inherited.ws,
@@ -1412,6 +1457,16 @@ fn resolve<'a>(
                         let byte = |v: f32| (v * 255.0).round() as u8;
                         let color = CssColor::RGBA(RGBA::new(byte(c.r), byte(c.g), byte(c.b), c.a));
                         resolved.push(Property::BackgroundColor(color));
+                    }
+                    // `color-scheme: initial`/`revert` is `normal` (neither scheme, so
+                    // used light), not the parent's: an inherited `dark`-only ancestor
+                    // must not survive it.
+                    if matches!(u.property_id, PropertyId::ColorScheme)
+                        && matches!(text.trim(), "initial" | "revert" | "revert-layer")
+                    {
+                        resolved.push(Property::ColorScheme(
+                            lightningcss::properties::ui::ColorScheme::empty(),
+                        ));
                     }
                     // `height: inherit` (Base UI's progress indicator fills its track so).
                     // shortcut: 100% stands in for the parent's size; the same for a definite one.

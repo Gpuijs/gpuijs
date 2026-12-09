@@ -40,6 +40,7 @@ Each is an object tagged by `t`.
 | `app` | `op`, `arg` | An `app` method: `quit`, `hide`, `show`, `focus`, `setName`, `setDockBadge`, `dockBounce`, `cancelDockBounce` |
 | `dialog` | `req`, `kind`, `options` | `open`, `save` or `message`. The host answers `dialog` with `req`. |
 | `notification` | `op`, `nid`, and for `show`: `req`, `appName`, `title`, `body`, `icon`, `tag`, `silent` | `new Notification(...)` (`show`; the host answers `notification` with `req` and the desktop `nativeId`, or an `error`) or `close()` (`close`, fire-and-forget). |
+| `clipboard` | `req`, `op`, `text?` | `write` (with `text`) or `read`, for `navigator.clipboard`. The host answers `clipboard` with `req` and the `text` read (`null` for none), or an `error` |
 
 A menu item is `{ id, label, type, role, accelerator, checked, enabled, submenu }`, with `id` being the item's `commandId`.
 
@@ -121,6 +122,7 @@ All other messages are events with a node `id` (0 is `<html>`), the source nativ
 | `menu-closed` | `req` | A context menu closed |
 | `dialog` | `req`, and the result | A dialog closed |
 | `notification` | `req` with `nid` and `nativeId`/`error`, or `nid` with `name` | A `show` was answered, or a desktop signal: `click` (with `action`) or `close` (with `reason`, or `replaced`) for the JS notification `nid` |
+| `clipboard` | `req`, `text` or `error` | A clipboard read or write finished |
 | `benchQuery`, `benchSettle` | `req`, `selector?`, `index?` | Benchmark driver requests |
 
 ### Sync answers

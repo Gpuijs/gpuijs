@@ -79,7 +79,7 @@ const SVG_HOT: Duration = Duration::from_secs(5);
 pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<bool>>, u64);
 
 /// Events that aren't input: JS sends no `settled` for them (see `Msg::Settled`).
-const NOT_INPUT: [&str; 14] = [
+const NOT_INPUT: [&str; 15] = [
     "frame",
     "resize",
     "scroll",
@@ -90,6 +90,7 @@ const NOT_INPUT: [&str; 14] = [
     "menu",
     "menu-closed",
     "dialog",
+    "clipboard",
     "window",
     "app",
     "media",
@@ -101,20 +102,56 @@ fn unreported() -> (ScrollHandle, gpui::Point<Pixels>) {
     (ScrollHandle::new(), point(px(f32::NAN), px(f32::NAN)))
 }
 
-/// Where the pointer is, as a DOM event's `clientX`/`clientY`.
+/// Whether a window appearance is the dark scheme: the one place the host turns the
+/// platform's appearance (macOS's, or Linux's desktop-portal color scheme, which gpui
+/// reports through the same `Window::appearance`) into the `prefers-color-scheme` its
+/// cascade and `matchMedia` follow.
+fn dark_appearance(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
+/// The modifier keys held, as a DOM event's `ctrlKey`/`metaKey`/`shiftKey`/`altKey`
+/// (the same names the keyboard payload uses).
+fn modifiers_json(m: &gpui::Modifiers) -> serde_json::Value {
+    json!({ "ctrlKey": m.control, "metaKey": m.platform, "shiftKey": m.shift, "altKey": m.alt })
+}
+
+/// Where the pointer is, as a DOM event's `clientX`/`clientY`, with the modifiers
+/// held (drag-and-drop negotiation and ordinary pointer handlers both read them).
 fn at(window: &Window) -> serde_json::Value {
     let p = window.mouse_position();
-    json!({ "clientX": f32::from(p.x), "clientY": f32::from(p.y) })
+    let mut extra = json!({ "clientX": f32::from(p.x), "clientY": f32::from(p.y) });
+    if let (Some(extra), Some(mods)) = (extra.as_object_mut(), modifiers_json(&window.modifiers()).as_object()) {
+        extra.extend(mods.clone());
+    }
+    extra
+}
+
+/// Adds `hit` — the deepest element under the pointer, wired or not — when known.
+fn with_hit(mut extra: serde_json::Value, hit: Option<u64>) -> serde_json::Value {
+    if let Some(hit) = hit {
+        extra["hit"] = json!(hit);
+    }
+    extra
+}
+
+/// The deepest hit recorded for this event, else the reporting element itself
+/// (a wired element needs no recorder to know it is under the pointer).
+fn deepest(hit: Option<u64>, reporter: u64) -> u64 {
+    hit.unwrap_or(reporter)
 }
 
 /// `at`, plus the innermost node under the press: the DOM target, which JS bubbles the press from
-/// up to the listener that reports it.
-fn pressed_at(window: &Window, reported: &Reported) -> serde_json::Value {
+/// up to the listener that reports it, plus the deepest hit for this event (`hit`).
+fn pressed_at(window: &Window, reported: &Reported, hit: Option<u64>) -> serde_json::Value {
     let mut extra = at(window);
     if let Some(target) = reported.down_target.get() {
         extra["target"] = json!(target);
     }
-    extra
+    with_hit(extra, hit)
 }
 
 impl Bridge {
@@ -149,18 +186,15 @@ impl Bridge {
         let _ = self.0.send(msg.to_string());
     }
 
-    /// Pointer events `document` should see that no element reported.
-    fn document(&self, window: &Window, events: &[&str]) {
-        self.document_from(window, None, events);
-    }
-
-    /// Pointer events no element reported, dispatched from `target` (else `<body>`).
-    fn document_from(&self, window: &Window, target: Option<u64>, events: &[&str]) {
+    /// Pointer events no element reported, dispatched from `target` (else `<body>`),
+    /// with `hit` the deepest element under the pointer when one was recorded.
+    fn document_from(&self, window: &Window, target: Option<u64>, hit: Option<u64>, events: &[&str]) {
         let mut extra = at(window);
         extra["events"] = json!(events);
         if let Some(target) = target {
             extra["target"] = json!(target);
         }
+        let extra = with_hit(extra, hit);
         self.event(HTML, "document", extra);
     }
 
@@ -252,6 +286,13 @@ struct Reported {
     moved: Cell<bool>,
     /// The innermost node under the current press: the target of a press no element reported.
     down_target: Cell<Option<u64>>,
+    /// The deepest hitbox under the pointer for the current move/release (first
+    /// recorder wins, as bubble order is innermost first): reported as `hit` so a
+    /// delegated handler (a list's, over unwired rows) still learns its row.
+    /// Reset by the root's capture handlers as each move/release starts; unlike
+    /// `down_target`, this is per event, not per press.
+    move_target: Cell<Option<u64>>,
+    up_target: Cell<Option<u64>>,
     /// The press is on a native `<select>`, which toggles its own list.
     on_select: Cell<bool>,
     /// The innermost `app-region` box under the press took it (see `AppRegion`).
@@ -2450,7 +2491,8 @@ impl Root {
             .clone();
         let (thumb_color, track_color) = match c.scrollbar_color {
             Some((thumb, track)) => (thumb, Some(track)),
-            None => (scrollbar::DEFAULT_THUMB, None),
+            // `auto`: the element's used color scheme decides, as a browser's thumb does.
+            None => (scrollbar::default_thumb(c.dark), None),
         };
         let thickness = scrollbar::thickness(c.scrollbar_width);
         let paint = canvas(
@@ -2642,18 +2684,22 @@ impl Root {
             let up_too = props.listens("mouseup");
             el = el.on_click(move |_, window, _| {
                 // gpui runs click before mouse-up listeners; browsers send pointerup first.
+                // A descendant's release recorder has already run by now (bubble order is
+                // innermost first), so `up_target` is the deepest hit when there is one.
+                let hit = Some(deepest(reported.up_target.get(), id));
                 if !reported.up.replace(true) {
                     match up_too {
-                        true => bridge.event(id, "mouseup", pressed_at(window, &reported)),
+                        true => bridge.event(id, "mouseup", pressed_at(window, &reported, hit)),
                         false => bridge.document_from(
                             window,
                             reported.down_target.get(),
+                            hit,
                             &["pointerup", "mouseup"],
                         ),
                     }
                 }
                 if !reported.click.replace(true) {
-                    bridge.event(id, "click", pressed_at(window, &reported));
+                    bridge.event(id, "click", pressed_at(window, &reported, hit));
                 }
             });
         }
@@ -2662,7 +2708,7 @@ impl Root {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             el = el.on_click(move |e, window, _| {
                 if e.click_count() == 2 && !reported.dblclick.replace(true) {
-                    bridge.event(id, "dblclick", pressed_at(window, &reported));
+                    bridge.event(id, "dblclick", pressed_at(window, &reported, Some(deepest(reported.up_target.get(), id))));
                 }
             });
         }
@@ -2783,17 +2829,40 @@ impl Root {
                 reported.down_target.set(Some(id));
             }
             if listens_down && !reported.down.replace(true) {
-                bridge.event(id, "mousedown", pressed_at(window, &reported));
+                bridge.event(id, "mousedown", pressed_at(window, &reported, reported.down_target.get()));
             }
         });
         if self.is_editing_host(id) {
             el = self.editing_events(id, el);
         }
+        // Deepest-hit recorders (see `Reported`): every box that does not itself
+        // report moves/releases records theirs instead, first (innermost) wins, so
+        // the wired ancestor that reports carries the row under the pointer as `hit`.
+        // A wired element needs no recorder: its fallback is itself. Boxes without
+        // a hitbox at all (`pointer-events: none`, `display: contents` parents, an
+        // `<img>`/turned `<svg>` drawn without `boxed`, culled rows) never record —
+        // for those the wired ancestor (or JS's in-svg hit-test) remains the target.
+        if !props.listens("mousemove") {
+            let reported = self.reported.clone();
+            el = el.on_mouse_move(move |_, _, _| {
+                if reported.move_target.get().is_none() {
+                    reported.move_target.set(Some(id));
+                }
+            });
+        }
+        if !(props.listens("mouseup") || props.listens("click")) || props.disabled {
+            let reported = self.reported.clone();
+            el = el.on_mouse_up(MouseButton::Left, move |_, _, _| {
+                if reported.up_target.get().is_none() {
+                    reported.up_target.set(Some(id));
+                }
+            });
+        }
         if props.listens("mouseup") && !props.disabled {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             el = el.on_mouse_up(MouseButton::Left, move |_, window, _| {
                 if !reported.up.replace(true) {
-                    bridge.event(id, "mouseup", pressed_at(window, &reported));
+                    bridge.event(id, "mouseup", pressed_at(window, &reported, Some(deepest(reported.up_target.get(), id))));
                 }
             });
         }
@@ -2802,7 +2871,7 @@ impl Root {
             // Bubbles from the innermost hovered element; only that one reports the move.
             el = el.on_mouse_move(move |_, window, _| {
                 if !reported.moved.replace(true) {
-                    bridge.event(id, "mousemove", at(window));
+                    bridge.event(id, "mousemove", with_hit(at(window), Some(deepest(reported.move_target.get(), id))));
                 }
             });
         }
@@ -4065,10 +4134,7 @@ impl Render for Root {
         let env = Env {
             width: size.width.into(),
             height: size.height.into(),
-            dark: matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
+            dark: dark_appearance(window.appearance()),
         };
         let resized = std::mem::take(&mut *self.resized_containers.borrow_mut());
         if !resized.is_empty() {
@@ -4303,7 +4369,7 @@ impl Render for Root {
                         window.defer(cx, move |window, _| {
                             if !down.down.get() {
                                 let target = down.down_target.get();
-                                bridge.document_from(window, target, &["pointerdown", "mousedown"]);
+                                bridge.document_from(window, target, target, &["pointerdown", "mousedown"]);
                             }
                         });
                     }
@@ -4333,6 +4399,7 @@ impl Render for Root {
                         return;
                     }
                     up.up.set(false);
+                    up.up_target.set(None);
                     up.click.set(false);
                     up.dblclick.set(false);
                     let (up, bridge) = (up.clone(), bridge.clone());
@@ -4347,8 +4414,9 @@ impl Render for Root {
                             events.push("click");
                         }
                         // From the pressed box: a click there may check a box or its label's radio.
+                        // `hit` is where the release actually landed (for drag targeting).
                         if !events.is_empty() {
-                            bridge.document_from(window, up.down_target.get(), &events);
+                            bridge.document_from(window, up.down_target.get(), up.up_target.get(), &events);
                         }
                     });
                 });
@@ -4357,8 +4425,15 @@ impl Render for Root {
                 // the flag is cleared for the next one.
                 let bridge = bridge_move;
                 window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
-                    if phase == DispatchPhase::Bubble && !moved.moved.replace(false) {
-                        bridge.document(window, &["pointermove", "mousemove"])
+                    match phase {
+                        // Capture runs before any element's bubble handlers: a fresh
+                        // deepest-hit for this move (the recorders in `boxed` fill it).
+                        DispatchPhase::Capture => moved.move_target.set(None),
+                        DispatchPhase::Bubble => {
+                            if !moved.moved.replace(false) {
+                                bridge.document_from(window, None, moved.move_target.get(), &["pointermove", "mousemove"])
+                            }
+                        }
                     }
                 });
                 let wheel = wheel.clone();
@@ -4604,9 +4679,32 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FontClaim, FontFace, Paragraph, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, place_table_cells, reported_padding, sfnt_bytes, split_words, table_group_ends, valid_sfnt, z_priority};
+    use super::{FontClaim, FontFace, Paragraph, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, deepest, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, modifiers_json, place_table_cells, reported_padding, sfnt_bytes, split_words, table_group_ends, valid_sfnt, with_hit, z_priority, dark_appearance};
     use crate::css::props::Ws;
-    use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
+    use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, Modifiers, px};
+
+    #[test]
+    fn pointer_payloads_carry_modifiers_and_the_deepest_hit() {
+        // The host shape JS reads for drag negotiation / ordinary handlers.
+        let mods = Modifiers { control: true, shift: true, alt: false, platform: true, function: false };
+        assert_eq!(modifiers_json(&mods), serde_json::json!({ "ctrlKey": true, "metaKey": true, "shiftKey": true, "altKey": false }));
+        assert_eq!(modifiers_json(&Modifiers::default()), serde_json::json!({ "ctrlKey": false, "metaKey": false, "shiftKey": false, "altKey": false }));
+        // `hit` is present only when a recorder saw an element under the pointer,
+        // and a wired reporter falls back to itself when none did.
+        assert_eq!(with_hit(serde_json::json!({ "clientX": 1 }), Some(7))["hit"], serde_json::json!(7));
+        assert!(with_hit(serde_json::json!({}), None).get("hit").is_none());
+        assert_eq!(deepest(Some(7), 3), 7);
+        assert_eq!(deepest(None, 3), 3);
+    }
+
+    #[test]
+    fn window_appearances_read_as_the_dark_scheme_they_report() {
+        use gpui::WindowAppearance;
+        assert!(dark_appearance(WindowAppearance::Dark));
+        assert!(dark_appearance(WindowAppearance::VibrantDark));
+        assert!(!dark_appearance(WindowAppearance::Light));
+        assert!(!dark_appearance(WindowAppearance::VibrantLight));
+    }
 
     #[test]
     fn reported_padding_keeps_exact_absolute_lengths_and_uses_layout_for_relative_ones() {

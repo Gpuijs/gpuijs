@@ -1157,7 +1157,7 @@ impl Platform for MacPlatform {
         }
     }
 
-    fn write_to_clipboard(&self, item: ClipboardItem) {
+    fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
         use crate::ClipboardEntry;
 
         unsafe {
@@ -1230,6 +1230,9 @@ impl Platform for MacPlatform {
                     .setString_forType(plain_text, NSPasteboardTypeString);
             }
         }
+        // gpuijs patch: the pasteboard calls above report no failure, so a
+        // write that reached them was handed to the OS.
+        true
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
@@ -1804,7 +1807,7 @@ mod tests {
         assert_eq!(platform.read_from_clipboard(), None);
 
         let item = ClipboardItem::new_string("1".to_string());
-        platform.write_to_clipboard(item.clone());
+        assert!(platform.write_to_clipboard(item.clone()));
         assert_eq!(platform.read_from_clipboard(), Some(item));
 
         let item = ClipboardItem {
@@ -1812,7 +1815,7 @@ mod tests {
                 ClipboardString::new("2".to_string()).with_json_metadata(vec![3, 4]),
             )],
         };
-        platform.write_to_clipboard(item.clone());
+        assert!(platform.write_to_clipboard(item.clone()));
         assert_eq!(platform.read_from_clipboard(), Some(item));
 
         let text_from_other_app = "text from other app";

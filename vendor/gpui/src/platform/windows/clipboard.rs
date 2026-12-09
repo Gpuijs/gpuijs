@@ -74,8 +74,13 @@ enum ClipboardFormatType {
     Files,
 }
 
-pub(crate) fn write_to_clipboard(item: ClipboardItem) {
-    with_clipboard(|| write_to_clipboard_inner(item));
+pub(crate) fn write_to_clipboard(item: ClipboardItem) -> bool {
+    // gpuijs patch: `with_clipboard` is `None` when the clipboard could not be
+    // opened, and the inner write reports its own failure as an `Err`.
+    matches!(
+        with_clipboard(|| write_to_clipboard_inner(item)),
+        Some(Ok(()))
+    )
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
