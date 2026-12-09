@@ -224,6 +224,7 @@ Differences from browsers, honestly:
 - **Linux only, for now.** Notifications go to the `org.freedesktop.Notifications` service on the session bus, so a desktop notification daemon must be running (the usual GNOME/KDE/Xfce ones are). With no bus or daemon, the instance fires `error`. On macOS there is no notification machinery wired yet (it needs `UNUserNotificationCenter` and bundle entitlements), so showing fires `error` there too.
 - **`icon` is passed through** as the freedesktop `app_icon`: an icon-theme name or an absolute path. `http(s)` URLs are not fetched.
 - **`silent`** maps to the daemon's `suppress-sound` hint; whether a sound plays is still the daemon's call.
+- **`body` is plain text.** When the daemon advertises `body-markup` (queried once per connection), the host XML-escapes the body before sending it, so tags and entities in it display literally instead of being interpreted as markup.
 - Only the body click (`"default"` action) is offered — no custom action buttons.
 - `close()` dismisses the desktop entry and fires `close` locally at once; the daemon's own confirmation is not waited for.
 

@@ -509,10 +509,16 @@ export class Notification extends EventTarget {
     // JS-side event.
     if (this.tag) {
       const replaced = byTag.get(this.tag);
-      if (replaced && replaced !== this && !replaced._closed) replaced._finish("close");
+      if (replaced && replaced !== this && !replaced._closed) replaced._finish("close", { replaced: true });
       byTag.set(this.tag, this);
     }
-    const win = Window.getFocusedWindow() ?? Window.getAllWindows()[0];
+    // The window this was created in, when the code ran inside a window's scope (the host
+    // attachment exposes it — index.js's renderer scope); the focused window is only the
+    // fallback for code outside any scope, so a background window's notification still
+    // focuses that window on click instead of an unrelated focused one.
+    const scoped = host?.scopedWindow?.();
+    const win =
+      (scoped != null ? Window.fromId(scoped) : null) ?? Window.getFocusedWindow() ?? Window.getAllWindows()[0];
     request({
       t: "notification",
       op: "show",
@@ -538,7 +544,9 @@ export class Notification extends EventTarget {
   close() {
     if (this._closed) return;
     host?.send({ t: "notification", op: "close", nid: this._id, window: 0 });
-    this._finish("close");
+    // Reason 3 ("closed by the app"), mirroring the host's NotificationClosed reason for
+    // a CloseNotification — the daemon's echo of it is deduplicated by `_finish`.
+    this._finish("close", { reason: 3 });
   }
 
   _finish(type, extra = {}) {

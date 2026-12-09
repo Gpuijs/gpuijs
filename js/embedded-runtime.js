@@ -13019,10 +13019,11 @@ class Notification extends EventTarget {
     if (this.tag) {
       const replaced = byTag.get(this.tag);
       if (replaced && replaced !== this && !replaced._closed)
-        replaced._finish("close");
+        replaced._finish("close", { replaced: true });
       byTag.set(this.tag, this);
     }
-    const win = Window.getFocusedWindow() ?? Window.getAllWindows()[0];
+    const scoped = host?.scopedWindow?.();
+    const win = (scoped != null ? Window.fromId(scoped) : null) ?? Window.getFocusedWindow() ?? Window.getAllWindows()[0];
     request({
       t: "notification",
       op: "show",
@@ -13049,7 +13050,7 @@ class Notification extends EventTarget {
     if (this._closed)
       return;
     host?.send({ t: "notification", op: "close", nid: this._id, window: 0 });
-    this._finish("close");
+    this._finish("close", { reason: 3 });
   }
   _finish(type, extra = {}) {
     if (this._closed)
@@ -19660,22 +19661,6 @@ function toHost(msg) {
     open({}, msg.window || 1);
   send(msg);
 }
-attachHost({
-  start: open,
-  started: () => !!send,
-  windowStarted: (id) => opened.has(id),
-  send: toHost,
-  render(element, win) {
-    const id = win?.id ?? 1;
-    const target = instance(id);
-    open({}, id);
-    if (ready)
-      withWindow({ id }, () => target.renderer.render(element));
-    else
-      target.pending = element;
-  }
-});
-var renderer = (id = currentWindow()) => instance(id).renderer;
 var windowContext = new AsyncLocalStorage;
 var documentWindow = 1;
 var currentWindow = () => windowContext.getStore() ?? documentWindow;
@@ -19689,6 +19674,23 @@ function withWindow(win, callback) {
     documentWindow = previous;
   }
 }
+attachHost({
+  start: open,
+  started: () => !!send,
+  windowStarted: (id) => opened.has(id),
+  scopedWindow: () => windowContext.getStore() ?? null,
+  send: toHost,
+  render(element, win) {
+    const id = win?.id ?? 1;
+    const target = instance(id);
+    open({}, id);
+    if (ready)
+      withWindow({ id }, () => target.renderer.render(element));
+    else
+      target.pending = element;
+  }
+});
+var renderer = (id = currentWindow()) => instance(id).renderer;
 function body() {
   return renderer().body;
 }

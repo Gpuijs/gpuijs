@@ -83,22 +83,6 @@ function toHost(msg) {
   send(msg);
 }
 
-attachHost({
-  start: open,
-  started: () => !!send,
-  windowStarted: (id) => opened.has(id),
-  send: toHost,
-  render(element, win) {
-    const id = win?.id ?? 1;
-    const target = instance(id);
-    open({}, id);
-    if (ready) withWindow({ id }, () => target.renderer.render(element));
-    else target.pending = element;
-  },
-});
-
-const renderer = (id = currentWindow()) => instance(id).renderer;
-
 // Stock DOM runtimes ask one global `document` to create nodes. While they mount into a window,
 // those factories belong to that window's renderer; outside a mount the default first window keeps
 // the browser-compatible behavior. AsyncLocalStorage carries that scope through React's concurrent
@@ -118,6 +102,26 @@ export function withWindow(win, callback) {
     documentWindow = previous;
   }
 }
+
+attachHost({
+  start: open,
+  started: () => !!send,
+  windowStarted: (id) => opened.has(id),
+  // The window whose renderer scope this code is running in (see `withWindow` above), or
+  // `null` outside one. Notification uses it to focus the originating window on click,
+  // not whichever is focused now.
+  scopedWindow: () => windowContext.getStore() ?? null,
+  send: toHost,
+  render(element, win) {
+    const id = win?.id ?? 1;
+    const target = instance(id);
+    open({}, id);
+    if (ready) withWindow({ id }, () => target.renderer.render(element));
+    else target.pending = element;
+  },
+});
+
+const renderer = (id = currentWindow()) => instance(id).renderer;
 
 /** The `<body>` node; portals (`createPortal(el, body())`) render into the window through it. */
 export function body() {

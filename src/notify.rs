@@ -53,6 +53,35 @@ pub fn hints(silent: bool) -> Vec<(&'static str, bool)> {
     }
 }
 
+/// Whether a daemon's `GetCapabilities` list advertises markup in the body. A daemon that
+/// does interprets tags/entities there, so a body meant as plain text must be escaped first.
+#[allow(dead_code)]
+pub fn has_body_markup(capabilities: &[String]) -> bool {
+    capabilities
+        .iter()
+        .any(|capability| capability == "body-markup")
+}
+
+/// XML-escapes text for a markup-aware daemon (`&` first, so existing entities stay literal).
+#[allow(dead_code)]
+pub fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// The body as sent to the daemon: escaped when it advertises `body-markup`, unchanged otherwise.
+#[allow(dead_code)]
+pub fn body_for_daemon(body: &str, body_markup: bool) -> String {
+    if body_markup {
+        escape_markup(body)
+    } else {
+        body.to_string()
+    }
+}
+
 /// The live notifications: JS id ↔ freedesktop id, tag → freedesktop id (for `replaces_id`),
 /// and the window a click should focus. Pure bookkeeping; the dbus agent below drives it.
 #[derive(Default)]
@@ -78,6 +107,11 @@ impl Registry {
 
     /// Records a shown notification; when its tag was already live, the displaced JS id is
     /// returned (its desktop entry was replaced, so JS hears `close` for it).
+    ///
+    /// The daemon may reuse the displaced entry's native id for the replacement (same-id
+    /// replacement): the displaced JS id's reverse lookup and window entry must still go,
+    /// or closing the replacement (which only clears its own records) leaks them. The tag
+    /// stays mapped to the replacement either way.
     pub fn register(
         &mut self,
         js_id: u64,
@@ -85,20 +119,43 @@ impl Registry {
         native_id: u32,
         window: Option<AnyWindowHandle>,
     ) -> Option<u64> {
-        let displaced = if tag.is_empty() {
+        let displaced_native = if tag.is_empty() {
             None
         } else {
-            match self.by_tag.insert(tag.into(), native_id) {
-                Some(old) if old != native_id => Some(old),
-                _ => None,
-            }
+            self.by_tag.insert(tag.into(), native_id)
         };
-        let displaced_js = displaced
-            .and_then(|old_native| self.by_native.remove(&old_native))
-            .inspect(|old_js| {
-                self.by_js.remove(old_js);
-                self.windows.remove(old_js);
-            });
+        let mut displaced_js = None;
+        // The JS id the tag pointed at before this registration, even when the native id
+        // is unchanged: evict its reverse/window records (the tag already maps onward).
+        if let Some(old_native) = displaced_native
+            && let Some(old_js) = self.by_native.remove(&old_native)
+            && old_js != js_id
+        {
+            self.by_js.remove(&old_js);
+            self.windows.remove(&old_js);
+            displaced_js = Some(old_js);
+        }
+        // Whoever currently holds this native id (a same-id tagged predecessor was removed
+        // just above; this covers collisions the tag did not name): evict it too, and any
+        // tag of its that still points here — except the tag being registered, which is
+        // the replacement's.
+        if let Some(current_js) = self.by_native.get(&native_id).copied()
+            && current_js != js_id
+        {
+            self.by_native.remove(&native_id);
+            self.by_js.remove(&current_js);
+            self.windows.remove(&current_js);
+            displaced_js = displaced_js.or(Some(current_js));
+            let stale_tags: Vec<String> = self
+                .by_tag
+                .iter()
+                .filter(|(name, id)| **id == native_id && name.as_str() != tag)
+                .map(|(name, _)| name.clone())
+                .collect();
+            for stale in stale_tags {
+                self.by_tag.remove(&stale);
+            }
+        }
         self.by_native.insert(native_id, js_id);
         self.by_js.insert(js_id, native_id);
         if let Some(window) = window {
@@ -242,74 +299,228 @@ async fn session_connection() -> zbus::Result<zbus::Connection> {
         .await
 }
 
-/// Starts the dbus agent on first use and returns its sender. Two tasks, both on gpui's
-/// executor, sharing the registry: commands (shown/closed, replies) and signals (desktop
-/// clicks and dismissals, forwarded). Connections are zbus's own (internal executor), so
-/// awaiting them here does not block the driver threads.
+/// The daemon's capabilities, cached for the lifetime of one connection: whether it
+/// advertises `body-markup` decides if bodies are XML-escaped (see `body_for_daemon`).
+/// A failed query falls back to plain text rather than failing the notification.
+#[cfg(target_os = "linux")]
+async fn capabilities_body_markup(conn: &zbus::Connection) -> bool {
+    match conn
+        .call_method(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            Some("org.freedesktop.Notifications"),
+            "GetCapabilities",
+            &(),
+        )
+        .await
+    {
+        Ok(reply) => match reply.body().deserialize::<Vec<String>>() {
+            Ok(capabilities) => has_body_markup(&capabilities),
+            Err(e) => {
+                eprintln!("[gpuijs] notifications: bad GetCapabilities reply: {e}");
+                false
+            }
+        },
+        Err(e) => {
+            eprintln!("[gpuijs] notifications: GetCapabilities failed: {e}");
+            false
+        }
+    }
+}
+
+/// One session-bus connection with the signal subscription on it, established *before* any
+/// `Notify` goes out over it — and used for both methods and signals. GNOME delivers
+/// `NotificationClosed`/`ActionInvoked` only to the unique name that posted the
+/// notification, so a second connection listening for signals would miss them all.
+/// Capabilities are queried (and thus cached in the caller for this connection's lifetime)
+/// after subscribing, still before the first `Notify`.
+#[cfg(target_os = "linux")]
+async fn establish_connection() -> zbus::Result<(zbus::Connection, zbus::MessageStream, bool)> {
+    use zbus::{MatchRule, MessageStream, message::Type};
+
+    let conn = session_connection().await?;
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .interface("org.freedesktop.Notifications")?
+        .build();
+    let stream = MessageStream::for_match_rule(rule, &conn, Some(64)).await?;
+    let body_markup = capabilities_body_markup(&conn).await;
+    Ok((conn, stream, body_markup))
+}
+
+/// Carries out one agent command on `conn` (the connection signals are subscribed on):
+/// `Show` posts `Notify` (registering the result, and reporting a displaced tag predecessor
+/// as `close` with `replaced`), `Close` dismisses through `CloseNotification`.
+#[cfg(target_os = "linux")]
+async fn handle_command(
+    command: Command,
+    conn: &zbus::Connection,
+    body_markup: bool,
+    registry: &std::sync::Arc<Mutex<Registry>>,
+    bridge: &Bridge,
+) {
+    match command {
+        Command::Show {
+            req,
+            nid,
+            spec,
+            window,
+        } => {
+            let replaces_id = registry.lock().unwrap().replaces_id(&spec.tag);
+            let shown = conn
+                .call_method(
+                    Some("org.freedesktop.Notifications"),
+                    "/org/freedesktop/Notifications",
+                    Some("org.freedesktop.Notifications"),
+                    "Notify",
+                    &notify_args(&spec, replaces_id, body_markup),
+                )
+                .await
+                .and_then(|reply| reply.body().deserialize::<u32>());
+            match shown {
+                Ok(native_id) => {
+                    let displaced = registry
+                        .lock()
+                        .unwrap()
+                        .register(nid, &spec.tag, native_id, window);
+                    if let Some(old) = displaced {
+                        bridge.event(
+                            HTML,
+                            "notification",
+                            json!({ "nid": old, "name": "close", "replaced": true }),
+                        );
+                    }
+                    bridge.event(
+                        HTML,
+                        "notification",
+                        json!({ "req": req, "nid": nid, "nativeId": native_id }),
+                    );
+                }
+                Err(e) => reply_error(bridge, req, nid, &format!("{e}")),
+            }
+        }
+        Command::Close { nid } => {
+            let native_id = registry.lock().unwrap().remove_js(nid);
+            if let Some(native_id) = native_id {
+                let _ = conn
+                    .call_method(
+                        Some("org.freedesktop.Notifications"),
+                        "/org/freedesktop/Notifications",
+                        Some("org.freedesktop.Notifications"),
+                        "CloseNotification",
+                        &native_id,
+                    )
+                    .await;
+            }
+        }
+    }
+}
+
+/// One daemon signal: `NotificationClosed` → DOM `close` (with the freedesktop `reason`),
+/// `ActionInvoked("default")` → `focus` (the notification's window), then DOM `click`.
+#[cfg(target_os = "linux")]
+fn handle_signal(
+    msg: &zbus::Message,
+    registry: &Mutex<Registry>,
+    bridge: &Bridge,
+    focus: impl FnOnce(Option<AnyWindowHandle>),
+) {
+    match parse_signal(msg) {
+        Some(Signal::Closed { id, reason }) => {
+            let nid = registry.lock().unwrap().remove_native(id).map(|(js, _)| js);
+            if let Some(nid) = nid {
+                bridge.event(
+                    HTML,
+                    "notification",
+                    json!({ "nid": nid, "name": "close", "reason": reason }),
+                );
+            }
+        }
+        Some(Signal::ActionInvoked { id, key }) if key == "default" => {
+            let (nid, window) = {
+                let registry = registry.lock().unwrap();
+                (registry.js_for_native(id), registry.window_for_native(id))
+            };
+            if let Some(nid) = nid {
+                focus(window);
+                bridge.event(
+                    HTML,
+                    "notification",
+                    json!({ "nid": nid, "name": "click", "action": key }),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Starts the dbus agent on first use and returns its sender. One task on gpui's executor,
+/// owning one connection: commands (shown/closed, replies) are handled between signal
+/// polls, and the connection — with its signal subscription and cached capabilities — is
+/// established before the first `Notify` and reused for every method and signal after.
+/// Signals arriving while a `Notify` is in flight stay queued in the stream and are
+/// handled after the registration they refer to. A failed (re)connect fails only the
+/// notification that triggered it (an `error` reply); the next command retries.
+/// Connections are zbus's own (internal executor), so awaiting them here does not block
+/// the driver threads.
 #[cfg(target_os = "linux")]
 fn agent_sender(cx: &mut App, bridge: &Bridge) -> Sender {
     let mut slot = agent_slot().lock().unwrap();
     if slot.is_none() {
-        use zbus::{MatchRule, MessageStream, message::Type};
+        use futures::StreamExt;
 
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Command>();
         let registry = std::sync::Arc::new(Mutex::new(Registry::default()));
-        // The signal task: NotificationClosed → DOM `close`, ActionInvoked("default") →
-        // focus the notification's window, then DOM `click`.
-        {
-            let registry = registry.clone();
-            let bridge = bridge.clone();
-            cx.spawn(async move |cx| {
-                let conn = match session_connection().await {
-                    Ok(conn) => conn,
-                    Err(e) => {
-                        eprintln!("[gpuijs] notifications: no session bus for signals: {e}");
-                        return;
-                    }
-                };
-                let rule = match MatchRule::builder()
-                    .msg_type(Type::Signal)
-                    .interface("org.freedesktop.Notifications")
-                {
-                    Ok(rule) => rule.build(),
-                    Err(e) => {
-                        eprintln!("[gpuijs] notifications: bad signal rule: {e}");
-                        return;
-                    }
-                };
-                let mut stream = match MessageStream::for_match_rule(rule, &conn, Some(64)).await {
-                    Ok(stream) => stream,
-                    Err(e) => {
-                        eprintln!("[gpuijs] notifications: listening for signals: {e}");
-                        return;
-                    }
-                };
-                use futures::StreamExt;
-                while let Some(msg) = stream.next().await {
-                    let msg = match msg {
-                        Ok(msg) => msg,
-                        Err(e) => {
-                            eprintln!("[gpuijs] notifications: signal stream ended: {e}");
-                            return;
-                        }
+        let bridge = bridge.clone();
+        cx.spawn(async move |cx| {
+            let mut conn: Option<zbus::Connection> = None;
+            let mut stream: Option<zbus::MessageStream> = None;
+            let mut body_markup = false;
+            loop {
+                if conn.is_none() {
+                    // No connection (yet, or the stream ended): the next command triggers
+                    // (re)establishment, so a missing bus only fails that notification.
+                    let Some(command) = rx.next().await else {
+                        break;
                     };
-                    match parse_signal(&msg) {
-                        Some(Signal::Closed { id, reason }) => {
-                            let nid = registry.lock().unwrap().remove_native(id).map(|(js, _)| js);
-                            if let Some(nid) = nid {
-                                bridge.event(
-                                    HTML,
-                                    "notification",
-                                    json!({ "nid": nid, "name": "close", "reason": reason }),
-                                );
+                    match establish_connection().await {
+                        Ok((fresh, fresh_stream, markup)) => {
+                            conn = Some(fresh);
+                            stream = Some(fresh_stream);
+                            body_markup = markup;
+                            handle_command(
+                                command,
+                                conn.as_ref().unwrap(),
+                                body_markup,
+                                &registry,
+                                &bridge,
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            eprintln!("[gpuijs] notifications: {e}");
+                            if let Command::Show { req, nid, .. } = command {
+                                reply_error(&bridge, req, nid, "no session bus for notifications");
                             }
                         }
-                        Some(Signal::ActionInvoked { id, key }) if key == "default" => {
-                            let (nid, window) = {
-                                let registry = registry.lock().unwrap();
-                                (registry.js_for_native(id), registry.window_for_native(id))
-                            };
-                            if let Some(nid) = nid {
+                    }
+                    continue;
+                }
+                futures::select! {
+                    command = rx.next() => {
+                        let Some(command) = command else { return };
+                        handle_command(
+                            command,
+                            conn.as_ref().unwrap(),
+                            body_markup,
+                            &registry,
+                            &bridge,
+                        )
+                        .await;
+                    }
+                    msg = stream.as_mut().unwrap().next() => {
+                        match msg {
+                            Some(Ok(msg)) => handle_signal(&msg, &registry, &bridge, |window| {
                                 let _ = cx.update(|cx| match window {
                                     Some(window) => {
                                         let _ = window.update(cx, |_, window: &mut Window, _| {
@@ -318,104 +529,35 @@ fn agent_sender(cx: &mut App, bridge: &Bridge) -> Sender {
                                     }
                                     None => cx.activate(true),
                                 });
-                                bridge.event(
-                                    HTML,
-                                    "notification",
-                                    json!({ "nid": nid, "name": "click", "action": key }),
-                                );
+                            }),
+                            Some(Err(e)) => {
+                                eprintln!("[gpuijs] notifications: signal stream ended: {e}");
+                                conn = None;
+                                stream = None;
                             }
-                        }
-                        _ => {}
-                    }
-                }
-            })
-            .detach();
-        }
-        // The command task: connects lazily per show (retried after failures), so a missing
-        // daemon only fails that notification, as an `error` event.
-        {
-            let bridge = bridge.clone();
-            cx.spawn(async move |_| {
-                use futures::StreamExt;
-                let mut conn: Option<zbus::Connection> = None;
-                while let Some(command) = rx.next().await {
-                    match command {
-                        Command::Show {
-                            req,
-                            nid,
-                            spec,
-                            window,
-                        } => {
-                            if conn.is_none() {
-                                conn = session_connection().await.ok();
-                            }
-                            let Some(conn) = &conn else {
-                                reply_error(&bridge, req, nid, "no session bus for notifications");
-                                continue;
-                            };
-                            let replaces_id = registry.lock().unwrap().replaces_id(&spec.tag);
-                            let shown = conn
-                                .call_method(
-                                    Some("org.freedesktop.Notifications"),
-                                    "/org/freedesktop/Notifications",
-                                    Some("org.freedesktop.Notifications"),
-                                    "Notify",
-                                    &notify_args(&spec, replaces_id),
-                                )
-                                .await
-                                .and_then(|reply| reply.body().deserialize::<u32>());
-                            match shown {
-                                Ok(native_id) => {
-                                    let displaced = registry
-                                        .lock()
-                                        .unwrap()
-                                        .register(nid, &spec.tag, native_id, window);
-                                    if let Some(old) = displaced {
-                                        bridge.event(
-                                            HTML,
-                                            "notification",
-                                            json!({ "nid": old, "name": "close", "replaced": true }),
-                                        );
-                                    }
-                                    bridge.event(
-                                        HTML,
-                                        "notification",
-                                        json!({ "req": req, "nid": nid, "nativeId": native_id }),
-                                    );
-                                }
-                                Err(e) => reply_error(&bridge, req, nid, &format!("{e}")),
-                            }
-                        }
-                        Command::Close { nid } => {
-                            let native_id = registry.lock().unwrap().remove_js(nid);
-                            if let (Some(conn), Some(native_id)) = (&conn, native_id) {
-                                let _ = conn
-                                    .call_method(
-                                        Some("org.freedesktop.Notifications"),
-                                        "/org/freedesktop/Notifications",
-                                        Some("org.freedesktop.Notifications"),
-                                        "CloseNotification",
-                                        &native_id,
-                                    )
-                                    .await;
+                            None => {
+                                conn = None;
+                                stream = None;
                             }
                         }
                     }
                 }
-            })
-            .detach();
-        }
+            }
+        })
+        .detach();
         *slot = Some(tx);
     }
     slot.as_ref().unwrap().clone()
 }
 
 /// One `Notify` call's arguments: `(app_name, replaces_id, app_icon, summary, body, actions,
-/// hints, expire_timeout)`, per the freedesktop Notifications spec.
+/// hints, expire_timeout)`, per the freedesktop Notifications spec. The body is XML-escaped
+/// when the daemon advertised `body-markup` (`body_markup`), plain text otherwise.
 #[cfg(target_os = "linux")]
 fn notify_args(
     spec: &Spec,
     replaces_id: u32,
+    body_markup: bool,
 ) -> (
     String,
     u32,
@@ -441,7 +583,7 @@ fn notify_args(
         replaces_id,
         spec.icon.clone(),
         spec.title.clone(),
-        spec.body.clone(),
+        body_for_daemon(&spec.body, body_markup),
         actions(),
         hints,
         EXPIRE_TIMEOUT,
@@ -499,6 +641,47 @@ mod tests {
         assert_eq!(registry.js_for_native(11), Some(2));
     }
 
+    #[gpui::test]
+    fn a_same_id_tag_replacement_leaves_no_stale_records(cx: &mut gpui::TestAppContext) {
+        use gpui::VisualContext as _;
+
+        let first_window = cx.add_empty_window().window_handle();
+        let second_window = cx.add_empty_window().window_handle();
+        let mut registry = Registry::default();
+        assert_eq!(registry.register(1, "chat", 10, Some(first_window)), None);
+
+        // The daemon reuses the same native id for the tagged replacement: the displaced
+        // JS id is still reported, the tag maps to the replacement, and none of the first
+        // notification's records survive.
+        assert_eq!(
+            registry.register(2, "chat", 10, Some(second_window)),
+            Some(1)
+        );
+        assert_eq!(registry.replaces_id("chat"), 10);
+        assert_eq!(registry.js_for_native(10), Some(2));
+        assert_eq!(
+            registry.window_for_native(10).map(|w| w.window_id()),
+            Some(second_window.window_id())
+        );
+        assert!(!registry.by_js.contains_key(&1));
+        assert!(!registry.windows.contains_key(&1));
+
+        // Closing the replacement leaves nothing behind — in particular not the first
+        // notification's reverse lookup, which would resurface as a stale `remove_js`.
+        assert_eq!(registry.remove_js(2), Some(10));
+        assert_eq!(registry.remove_js(1), None);
+        assert_eq!(registry.js_for_native(10), None);
+        assert!(registry.window_for_native(10).is_none());
+        assert_eq!(registry.replaces_id("chat"), 0);
+        assert_eq!(registry.remove_native(10), None);
+        assert!(
+            registry.by_native.is_empty()
+                && registry.by_js.is_empty()
+                && registry.by_tag.is_empty()
+                && registry.windows.is_empty()
+        );
+    }
+
     #[test]
     fn closing_forgets_the_tag() {
         let mut registry = Registry::default();
@@ -511,6 +694,23 @@ mod tests {
         assert_eq!(registry.remove_js(2), Some(11));
         assert_eq!(registry.replaces_id("chat"), 0);
         assert_eq!(registry.remove_js(2), None);
+    }
+
+    #[test]
+    fn the_body_is_escaped_only_when_the_daemon_advertises_body_markup() {
+        let markup = ["actions".to_string(), "body-markup".to_string()];
+        assert!(has_body_markup(&markup));
+        assert!(!has_body_markup(&["actions".to_string()]));
+        assert!(!has_body_markup(&[]));
+
+        // `&` first: text that already looks like an entity stays literal after escaping.
+        assert_eq!(escape_markup("&lt;<b>"), "&amp;lt;&lt;b&gt;");
+        assert_eq!(
+            escape_markup("a<b> & \"q\" 'r'"),
+            "a&lt;b&gt; &amp; &quot;q&quot; &apos;r&apos;"
+        );
+        assert_eq!(body_for_daemon("a<b> &", true), "a&lt;b&gt; &amp;");
+        assert_eq!(body_for_daemon("a<b> &", false), "a<b> &");
     }
 
     #[test]
@@ -577,7 +777,7 @@ mod tests {
             silent: true,
         };
         let (app_name, replaces_id, icon, summary, body, actions, hints, expire) =
-            notify_args(&spec, 42);
+            notify_args(&spec, 42, false);
         assert_eq!(app_name, "Fixture");
         assert_eq!(replaces_id, 42);
         assert_eq!(icon, "dialog-ok");
@@ -589,7 +789,253 @@ mod tests {
         assert!(suppressed);
         assert_eq!(expire, -1);
 
-        let (_, _, _, _, _, _, hints, _) = notify_args(&Spec::default(), 0);
+        let (_, _, _, _, _, _, hints, _) = notify_args(&Spec::default(), 0, false);
         assert!(hints.is_empty());
+
+        // A markup-aware daemon gets the body escaped; a plain one gets it unchanged.
+        let spec = Spec {
+            body: "a<b> & \"q\"".into(),
+            ..Spec::default()
+        };
+        let (_, _, _, _, body, _, _, _) = notify_args(&spec, 0, true);
+        assert_eq!(body, "a&lt;b&gt; &amp; &quot;q&quot;");
+        let (_, _, _, _, body, _, _, _) = notify_args(&spec, 0, false);
+        assert_eq!(body, "a<b> & \"q\"");
+    }
+    /// Records what the fake daemon below was sent, for assertions.
+    #[cfg(target_os = "linux")]
+    struct FakeDaemonState {
+        markup: bool,
+        caps_queries: u32,
+        bodies: Vec<String>,
+        senders: Vec<String>,
+        next_id: u32,
+    }
+
+    /// A minimal `org.freedesktop.Notifications` daemon: it answers `GetCapabilities`,
+    /// records every `Notify` body and its caller's unique name, and — like GNOME —
+    /// sends the resulting `ActionInvoked`/`NotificationClosed` signals *only* to that
+    /// unique name, from inside the `Notify` call (before its reply).
+    #[cfg(target_os = "linux")]
+    struct FakeDaemon {
+        state: std::sync::Arc<Mutex<FakeDaemonState>>,
+    }
+
+    #[cfg(target_os = "linux")]
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl FakeDaemon {
+        fn get_capabilities(&self) -> Vec<String> {
+            let state = &mut self.state.lock().unwrap();
+            state.caps_queries += 1;
+            if state.markup {
+                vec!["body-markup".into()]
+            } else {
+                vec!["actions".into()]
+            }
+        }
+
+        async fn notify(
+            &self,
+            #[zbus(connection)] conn: &zbus::Connection,
+            #[zbus(header)] header: zbus::message::Header<'_>,
+            _app_name: String,
+            replaces_id: u32,
+            _app_icon: String,
+            _summary: String,
+            body: String,
+            _actions: Vec<String>,
+            _hints: HashMap<String, zbus::zvariant::OwnedValue>,
+            _expire_timeout: i32,
+        ) -> u32 {
+            let sender = header.sender().map(|sender| sender.as_str().to_owned());
+            let id = {
+                let mut state = self.state.lock().unwrap();
+                state.bodies.push(body);
+                if let Some(sender) = &sender {
+                    state.senders.push(sender.clone());
+                }
+                if replaces_id != 0 {
+                    replaces_id
+                } else {
+                    state.next_id += 1;
+                    state.next_id
+                }
+            };
+            if let Some(sender) = &sender {
+                let _ = conn
+                    .emit_signal(
+                        Some(sender.as_str()),
+                        "/org/freedesktop/Notifications",
+                        "org.freedesktop.Notifications",
+                        "ActionInvoked",
+                        &(id, "default"),
+                    )
+                    .await;
+                let _ = conn
+                    .emit_signal(
+                        Some(sender.as_str()),
+                        "/org/freedesktop/Notifications",
+                        "org.freedesktop.Notifications",
+                        "NotificationClosed",
+                        &(id, 2u32),
+                    )
+                    .await;
+            }
+            id
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn next_directed_signal(stream: &mut zbus::MessageStream) -> zbus::Message {
+        use futures::StreamExt;
+
+        let (tx, mut rx) = futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let _ = tx.send(());
+        });
+        futures::select! {
+            msg = stream.next() => msg.expect("signal stream ended").expect("signal stream error"),
+            _ = rx => panic!("timed out waiting for a signal addressed to the notifying connection"),
+        }
+    }
+
+    /// The agent's own path, against the fake daemon on a private bus: one connection
+    /// from `establish_connection` (subscribed before `Notify`, capabilities cached per
+    /// connection) carries both the method calls and the signals — which only ever reach
+    /// the notifying connection, so a second listening connection would miss them and
+    /// time out here. Both daemon kinds (markup / plain) are exercised. Skipped when no
+    /// `dbus-daemon` is available to run a private bus.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signals_reach_only_the_connection_that_posted_the_notification() {
+        let Ok(bus) = std::process::Command::new("dbus-daemon")
+            .args(["--session", "--fork", "--print-address=1", "--print-pid=1"])
+            .output()
+        else {
+            return;
+        };
+        if !bus.status.success() {
+            return;
+        }
+        let text = String::from_utf8_lossy(&bus.stdout);
+        let mut lines = text.lines();
+        let (Some(address), Some(pid)) = (lines.next(), lines.next()) else {
+            return;
+        };
+        let (address, pid) = (address.trim().to_string(), pid.trim().to_string());
+        let previous = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+        // SAFETY: this test is the only one reading the session-bus address, and the
+        // previous value is restored below before it returns.
+        unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &address) };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            zbus::block_on(fake_daemon_scenario())
+        }));
+        unsafe {
+            match &previous {
+                Some(value) => std::env::set_var("DBUS_SESSION_BUS_ADDRESS", value),
+                None => std::env::remove_var("DBUS_SESSION_BUS_ADDRESS"),
+            }
+        }
+        let _ = std::process::Command::new("kill").arg(&pid).status();
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+        result.unwrap().expect("fake daemon scenario");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn fake_daemon_scenario() -> zbus::Result<()> {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let state = std::sync::Arc::new(Mutex::new(FakeDaemonState {
+            markup: false,
+            caps_queries: 0,
+            bodies: Vec::new(),
+            senders: Vec::new(),
+            next_id: 0,
+        }));
+        let _daemon = zbus::conn::Builder::session()?
+            .name("org.freedesktop.Notifications")?
+            .serve_at(
+                "/org/freedesktop/Notifications",
+                FakeDaemon {
+                    state: state.clone(),
+                },
+            )?
+            .build()
+            .await?;
+
+        for markup in [true, false] {
+            {
+                let mut state = state.lock().unwrap();
+                state.markup = markup;
+                state.caps_queries = 0;
+                state.bodies.clear();
+                state.senders.clear();
+            }
+            // Exactly what the agent does: establish (subscribe + capabilities) first,
+            // then send commands on that same connection.
+            let (conn, mut stream, advertised) = establish_connection().await?;
+            assert_eq!(advertised, markup);
+            let registry = std::sync::Arc::new(Mutex::new(Registry::default()));
+            let (host_end, _js_end) = std::os::unix::net::UnixStream::pair()?;
+            let bridge = Bridge::new(host_end);
+            let focused = Rc::new(Cell::new(false));
+            handle_command(
+                Command::Show {
+                    req: 1,
+                    nid: 7,
+                    spec: Spec {
+                        title: "T".into(),
+                        body: "a<b> & \"q\"".into(),
+                        tag: "chat".into(),
+                        ..Default::default()
+                    },
+                    window: None,
+                },
+                &conn,
+                advertised,
+                &registry,
+                &bridge,
+            )
+            .await;
+            let native_id = {
+                let state = state.lock().unwrap();
+                assert_eq!(
+                    state.caps_queries, 1,
+                    "capabilities queried once per connection"
+                );
+                assert_eq!(
+                    state.bodies,
+                    [if markup {
+                        "a&lt;b&gt; &amp; &quot;q&quot;"
+                    } else {
+                        "a<b> & \"q\""
+                    }]
+                );
+                assert_eq!(
+                    state.senders,
+                    [conn.unique_name().expect("session name").as_str()]
+                );
+                state.next_id
+            };
+            assert_eq!(registry.lock().unwrap().js_for_native(native_id), Some(7));
+
+            // Both signals were emitted inside Notify — before its reply, hence before
+            // registration — addressed only to this connection and queued in its
+            // stream; draining them now still resolves through the registry.
+            for _ in 0..2 {
+                let msg = next_directed_signal(&mut stream).await;
+                let focused = focused.clone();
+                handle_signal(&msg, &registry, &bridge, move |_window| focused.set(true));
+            }
+            assert!(focused.get(), "the default action focused a window");
+            let registry = registry.lock().unwrap();
+            assert_eq!(registry.js_for_native(native_id), None);
+            assert_eq!(registry.replaces_id("chat"), 0);
+        }
+        Ok(())
     }
 }
