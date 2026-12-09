@@ -180,3 +180,29 @@ test("copy and paste in editable content go through the host's clipboard", async
   expect(html()).toContain("CLIP");
   expect(html()).not.toContain("hello");
 });
+
+test("typing over a select-all keeps the first block's wrapper", async () => {
+  const { key, event, html, text } = await editor("hello");
+  event("caret", { node: text(0).hid, offset: 0 });
+  key("a", { ctrlKey: true });
+  event("textinput", { text: "x" });
+  // A browser replaces the text inside the block; the block itself stays.
+  expect(html()).toBe("<p>x</p>");
+});
+
+test("typing over a select-all of several blocks keeps the first block only", async () => {
+  const { key, event, html, text } = await editor("one", "two");
+  event("caret", { node: text(0).hid, offset: 0 });
+  key("a", { ctrlKey: true });
+  event("textinput", { text: "x" });
+  expect(html()).toBe("<p>x</p>");
+});
+
+test("typing over part of a block's text keeps it in the block", async () => {
+  const { key, event, html, text, root } = await editor("hello");
+  event("caret", { node: text(0).hid, offset: 1 });
+  // select "ell" by dragging: extend the selection with shift+caret
+  event("caret", { node: text(0).hid, offset: 4, extend: true });
+  event("textinput", { text: "X" });
+  expect(html()).toBe("<p>hXo</p>");
+});

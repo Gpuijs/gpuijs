@@ -671,11 +671,24 @@ function edit(host, inputType, fields, run) {
 function deleteSelection(host) {
   const r = selection.live;
   if (!r || r.collapsed) return;
-  const startBlock = blockOf(r.startContainer, host);
+  // The block the caret must land in is the first covered content's, not the range start's own:
+  // a select-all's start is the host itself, whose wrapper must not be the answer.
+  const firstCovered = isText(r.startContainer) ? r.startContainer : kidsOf(r.startContainer)[r.startOffset];
+  const startBlock = firstCovered ? blockOf(firstCovered, host) : blockOf(r.startContainer, host);
   const endBlock = blockOf(r.endContainer, host);
   r.deleteContents();
   const [node, offset] = [r.startContainer, r.startOffset];
   if (startBlock !== endBlock && isInclusiveAncestor(host, endBlock) && isInclusiveAncestor(host, startBlock)) mergeBlocks(startBlock, endBlock);
+  // A selection covering the start block whole deletes its element with the rest — typing over
+  // a select-all then drops bare text into the host. A browser keeps the first block's wrapper:
+  // recreate it empty where the caret is and put the caret inside.
+  if (startBlock !== host && !isInclusiveAncestor(host, startBlock)) {
+    const clone = shallowClone(startBlock);
+    insertAt(node, offset, clone);
+    dom.insert(clone, dom.createElement("br"), null);
+    selection.collapse(clone, 0);
+    return;
+  }
   if (!hasContent(startBlock)) dom.insert(startBlock, dom.createElement("br"), null);
   selection.collapse(node.parent || node === host ? node : startBlock, Math.min(offset, nodeLength(node)));
 }
