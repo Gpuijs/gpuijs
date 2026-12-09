@@ -4,8 +4,8 @@ use futures::channel::oneshot;
 
 use crate::{
     AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, PromptButton, PromptLevel, Render,
-    StatefulInteractiveElement, Styled, div, opaque_grey, white,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PromptButton, PromptLevel,
+    Render, StatefulInteractiveElement, Styled, div, opaque_grey, white,
 };
 
 use super::Window;
@@ -104,6 +104,25 @@ impl Render for FallbackPromptRenderer {
         let prompt = div()
             .cursor_default()
             .track_focus(&self.focus)
+            // gpuijs patch: Enter activates the Ok (default) button and Escape the Cancel
+            // button, as the platform prompts do; without this a keyboard-only dismissal
+            // of a fallback prompt did nothing.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let chosen = if event.keystroke.key.eq("enter") {
+                    this.actions
+                        .iter()
+                        .position(|action| matches!(action, PromptButton::Ok(_)))
+                        .or_else(|| (!this.actions.is_empty()).then_some(0))
+                } else if event.keystroke.key.eq("escape") {
+                    this.actions.iter().position(|action| action.is_cancel())
+                } else {
+                    None
+                };
+                if let Some(ix) = chosen {
+                    cx.stop_propagation();
+                    cx.emit(PromptResponse(ix));
+                }
+            }))
             .w_72()
             .bg(white())
             .rounded_lg()

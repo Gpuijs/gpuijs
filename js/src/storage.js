@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-/** `localStorage`, kept in `file` (JSON) across launches; in memory only without one. */
+/** A `Storage` (`localStorage`/`sessionStorage`): kept in `file` (JSON) across launches, or in memory only when no file is given — which is all `sessionStorage` ever gets, so it writes nothing to disk. */
 export function createStorage(file) {
   let store = new Map();
   try {

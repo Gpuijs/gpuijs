@@ -443,13 +443,38 @@ const dialogCall = (kind) => (win, options) => {
   return request({ t: "dialog", kind, options: (owner || win == null ? options : win) ?? {}, window: owner?.id ?? 0 });
 };
 
+const showMessage = dialogCall("message");
+
 export const dialog = {
-  /** `{ properties: ["openFile" | "openDirectory" | "multiSelections"], buttonLabel }` → `{ canceled, filePaths }`. */
+  /**
+   * `{ properties, buttonLabel, defaultPath, title, filters }` → `{ canceled, filePaths }`
+   * (`error` too when the native panel itself fails, e.g. no portal on Linux).
+   * `properties` is Electron's `openFile`/`openDirectory`/`multiSelections`; `showHiddenFiles`,
+   * `createDirectory` and `securityScopedBookmarks` are accepted but not honoured — see
+   * docs/pages/dialogs.md per platform.
+   */
   showOpenDialog: dialogCall("open"),
-  /** `{ defaultPath }` → `{ canceled, filePath }`. */
+  /** `{ defaultPath, buttonLabel, title, filters }` → `{ canceled, filePath }` (plus `error` as above). */
   showSaveDialog: dialogCall("save"),
-  /** `{ type, message, detail, buttons }` → `{ response, checkboxChecked }`. */
-  showMessageBox: dialogCall("message"),
+  /**
+   * `{ type, message, detail, buttons, defaultId, cancelId, title }` →
+   * `{ response, checkboxChecked }` (`checkboxChecked` is always `false`: no checkbox is shown).
+   */
+  showMessageBox: showMessage,
+  /**
+   * Electron's `showErrorBox(title, content)`: an error message box with a single OK button.
+   * Ours resolves when it is dismissed (Electron's is synchronous `void`); `title` is passed
+   * through but the native prompt has no title slot on Linux/macOS, so the content is the text shown.
+   */
+  showErrorBox: (title, content) =>
+    showMessage({
+      type: "error",
+      title: String(title ?? ""),
+      message: String(content ?? ""),
+      buttons: ["OK"],
+      defaultId: 0,
+      cancelId: 0,
+    }).then(() => {}),
 };
 
 // --- Notification
@@ -652,7 +677,8 @@ export function hostEvent(msg) {
     case "menu-closed":
     case "clipboard":
     case "dialog": {
-      const { t, id, type, req, ...result } = msg;
+      // The host stamps every event with its window; it is not part of these answers.
+      const { t, id, type, req, window: _window, ...result } = msg;
       pending.get(req)?.(result);
       pending.delete(req);
       return true;

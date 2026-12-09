@@ -7,8 +7,9 @@ use std::sync::{Mutex, OnceLock};
 
 use gpui::{
     Action, AnyWindowHandle, App, Bounds, ClipboardItem, DummyKeyboardMapper, KeyBinding,
-    Keystroke, Menu, MenuItem, OsAction, PathPromptOptions, PromptLevel, SystemMenuType,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size,
+    Keystroke, Menu, MenuItem, NewPathPromptOptions, OsAction, PathPromptOptions, PromptButton,
+    PromptLevel, SystemMenuType, TitlebarOptions, Window, WindowBounds, WindowOptions, point, px,
+    size,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -506,6 +507,122 @@ pub fn keystroke(accelerator: &str) -> Option<String> {
     Some(keystroke)
 }
 
+/// Electron's open-dialog `defaultPath` as the folder its panel opens in: the path itself when
+/// it names an existing directory, else its parent (a file path), else the working directory
+/// for a bare file name; `None` when no non-empty `defaultPath` was given.
+fn dialog_initial_directory(options: &Value) -> Option<PathBuf> {
+    let default = options["defaultPath"].as_str().filter(|p| !p.is_empty())?;
+    let path = Path::new(default);
+    if path.is_dir() {
+        return Some(path.to_path_buf());
+    }
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => Some(parent.to_path_buf()),
+        _ => std::env::current_dir().ok(),
+    }
+}
+
+/// Where a save panel starts: `defaultPath` split into folder and suggested file name. A bare
+/// name (or `defaultPath` naming none) starts in `home`, as Electron's does.
+fn dialog_save_target(options: &Value, home: &Path) -> (PathBuf, Option<PathBuf>) {
+    let default = options["defaultPath"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let name = default.file_name().map(PathBuf::from);
+    match default.parent() {
+        Some(dir) if dir != Path::new("") => (dir.to_owned(), name),
+        _ => (home.to_owned(), name),
+    }
+}
+
+fn dialog_open_result(result: Result<Option<Vec<PathBuf>>, String>) -> Value {
+    match result {
+        Ok(Some(paths)) => json!({
+            "canceled": false,
+            "filePaths": paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+        }),
+        Ok(None) => json!({ "canceled": true, "filePaths": [] }),
+        Err(error) => json!({ "canceled": true, "filePaths": [], "error": error }),
+    }
+}
+
+fn dialog_save_result(result: Result<Option<PathBuf>, String>) -> Value {
+    match result {
+        Ok(Some(path)) => json!({ "canceled": false, "filePath": path.to_string_lossy() }),
+        Ok(None) => json!({ "canceled": true, "filePath": "" }),
+        Err(error) => json!({ "canceled": true, "filePath": "", "error": error }),
+    }
+}
+
+/// Electron's message-box `type` as a gpui prompt level (`question`/`none` are `info`: gpui
+/// has no question styling).
+fn dialog_prompt_level(options: &Value) -> PromptLevel {
+    match options["type"].as_str() {
+        Some("warning") => PromptLevel::Warning,
+        Some("error") => PromptLevel::Critical,
+        _ => PromptLevel::Info,
+    }
+}
+
+/// Electron's message-box `buttons` (string labels), defaulting to `["OK"]`.
+fn dialog_button_labels(options: &Value) -> Vec<String> {
+    let mut labels: Vec<String> = options["buttons"]
+        .as_array()
+        .map(|bs| {
+            bs.iter()
+                .filter_map(|b| b.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if labels.is_empty() {
+        labels.push("OK".into());
+    }
+    labels
+}
+
+/// An Electron button index (`defaultId`/`cancelId`) naming one of `len` buttons.
+fn dialog_index(value: &Value, len: usize) -> Option<usize> {
+    value
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|ix| *ix < len)
+}
+
+/// The button that is the cancel button: Electron's `cancelId` when it names a button, else
+/// the first button labelled "cancel" (Electron's default). Unlike `dialog_cancel_index`, no
+/// first-button fallback — marking the default button as Cancel would steal its Enter key.
+fn dialog_cancel_button(options: &Value, labels: &[String]) -> Option<usize> {
+    dialog_index(&options["cancelId"], labels.len())
+        .or_else(|| labels.iter().position(|l| l.eq_ignore_ascii_case("cancel")))
+}
+
+/// The button a prompt that cannot be shown answers with: the cancel button, else the first.
+fn dialog_cancel_index(options: &Value, labels: &[String]) -> Option<usize> {
+    dialog_cancel_button(options, labels).or_else(|| (!labels.is_empty()).then_some(0))
+}
+
+/// `labels` as gpui prompt buttons: `defaultId`'s is the Ok (default) button and `cancelId`'s
+/// the Cancel one, so a platform wires Enter/Esc to them (the fallback renderer does too).
+/// Labels stay verbatim — `PromptButton`'s `&str` conversion would rewrite "OK" to "Ok".
+fn dialog_prompt_buttons(options: &Value, labels: &[String]) -> Vec<PromptButton> {
+    let default = dialog_index(&options["defaultId"], labels.len());
+    let cancel = dialog_cancel_button(options, labels);
+    labels
+        .iter()
+        .enumerate()
+        .map(|(ix, label)| {
+            if Some(ix) == cancel {
+                PromptButton::cancel(label.clone())
+            } else if Some(ix) == default {
+                PromptButton::ok(label.clone())
+            } else {
+                PromptButton::new(label.clone())
+            }
+        })
+        .collect()
+}
+
 /// Electron's open-dialog filters as the extensions a native panel accepts.
 fn dialog_file_types(options: &Value) -> Vec<String> {
     let mut types: Vec<String> = options["filters"]
@@ -550,80 +667,102 @@ fn dialog(
                 multiple: has("multiSelections"),
                 prompt: text("buttonLabel").map(Into::into),
                 file_types,
+                initial_directory: dialog_initial_directory(options),
+                title: text("title").map(Into::into),
             });
             cx.spawn(async move |_| {
-                let paths = paths.await.ok().and_then(Result::ok).flatten();
-                reply(
-                    json!({ "canceled": paths.is_none(), "filePaths": paths.unwrap_or_default() }),
-                );
+                // A panel that could not be shown (on Linux, no file-chooser portal) answers
+                // canceled with the failure named, never silently as a user cancel.
+                let result = paths
+                    .await
+                    .map_err(|_| "dialog was closed".to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+                reply(dialog_open_result(result));
             })
             .detach();
         }
         "save" => {
-            let default = text("defaultPath").map(PathBuf::from).unwrap_or_default();
             let home = std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_default();
-            // A bare name goes in the home folder, as Electron's does.
-            let (dir, name) = match (default.parent(), default.file_name()) {
-                (Some(dir), name) if dir != Path::new("") => (dir.to_owned(), name),
-                (_, name) => (home, name),
-            };
-            let path = cx.prompt_for_new_path(&dir, name.and_then(|n| n.to_str()));
+            let (dir, suggested) = dialog_save_target(options, &home);
+            let path = cx.prompt_for_new_path(
+                &dir,
+                suggested.as_deref().and_then(|p| p.to_str()),
+                &NewPathPromptOptions {
+                    prompt: text("buttonLabel").map(Into::into),
+                    title: text("title").map(Into::into),
+                    file_types: dialog_file_types(options),
+                },
+            );
             cx.spawn(async move |_| {
-                let path = path.await.ok().and_then(Result::ok).flatten();
-                reply(json!({ "canceled": path.is_none(), "filePath": path.unwrap_or_default() }));
+                let result = path
+                    .await
+                    .map_err(|_| "dialog was closed".to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()));
+                reply(dialog_save_result(result));
             })
             .detach();
         }
         "message" => {
-            let level = match options["type"].as_str() {
-                Some("warning") => PromptLevel::Warning,
-                Some("error") => PromptLevel::Critical,
-                _ => PromptLevel::Info,
-            };
-            let mut buttons: Vec<String> = options["buttons"]
-                .as_array()
-                .map(|bs| {
-                    bs.iter()
-                        .filter_map(|b| b.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if buttons.is_empty() {
-                buttons.push("OK".into());
-            }
+            let level = dialog_prompt_level(options);
+            let labels = dialog_button_labels(options);
+            let buttons = dialog_prompt_buttons(options, &labels);
+            let cancel = dialog_cancel_index(options, &labels).unwrap_or(0);
+            let last = labels.len().saturating_sub(1);
             let message = text("message").unwrap_or_default();
             let detail = text("detail");
-            let buttons: Vec<&str> = buttons.iter().map(String::as_str).collect();
-            let answer = if let Some(owner) = window {
+            // `title`, `checkboxLabel`/`checkboxChecked` and `icon` have no slot in gpui's
+            // prompt (message/detail/buttons only), so they are not shown; a checkbox answer
+            // stays `false`. See docs/pages/dialogs.md.
+            // A windowless call prompts in the first open window when there is one (on Linux
+            // that is the fallback renderer; gpui has no windowless prompt there).
+            let owner = window.or_else(|| cx.windows().first().copied());
+            let answer = if let Some(owner) = owner {
                 owner
                     .update(cx, |_, window, cx| {
                         window.prompt(level, &message, detail.as_deref(), &buttons, cx)
                     })
                     .unwrap_or_else(|_| {
                         let (tx, rx) = futures::channel::oneshot::channel();
-                        let _ = tx.send(0);
+                        let _ = tx.send(cancel);
                         rx
                     })
-            } else {
-                // Electron's windowless form is an app-modal alert, not a cancellation.
+            } else if cfg!(target_os = "macos") {
+                // Electron's windowless form is an app-modal alert: macOS has one (NSAlert).
                 cx.prompt(level, &message, detail.as_deref(), &buttons)
+            } else {
+                // gpui's windowless prompt has no implementation on Linux/Windows and would
+                // silently answer the first button; answer the cancel button instead, as if
+                // the user had pressed Esc.
+                eprintln!("[gpuijs] showMessageBox with no open window: answering the cancel button");
+                let (tx, rx) = futures::channel::oneshot::channel();
+                let _ = tx.send(cancel);
+                rx
             };
             cx.spawn(async move |_| {
-                let response = answer.await.unwrap_or(0);
+                let response = answer.await.unwrap_or(cancel).min(last);
                 reply(json!({ "response": response, "checkboxChecked": false }));
             })
             .detach();
         }
-        _ => eprintln!("[gpuijs] unknown dialog: {kind}"),
+        _ => {
+            eprintln!("[gpuijs] unknown dialog: {kind}");
+            reply(json!({ "error": format!("unknown dialog: {kind}") }));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, clipboard_write_result, dialog_file_types, keystroke};
+    use super::{
+        Call, PromptButton, clipboard_write_result, dialog_button_labels, dialog_cancel_index,
+        dialog_file_types, dialog_initial_directory, dialog_open_result, dialog_prompt_buttons,
+        dialog_prompt_level, dialog_save_result, dialog_save_target, keystroke,
+    };
+    use gpui::PromptLevel;
     use serde_json::json;
+    use std::path::Path;
 
     #[test]
     fn clipboard_calls_parse_as_written() {
@@ -675,5 +814,106 @@ mod tests {
         });
         assert_eq!(dialog_file_types(&options), ["jpg", "md", "png"]);
         assert!(dialog_file_types(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn open_default_path_becomes_its_folder() {
+        let temp = std::env::temp_dir();
+        // An existing directory is its own folder; a file path's parent is the folder.
+        assert_eq!(dialog_initial_directory(&json!({ "defaultPath": temp })), Some(temp.clone()));
+        assert_eq!(
+            dialog_initial_directory(&json!({ "defaultPath": temp.join("note.md") })),
+            Some(temp)
+        );
+        // A bare file name opens in the working directory.
+        assert_eq!(
+            dialog_initial_directory(&json!({ "defaultPath": "note.md" })),
+            std::env::current_dir().ok()
+        );
+        assert_eq!(dialog_initial_directory(&json!({})), None);
+        assert_eq!(dialog_initial_directory(&json!({ "defaultPath": "" })), None);
+        assert_eq!(dialog_initial_directory(&json!({ "defaultPath": 3 })), None);
+    }
+
+    #[test]
+    fn save_default_path_splits_into_folder_and_name() {
+        let home = Path::new("/home/tester");
+        let temp = std::env::temp_dir();
+        assert_eq!(
+            dialog_save_target(&json!({ "defaultPath": temp.join("note.md") }), home),
+            (temp.clone(), Some(Path::new("note.md").to_path_buf()))
+        );
+        // As before, a bare name starts in the home folder.
+        assert_eq!(
+            dialog_save_target(&json!({ "defaultPath": "note.md" }), home),
+            (home.to_path_buf(), Some(Path::new("note.md").to_path_buf()))
+        );
+        assert_eq!(dialog_save_target(&json!({}), home), (home.to_path_buf(), None));
+    }
+
+    #[test]
+    fn panel_answers_distinguish_cancel_from_failure() {
+        let picked = std::env::temp_dir().join("note.md");
+        assert_eq!(
+            dialog_open_result(Ok(Some(vec![picked.clone()]))),
+            json!({ "canceled": false, "filePaths": [picked.to_string_lossy()] })
+        );
+        assert_eq!(dialog_open_result(Ok(None)), json!({ "canceled": true, "filePaths": [] }));
+        assert_eq!(
+            dialog_open_result(Err("no portal".into())),
+            json!({ "canceled": true, "filePaths": [], "error": "no portal" })
+        );
+        assert_eq!(
+            dialog_save_result(Ok(Some(picked.clone()))),
+            json!({ "canceled": false, "filePath": picked.to_string_lossy() })
+        );
+        assert_eq!(dialog_save_result(Ok(None)), json!({ "canceled": true, "filePath": "" }));
+        assert_eq!(
+            dialog_save_result(Err("no portal".into())),
+            json!({ "canceled": true, "filePath": "", "error": "no portal" })
+        );
+    }
+
+    #[test]
+    fn message_buttons_map_default_and_cancel_ids() {
+        let options = json!({ "buttons": ["Delete", "Cancel", "Help"], "defaultId": 2, "cancelId": 1 });
+        let labels = dialog_button_labels(&options);
+        let buttons = dialog_prompt_buttons(&options, &labels);
+        assert!(matches!(&buttons[0], PromptButton::Other(label) if label == "Delete"));
+        assert!(matches!(&buttons[1], PromptButton::Cancel(label) if label == "Cancel"));
+        assert!(matches!(&buttons[2], PromptButton::Ok(label) if label == "Help"));
+
+        // Labels stay verbatim: a default "OK" is not rewritten to "Ok".
+        let options = json!({ "buttons": ["OK"], "defaultId": 0 });
+        let labels = dialog_button_labels(&options);
+        let buttons = dialog_prompt_buttons(&options, &labels);
+        assert!(matches!(&buttons[0], PromptButton::Ok(label) if label == "OK"));
+
+        // No buttons at all is Electron's single OK.
+        assert_eq!(dialog_button_labels(&json!({})), ["OK"]);
+        assert_eq!(dialog_button_labels(&json!({ "buttons": [1, null] })), ["OK"]);
+    }
+
+    #[test]
+    fn message_cancel_id_falls_back_to_a_cancel_label_then_the_first_button() {
+        let labels = ["OK".to_string(), "Cancel".to_string()];
+        // An explicit cancelId wins over the label.
+        assert_eq!(dialog_cancel_index(&json!({ "cancelId": 0 }), &labels), Some(0));
+        // Out-of-range and negative ids are ignored, then the "cancel" label answers.
+        assert_eq!(dialog_cancel_index(&json!({ "cancelId": 9 }), &labels), Some(1));
+        assert_eq!(dialog_cancel_index(&json!({ "cancelId": -1 }), &labels), Some(1));
+        let shouting = ["OK".to_string(), "CANCEL".to_string()];
+        assert_eq!(dialog_cancel_index(&json!({}), &shouting), Some(1));
+        // With neither, the first button is the cancel answer (no window to prompt in).
+        assert_eq!(dialog_cancel_index(&json!({}), &labels[..1]), Some(0));
+        assert_eq!(dialog_cancel_index(&json!({}), &[]), None);
+    }
+
+    #[test]
+    fn message_type_maps_to_a_prompt_level() {
+        assert_eq!(dialog_prompt_level(&json!({ "type": "warning" })), PromptLevel::Warning);
+        assert_eq!(dialog_prompt_level(&json!({ "type": "error" })), PromptLevel::Critical);
+        assert_eq!(dialog_prompt_level(&json!({ "type": "question" })), PromptLevel::Info);
+        assert_eq!(dialog_prompt_level(&json!({})), PromptLevel::Info);
     }
 }

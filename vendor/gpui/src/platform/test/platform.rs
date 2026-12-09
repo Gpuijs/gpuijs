@@ -342,6 +342,7 @@ impl Platform for TestPlatform {
         &self,
         directory: &std::path::Path,
         _suggested_name: Option<&str>,
+        _options: &crate::NewPathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<std::path::PathBuf>>> {
         let (tx, rx) = oneshot::channel();
         self.background_executor()

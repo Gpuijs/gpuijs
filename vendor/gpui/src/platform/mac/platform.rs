@@ -7,7 +7,8 @@ use super::{
 use crate::{
     Action, AnyWindowHandle, BackgroundExecutor, ClipboardEntry, ClipboardItem, ClipboardString,
     CursorStyle, ForegroundExecutor, Image, ImageFormat, KeyContext, Keymap, MacDispatcher,
-    MacDisplay, MacWindow, Menu, MenuItem, OsMenu, OwnedMenu, PathPromptOptions, Platform,
+    MacDisplay, MacWindow, Menu, MenuItem, NewPathPromptOptions, OsMenu, OwnedMenu,
+    PathPromptOptions, Platform,
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
     PlatformWindow, PromptButton, PromptLevel, Result, SemanticVersion, SystemMenuType, Task,
     WindowAppearance, WindowParams, hash,
@@ -762,6 +763,16 @@ impl Platform for MacPlatform {
                     if let Some(prompt) = options.prompt {
                         let _: () = msg_send![panel, setPrompt: ns_string(&prompt)];
                     }
+                    // gpuijs patch: the caller's title and starting folder. `msg_send` rather
+                    // than the typed setters, which cocoa only declares on NSSavePanel.
+                    if let Some(title) = &options.title {
+                        let _: () = msg_send![panel, setTitle: ns_string(title.as_str())];
+                    }
+                    if let Some(directory) = &options.initial_directory {
+                        let path = ns_string(directory.to_string_lossy().as_ref());
+                        let url = NSURL::fileURLWithPath_isDirectory_(nil, path, true.to_objc());
+                        let _: () = msg_send![panel, setDirectoryURL: url];
+                    }
                     if !options.file_types.is_empty() {
                         let types: Vec<id> = options
                             .file_types
@@ -783,9 +794,11 @@ impl Platform for MacPlatform {
         &self,
         directory: &Path,
         suggested_name: Option<&str>,
+        options: &NewPathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         let directory = directory.to_owned();
         let suggested_name = suggested_name.map(|s| s.to_owned());
+        let options = options.clone();
         let (done_tx, done_rx) = oneshot::channel();
         self.foreground_executor()
             .spawn(async move {
@@ -798,6 +811,15 @@ impl Platform for MacPlatform {
                     if let Some(suggested_name) = suggested_name {
                         let name_string = ns_string(&suggested_name);
                         let _: () = msg_send![panel, setNameFieldStringValue: name_string];
+                    }
+
+                    // gpuijs patch: the caller's button label and title. File-type filters are
+                    // not wired here (NSSavePanel takes content types, not extensions).
+                    if let Some(prompt) = &options.prompt {
+                        let _: () = msg_send![panel, setPrompt: ns_string(prompt.as_str())];
+                    }
+                    if let Some(title) = &options.title {
+                        let _: () = msg_send![panel, setTitle: ns_string(title.as_str())];
                     }
 
                     let done_tx = Cell::new(Some(done_tx));

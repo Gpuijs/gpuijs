@@ -752,6 +752,9 @@ for (const type of "input change click keydown keyup focus blur submit selection
 }
 
 g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
+// A session is one app run (single process, no tabs to isolate), so `sessionStorage` is the same
+// Storage over no file: full API, nothing written to disk, empty again next launch.
+g.sessionStorage = createStorage();
 
 g.navigator ??= {};
 g.navigator.language ??= "en-US";
