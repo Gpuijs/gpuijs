@@ -160,6 +160,19 @@ test("clipboard writes and reads text through the host; items keep an HTML form 
   await expect(failed).rejects.toMatchObject({ name: "NotAllowedError", message: "denied" });
 });
 
+test("clipboard.write with only unsupported types rejects without touching the clipboard; a refused host write rejects too", async () => {
+  const writesBefore = sent.filter((m) => m.t === "clipboard" && m.op === "write").length;
+  const imageOnly = new ClipboardItem({ "image/png": new Blob(["png"], { type: "image/png" }) });
+  await expect(clipboard.write([imageOnly])).rejects.toMatchObject({ name: "NotAllowedError" });
+  expect(sent.filter((m) => m.t === "clipboard" && m.op === "write").length).toBe(writesBefore);
+
+  // The host answering `error` (e.g. a dropped Wayland write) makes the write reject.
+  const refused = clipboard.writeText("hello");
+  expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "hello", window: 0 });
+  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req, error: "writing to the clipboard failed" });
+  await expect(refused).rejects.toMatchObject({ name: "NotAllowedError", message: "writing to the clipboard failed" });
+});
+
 test("window-all-closed is emitted and quits by default only when unhandled", async () => {
   const { app } = await import("./native.js");
   const before = sent.length;

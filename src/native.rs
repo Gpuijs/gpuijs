@@ -279,14 +279,24 @@ pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: 
     }
 }
 
+/// The host answer to a clipboard write: success only when the write was actually
+/// handed to the OS (a Wayland write with no focused window/serial is dropped by
+/// the platform and must not report false success), so JS rejects `NotAllowedError`.
+fn clipboard_write_result(written: bool) -> Value {
+    if written {
+        json!({})
+    } else {
+        json!({ "error": "writing to the clipboard failed" })
+    }
+}
+
 /// `navigator.clipboard`: the same gpui clipboard the editing path uses (`src/input.rs`).
 /// A read with no text on the clipboard answers `null`, which JS reads as `""`.
 fn clipboard(req: u64, op: &str, text: Option<String>, bridge: &Bridge, cx: &mut App) {
     let result = match op {
-        "write" => {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.unwrap_or_default()));
-            json!({})
-        }
+        "write" => clipboard_write_result(
+            cx.write_to_clipboard(ClipboardItem::new_string(text.unwrap_or_default())),
+        ),
         "read" => json!({ "text": cx.read_from_clipboard().and_then(|item| item.text()) }),
         other => json!({ "error": format!("unknown clipboard op: {other}") }),
     };
@@ -558,7 +568,7 @@ fn dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::{Call, dialog_file_types, keystroke};
+    use super::{Call, clipboard_write_result, dialog_file_types, keystroke};
     use serde_json::json;
 
     #[test]
@@ -575,6 +585,16 @@ mod tests {
             panic!("not a clipboard call");
         };
         assert_eq!((req, op.as_str(), text), (8, "read", None));
+    }
+
+    #[test]
+    fn clipboard_write_answers_error_only_when_the_write_was_dropped() {
+        assert_eq!(clipboard_write_result(true), json!({}));
+        assert_eq!(
+            clipboard_write_result(false),
+            json!({ "error": "writing to the clipboard failed" }),
+            "a dropped write (e.g. Wayland with no focus/serial) must not report success"
+        );
     }
 
     #[test]

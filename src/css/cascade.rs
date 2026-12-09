@@ -1090,13 +1090,22 @@ impl Walk<'_> {
         };
         let mut b = Builder::new(ctx, self.fonts);
         b.parent_areas = parent.grid_areas.clone();
-        // `color-scheme` before anything else, wherever it was declared: this element's
-        // `light-dark()`s and system colors resolve against its used scheme. Applying it
-        // here and again in the early pass is safe: it only assigns.
-        for p in resolved.iter().filter(|p| matches!(p, Property::ColorScheme(_))) {
+        // The winning `color-scheme` (the last in cascade order) before anything else,
+        // wherever it was declared: this element's `light-dark()`s and system colors
+        // resolve against its used scheme. Losing declarations must not be applied
+        // at all — re-applying one in the early pass below would resolve an earlier
+        // `color` against the losing scheme — so exclude `color-scheme` there too.
+        if let Some(p) = resolved
+            .iter()
+            .rev()
+            .find(|p| matches!(p, Property::ColorScheme(_)))
+        {
             b.apply_early(p);
         }
-        let rest: Vec<&Property> = resolved.iter().filter(|p| !b.apply_early(p)).collect();
+        let rest: Vec<&Property> = resolved
+            .iter()
+            .filter(|p| !matches!(p, Property::ColorScheme(_)) && !b.apply_early(p))
+            .collect();
         for p in rest {
             b.apply(p);
         }
@@ -1152,8 +1161,18 @@ impl Walk<'_> {
                     let props = resolve(block.declarations.iter(), &lookup, parent.backdrop);
                     let mut kb = Builder::new(ctx, self.fonts);
                     kb.keyframe = true;
-                    let rest: Vec<&Property> =
-                        props.iter().filter(|p| !kb.apply_early(p)).collect();
+                    // As in the base cascade: only the winning `color-scheme`, first.
+                    if let Some(p) = props
+                        .iter()
+                        .rev()
+                        .find(|p| matches!(p, Property::ColorScheme(_)))
+                    {
+                        kb.apply_early(p);
+                    }
+                    let rest: Vec<&Property> = props
+                        .iter()
+                        .filter(|p| !matches!(p, Property::ColorScheme(_)) && !kb.apply_early(p))
+                        .collect();
                     for p in rest {
                         kb.apply(p);
                     }
@@ -1439,8 +1458,9 @@ fn resolve<'a>(
                         let color = CssColor::RGBA(RGBA::new(byte(c.r), byte(c.g), byte(c.b), c.a));
                         resolved.push(Property::BackgroundColor(color));
                     }
-                    // `color-scheme: initial`/`revert` is `normal` (the media scheme), not
-                    // the parent's: an inherited `dark`-only ancestor must not survive it.
+                    // `color-scheme: initial`/`revert` is `normal` (neither scheme, so
+                    // used light), not the parent's: an inherited `dark`-only ancestor
+                    // must not survive it.
                     if matches!(u.property_id, PropertyId::ColorScheme)
                         && matches!(text.trim(), "initial" | "revert" | "revert-layer")
                     {

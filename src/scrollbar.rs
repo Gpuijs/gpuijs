@@ -35,8 +35,8 @@ pub const DEFAULT_THUMB: Hsla = Hsla {
     a: 0.55,
 };
 
-/// The same, in a dark used scheme (`color-scheme: dark` or a dark system): the light
-/// counterpart, so a dark subtree's scrollbars don't keep a light-scheme thumb.
+/// The same, in a dark used scheme (`color-scheme: dark`, or `light dark` under a dark
+/// system): the light counterpart, so a dark subtree's scrollbars don't keep a light thumb.
 pub const DARK_THUMB: Hsla = Hsla {
     h: 0.0,
     s: 0.0,

@@ -306,9 +306,21 @@ fn color_scheme_drives_light_dark_system_colors_and_ua_controls() {
     // Both schemes: the media preference decides.
     assert_eq!(bg(&format!(".outer {{ color-scheme: light dark }} {shades}"), DARK_MEDIA).0, Some(gpui::black()));
     assert_eq!(bg(&format!(".outer {{ color-scheme: light dark }} {shades}"), WIDE).0, Some(gpui::white()));
-    // `normal` and `initial` reset an inherited scheme to the media's.
+    // `normal` and `initial` reset an inherited scheme to no schemes: light in any system.
     assert_eq!(bg(&format!(".outer {{ color-scheme: dark }} .c {{ color-scheme: normal }} {shades}"), WIDE).0, Some(gpui::white()));
     assert_eq!(bg(&format!(".outer {{ color-scheme: dark }} .c {{ color-scheme: initial }} {shades}"), WIDE).0, Some(gpui::white()));
+    assert_eq!(bg(&format!(".outer {{ color-scheme: dark }} .c {{ color-scheme: normal }} {shades}"), DARK_MEDIA).0, Some(gpui::white()), "`normal` never follows the system into dark");
+    // No scheme at all (`normal` by default) likewise stays light under a dark system:
+    // opted-in `light dark` above flips, a hardcoded light surface keeps light text.
+    assert_eq!(
+        bg(shades, DARK_MEDIA),
+        (Some(gpui::white()), false, ColorScheme::default()),
+        "a dark system alone does not flip `light-dark()` for `normal`"
+    );
+    let c = styles(".c { background-color: white }", "", "c", None, DARK_MEDIA).remove(&3).unwrap();
+    assert_eq!(fill_color(&c.base.background), Some(gpui::white()));
+    assert_eq!(c.color, gpui::black(), "default text on an author light background stays black under a dark system");
+    assert!(!c.dark);
     // Through a variable, as theme scaffolds write it.
     assert_eq!(bg(&format!(":root {{ --s: dark }} .c {{ color-scheme: var(--s) }} {shades}"), WIDE).0, Some(gpui::black()));
     // System colors follow the used scheme too.
@@ -326,6 +338,39 @@ fn color_scheme_drives_light_dark_system_colors_and_ua_controls() {
     let out = compute(&tree, &Stylesheet::parse("").unwrap(), &WIDE, &|_| Some(0.5));
     assert_eq!(fill_color(&out[&2].base.background), Some(gpui::white()), "unchanged in a light scheme");
     assert_eq!(out[&2].color, gpui::black());
+    // A dark system alone must not flip the UA controls: with no opt-in they stay light.
+    let out = compute(&tree, &Stylesheet::parse("").unwrap(), &DARK_MEDIA, &|_| Some(0.5));
+    assert_eq!(fill_color(&out[&2].base.background), Some(gpui::white()), "no opt-in: light controls under a dark system");
+    assert_eq!(out[&2].color, gpui::black());
+    assert!(!out[&2].dark);
+    // Opting the document in (`light dark`) is the author's choice, and then they flip.
+    let out = compute(&tree, &Stylesheet::parse("body { color-scheme: light dark }").unwrap(), &DARK_MEDIA, &|_| Some(0.5));
+    assert_eq!(fill_color(&out[&2].base.background), rgb(0x3b as f32 / 255.0, 0x3b as f32 / 255.0, 0x3b as f32 / 255.0), "opted in: dark controls under a dark system");
+    assert_eq!(out[&2].color, gpui::white());
+}
+
+#[test]
+fn winning_color_scheme_resolves_early_color_and_background() {
+    use super::props::ColorScheme;
+    // Inline `dark` beats the rule's `light`: both the early `color` and the later
+    // `background` must resolve dark (white on black), not `color` against the loser.
+    let css = ".c { color-scheme: light; color: light-dark(black, white); background: light-dark(white, black) }";
+    let s = styles(css, "", "c", Some("color-scheme: dark"), WIDE);
+    let c = &s[&3];
+    assert_eq!(c.color_scheme, ColorScheme { light: false, dark: true });
+    assert!(c.dark);
+    assert_eq!(c.color, gpui::white(), "white text under the winning dark scheme");
+    assert_eq!(text_color(c), rgb(1.0, 1.0, 1.0));
+    assert_eq!(fill_color(&c.base.background), Some(gpui::black()), "black background under the winning dark scheme");
+    // The reverse: inline `light` beats a rule's `dark`, in a dark system.
+    let css = ".c { color-scheme: dark; color: light-dark(black, white); background: light-dark(white, black) }";
+    let dark = Env { width: 1024.0, height: 768.0, dark: true };
+    let s = styles(css, "", "c", Some("color-scheme: light"), dark);
+    let c = &s[&3];
+    assert_eq!(c.color_scheme, ColorScheme { light: true, dark: false });
+    assert!(!c.dark);
+    assert_eq!(c.color, gpui::black(), "black text under the winning light scheme");
+    assert_eq!(fill_color(&c.base.background), Some(gpui::white()), "white background under the winning light scheme");
 }
 
 #[test]

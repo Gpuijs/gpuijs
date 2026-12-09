@@ -399,8 +399,9 @@ impl Platform for TestPlatform {
         *self.current_primary_item.lock() = Some(item);
     }
 
-    fn write_to_clipboard(&self, item: ClipboardItem) {
+    fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
         *self.current_clipboard_item.lock() = Some(item);
+        true
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

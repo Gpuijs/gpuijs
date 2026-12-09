@@ -68,7 +68,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | --- | --- |
 | Lengths | `px`, `rem` (16px), `em`, `%`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `svh`/`lvh`/`dvh` and friends (all the window size), `pt`, `in`, `cm`, `mm` |
 | Math | `calc()` (lengths mixed with percentages), `min()`, `max()`, `clamp()`, `abs()` |
-| Colors | Named colors, hex, `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()`, `currentColor`, `transparent`, `light-dark()` (follows the element's used `color-scheme`, which defaults to the system appearance) |
+| Colors | Named colors, hex, `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`, `color-mix()`, `currentColor`, `transparent`, `light-dark()` (dark only when the element's used `color-scheme` includes dark; `normal` is light) |
 | Angles and times | `deg`, `rad`, `grad`, `turn`, `s`, `ms` |
 | Easing | `linear`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, `cubic-bezier()`, `steps()` |
 
@@ -111,7 +111,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | Property | Notes |
 | --- | --- |
 | `color` | Yes |
-| `color-scheme` | `normal`, `light`, `dark`, `light dark` (an `only` is accepted and changes nothing). Inherited. One scheme alone pins the used scheme — `light-dark()`, the system colors, the UA defaults for form controls and `dialog`, and an uncolored scrollbar thumb resolve against it however the system is set; `light dark` and `normal` follow the system appearance |
+| `color-scheme` | `normal`, `light`, `dark`, `light dark` (an `only` is accepted and changes nothing). Inherited. One scheme alone pins the used scheme — `light-dark()`, the system colors, the UA defaults for form controls and `dialog`, and an uncolored scrollbar thumb resolve against it however the system is set; `light dark` follows the system appearance, while `normal` (no scheme) stays light until the element opts in with `dark` or `light dark` |
 | `font-family` | Installed fonts, including on an inline span inside a paragraph (it lays out as its own inline boxes, as a span of another size does). `system-ui`, `-apple-system` and `BlinkMacSystemFont` map to the system UI font. |
 | `font-size`, `font-weight`, `font-style` | Yes |
 | `line-height` | Numbers, lengths and percentages |

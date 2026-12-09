@@ -13011,8 +13011,12 @@ var clipboard = {
     const [item] = items ?? [];
     if (!item || typeof item.getType !== "function")
       throw new TypeError("clipboard.write needs a ClipboardItem");
-    const html = item.types?.includes("text/html") ? await asText(await item.getType("text/html")) : null;
-    const plain = item.types?.includes("text/plain") ? await asText(await item.getType("text/plain")) : (html ?? "").replace(/<[^>]*>/g, "");
+    const types = (item.types ?? []).map((type) => String(type).toLowerCase());
+    if (!types.includes("text/plain") && !types.includes("text/html")) {
+      throw clipboardError("clipboard.write: item has no text/plain or text/html representation");
+    }
+    const html = types.includes("text/html") ? await asText(await item.getType("text/html")) : null;
+    const plain = types.includes("text/plain") ? await asText(await item.getType("text/plain")) : (html ?? "").replace(/<[^>]*>/g, "");
     await clipboardWrite(plain);
     richCopy = html == null ? null : { plain, html };
   },

@@ -133,7 +133,8 @@ pub struct Ctx {
     pub vw: f32,
     pub vh: f32,
     /// Whether the media preference is dark (`prefers-color-scheme`): what an element
-    /// with no (or both) schemes in its `color-scheme` uses.
+    /// supporting both schemes in its `color-scheme` uses. `normal` (neither) is light:
+    /// the system preference alone never flips it to dark.
     pub media_dark: bool,
     /// Inherited `color-scheme`: the schemes this element supports.
     pub color_scheme: ColorScheme,
@@ -161,13 +162,15 @@ pub struct ColorScheme {
 }
 
 impl ColorScheme {
-    /// The used scheme: a lone supported scheme wins; both or neither follow the
-    /// media preference, as `color-scheme: light dark` does.
+    /// The used scheme: a lone supported scheme wins; supporting both follows the
+    /// media preference, as `color-scheme: light dark` does. Neither (`normal`) is
+    /// always light — dark requires opting in with `dark` or `light dark`, so the
+    /// system preference cannot flip controls on a hardcoded light background.
     pub fn used_dark(self, preferred_dark: bool) -> bool {
         match (self.light, self.dark) {
-            (true, false) => false,
             (false, true) => true,
-            _ => preferred_dark,
+            (true, true) => preferred_dark,
+            _ => false,
         }
     }
 }
@@ -1137,7 +1140,8 @@ impl<'f> Builder<'f> {
                 self.ctx.rtl = matches!(direction, CssDirection::Rtl);
             }
             // Early so this element's own `light-dark()`s (its `color` above included)
-            // resolve against its used scheme, whatever the declaration order.
+            // resolve against its used scheme, whatever the declaration order. The
+            // cascade applies only the winning declaration (see `cascade.rs`).
             Property::ColorScheme(scheme) => self.apply_color_scheme(*scheme),
             _ => return false,
         }

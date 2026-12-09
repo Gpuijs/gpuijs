@@ -50,8 +50,10 @@ details:not([open]) > :not(summary) { display: none; }
 summary { display: list-item; list-style-type: disclosure-closed; list-style-position: inside; cursor: default; }
 details[open] > summary { list-style-type: disclosure-open; }
 /* Form controls as Chrome draws them unstyled (Tailwind's preflight resets all of this).
-   The colors follow the element's used color scheme, so `color-scheme: dark` (or a dark
-   system) draws them dark and a `light`-only subtree keeps its light controls. */
+   The colors follow the element's used color scheme: dark only when that scheme includes
+   dark (`color-scheme: dark`, or `light dark` under a dark system). `normal` stays light —
+   this sheet does not opt the document in, so a dark system alone must not flip controls
+   on a hardcoded light background. */
 input, textarea, select, button { font-size: 13.333px; color: light-dark(#000, #fff); }
 input, textarea, select { border: 1px solid #767676; border-radius: 2px; background-color: light-dark(#fff, #3b3b3b); }
 input, textarea { padding: 1px 2px; }
