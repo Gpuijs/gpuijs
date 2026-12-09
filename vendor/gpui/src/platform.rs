@@ -526,6 +526,14 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// gpuijs patch: undoes `minimize`. The default does nothing, for the
     /// platforms that don't report minimized state.
     fn unminimize(&self) {}
+    /// gpuijs patch: whether the window is shown — not withdrawn by
+    /// `hide_window` — as opposed to `on_visibility_change`'s occlusion
+    /// (minimized, covered, another Space): a minimized or covered window
+    /// is still shown. `None` on platforms that don't track it; callers
+    /// then keep their own optimistic shown state.
+    fn is_shown(&self) -> Option<bool> {
+        None
+    }
     /// gpuijs patch: called when the maximized, fullscreen or minimized
     /// state changes (X11 `_NET_WM_STATE`, Wayland xdg configure), beyond
     /// what resize/move/focus callbacks already carry. Platforms that

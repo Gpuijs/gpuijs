@@ -12589,6 +12589,7 @@ class Window extends EventEmitter {
     this.title = options.title ?? appName();
     this.state = initialState();
     this._reportedBounds = null;
+    this._pendingBlurTimer = null;
     this.destroyed = false;
     windows.set(this.id, this);
     if (host.windowStarted?.(this.id) && Object.keys(options).length) {
@@ -12708,6 +12709,21 @@ class Window extends EventEmitter {
       host.send({ t: "win", op, arg, window: this.id });
   }
 }
+var BLUR_HOLD_MS = 50;
+function flushPendingBlur(win) {
+  if (!win._pendingBlurTimer)
+    return;
+  clearTimeout(win._pendingBlurTimer);
+  win._pendingBlurTimer = null;
+  if (win.destroyed)
+    return;
+  win.emit("blur");
+  app.emit("browser-window-blur", {}, win);
+}
+function flushAllPendingBlurs() {
+  for (const win of windows.values())
+    flushPendingBlur(win);
+}
 function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const current = windows.get(windowId ?? 1);
   if (!current || current.destroyed)
@@ -12715,6 +12731,8 @@ function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const prev = current.state;
   current.state = { ...prev, ...next };
   if (name === "close") {
+    clearTimeout(current._pendingBlurTimer);
+    current._pendingBlurTimer = null;
     current.emit("close", { preventDefault() {} });
     current.destroyed = true;
     windows.delete(current.id);
@@ -12727,7 +12745,8 @@ function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const moved = hasBaseline && next.bounds && (next.bounds.x !== prevBounds.x || next.bounds.y !== prevBounds.y);
   if (next.bounds)
     current._reportedBounds = { ...next.bounds };
-  const focusedNow = ("focused" in next ? next.focused : prev.focused) && !current.state.minimized;
+  const withdrawnNow = "visible" in next && !next.visible;
+  const focusedNow = ("focused" in next ? next.focused : prev.focused) && !current.state.minimized && !withdrawnNow;
   current.state.focused = focusedNow;
   if (name === "ready-to-show") {
     current.emit("ready-to-show");
@@ -12744,15 +12763,25 @@ function windowEvent({ t, id, type, window: windowId, name, ...next }) {
     current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
   if ("minimized" in next && next.minimized !== prev.minimized)
     current.emit(next.minimized ? "minimize" : "restore");
+  if ("visible" in next && next.visible !== prev.visible)
+    current.emit(next.visible ? "show" : "hide");
+  const minimizedNow = "minimized" in next && next.minimized && !prev.minimized;
   if (focusedNow && !prev.focused) {
+    flushAllPendingBlurs();
     for (const other of windows.values())
       if (other !== current)
         other.state.focused = false;
     current.emit("focus");
     app.emit("browser-window-focus", {}, current);
   } else if (!focusedNow && prev.focused) {
-    current.emit("blur");
-    app.emit("browser-window-blur", {}, current);
+    if (minimizedNow) {
+      current.emit("blur");
+      app.emit("browser-window-blur", {}, current);
+    } else {
+      current._pendingBlurTimer = setTimeout(() => flushPendingBlur(current), BLUR_HOLD_MS);
+    }
+  } else if (minimizedNow) {
+    flushPendingBlur(current);
   }
 }
 var ROLES = {

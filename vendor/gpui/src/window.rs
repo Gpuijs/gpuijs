@@ -4621,6 +4621,13 @@ impl Window {
         self.platform_window.unminimize();
     }
 
+    /// gpuijs patch: whether the window is shown (not withdrawn by
+    /// `hide_window`), where the platform tracks it
+    /// (see `PlatformWindow::is_shown`).
+    pub fn is_window_shown(&self) -> Option<bool> {
+        self.platform_window.is_shown()
+    }
+
     /// Toggle full screen status on the current window at the platform level.
     pub fn toggle_fullscreen(&self) {
         self.platform_window.toggle_fullscreen();
