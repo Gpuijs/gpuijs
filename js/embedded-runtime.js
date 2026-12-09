@@ -17363,12 +17363,20 @@ function deleteSelection(host) {
   const r = selection.live;
   if (!r || r.collapsed)
     return;
-  const startBlock = blockOf(r.startContainer, host);
+  const firstCovered = isText(r.startContainer) ? r.startContainer : kidsOf(r.startContainer)[r.startOffset];
+  const startBlock = firstCovered ? blockOf(firstCovered, host) : blockOf(r.startContainer, host);
   const endBlock = blockOf(r.endContainer, host);
   r.deleteContents();
   const [node, offset] = [r.startContainer, r.startOffset];
   if (startBlock !== endBlock && isInclusiveAncestor(host, endBlock) && isInclusiveAncestor(host, startBlock))
     mergeBlocks(startBlock, endBlock);
+  if (startBlock !== host && !isInclusiveAncestor(host, startBlock)) {
+    const clone = shallowClone(startBlock);
+    insertAt(node, offset, clone);
+    dom.insert(clone, dom.createElement("br"), null);
+    selection.collapse(clone, 0);
+    return;
+  }
   if (!hasContent(startBlock))
     dom.insert(startBlock, dom.createElement("br"), null);
   selection.collapse(node.parent || node === host ? node : startBlock, Math.min(offset, nodeLength(node)));
