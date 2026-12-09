@@ -410,6 +410,34 @@ fn registered_non_inherited_property_uses_initial() {
 }
 
 #[test]
+fn inherited_custom_properties_keep_their_declaring_elements_resolved_value() {
+    // GitHub Desktop's app menu: the pane aliases `--background-color` to a variable whose own
+    // resolution at `:root` already used the root `--background-color`. Re-resolving the inherited
+    // chain in the pane makes a cycle and loses the menu background.
+    let css = ":root { --background-color: white; --toolbar-active: var(--background-color); --menu-bg: var(--toolbar-active) } .menu { --background-color: var(--menu-bg); background: var(--background-color) }";
+    let c = inner(css, "menu");
+    assert_eq!(fill_color(&c.base.background), Some(gpui::white()));
+}
+
+#[test]
+fn custom_properties_in_one_declaration_block_are_order_independent() {
+    let c = inner(".x { background: var(--c); --c: white }", "x");
+    assert_eq!(fill_color(&c.base.background), Some(gpui::white()));
+}
+
+#[test]
+fn failed_custom_property_override_does_not_fall_back_to_the_parent_value() {
+    let c = inner(":root { --x: red } .x { --x: var(--missing); background: var(--x, blue) }", "x");
+    assert_eq!(fill_color(&c.base.background), rgb(0.0, 0.0, 1.0));
+}
+
+#[test]
+fn custom_properties_resolve_forward_references_on_the_declaring_element() {
+    let c = inner(".x { --a: var(--b); --b: white; background: var(--a) }", "x");
+    assert_eq!(fill_color(&c.base.background), Some(gpui::white()));
+}
+
+#[test]
 fn svg_mask_image_replaces_the_solid_icon_background() {
     let css = ".x { --icon: url('data:image/svg+xml;utf8,<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0h10v10z\"/></svg>'); background-color: red; mask-image: var(--icon) }";
     let c = inner(css, "x");

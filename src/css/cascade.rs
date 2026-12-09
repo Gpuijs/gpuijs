@@ -1146,9 +1146,14 @@ impl Walk<'_> {
         );
         decls.sort_by_key(|(k, _)| *k);
 
-        // Custom properties first: every other value may reference them.
+        // Custom properties first: every other value may reference them. Unlike ordinary
+        // inherited properties, a custom property's *computed* value is what inherits: `var()`s
+        // in it are resolved on the element where it is declared, not again on each descendant.
+        // Desktop's menu relies on that: at `:root` `--app-menu-pane-background-color` resolves
+        // through `--toolbar-button-active-background-color` to the root `--background-color`, and
+        // `.menu-pane` can then reuse that frozen value while overriding `--background-color`.
         let mut vars = parent.vars.clone();
-        let mut local = HashMap::new();
+        let mut raw: HashMap<String, (String, bool)> = HashMap::new();
         for (_, d) in &decls {
             let Property::Custom(c) = d else { continue };
             let name = c.name.as_ref();
@@ -1160,18 +1165,38 @@ impl Walk<'_> {
             match value.trim() {
                 // `initial` is the guaranteed-invalid value: `var()` falls back to its fallback or @property initial.
                 "initial" => {
-                    local.remove(name);
-                    if vars.contains_key(name) {
-                        Rc::make_mut(&mut vars).remove(name);
-                    }
+                    raw.remove(name);
+                    Rc::make_mut(&mut vars).remove(name);
                 }
-                "inherit" | "unset" => {}
-                _ if non_inherited => {
-                    local.insert(name.to_owned(), value);
+                // For an inherited custom property both keywords select the parent's already
+                // computed value; for a non-inherited one there was no inherited value anyway.
+                "inherit" | "unset" => {
+                    raw.remove(name);
                 }
                 _ => {
-                    Rc::make_mut(&mut vars).insert(name.to_owned(), value);
+                    raw.insert(name.to_owned(), (value, non_inherited));
                 }
+            }
+        }
+        let mut local = HashMap::new();
+        let names: Vec<String> = raw.keys().cloned().collect();
+        for name in names {
+            let Some(value) = custom_value(&name, &raw, &vars, &self.sheet.registered, 0) else {
+                // A missing reference or cycle makes the property invalid at computed-value time.
+                // It must not fall through to the parent's value: descendants see that invalid
+                // value too, so fallbacks in their `var()` uses apply. (Representing it as absent
+                // is a shortcut; exact guaranteed-invalid serialization only matters to CSSOM.)
+                if raw[&name].1 {
+                    local.remove(&name);
+                } else {
+                    Rc::make_mut(&mut vars).remove(&name);
+                }
+                continue;
+            };
+            if raw[&name].1 {
+                local.insert(name, value);
+            } else {
+                Rc::make_mut(&mut vars).insert(name, value);
             }
         }
         let lookup = |name: &str| {
@@ -1720,6 +1745,68 @@ fn leaf_ids(id: PropertyId<'static>, out: &mut Vec<PropertyId<'static>>) {
         Some(ids) if !ids.is_empty() => ids.into_iter().for_each(|l| leaf_ids(l, out)),
         _ => out.push(id),
     }
+}
+
+type RawVars = HashMap<String, (String, bool)>;
+
+/// A custom property's computed value, with references resolved in the element where it was
+/// declared. Values inherited from the parent are already computed, so they are used verbatim.
+fn custom_value(
+    name: &str,
+    raw: &RawVars,
+    inherited: &HashMap<String, String>,
+    registered: &HashMap<String, super::Registered>,
+    depth: u8,
+) -> Option<String> {
+    if depth > 32 {
+        return None;
+    }
+    let text = raw.get(name)?.0.clone();
+    substitute_owned(&text, &mut |inner| {
+        if raw.contains_key(inner) {
+            custom_value(inner, raw, inherited, registered, depth + 1)
+        } else {
+            inherited
+                .get(inner)
+                .cloned()
+                .or_else(|| registered.get(inner)?.initial.clone())
+        }
+    }, depth)
+}
+
+/// `substitute` with owned values, for resolving custom properties recursively before they inherit.
+fn substitute_owned(
+    text: &str,
+    lookup: &mut dyn FnMut(&str) -> Option<String>,
+    depth: u8,
+) -> Option<String> {
+    if depth > 32 {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("var(") {
+        out.push_str(&rest[..start]);
+        let body = &rest[start + 4..];
+        let end = closing_paren(body)?;
+        let inner = &body[..end];
+        let (name, fallback) = match top_level_comma(inner) {
+            Some(i) => (&inner[..i], Some(&inner[i + 1..])),
+            None => (inner, None),
+        };
+        let value = lookup(name.trim()).or_else(|| fallback.map(str::to_owned))?;
+        rest = &body[end + 1..];
+        let joins = |c: char| !(c.is_whitespace() || matches!(c, '(' | ')' | ','));
+        if out.ends_with(joins) {
+            out.push(' ');
+        }
+        out.push_str(&substitute_owned(value.trim(), lookup, depth + 1)?);
+        if rest.starts_with(joins) {
+            out.push(' ');
+        }
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// Inlines `var(--x, fallback)` references; `None` when one is unresolvable (the declaration is invalid).
