@@ -429,12 +429,13 @@ impl TextLayout {
                 let shape = |wrap: Option<Pixels>| {
                     window
                         .text_system()
-                        .shape_text(
+                        .shape_text_with_indent(
                             text.clone(),
                             font_size,
                             runs,
                             wrap,                  // Wrap if we know the width.
                             text_style.line_clamp, // Limit the number of lines if line_clamp is set.
+                            text_style.text_indent,
                         )
                         .log_err()
                 };

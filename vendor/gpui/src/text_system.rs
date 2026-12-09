@@ -420,6 +420,20 @@ impl WindowTextSystem {
         wrap_width: Option<Pixels>,
         line_clamp: Option<usize>,
     ) -> Result<SmallVec<[WrappedLine; 1]>> {
+        self.shape_text_with_indent(text, font_size, runs, wrap_width, line_clamp, px(0.))
+    }
+
+    /// gpuijs patch: `shape_text` plus a CSS `text-indent` applied to the paragraph's first
+    /// visual line only (hard lines after it are not indented, as in a browser).
+    pub fn shape_text_with_indent(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+        first_line_indent: Pixels,
+    ) -> Result<SmallVec<[WrappedLine; 1]>> {
         let mut runs = runs.iter().filter(|run| run.len > 0).cloned().peekable();
         let mut font_runs = self.font_runs_pool.lock().pop().unwrap_or_default();
 
@@ -492,6 +506,7 @@ impl WindowTextSystem {
                 &font_runs,
                 wrap_width,
                 Some(max_wrap_lines - wrapped_lines),
+                if lines.is_empty() { first_line_indent } else { px(0.) },
             );
             wrapped_lines += layout.wrap_boundaries.len();
 

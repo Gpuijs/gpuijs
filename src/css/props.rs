@@ -1657,6 +1657,20 @@ impl<'f> Builder<'f> {
                     self.text().word_break = Some(WordBreak::Anywhere);
                 }
             }
+            P::TextIndent(indent) => {
+                use lightningcss::values::percentage::DimensionPercentage as Dp;
+                match &indent.value {
+                    Dp::Dimension(v) => {
+                        if let Some(pxv) = self.length_value(v, self.ctx.font_px) {
+                            self.text().text_indent = Some(gpui::px(pxv));
+                        }
+                    }
+                    // A percentage of the containing block's width, unknown here; calc mixing one
+                    // the same. Px/em/rem indents are the common case.
+                    _ => warn_once("text-indent in percentages"),
+                }
+                // `each-line` and `hanging` keywords are not supported either.
+            }
             P::LetterSpacing(Spacing::Normal) => self.text().letter_spacing = Some(px(0.0)),
             P::LetterSpacing(Spacing::Length(l)) => {
                 if let Some(v) = self.length(l) {
@@ -2053,7 +2067,6 @@ impl<'f> Builder<'f> {
             | P::TextRendering(..)
             | P::ListStyleImage(..)
             | P::UserSelect(..)
-            | P::TextIndent(..)
             | P::Resize(..)
             // shortcut: where scrolling into view stops; elements scroll flush to the edge.
             | P::ScrollMarginTop(..)

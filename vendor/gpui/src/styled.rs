@@ -2,7 +2,7 @@ use crate::{
     self as gpui, AbsoluteLength, AlignContent, AlignItems, BorderStyle, CursorStyle,
     DefiniteLength, Display, Fill, FlexDirection, FlexWrap, Font, FontStyle, FontWeight,
     GridPlacement, Hsla, JustifyContent, Length, SharedString, StrikethroughStyle, StyleRefinement,
-    TextAlign, TextOverflow, TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
+    Pixels, TextAlign, TextOverflow, TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
 };
 pub use gpui_macros::{
     border_style_methods, box_shadow_style_methods, cursor_style_methods, margin_style_methods,
@@ -130,6 +130,14 @@ pub trait Styled: Sized {
         let mut text_style = self.text_style().get_or_insert_with(Default::default);
         text_style.line_clamp = Some(lines);
         self.overflow_hidden()
+    }
+
+    /// gpuijs patch: CSS `text-indent` — the paragraph's first visual line starts this far
+    /// right of the others.
+    fn text_indent(mut self, indent: impl Into<Pixels>) -> Self {
+        let mut text_style = self.text_style().get_or_insert_with(Default::default);
+        text_style.text_indent = Some(indent.into());
+        self
     }
 
     /// Sets the flex direction of the element to `column`.

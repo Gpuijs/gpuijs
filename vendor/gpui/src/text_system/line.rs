@@ -75,6 +75,7 @@ impl ShapedLine {
             None,
             &self.decoration_runs,
             &[],
+            px(0.),
             window,
             cx,
         )?;
@@ -98,6 +99,7 @@ impl ShapedLine {
             None,
             &self.decoration_runs,
             &[],
+            px(0.),
             window,
             cx,
         )?;
@@ -147,6 +149,7 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            self.layout.first_line_indent,
             window,
             cx,
         )?;
@@ -177,6 +180,7 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            self.layout.first_line_indent,
             window,
             cx,
         )?;
@@ -193,6 +197,7 @@ fn paint_line(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    first_line_indent: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
@@ -221,12 +226,12 @@ fn paint_line(
                 &align,
                 layout,
                 wraps.peek(),
-            ),
+            ) + first_line_indent,
             origin.y,
         );
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
-        let mut first_glyph_x = origin.x;
+        let mut first_glyph_x = origin.x + first_line_indent;
         for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
@@ -433,6 +438,7 @@ fn paint_line_background(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    first_line_indent: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
@@ -457,7 +463,7 @@ fn paint_line_background(
                 &align,
                 layout,
                 wraps.peek(),
-            ),
+            ) + first_line_indent,
             origin.y,
         );
         let mut prev_glyph_position = Point::default();

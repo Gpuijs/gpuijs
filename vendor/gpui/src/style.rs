@@ -682,6 +682,10 @@ pub struct TextStyle {
     /// gpuijs patch: whether a word too long for its line breaks where it must instead of
     /// overflowing.
     pub word_break: WordBreak,
+
+    /// gpuijs patch: CSS `text-indent` — how far right of the others the paragraph's first
+    /// visual line starts.
+    pub text_indent: Pixels,
 }
 
 /// gpuijs patch: where a word too long for its line may break.
@@ -720,6 +724,7 @@ impl Default for TextStyle {
             balance: false,
             letter_spacing: Pixels::ZERO,
             word_break: WordBreak::Normal,
+            text_indent: Pixels::ZERO,
         }
     }
 }
