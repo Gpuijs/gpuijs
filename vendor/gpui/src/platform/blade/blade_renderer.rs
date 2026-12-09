@@ -1412,6 +1412,23 @@ impl BladeRenderer {
         }
         self.command_encoder.init_texture(self.blend_texture.0);
 
+        let frame_view = frame.texture_view();
+        self.render_scene(scene, frame_view);
+
+        self.command_encoder.present(frame);
+        let sync_point = self.gpu.submit(&mut self.command_encoder);
+
+        profiling::scope!("finish");
+        self.instance_belt.flush(&sync_point);
+        self.atlas.after_frame(&sync_point);
+
+        self.wait_for_gpu();
+        self.last_sync_point = Some(sync_point);
+    }
+
+    /// gpuijs patch: the scene rendering shared by `draw` (into the surface
+    /// frame) and `capture_rgba` (into an offscreen texture).
+    fn render_scene(&mut self, scene: &Scene, frame_view: gpu::TextureView) {
         let globals = GlobalParams {
             viewport_size: [
                 self.surface_config.size.width as f32,
@@ -1424,7 +1441,6 @@ impl BladeRenderer {
             pad: 0,
         };
 
-        let frame_view = frame.texture_view();
         let mut pass = self.command_encoder.render(
             "main",
             gpu::RenderTargetSet {
@@ -1795,15 +1811,108 @@ impl BladeRenderer {
             self.composite_group(effect, depth + 1, target, globals);
         }
 
-        self.command_encoder.present(frame);
-        let sync_point = self.gpu.submit(&mut self.command_encoder);
+    }
 
+    /// gpuijs patch: renders the scene into an offscreen texture and reads
+    /// back its pixels as RGBA8 (un-premultiplied, R/B swapped when the
+    /// surface format is BGRA), for in-host frame capture (bench
+    /// `screenshot`). Works without presenting, so it also captures while
+    /// the window is occluded or on another workspace.
+    pub fn capture_rgba(&mut self, scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {
+        let size = self.surface_config.size;
+        let (width, height) = (size.width, size.height);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let format = self.surface.info().format;
+        let texture = self.gpu.create_texture(gpu::TextureDesc {
+            name: "capture",
+            format,
+            size,
+            array_layer_count: 1,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY,
+            external: None,
+        });
+        let view = self.gpu.create_texture_view(
+            texture,
+            gpu::TextureViewDesc {
+                name: "capture view",
+                format,
+                dimension: gpu::ViewDimension::D2,
+                subresources: &gpu::TextureSubresources::default(),
+            },
+        );
+
+        self.command_encoder.start();
+        self.atlas.before_frame(&mut self.command_encoder);
+        self.command_encoder.init_texture(texture);
+        for (t, _) in self.group_textures.iter().copied() {
+            self.command_encoder.init_texture(t);
+        }
+        for (t, _) in self.backdrop_textures.iter().copied() {
+            self.command_encoder.init_texture(t);
+        }
+        self.command_encoder.init_texture(self.blend_texture.0);
+        self.render_scene(scene, view);
+
+        let row_pitch = width * 4;
+        let buffer = self.gpu.create_buffer(gpu::BufferDesc {
+            name: "capture readback",
+            size: (row_pitch * height) as u64,
+            memory: gpu::Memory::Shared,
+        });
+        {
+            let mut transfers = self.command_encoder.transfer("capture");
+            transfers.copy_texture_to_buffer(
+                texture.into(),
+                buffer.into(),
+                row_pitch,
+                gpu::Extent {
+                    width,
+                    height,
+                    depth: 1,
+                },
+            );
+        }
+        let sync_point = self.gpu.submit(&mut self.command_encoder);
         profiling::scope!("finish");
         self.instance_belt.flush(&sync_point);
         self.atlas.after_frame(&sync_point);
-
-        self.wait_for_gpu();
+        self.gpu.wait_for(&sync_point, MAX_FRAME_TIME_MS);
         self.last_sync_point = Some(sync_point);
+
+        let mut out = vec![0u8; (row_pitch * height) as usize];
+        // gpuijs patch: the staging buffer is mapped (Memory::Shared);
+        // `data()` asserts non-null.
+        unsafe {
+            std::ptr::copy_nonoverlapping(buffer.data(), out.as_mut_ptr(), out.len());
+        }
+        self.gpu.destroy_buffer(buffer);
+        self.gpu.destroy_texture_view(view);
+        self.gpu.destroy_texture(texture);
+
+        let swap_rb = matches!(
+            format,
+            gpu::TextureFormat::Bgra8UnormSrgb | gpu::TextureFormat::Bgra8Unorm
+        );
+        let premultiplied = matches!(self.surface.info().alpha, gpu::AlphaMode::PreMultiplied);
+        if swap_rb || premultiplied {
+            for px in out.chunks_exact_mut(4) {
+                if swap_rb {
+                    px.swap(0, 2);
+                }
+                if premultiplied && px[3] != 0 && px[3] != 255 {
+                    let a = px[3] as u32;
+                    for c in px.iter_mut().take(3) {
+                        *c = ((*c as u32 * 255) / a).min(255) as u8;
+                    }
+                }
+            }
+        }
+        Some((width, height, out))
     }
 }
 

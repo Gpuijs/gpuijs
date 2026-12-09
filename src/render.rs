@@ -885,6 +885,21 @@ impl Root {
                 let query = json!({ "req": id, "selector": selector, "index": index });
                 root.bridge.event(HTML, "benchQuery", query);
             }),
+            bench::What::Screenshot { path } => {
+                // Offscreen capture (see `Window::capture_frame`): redraws the
+                // current scene settled, so it is fresh even if no frame was
+                // presented since the last input.
+                let reply = match window.capture_frame(cx) {
+                    Some((width, height, rgba)) => match bench::write_png(&path, width, height, &rgba) {
+                        Ok(()) => json!({ "id": id, "screenshot": { "path": path, "width": width, "height": height } }),
+                        Err(error) => json!({ "id": id, "error": error }),
+                    },
+                    None => json!({ "id": id, "error": "frame capture is not supported on this platform" }),
+                };
+                if let Some(bench) = &root.read(cx).bench {
+                    bench.replies.send(reply);
+                }
+            }
             bench::What::Input { input } => {
                 // Hidden, it draws nothing (minimised, covered, the display asleep).
                 if !window.is_window_visible() {
@@ -1967,12 +1982,20 @@ impl Root {
         }
         // The chosen label sits at the start, vertically centered in the box, as a browser
         // lays out a select's value (the box's own flex/block alignment would leave it at
-        // the top when the box is taller than the text).
+        // the top when the box is taller than the text). Browsers also inset the value a
+        // few pixels past the padding edge (their internal select text indent), so with
+        // no author padding-left the text doesn't sit flush against the border.
+        let author_inset = match c.base.padding.left {
+            Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(p))) => f32::from(p),
+            Some(DefiniteLength::Absolute(AbsoluteLength::Rems(r))) => r.0 * crate::css::props::REM,
+            _ => 0.0,
+        };
         let label = div()
             .w_full()
             .h_full()
             .flex()
             .items_center()
+            .pl(px((4.0 - author_inset).max(0.0)))
             .child(StyledText::new(chosen));
         let mut el = el.child(label);
         el.style().justify_content = Some(gpui::JustifyContent::FlexStart);

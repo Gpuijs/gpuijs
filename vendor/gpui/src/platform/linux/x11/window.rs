@@ -1711,6 +1711,11 @@ impl PlatformWindow for X11Window {
         inner.renderer.draw(scene);
     }
 
+    fn capture_frame(&self, scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {
+        let mut inner = self.0.state.borrow_mut();
+        inner.renderer.capture_rgba(scene)
+    }
+
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         let inner = self.0.state.borrow();
         inner.renderer.sprite_atlas().clone()

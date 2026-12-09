@@ -558,6 +558,12 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_close(&self, callback: Box<dyn FnOnce()>);
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     fn draw(&self, scene: &Scene);
+    /// gpuijs patch: renders the scene offscreen and reads its pixels back
+    /// as RGBA8, for in-host frame capture (bench `screenshot`). Platforms
+    /// without a readback path keep the default `None`.
+    fn capture_frame(&self, _scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
     fn completed_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
 

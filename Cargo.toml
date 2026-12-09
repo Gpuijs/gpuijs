@@ -9,7 +9,7 @@ anyhow = "1.0.104"
 futures = "0.3.34"
 flate2 = "1.1"
 gpui = "=0.2.2"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["into_owned"] }
 parcel_selectors = "=0.28.3"
 serde = { version = "1.0.229", features = ["derive"] }

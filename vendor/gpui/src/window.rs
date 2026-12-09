@@ -1501,6 +1501,16 @@ impl Window {
         arena_clear_needed.clear();
     }
 
+    /// gpuijs patch: draws the current scene settled, then captures it
+    /// offscreen as RGBA8 pixels (see `PlatformWindow::capture_frame`)
+    /// instead of presenting it. `None` on platforms without readback.
+    pub fn capture_frame(&mut self, cx: &mut App) -> Option<(u32, u32, Vec<u8>)> {
+        let arena_clear_needed = self.draw_settled(cx);
+        arena_clear_needed.clear();
+        self.platform_window
+            .capture_frame(&self.rendered_frame.scene)
+    }
+
     /// gpuijs patch: this draw will be redone before it is presented (see `redraw_before_present`).
     pub fn redraw_pending(&self) -> bool {
         self.redraw_before_present.get()

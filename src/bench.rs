@@ -6,6 +6,10 @@
 //!   matches; `value` is a field's text);
 //! - `{"id":2,"cmd":"input","input":{"kind":"move","x":10,"y":20}}` → `{"id":2,"ms":4.2}`: from
 //!   injecting the input until the GPU finished the first frame drawn after JS handled it.
+//! - `{"id":3,"cmd":"screenshot","path":"/tmp/frame.png"}` →
+//!   `{"id":3,"screenshot":{"path":"/tmp/frame.png","width":1400,"height":1000}}`: the current
+//!   frame rendered offscreen by the host and written as a PNG (no compositor involved, so it
+//!   works while the window is occluded, minimized, or under a headless display server).
 //!
 //! Inputs enter where the platform's do (`Window::simulate_platform_input`); typing also inserts the text
 //! into the focused field as macOS's text input does.
@@ -45,6 +49,10 @@ pub enum What {
     },
     Input {
         input: Input,
+    },
+    /// Capture the current frame offscreen (see the module docs).
+    Screenshot {
+        path: String,
     },
 }
 
@@ -336,4 +344,14 @@ pub fn inject(
         }
     }
     start
+}
+
+/// Writes captured RGBA pixels as a PNG (the `screenshot` command's output).
+pub fn write_png(path: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    use image::ImageEncoder;
+    let file = std::fs::File::create(path).map_err(|e| format!("create {path}: {e}"))?;
+    let encoder = image::codecs::png::PngEncoder::new(file);
+    encoder
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("encode {path}: {e}"))
 }

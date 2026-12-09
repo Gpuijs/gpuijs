@@ -1047,6 +1047,11 @@ impl PlatformWindow for WaylandWindow {
         state.renderer.draw(scene);
     }
 
+    fn capture_frame(&self, scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {
+        let mut state = self.borrow_mut();
+        state.renderer.capture_rgba(scene)
+    }
+
     fn completed_frame(&self) {
         let state = self.borrow();
         state.surface.commit();

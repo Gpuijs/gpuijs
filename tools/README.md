@@ -1,0 +1,106 @@
+# UI verification tools
+
+Everything here exists to compare gpuijs rendering against a real browser
+(Pixel/geometry level) without depending on external capture tools in the
+long run. Two pieces:
+
+## 1. In-host frame capture (no external tools)
+
+`gpuijs bench screenshot <path> [--width W --height H] <page>` renders the
+page settled, then reads the frame back from the GPU surface and writes a
+PNG. This is the correct capture path: no Xvfb, no compositor screenshot,
+no focus/workspace races, works headless on X11/Wayland windows.
+
+Implementation chain (gpuijs):
+
+- `src/bench.rs` – `What::Screenshot { path }`, offscreen `write_png`
+  (image crate, PNG only).
+- `src/render.rs` – bench `screenshot` resolves the page URL, draws one
+  settled frame, calls `window.capture_frame()`.
+- vendored gpui `window.rs` – `Window::capture_frame` (draw settled, then
+  capture) + `PlatformWindow::capture_frame` default `None`.
+- vendored gpui `blade_renderer.rs` – `render_scene` extracted from `draw`,
+  `capture_rgba`: renders into the surface texture, copies it to a staging
+  buffer (`transfer` encoder), un-premultiplies, swaps R/B when format is
+  Bgra8.
+- Linux Wayland/X11 windows implement `capture_frame`; the headless/default
+  platform returns `None` (bench then reports
+  `frame capture is not supported on this platform`).
+
+`tools/capture-frame.ts` (Bun) is the wrapper used by scripts and CI: it
+spawns the app with `GPUIJS_BENCH_SOCKET`/`GPUIJS_WINDOW_SIZE`, talks the
+bench JSON-lines protocol over the Unix socket, collects rects, and asks
+for the screenshot. No Python, no Xvfb, no ffmpeg.
+
+## 2. Web-vs-gpuijs comparison
+
+`tools/compare-probe-web.ts` (Bun) renders
+`examples/desktop-theme-probe` both ways and reports:
+
+- per-selector geometry deltas (getBoundingClientRect vs bench `rects`),
+  sorted by largest absolute delta;
+- select text inset measured from both screenshots (first ink column);
+- pixel difference (ImageMagick-AE-compatible approximation, see
+  `pixelDiff` in the tool) + diff image.
+
+The gpuijs side uses `capture-frame.ts`. The web side launches Brave
+headless (`BRAVE_BIN` env, default `brave`) and drives it over plain CDP
+(WebSocket): device metrics, navigation, `Runtime.evaluate` for rects,
+`Page.captureScreenshot` for the PNG. The built probe is served by
+`Bun.serve`. PNG decode/encode is `tools/png.ts` (node:zlib); no
+ImageMagick, no Python anywhere.
+
+Outputs: `/tmp/ui-diff-report.json`, `/tmp/ui-diff-{web,gpuijs,diff}.png`.
+
+## Findings from the first full run (probe, 1400x1000)
+
+Overall pixel difference is small (AE normalized 0.026 with the
+TypeScript tool; geometry reproduced identically across the earlier
+QtWebEngine-based run), but geometry shows two systematic root causes
+plus one input-sizing difference:
+
+### A. Taffy absolutely-positioned containing block (root cause, unfixed)
+
+An abspos element inside a static wrapper inside a padded positioned
+grandparent lands at the wrapper's content edge in gpuijs, but at the
+grandparent's padding box in the browser. Measured on the probe's
+`#abspos-child` isolation case: dx = +21.3px (grandparent padding 20px +
+border). Same bug shifts the theme radio inputs dx = +5.0px (their
+offset parent has 5px padding); the vertical axis was compensated in CSS
+(`.gpuijs-native` override in desktop, probe CSS), the horizontal was not.
+
+Root cause: vendored taffy `compute/block.rs` lays out abspos children
+against each block's own padding box (`absolute_position_area`) without
+skipping static ancestors to the nearest positioned ancestor, per CSS2.1
+§9.3. Fix design: thread the containing-block area (size + node) down
+through `LayoutInput`/`perform_child_layout`; a positioned node (or the
+root) becomes the containing block for its abspos descendants through
+static intermediates; the containing block lays those out after in-flow
+placement (when intermediate locations are known) and converts
+CB-relative placement to parent-relative via the location chain. Block
+containers first; flex/grid abspos passes need the same treatment.
+Until then the CSS compensation stays, marked as a workaround.
+
+### B. line-height: normal / font metrics (root cause, unfixed)
+
+Every text line is shorter in gpuijs: h2 (15px font) 19px vs 22px web;
+button content 12px vs 17px web (button height 18 vs 23 with identical
+padding/border). This accumulates into the −18px panel heights and the
+−21px drift of elements below the first panels. Two candidate causes:
+(1) fontdb selects a different face for the system-ui stack than
+fontconfig does in Chromium, with tighter metrics; (2) gpuijs computes
+`line-height: normal` differently from the font's ascent+descent+leading.
+Next step to separate them: pin `font-family: "DejaVu Sans"` in the probe
+for both engines and re-measure a single-line block's height.
+
+### C. Text input width without `size` (probe-specific)
+
+`#dialog-form-counts`: web 182px (default size=20) vs gpuijs 138px (text
+width). gpuijs sizes auto-width text inputs to their content; browsers
+apply the default `size=20` attribute width. This also explains most of
+the modal dialog width delta (−42.7px).
+
+### Verified fixed by measurement
+
+- Select text inset: web 6px, gpuijs 6px (after the 4px minimum left
+  inset in the select label layout). Matches; no further tuning needed.
