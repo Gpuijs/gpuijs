@@ -1958,13 +1958,21 @@ impl Root {
             .map_or(String::new(), |(_, label)| label.clone());
         let this = self.this.clone();
         let mut el = self.boxed(id, c);
-        // The UA sheet's chevron, unless `appearance: none` took it away.
+        // An author/mask image paints as before; otherwise the native chevron is host-drawn.
+        // A browser's arrow is not CSS, so an author `background` shorthand can't erase it.
         if let Some(layer) = mask_image(c).or_else(|| bg_image(c)) {
+            el = el.child(layer);
+        } else if let Some(layer) = select_chevron(c, node.props.disabled) {
             el = el.child(layer);
         }
         let mut el = el.child(StyledText::new(chosen));
         // A select's own box lays out its label like a browser does: at the start, not as flex content.
         el.style().justify_content = Some(gpui::JustifyContent::FlexStart);
+        // The popup wrapper below is `top: 100%` of this box: keep this box a containing
+        // block for it even when CSS `position: static` dropped the style's position.
+        if el.style().position.is_none() {
+            el.style().position = Some(gpui::Position::Relative);
+        }
         if !node.props.disabled {
             // Tells the root this press is the select's own, so it doesn't close the list first.
             let reported = self.reported.clone();
@@ -2015,8 +2023,12 @@ impl Root {
                 );
             }
             // Anchored at the select's bottom-left corner, drawn above everything, kept inside the window.
-            let popup = gpui::deferred(gpui::anchored().child(div().mt_1().child(list)))
-                .with_priority(usize::MAX);
+            let popup = gpui::deferred(
+                gpui::anchored()
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().mt_1().child(list)),
+            )
+            .with_priority(usize::MAX);
             el = el.child(div().absolute().left_0().top_full().child(popup));
         }
         el.into_any_element()
@@ -3711,10 +3723,25 @@ impl Root {
 
     fn is_inline(&self, id: u64) -> bool {
         self.tree.get(id).is_text()
-            || self
-                .styles
-                .get(&id)
-                .is_some_and(|c| c.disp.is_inline_level())
+            || self.styles.get(&id).is_some_and(|c| {
+                c.disp.is_inline_level()
+                    // A float's containing block is its nearest block-level ancestor, and
+                    // its percentage width resolves there -- not against a shrink-to-fit
+                    // line box. An inline box containing a float therefore lays out as a
+                    // block (stretching to that ancestor), or the float's `width: 100%`
+                    // is cyclic against its own content and collapses.
+                    && !self.contains_float(id)
+            })
+    }
+
+    /// Whether an inline-level subtree holds a floated box (through inline descendants
+    /// only: a float inside a nested block/flex box resolves against that box instead).
+    fn contains_float(&self, id: u64) -> bool {
+        self.kids(id).into_iter().any(|k| {
+            self.styles.get(&k).is_some_and(|c| {
+                c.float.is_some() || (c.disp.is_inline_level() && self.contains_float(k))
+            })
+        })
     }
 
     /// Plain text and spans become one wrapped paragraph; anything boxier is laid out in a wrapping row.
@@ -5972,6 +5999,30 @@ fn bg_image(c: &Computed) -> Option<gpui::Img> {
         .object_fit(at.fit)
         .object_position(point(at.at.0, at.at.1))
         .tiled(at.repeat);
+    layer.style().corner_radii = c.base.corner_radii.clone();
+    Some(layer)
+}
+
+/// The native `<select>` chevron, tinted with the text color (dimmed when disabled).
+/// It is host-drawn because a browser's arrow is not CSS: an author's `background`
+/// shorthand must not erase it, while `appearance: none` still removes it.
+fn select_chevron(c: &Computed, disabled: bool) -> Option<gpui::Img> {
+    if !c.native_appearance || c.mask_image.is_some() || c.bg_image.is_some() {
+        return None;
+    }
+    let ink = if disabled { c.color.opacity(0.3) } else { c.color };
+    let rgba = Rgba::from(ink);
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let (r, g, b) = (channel(rgba.r), channel(rgba.g), channel(rgba.b));
+    let alpha = rgba.a.clamp(0.0, 1.0);
+    let url = format!("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3e%3cpath d='M6.5 8.5l3.5 3.5 3.5-3.5' fill='none' stroke='%23{r:02x}{g:02x}{b:02x}' stroke-opacity='{alpha:.2}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3e%3c/svg%3e");
+    let mut layer = img(css_image(&url)?)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .object_fit(ObjectFit::Contain)
+        .object_position(point(1.0, 0.5));
     layer.style().corner_radii = c.base.corner_radii.clone();
     Some(layer)
 }

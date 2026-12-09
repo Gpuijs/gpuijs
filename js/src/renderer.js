@@ -2437,6 +2437,12 @@ export function createRenderer(send, sheets) {
         newProps = { ...newProps, ...kept };
       }
       inst.props = canonicalProps(newProps);
+      // A controlled input clicked through `toggle` shows its optimistic `_checked` until
+      // this commit: the committed prop replaces it, whether React accepted it or not.
+      if (inst._restoreChecked && inst.props.checked != null) {
+        delete inst._checked;
+        delete inst._restoreChecked;
+      }
       // React calls this for every element of a re-rendered component, mostly with equal props.
       // Inputs always re-emit: their props carry the change `seq` JS has seen.
       if (!INPUTS.has(type) && sameProps(oldProps, newProps)) return syncStyle(inst);
@@ -3213,8 +3219,10 @@ export function createRenderer(send, sheets) {
     fire(input, "change");
     // DOM listeners hear it too (Vue's checkbox v-model listens for `change`).
     for (const type of ["input", "change"]) domEvent(type, input, {}, true);
-    // A controlled input shows what React renders next, as react-dom restores it.
-    if (input.props.checked != null) delete input._checked;
+    // A controlled input keeps the optimistic `_checked` until React commits the new
+    // `checked` prop: deleting it here reverts the host's `:checked` before a concurrent
+    // re-render (often multi-pass) lands.
+    if (input.props.checked != null) input._restoreChecked = true;
     emitProps(input);
     flush();
   }

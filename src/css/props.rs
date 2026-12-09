@@ -280,6 +280,9 @@ pub struct Builder<'f> {
     pub container_names: Vec<String>,
     /// gpui has no static positioning; a relative box with insets ignored behaves the same.
     position_static: bool,
+    /// Whether a control keeps its native chrome (`appearance` isn't `none`). Unlike the UA
+    /// select chevron expressed as a CSS image, this survives an author `background` reset.
+    pub native_appearance: bool,
     pub z_index: Option<i32>,
     /// `app-region` (Electron's `-webkit-app-region`).
     pub app_region: Option<AppRegion>,
@@ -794,6 +797,7 @@ impl<'f> Builder<'f> {
             contain_inline: false,
             container_names: Vec::new(),
             position_static: false,
+            native_appearance: true,
             z_index: None,
             fill: None,
             stroke: None,
@@ -1782,7 +1786,8 @@ impl<'f> Builder<'f> {
             // checkbox tick); author images set after this still apply.
             // shortcut: an author image from a rule cascading before `appearance: none` goes too.
             P::Appearance(a, _) => {
-                if matches!(a, lightningcss::properties::ui::Appearance::None) {
+                self.native_appearance = !matches!(a, lightningcss::properties::ui::Appearance::None);
+                if !self.native_appearance {
                     self.bg_url = None;
                     self.bg_layers.clear();
                 }

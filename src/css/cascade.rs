@@ -106,6 +106,8 @@ pub struct Computed {
     pub sticky: bool,
     /// `field-sizing: content`: a text field grows with its text.
     pub field_grows: bool,
+    /// Whether a control keeps its native chrome (`appearance` isn't `none`).
+    pub native_appearance: bool,
     /// Paint order among overlapping positioned boxes.
     pub z_index: Option<i32>,
     pub app_region: Option<AppRegion>,
@@ -191,6 +193,7 @@ struct Cascaded {
     fixed: bool,
     sticky: bool,
     field_grows: bool,
+    native_appearance: bool,
     app_region: Option<AppRegion>,
     z_index: Option<i32>,
     fill: Option<Paint>,
@@ -783,6 +786,7 @@ impl Walk<'_> {
             fixed,
             sticky,
             field_grows,
+            native_appearance,
             app_region,
             z_index,
             fill,
@@ -897,6 +901,7 @@ impl Walk<'_> {
             fixed,
             sticky,
             field_grows,
+            native_appearance,
             app_region,
             z_index,
             fill,
@@ -1253,6 +1258,7 @@ impl Walk<'_> {
         }
         let ctx = b.ctx;
         let field_grows = b.field_grows;
+        let native_appearance = b.native_appearance;
         let transition = b.transition();
         let animation = b.animation();
         // Before the tuple below reads `gradient_mid`: finalizing the layers can refresh it
@@ -1358,6 +1364,7 @@ impl Walk<'_> {
             fixed,
             sticky,
             field_grows,
+            native_appearance,
             app_region,
             z_index,
             fill,
@@ -1437,6 +1444,7 @@ fn generated(c: Cascaded) -> Computed {
         fixed: c.fixed,
         sticky: c.sticky,
         field_grows: false,
+        native_appearance: c.native_appearance,
         app_region: c.app_region,
         z_index: c.z_index,
         fill: c.fill,
