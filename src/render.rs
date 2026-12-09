@@ -317,10 +317,12 @@ pub struct Root {
     bridge: Bridge,
     /// Fonts' `1ch` as a fraction of their size (`None`: not installed), looked up as the cascade asks.
     font_ch: RefCell<HashMap<String, Option<f32>>>,
-    /// `@font-face` srcs this window already tried (loaded or not), so a re-parsed stylesheet
-    /// (injected `<style>`s restyle from the app sheet) never loads or adds the same font twice.
+    /// `@font-face` srcs this window already tried (loaded or not), plus the fallback srcs a
+    /// loaded face never needed, so a re-parsed stylesheet (injected `<style>`s restyle from the
+    /// app sheet) never loads or adds the same font twice, and a later pass never registers a
+    /// fallback beside the src that already loaded.
     /// A media-gated face tries none of its srcs until its media matches, so it can register later.
-    fonts_loaded: HashSet<String>,
+    fonts_tried: HashSet<String>,
     inputs: IdMap<Input>,
     /// `<canvas>` pixels, as JS last sent them.
     canvases: IdMap<Arc<RenderImage>>,
@@ -555,7 +557,7 @@ impl Root {
             env: None,
             bridge,
             font_ch: RefCell::default(),
-            fonts_loaded: HashSet::default(),
+            fonts_tried: HashSet::default(),
             inputs: IdMap::default(),
             canvases: IdMap::default(),
             stale_images: Vec::new(),
@@ -723,16 +725,14 @@ impl Root {
             }
             let mut loaded = false;
             let mut error = None;
-            for src in &face.srcs {
-                if !self.fonts_loaded.insert(src.clone()) {
-                    continue;
-                }
-                let Some(bytes) = font_bytes(src) else {
+            while let Some(src) = claim_font_src(&mut self.fonts_tried, &face.srcs) {
+                let Some(bytes) = font_bytes(&src) else {
                     continue;
                 };
                 match text.add_fonts(vec![std::borrow::Cow::Owned(bytes)]) {
                     Ok(()) => {
                         loaded = true;
+                        finish_font_face(&mut self.fonts_tried, &face.srcs);
                         break;
                     }
                     Err(e) => error = Some(e.to_string()),
@@ -4292,7 +4292,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, font_bytes, layer_z, place_table_cells, reported_padding, sfnt_bytes, z_priority};
+    use super::{Paragraph, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, finish_font_face, fixed_order, font_bytes, layer_z, place_table_cells, reported_padding, sfnt_bytes, valid_sfnt, z_priority};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
 
@@ -4469,18 +4469,98 @@ mod tests {
         assert_eq!(file_url_path("https://example.test/x.svg"), None);
     }
 
+    /// A one-table sfnt `valid_sfnt` accepts, for the font-loading tests.
+    fn minimal_sfnt() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        bytes.resize(12, 0); // searchRange, entrySelector and rangeShift, which nothing reads
+        bytes.extend_from_slice(b"head");
+        bytes.extend_from_slice(&0u32.to_be_bytes()); // checksum
+        bytes.extend_from_slice(&28u32.to_be_bytes()); // offset: behind the one directory entry
+        bytes.extend_from_slice(&4u32.to_be_bytes()); // length
+        bytes.extend_from_slice(b"data");
+        bytes
+    }
+
     #[test]
     fn font_bytes_load_data_and_file_urls_only() {
-        assert_eq!(font_bytes("data:font/ttf;base64,YWJj").unwrap(), b"abc");
-        assert_eq!(font_bytes("data:,a%20b").unwrap(), b"a b");
+        let font = minimal_sfnt();
+        // A data: url's bytes, percent-encoded as a `data:,` url carries them.
+        let encoded = font.iter().map(|b| format!("%{b:02X}")).collect::<String>();
+        assert_eq!(font_bytes(&format!("data:font/ttf,{encoded}")).unwrap(), font);
+        assert!(font_bytes("data:font/ttf;base64,YWJj").is_none(), "abc is no font");
         assert!(font_bytes("https://example.test/font.woff2").is_none(), "no http client");
-        // A file: url, as css_asset resolves plain paths too (see its own tests elsewhere).
+        // A file: url, as css_asset resolves plain paths too (see its own tests elsewhere);
+        // a file that reads fine but is no font falls through like a missing one.
         let path = std::env::temp_dir().join(format!("gpuijs font {}.ttf", std::process::id()));
-        std::fs::write(&path, b"font bytes").unwrap();
+        std::fs::write(&path, &font).unwrap();
         let url = format!("file://{}", path.display().to_string().replace(' ', "%20"));
-        assert_eq!(font_bytes(&url).unwrap(), b"font bytes");
+        assert_eq!(font_bytes(&url).unwrap(), font);
+        std::fs::write(&path, b"font bytes").unwrap();
+        assert!(font_bytes(&url).is_none(), "bytes that are no font are rejected");
         std::fs::remove_file(path).unwrap();
         assert!(font_bytes("file:///gpuijs-no-such-font.ttf").is_none());
+    }
+
+    #[test]
+    fn sfnt_validation_accepts_fonts_and_rejects_garbage() {
+        assert!(valid_sfnt(&minimal_sfnt()), "a plain ttf");
+        for tag in [b"OTTO".as_slice(), b"true".as_slice(), b"typ1".as_slice()] {
+            let mut font = minimal_sfnt();
+            font[..4].copy_from_slice(tag);
+            assert!(valid_sfnt(&font), "{tag:?} is a font tag");
+        }
+        assert!(!valid_sfnt(b""), "empty");
+        assert!(!valid_sfnt(b"plain sfnt bytes"), "no font tag");
+        assert!(!valid_sfnt(b"\x00\x01\x00\x00"), "header truncated");
+        // numTables claims a second directory entry the bytes have no room for.
+        let mut font = minimal_sfnt();
+        font[4..6].copy_from_slice(&2u16.to_be_bytes());
+        assert!(!valid_sfnt(&font), "directory past the bytes");
+        let mut font = minimal_sfnt();
+        font[4..6].copy_from_slice(&0u16.to_be_bytes());
+        assert!(!valid_sfnt(&font), "no tables");
+        // The one table runs past the end of a truncated file.
+        let mut font = minimal_sfnt();
+        font.truncate(30);
+        assert!(!valid_sfnt(&font), "table past the bytes");
+        // A ttcf collection holding the minimal face behind its offset table.
+        let mut ttc = Vec::new();
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0002_0000u32.to_be_bytes()); // version
+        ttc.extend_from_slice(&1u32.to_be_bytes()); // numFonts
+        ttc.extend_from_slice(&16u32.to_be_bytes()); // the face, behind this header
+        ttc.extend_from_slice(&minimal_sfnt());
+        assert!(valid_sfnt(&ttc), "ttcf with a valid face");
+        let mut ttc = ttc.clone();
+        ttc[12..16].copy_from_slice(&9999u32.to_be_bytes());
+        assert!(!valid_sfnt(&ttc), "ttcf face offset past the bytes");
+    }
+
+    #[test]
+    fn a_loaded_face_claims_no_fallback_on_the_next_pass() {
+        // The first src loads; the fallback was for that face only, so a later pass (a
+        // resize re-registers) must not register it beside the src that loaded.
+        let srcs = vec!["good.woff".to_string(), "backup.ttf".to_string()];
+        let mut tried = std::collections::HashSet::new();
+        assert_eq!(claim_font_src(&mut tried, &srcs).as_deref(), Some("good.woff"));
+        finish_font_face(&mut tried, &srcs);
+        assert_eq!(claim_font_src(&mut tried, &srcs), None, "the fallback stays unregistered");
+    }
+
+    #[test]
+    fn a_failed_src_falls_through_once_and_is_never_retried() {
+        let srcs = vec!["corrupt.ttf".to_string(), "good.ttf".to_string()];
+        let mut tried = std::collections::HashSet::new();
+        assert_eq!(claim_font_src(&mut tried, &srcs).as_deref(), Some("corrupt.ttf"));
+        // The corrupt src failed, so the next candidate is claimed in the same pass.
+        assert_eq!(claim_font_src(&mut tried, &srcs).as_deref(), Some("good.ttf"));
+        finish_font_face(&mut tried, &srcs);
+        assert_eq!(claim_font_src(&mut tried, &srcs), None);
+        // And no later face listing the corrupt src retries loading it.
+        let other = vec!["corrupt.ttf".to_string()];
+        assert_eq!(claim_font_src(&mut tried, &other), None);
     }
 
     #[test]
@@ -4519,6 +4599,11 @@ mod tests {
         woff.extend_from_slice(literal);
         woff.extend_from_slice(&compressed);
 
+        // Inflating fine is not enough: an unknown flavor inflates to bytes no font starts with.
+        let mut corrupt = woff.clone();
+        corrupt[4..8].copy_from_slice(b"XXXX");
+        assert_eq!(sfnt_bytes(corrupt), None, "inflated bytes with an unknown flavor are no font");
+
         let sfnt = sfnt_bytes(woff).expect("woff1 inflates");
         let u32be = |at: usize| u32::from_be_bytes(sfnt[at..at + 4].try_into().unwrap());
         let u16be = |at: usize| u16::from_be_bytes(sfnt[at..at + 2].try_into().unwrap());
@@ -4535,7 +4620,8 @@ mod tests {
         assert_eq!(u32be(40), repeated.len() as u32);
 
         assert_eq!(sfnt_bytes(b"wOF2garbage".to_vec()), None, "woff2 has no decoder");
-        assert_eq!(sfnt_bytes(b"plain sfnt bytes".to_vec()), Some(b"plain sfnt bytes".to_vec()));
+        assert_eq!(sfnt_bytes(minimal_sfnt()), Some(minimal_sfnt()), "a plain font passes through");
+        assert_eq!(sfnt_bytes(b"plain sfnt bytes".to_vec()), None, "bytes that are no font");
         assert_eq!(sfnt_bytes(b"wOFFtruncated".to_vec()), None);
     }
 
@@ -4914,6 +5000,25 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The face's next src not tried yet, marked tried whether it loads or not: a failed src falls
+/// through to the next in the same pass and is never retried, and `None` once every src was
+/// tried or a sibling src already loaded (see `finish_font_face`).
+fn claim_font_src(tried: &mut HashSet<String>, srcs: &[String]) -> Option<String> {
+    for src in srcs {
+        if tried.insert(src.clone()) {
+            return Some(src.clone());
+        }
+    }
+    None
+}
+
+/// Marks every src of a face one of whose srcs loaded: the rest were fallbacks for that face
+/// only, so a later pass (a resize re-registers media-gated faces) must never register one
+/// beside the src that loaded, merging a second font into the family.
+fn finish_font_face(tried: &mut HashSet<String>, srcs: &[String]) {
+    tried.extend(srcs.iter().cloned());
+}
+
 /// A `@font-face` `src` url() as font bytes: a `data:` URL's, or a local file's (see `css_asset`:
 /// under public/, else as a path, relative ones against the host's working directory).
 // shortcut: http(s) fonts aren't fetched: gpui's client here is the null one, and no other
@@ -4948,9 +5053,11 @@ fn font_bytes(src: &str) -> Option<Vec<u8>> {
 
 /// Font bytes as raw sfnt, as fontdb parses only raw sfnt (`ttf_parser::RawFace::parse`):
 /// a WOFF1 container is inflated to sfnt, a WOFF2 container is rejected (no lightweight
-/// pure-Rust decoder with its glyf/loca transforms is in the tree), anything else passes through.
+/// pure-Rust decoder with its glyf/loca transforms is in the tree), anything else passes
+/// through — unless it is no sfnt at all, which is rejected too (see `valid_sfnt`), so a
+/// corrupt file falls through to the face's next src like a missing one.
 fn sfnt_bytes(bytes: Vec<u8>) -> Option<Vec<u8>> {
-    match bytes.get(..4) {
+    let sfnt = match bytes.get(..4) {
         Some(b"wOFF") => woff1_to_sfnt(&bytes).or_else(|| {
             warn_once("@font-face woff file that cannot be decompressed");
             None
@@ -4960,6 +5067,65 @@ fn sfnt_bytes(bytes: Vec<u8>) -> Option<Vec<u8>> {
             None
         }
         _ => Some(bytes),
+    }?;
+    // On Linux fontdb skips unparseable faces without error, so `add_fonts` would report a
+    // corrupt src loaded and the face's fallback would never be tried: reject it here.
+    match valid_sfnt(&sfnt) {
+        true => Some(sfnt),
+        false => {
+            warn_once("@font-face file that is not a valid font");
+            None
+        }
+    }
+}
+
+/// Whether bytes start an sfnt font fontdb could parse a face from: a known version tag
+/// (`0x00010000`, `OTTO`, `true`, `typ1`, or a `ttcf` collection holding such a face) and a
+/// table directory that fits in the bytes, each table within them. fontdb is not a direct
+/// dependency, so this sniff stands in for parsing; it only has to tell a corrupt file
+/// from a font.
+fn valid_sfnt(bytes: &[u8]) -> bool {
+    let u32be = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    let u16be = |at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+    };
+    // One face at `at`: tag, table count, and a directory whose tables lie in the bytes.
+    let face_ok = |at: usize| -> bool {
+        if !matches!(
+            bytes.get(at..at + 4),
+            Some(b"\x00\x01\x00\x00" | b"OTTO" | b"true" | b"typ1")
+        ) {
+            return false;
+        }
+        let Some(num_tables) = u16be(at + 4).map(usize::from).filter(|n| *n > 0) else {
+            return false;
+        };
+        if at + 12 + 16 * num_tables > bytes.len() {
+            return false;
+        }
+        (0..num_tables).all(|i| {
+            let record = at + 12 + 16 * i;
+            let (Some(offset), Some(length)) = (u32be(record + 8), u32be(record + 12)) else {
+                return false;
+            };
+            (offset as usize)
+                .checked_add(length as usize)
+                .is_some_and(|end| end <= bytes.len())
+        })
+    };
+    if matches!(bytes.get(..4), Some(b"ttcf")) {
+        // A collection is usable when a face in it parses (fontdb registers each that does).
+        let Some(num_fonts) = u32be(8).map(|n| n as usize).filter(|n| *n > 0) else {
+            return false;
+        };
+        if 12 + 4 * num_fonts > bytes.len() {
+            return false;
+        }
+        (0..num_fonts).any(|i| u32be(12 + 4 * i).is_some_and(|at| face_ok(at as usize)))
+    } else {
+        face_ok(0)
     }
 }
 
