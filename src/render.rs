@@ -2697,10 +2697,11 @@ impl Root {
             reported.editing.set(true);
             let Some(root) = this.upgrade() else { return };
             let root = root.read(cx);
-            if let Some((node, offset)) = root.caret_at(id, layout_point(window, e.position)) {
-                let init = json!({ "node": node, "offset": offset, "extend": e.modifiers.shift, "detail": e.click_count });
-                root.bridge.event(id, "caret", init);
-            }
+            // Editable content with no placed text yet (an empty editor) hits no paragraph;
+            // the press still focuses it, the caret at the host's very start.
+            let (node, offset) = root.caret_at(id, layout_point(window, e.position)).unwrap_or((id, 0));
+            let init = json!({ "node": node, "offset": offset, "extend": e.modifiers.shift, "detail": e.click_count });
+            root.bridge.event(id, "caret", init);
         });
         let this = self.this.clone();
         let last = Cell::new(None);
