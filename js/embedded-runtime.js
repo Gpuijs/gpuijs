@@ -14263,27 +14263,111 @@ function deletion(host, inputType) {
     r.setStart(...to), r.setEnd(fn, fo);
   edit(host, inputType, { ranges: [staticRange(r)] }, () => deleteStep(host, forward, granularity));
 }
+var dtFormat = (type) => {
+  const t = String(type).toLowerCase();
+  return t === "text" ? "text/plain" : t === "url" ? "text/uri-list" : t;
+};
+var DROP_EFFECTS = new Set(["none", "copy", "link", "move"]);
+var EFFECTS_ALLOWED = new Set(["none", "copy", "copyLink", "copyMove", "link", "linkMove", "move", "all", "uninitialized"]);
+
+class DataTransferItemList extends Array {
+  add(data, type) {
+    this._transfer?.setData(type, data);
+  }
+  remove(index) {
+    const item = this[index];
+    if (item)
+      this._transfer?.clearData(item.type);
+  }
+  clear() {
+    this._transfer?.clearData();
+  }
+}
 
 class DataTransfer {
   #data = new Map;
-  dropEffect = "none";
-  effectAllowed = "all";
+  #items = new DataTransferItemList;
+  #mode = "readwrite";
+  #dropEffect = "none";
+  #effectAllowed = "all";
+  #dropEffectTouched = false;
   files = [];
-  items = [];
+  constructor() {
+    Object.defineProperty(this.#items, "_transfer", { value: this });
+  }
   get types() {
-    return [...this.#data.keys()];
+    return [...this.#data.keys(), ...this.files.length ? ["Files"] : []];
+  }
+  get items() {
+    return this.#items;
+  }
+  get dropEffect() {
+    return this.#dropEffect;
+  }
+  set dropEffect(v) {
+    if (!DROP_EFFECTS.has(String(v)))
+      return;
+    this.#dropEffect = String(v);
+    this.#dropEffectTouched = true;
+  }
+  get effectAllowed() {
+    return this.#effectAllowed;
+  }
+  set effectAllowed(v) {
+    if (this.#mode !== "readwrite" || !EFFECTS_ALLOWED.has(String(v)))
+      return;
+    this.#effectAllowed = String(v);
   }
   getData(type) {
-    return this.#data.get(type === "text" ? "text/plain" : type) ?? "";
+    if (this.#mode === "protected")
+      return "";
+    return this.#data.get(dtFormat(type)) ?? "";
   }
   setData(type, value) {
-    this.#data.set(type === "text" ? "text/plain" : type, String(value));
+    if (this.#mode !== "readwrite")
+      return;
+    const format = dtFormat(type);
+    this.#data.set(format, String(value));
+    if (!this.#items.some((i) => i.type === format)) {
+      const dt = this;
+      this.#items.push({
+        kind: "string",
+        type: format,
+        getAsString(callback) {
+          callback?.(dt.getData(format));
+        },
+        getAsFile() {
+          return null;
+        }
+      });
+    }
   }
+  setDragImage() {}
   clearData(type) {
-    if (type)
-      this.#data.delete(type);
-    else
+    if (this.#mode !== "readwrite")
+      return;
+    if (type) {
+      const format = dtFormat(type);
+      this.#data.delete(format);
+      const at = this.#items.findIndex((i) => i.type === format);
+      if (at >= 0)
+        this.#items.splice(at, 1);
+    } else {
       this.#data.clear();
+      this.#items.length = 0;
+    }
+  }
+  _dragMode(mode) {
+    this.#mode = mode;
+  }
+  _beginDropEffect() {
+    this.#dropEffectTouched = false;
+  }
+  get _dropEffectTouched() {
+    return this.#dropEffectTouched;
+  }
+  _setDropEffect(v) {
+    this.#dropEffect = DROP_EFFECTS.has(v) ? v : "none";
   }
 }
 var copied = null;
@@ -14515,6 +14599,202 @@ function createEditing(primitives) {
           return paste(host), true;
       }
       return false;
+    }
+  };
+}
+
+// src/dnd.js
+var START_DISTANCE_SQ = 25;
+function allowedOps(effectAllowed) {
+  switch (effectAllowed) {
+    case "copy":
+      return ["copy"];
+    case "copyLink":
+      return ["copy", "link"];
+    case "copyMove":
+      return ["copy", "move"];
+    case "link":
+      return ["link"];
+    case "linkMove":
+      return ["link", "move"];
+    case "move":
+      return ["move"];
+    case "none":
+      return [];
+    default:
+      return ["copy", "link", "move"];
+  }
+}
+function createDragSession(hooks) {
+  let pending = null;
+  let session = null;
+  let suppressClick = false;
+  const fieldsOf = (msg, dt, relatedTarget = null, at = null) => ({
+    clientX: msg.clientX ?? at?.x ?? 0,
+    clientY: msg.clientY ?? at?.y ?? 0,
+    ctrlKey: Boolean(msg.ctrlKey),
+    metaKey: Boolean(msg.metaKey),
+    shiftKey: Boolean(msg.shiftKey),
+    altKey: Boolean(msg.altKey),
+    dataTransfer: dt,
+    relatedTarget
+  });
+  const modsOf = (msg) => ({ ctrlKey: Boolean(msg?.ctrlKey), shiftKey: Boolean(msg?.shiftKey) });
+  function send(type, target, msg, dt, relatedTarget = null) {
+    dt._dragMode(type === "dragstart" ? "readwrite" : type === "drop" ? "readonly" : "protected");
+    if (type === "dragenter" || type === "dragover")
+      dt._beginDropEffect();
+    const res = hooks.fireDrag(type, target, fieldsOf(msg, dt, relatedTarget, session));
+    if ((type === "dragenter" || type === "dragover") && dt._dropEffectTouched && session)
+      session.requested = dt.dropEffect;
+    return res;
+  }
+  function negotiate(dt, msg) {
+    const allowed = allowedOps(dt.effectAllowed);
+    if (session.requested != null)
+      return allowed.includes(session.requested) ? session.requested : "none";
+    if (!allowed.length)
+      return "none";
+    const want = msg.ctrlKey && msg.shiftKey ? "link" : msg.ctrlKey ? "copy" : msg.shiftKey ? "move" : null;
+    if (want && allowed.includes(want))
+      return want;
+    return ["copy", "link", "move"].find((op) => allowed.includes(op)) ?? "none";
+  }
+  function noteAllowed(dt, msg, res, type) {
+    if (type === "dragover")
+      session.allowed = res.defaultPrevented || session.enterAccepted;
+    else if (res.defaultPrevented)
+      session.allowed = true;
+    session.effect = session.allowed ? negotiate(dt, msg) : "none";
+    session.mods = modsOf(msg);
+    dt._setDropEffect(session.effect);
+  }
+  function cursor() {
+    hooks.setCursor?.(session.allowed && session.effect !== "none" ? session.effect : "not-allowed");
+  }
+  function over(target, msg) {
+    session.x = msg.clientX ?? session.x ?? 0;
+    session.y = msg.clientY ?? session.y ?? 0;
+    session.enterAccepted = false;
+    session.requested = null;
+    if (target !== session.current) {
+      const prev = session.current;
+      session.current = target;
+      session.allowed = false;
+      session.effect = "none";
+      session.dt._setDropEffect("none");
+      if (prev && hooks.isAlive(prev))
+        send("dragleave", prev, msg, session.dt, target);
+      if (target && hooks.isAlive(target)) {
+        noteAllowed(session.dt, msg, send("dragenter", target, msg, session.dt, prev), "dragenter");
+        session.enterAccepted = session.allowed;
+      }
+    }
+    if (target && hooks.isAlive(target))
+      noteAllowed(session.dt, msg, send("dragover", target, msg, session.dt), "dragover");
+    session.enterAccepted = false;
+    send("drag", session.source, msg, session.dt);
+    cursor();
+  }
+  function finish(msg, target, { known = true, bundledClick = false } = {}) {
+    const { source, dt } = session;
+    if (known && target && target !== session.current && hooks.isAlive(target))
+      over(target, msg);
+    const mods = modsOf(msg);
+    if (session.allowed && (!session.mods || session.mods.ctrlKey !== mods.ctrlKey || session.mods.shiftKey !== mods.shiftKey)) {
+      session.effect = negotiate(dt, msg);
+      session.mods = mods;
+      dt._setDropEffect(session.effect);
+    }
+    const dropped = Boolean(session.allowed && session.effect !== "none" && session.current && hooks.isAlive(session.current));
+    let result = dropped ? session.effect : "none";
+    if (dropped) {
+      dt._setDropEffect(result);
+      if (!send("drop", session.current, msg, dt).defaultPrevented)
+        result = "none";
+    }
+    session = null;
+    dt._setDropEffect(result);
+    dt._dragMode("protected");
+    hooks.setCursor?.(null);
+    suppressClick = !bundledClick;
+    hooks.fireDrag("dragend", source, fieldsOf(msg, dt));
+    return true;
+  }
+  return {
+    interested: () => Boolean(pending || session),
+    active: () => Boolean(session),
+    notePress() {
+      suppressClick = false;
+    },
+    begin(target, msg) {
+      suppressClick = false;
+      if (session || pending || !target || !hooks.isAlive(target))
+        return false;
+      const source = hooks.sourceOf(target);
+      if (!source)
+        return false;
+      pending = { source, x: msg.clientX ?? 0, y: msg.clientY ?? 0 };
+      return true;
+    },
+    move(target, msg) {
+      if (session) {
+        over(target ?? session.current, msg);
+        return true;
+      }
+      if (!pending)
+        return false;
+      const dx = (msg.clientX ?? pending.x) - pending.x;
+      const dy = (msg.clientY ?? pending.y) - pending.y;
+      if (dx * dx + dy * dy <= START_DISTANCE_SQ)
+        return false;
+      if (!hooks.isAlive(pending.source)) {
+        pending = null;
+        return false;
+      }
+      const dt = new DataTransfer;
+      session = { source: pending.source, dt, current: null, allowed: false, effect: "none", requested: null, mods: null, enterAccepted: false, x: pending.x, y: pending.y };
+      pending = null;
+      if (send("dragstart", session.source, msg, dt).defaultPrevented) {
+        session = null;
+        return true;
+      }
+      over(target, msg);
+      return true;
+    },
+    up(target, msg, opts) {
+      if (pending) {
+        pending = null;
+        return false;
+      }
+      if (!session)
+        return false;
+      return finish(msg, target, opts);
+    },
+    escape(msg) {
+      if (!session) {
+        pending = null;
+        return false;
+      }
+      const { source, dt, x, y } = session;
+      session = null;
+      pending = null;
+      dt._setDropEffect("none");
+      hooks.setCursor?.(null);
+      suppressClick = true;
+      hooks.fireDrag("dragend", source, fieldsOf(msg, dt, null, { x, y }));
+      return true;
+    },
+    takeSuppressClick() {
+      const take = suppressClick;
+      suppressClick = false;
+      return take;
+    },
+    reset() {
+      pending = null;
+      session = null;
+      suppressClick = false;
+      hooks.setCursor?.(null);
     }
   };
 }
@@ -16718,6 +16998,17 @@ var EVENT_ENTRIES = Object.entries(EVENTS2);
 HANDLERS.submit = ["onSubmit"];
 HANDLERS.invalid = ["onInvalid"];
 HANDLERS.input = ["onInput"];
+var DRAG_HANDLER_PROPS = {
+  dragstart: ["onDragStart"],
+  drag: ["onDrag"],
+  dragend: ["onDragEnd"],
+  dragenter: ["onDragEnter"],
+  dragover: ["onDragOver"],
+  dragleave: ["onDragLeave"],
+  drop: ["onDrop"]
+};
+for (const [type, props] of Object.entries(DRAG_HANDLER_PROPS))
+  HANDLERS[type] = props;
 var DOM_EVENTS = {
   mousedown: [["pointerdown", true], ["mousedown", true]],
   mouseup: [["pointerup", true], ["mouseup", true]],
@@ -16733,6 +17024,7 @@ for (const [wire, types] of Object.entries(DOM_EVENTS))
   for (const [type] of types)
     WIRE_FOR_DOM[type] = wire;
 WIRE_FOR_DOM.keyup = "keydown";
+Object.assign(WIRE_FOR_DOM, { dragstart: "mousedown", drag: "mousemove", dragend: "mouseup", dragenter: "mousemove", dragover: "mousemove", dragleave: "mousemove", drop: "mouseup" });
 Object.assign(DOM_EVENTS, {
   animationend: [["animationend", true]],
   transitionend: [["transitionend", true]],
@@ -16772,7 +17064,7 @@ for (const type of ["toggle", "cancel", "close", "load"]) {
 }
 HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
-var ATTRS2 = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+var ATTRS2 = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
 var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
 var PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor" };
 var PROP_SPELLINGS = {};
@@ -17204,6 +17496,12 @@ var HostNode = {
   },
   set hidden(v) {
     this.toggleAttribute("hidden", Boolean(v));
+  },
+  get draggable() {
+    return isDraggableNode(this);
+  },
+  set draggable(v) {
+    this.setAttribute("draggable", v ? "true" : "false");
   },
   shadowRoot: null,
   get isContentEditable() {
@@ -17648,7 +17946,7 @@ var HostNode = {
       box.scrollTo(...to);
   }
 };
-for (const type of "click dblclick auxclick contextmenu mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel keydown keyup keypress input change submit reset focus blur focusin focusout wheel scroll load error toggle durationchange loadedmetadata loadeddata canplay canplaythrough play playing pause timeupdate seeked ended volumechange ratechange".split(" ")) {
+for (const type of "click dblclick auxclick contextmenu mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel dragstart drag dragend dragenter dragover dragleave drop keydown keyup keypress input change submit reset focus blur focusin focusout wheel scroll load error toggle durationchange loadedmetadata loadeddata canplay canplaythrough play playing pause timeupdate seeked ended volumechange ratechange".split(" ")) {
   Object.defineProperty(HostNode, "on" + type, {
     get() {
       return this.handlers?.[type]?.f ?? null;
@@ -17820,6 +18118,10 @@ function setReflectedSpan(n, prop, v) {
   n.setAttribute(prop.toLowerCase(), value);
 }
 var on = (v) => v === "" || Boolean(v);
+function isDraggableNode(n) {
+  const v = n?.props?.draggable ?? n?.getAttribute?.("draggable");
+  return v === true || v === "" || String(v).toLowerCase() === "true";
+}
 var TextNode = {
   nodeType: 3,
   nodeName: "#text",
@@ -18624,6 +18926,17 @@ function createRenderer(send, sheets) {
       if (typeof props[prop] === "function" && !out.events.includes(type))
         out.events.push(type);
     }
+    {
+      const hasDragProp = (types) => types.some((t) => DRAG_HANDLER_PROPS[t].some((p) => typeof props[p] === "function" || typeof props[p + "Capture"] === "function"));
+      const wants = [];
+      if (isDraggableNode(inst) || hasDragProp(["dragstart", "drag", "dragend"]))
+        wants.push("mousedown", "mousemove", "mouseup");
+      if (hasDragProp(["dragenter", "dragover", "dragleave", "drop"]))
+        wants.push("mousemove", "mouseup");
+      for (const type of wants)
+        if (!out.events.includes(type))
+          out.events.push(type);
+    }
     const listening = inst.tag === "svg" ? subtree(inst) : [inst];
     for (const n of listening) {
       if (!n.listeners && !n.delegated)
@@ -19043,6 +19356,81 @@ function createRenderer(send, sheets) {
     globalThis.document?.dispatchEvent?.(new Event("visibilitychange"));
     scheduleFrame();
   }
+  function fireDrag(type, target, msg) {
+    const cancelable = ["dragstart", "dragenter", "dragover", "drop"].includes(type);
+    const domEv = makeDomEvent(type, { bubbles: true, cancelable }, {
+      clientX: msg.clientX ?? 0,
+      clientY: msg.clientY ?? 0,
+      ctrlKey: Boolean(msg.ctrlKey),
+      metaKey: Boolean(msg.metaKey),
+      shiftKey: Boolean(msg.shiftKey),
+      altKey: Boolean(msg.altKey),
+      button: 0,
+      buttons: type === "dragend" ? 0 : 1,
+      dataTransfer: msg.dataTransfer,
+      relatedTarget: msg.relatedTarget ?? null
+    });
+    if (msg.dataTransfer && domEv.dataTransfer !== msg.dataTransfer) {
+      try {
+        Object.defineProperty(domEv, "dataTransfer", { value: msg.dataTransfer, configurable: true });
+      } catch {}
+    }
+    Object.defineProperty(domEv, "target", { value: target, configurable: true });
+    const path = [];
+    for (let n = target;n; n = n.parent)
+      path.push(n);
+    Object.defineProperty(domEv, "composedPath", { value: () => [...path, globalThis.document, globalThis].filter(Boolean), configurable: true });
+    captureOutside(domEv);
+    const prev = priority;
+    priority = type === "dragover" || type === "drag" ? import_constants.ContinuousEventPriority : import_constants.DiscreteEventPriority;
+    try {
+      const event = fire(target, type, msg, domEv.defaultPrevented);
+      bubbleDomEvent(domEv, target);
+      return { defaultPrevented: event.defaultPrevented || domEv.defaultPrevented };
+    } finally {
+      priority = prev;
+    }
+  }
+  let dragCursorStyle = null;
+  function setDragCursor(effect) {
+    if (!sheets)
+      return;
+    if (!effect) {
+      if (dragCursorStyle) {
+        sheets.head.removeChild(dragCursorStyle);
+        dragCursorStyle = null;
+      }
+      return;
+    }
+    dragCursorStyle ??= sheets.createStyle();
+    if (dragCursorStyle.parentNode !== sheets.head)
+      sheets.head.appendChild(dragCursorStyle);
+    const css = effect === "move" ? "grabbing" : effect === "link" ? "alias" : effect;
+    const text = `*{cursor:${css}!important}`;
+    if (dragCursorStyle.textContent !== text)
+      dragCursorStyle.textContent = text;
+  }
+  function dragSourceOf(target) {
+    for (let n = target;n?.tag; n = n.parent) {
+      if (isDraggableNode(n))
+        return n;
+      if (n === target && FIELDS.has(n.tag))
+        return null;
+    }
+    return null;
+  }
+  const dnd = createDragSession({
+    fireDrag,
+    sourceOf: dragSourceOf,
+    isAlive: (n) => Boolean(n?.tag && instances.has(n.hid)),
+    setCursor: setDragCursor
+  });
+  function dragTargetOf(msg) {
+    let node = msg.hit != null && instances.get(msg.hit) || (msg.type === "document" ? instances.get(msg.target) ?? body : instances.get(msg.id) ?? body);
+    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup" || msg.type === "document"))
+      node = svgTarget(node, msg.clientX, msg.clientY) ?? node;
+    return node;
+  }
   function dispatch(msg) {
     if (!NOT_INPUT.has(msg.type))
       settleSoon();
@@ -19079,6 +19467,30 @@ function createRenderer(send, sheets) {
       return setTimeout(() => send({ t: "bench", req: msg.req }), 0);
     if (captured && !instances.has(captured.hid))
       captured = null;
+    if (msg.type === "mousedown") {
+      if (dnd.interested())
+        dnd.reset();
+      dnd.notePress();
+    }
+    if (msg.type === "keydown" && msg.key === "Escape" && dnd.escape(msg))
+      return;
+    {
+      const up = msg.type === "mouseup" || msg.type === "document" && msg.events?.includes("pointerup");
+      const move = msg.type === "mousemove" || msg.type === "document" && !up && msg.events?.includes("pointermove");
+      if ((up || move) && dnd.interested()) {
+        const done = up ? dnd.up(dragTargetOf(msg), msg, {
+          known: msg.type !== "document" || msg.hit != null && instances.has(msg.hit),
+          bundledClick: msg.type === "document" && msg.events?.includes("click")
+        }) : dnd.move(dragTargetOf(msg), msg);
+        if (done) {
+          if (up)
+            captured = null;
+          return;
+        }
+      }
+    }
+    if (msg.type === "click" && (dnd.active() || (msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))
+      return;
     if (!captured)
       return dispatchTo(msg);
     if (msg.type === "mousemove" || msg.type === "mouseup") {
@@ -19166,11 +19578,17 @@ function createRenderer(send, sheets) {
     try {
       if (msg.type === "document") {
         const from = msg.target != null && instances.get(msg.target) || body;
+        const seen = [];
         for (const type of msg.events) {
+          if (type === "click" && (dnd.active() || dnd.takeSuppressClick()))
+            continue;
           const event = domEvent(type, from, msg, true);
+          seen.push(event);
           if (type === "click" && !event.defaultPrevented)
             activate(from);
         }
+        if (msg.events.includes("mousedown") && !seen.some((e) => e.defaultPrevented))
+          dnd.begin(from, msg);
         return;
       }
       if (target === html) {
@@ -19214,6 +19632,8 @@ function createRenderer(send, sheets) {
       }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
         activate(target);
+      if (msg.type === "mousedown" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
+        dnd.begin(target, msg);
     } finally {
       priority = prev;
     }
@@ -19334,6 +19754,8 @@ function createRenderer(send, sheets) {
       propertyName: msg.propertyName,
       elapsedTime: msg.elapsedTime,
       pseudoElement: msg.pseudoElement,
+      ...msg.dataTransfer ? { dataTransfer: msg.dataTransfer } : {},
+      ...msg.relatedTarget !== undefined ? { relatedTarget: msg.relatedTarget } : {},
       defaultPrevented: prevented,
       preventDefault() {
         event.defaultPrevented = true;
@@ -19515,6 +19937,7 @@ function createRenderer(send, sheets) {
     close() {
       hostClosed = true;
       frameCallbacks.clear();
+      dnd.reset();
     },
     activeElement: () => focused ?? body,
     setRootClass(className) {
