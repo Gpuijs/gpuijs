@@ -83,9 +83,13 @@ export function createDragSession(hooks) {
   }
 
   // A drop is allowed where `dragenter` or `dragover` was canceled while over the
-  // target — and the negotiated operation is one at all.
-  function noteAllowed(dt, msg, res) {
-    if (res.defaultPrevented) session.allowed = true;
+  // target — and the negotiated operation is one at all. Eligibility is recomputed
+  // from the current move: a `dragover` that completes uncanceled withdraws acceptance
+  // granted by an earlier `dragover` on the same target (`over` resets it each move,
+  // and a canceled `dragenter` on entry still counts for that entry move only).
+  function noteAllowed(dt, msg, res, type) {
+    if (type === "dragover") session.allowed = res.defaultPrevented || session.enterAccepted;
+    else if (res.defaultPrevented) session.allowed = true;
     session.effect = session.allowed ? negotiate(dt, msg) : "none";
     dt._setDropEffect(session.effect);
   }
@@ -101,17 +105,24 @@ export function createDragSession(hooks) {
   function over(target, msg) {
     session.x = msg.clientX ?? session.x ?? 0;
     session.y = msg.clientY ?? session.y ?? 0;
+    session.enterAccepted = false;
+    // A new move means a new negotiation: drop any operation an earlier move's
+    // handlers asked for, so modifiers/acceptance are read from this move alone.
+    session.requested = null;
     if (target !== session.current) {
       const prev = session.current;
       session.current = target;
       session.allowed = false;
       session.effect = "none";
-      session.requested = null;
       session.dt._setDropEffect("none");
       if (prev && hooks.isAlive(prev)) send("dragleave", prev, msg, session.dt, target);
-      if (target && hooks.isAlive(target)) noteAllowed(session.dt, msg, send("dragenter", target, msg, session.dt, prev));
+      if (target && hooks.isAlive(target)) {
+        noteAllowed(session.dt, msg, send("dragenter", target, msg, session.dt, prev), "dragenter");
+        session.enterAccepted = session.allowed;
+      }
     }
-    if (target && hooks.isAlive(target)) noteAllowed(session.dt, msg, send("dragover", target, msg, session.dt));
+    if (target && hooks.isAlive(target)) noteAllowed(session.dt, msg, send("dragover", target, msg, session.dt), "dragover");
+    session.enterAccepted = false;
     send("drag", session.source, msg, session.dt);
     cursor();
   }
@@ -124,10 +135,14 @@ export function createDragSession(hooks) {
     // enter and over it first, so its handlers decide the drop as they would have.
     if (known && target && target !== session.current && hooks.isAlive(target)) over(target, msg);
     const dropped = Boolean(session.allowed && session.effect !== "none" && session.current && hooks.isAlive(session.current));
-    const result = dropped ? session.effect : "none";
+    let result = dropped ? session.effect : "none";
     if (dropped) {
       dt._setDropEffect(result);
-      send("drop", session.current, msg, dt);
+      // The negotiated effect is what the `drop` handler sees; a drop nobody
+      // canceled performed no operation, so `dragend` must say "none" (a source
+      // acting on the negotiated effect would lose its original). There is no
+      // default drop action here to apply instead.
+      if (!send("drop", session.current, msg, dt).defaultPrevented) result = "none";
     }
     session = null;
     dt._setDropEffect(result);
@@ -172,7 +187,7 @@ export function createDragSession(hooks) {
         return false;
       }
       const dt = new DataTransfer();
-      session = { source: pending.source, dt, current: null, allowed: false, effect: "none", requested: null, x: pending.x, y: pending.y };
+      session = { source: pending.source, dt, current: null, allowed: false, effect: "none", requested: null, enterAccepted: false, x: pending.x, y: pending.y };
       pending = null;
       // Canceling `dragstart` aborts the session outright: no dragend, and the rest of
       // the press (release, click) goes to the page as ordinary pointer events again.

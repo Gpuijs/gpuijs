@@ -14602,8 +14602,10 @@ function createDragSession(hooks) {
       return want;
     return ["copy", "link", "move"].find((op) => allowed.includes(op)) ?? "none";
   }
-  function noteAllowed(dt, msg, res) {
-    if (res.defaultPrevented)
+  function noteAllowed(dt, msg, res, type) {
+    if (type === "dragover")
+      session.allowed = res.defaultPrevented || session.enterAccepted;
+    else if (res.defaultPrevented)
       session.allowed = true;
     session.effect = session.allowed ? negotiate(dt, msg) : "none";
     dt._setDropEffect(session.effect);
@@ -14614,20 +14616,24 @@ function createDragSession(hooks) {
   function over(target, msg) {
     session.x = msg.clientX ?? session.x ?? 0;
     session.y = msg.clientY ?? session.y ?? 0;
+    session.enterAccepted = false;
+    session.requested = null;
     if (target !== session.current) {
       const prev = session.current;
       session.current = target;
       session.allowed = false;
       session.effect = "none";
-      session.requested = null;
       session.dt._setDropEffect("none");
       if (prev && hooks.isAlive(prev))
         send("dragleave", prev, msg, session.dt, target);
-      if (target && hooks.isAlive(target))
-        noteAllowed(session.dt, msg, send("dragenter", target, msg, session.dt, prev));
+      if (target && hooks.isAlive(target)) {
+        noteAllowed(session.dt, msg, send("dragenter", target, msg, session.dt, prev), "dragenter");
+        session.enterAccepted = session.allowed;
+      }
     }
     if (target && hooks.isAlive(target))
-      noteAllowed(session.dt, msg, send("dragover", target, msg, session.dt));
+      noteAllowed(session.dt, msg, send("dragover", target, msg, session.dt), "dragover");
+    session.enterAccepted = false;
     send("drag", session.source, msg, session.dt);
     cursor();
   }
@@ -14636,10 +14642,11 @@ function createDragSession(hooks) {
     if (known && target && target !== session.current && hooks.isAlive(target))
       over(target, msg);
     const dropped = Boolean(session.allowed && session.effect !== "none" && session.current && hooks.isAlive(session.current));
-    const result = dropped ? session.effect : "none";
+    let result = dropped ? session.effect : "none";
     if (dropped) {
       dt._setDropEffect(result);
-      send("drop", session.current, msg, dt);
+      if (!send("drop", session.current, msg, dt).defaultPrevented)
+        result = "none";
     }
     session = null;
     dt._setDropEffect(result);
@@ -14681,7 +14688,7 @@ function createDragSession(hooks) {
         return false;
       }
       const dt = new DataTransfer;
-      session = { source: pending.source, dt, current: null, allowed: false, effect: "none", requested: null, x: pending.x, y: pending.y };
+      session = { source: pending.source, dt, current: null, allowed: false, effect: "none", requested: null, enterAccepted: false, x: pending.x, y: pending.y };
       pending = null;
       if (send("dragstart", session.source, msg, dt).defaultPrevented) {
         session = null;
@@ -19354,10 +19361,8 @@ function createRenderer(send, sheets) {
     setCursor: setDragCursor
   });
   function dragTargetOf(msg) {
-    if (msg.type === "document")
-      return instances.get(msg.target) ?? body;
-    let node = instances.get(msg.id) ?? body;
-    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup"))
+    let node = msg.hit != null && instances.get(msg.hit) || (msg.type === "document" ? instances.get(msg.target) ?? body : instances.get(msg.id) ?? body);
+    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup" || msg.type === "document"))
       node = svgTarget(node, msg.clientX, msg.clientY) ?? node;
     return node;
   }
@@ -19408,7 +19413,10 @@ function createRenderer(send, sheets) {
       const up = msg.type === "mouseup" || msg.type === "document" && msg.events?.includes("pointerup");
       const move = msg.type === "mousemove" || msg.type === "document" && !up && msg.events?.includes("pointermove");
       if ((up || move) && dnd.interested()) {
-        const done = up ? dnd.up(dragTargetOf(msg), msg, { known: msg.type !== "document", bundledClick: msg.type === "document" }) : dnd.move(dragTargetOf(msg), msg);
+        const done = up ? dnd.up(dragTargetOf(msg), msg, {
+          known: msg.type !== "document" || msg.hit != null && instances.has(msg.hit),
+          bundledClick: msg.type === "document" && msg.events?.includes("click")
+        }) : dnd.move(dragTargetOf(msg), msg);
         if (done) {
           if (up)
             captured = null;

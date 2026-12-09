@@ -2518,15 +2518,18 @@ export function createRenderer(send, sheets) {
   });
 
   // The node under the pointer for a host message a drag cares about, from the raw
-  // message (before pointer capture or press-target rewriting can lose it): moves
-  // report their innermost wired ancestor (inside an <svg>, the drawn element under
-  // the point), a release its own wired element, and the `document` fallback the
-  // press stamp for a release (not the release box — `known: false` there) or <body>
-  // for a move no element reported.
+  // message (before pointer capture or press-target rewriting can lose it): `hit`
+  // is the deepest hit element the host saw (regardless of wired listeners — an
+  // unwired row inside a wired list), so delegated drag handlers get the row as
+  // `event.target` and can `closest()` from it. Without it, moves report their
+  // innermost wired ancestor (inside an <svg>, the drawn element under the point),
+  // a release its own wired element, and the `document` fallback the press stamp
+  // for a release (not the release box — `known: false` there) or <body> for a move
+  // no element reported. Ordinary (non-drag) routing is untouched: `dispatchTo`
+  // still resolves `id`/`target` as before.
   function dragTargetOf(msg) {
-    if (msg.type === "document") return instances.get(msg.target) ?? body;
-    let node = instances.get(msg.id) ?? body;
-    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup")) node = svgTarget(node, msg.clientX, msg.clientY) ?? node;
+    let node = (msg.hit != null && instances.get(msg.hit)) || (msg.type === "document" ? instances.get(msg.target) ?? body : instances.get(msg.id) ?? body);
+    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup" || msg.type === "document")) node = svgTarget(node, msg.clientX, msg.clientY) ?? node;
     return node;
   }
 
@@ -2584,7 +2587,14 @@ export function createRenderer(send, sheets) {
       const move = msg.type === "mousemove" || (msg.type === "document" && !up && msg.events?.includes("pointermove"));
       if ((up || move) && dnd.interested()) {
         const done = up
-          ? dnd.up(dragTargetOf(msg), msg, { known: msg.type !== "document", bundledClick: msg.type === "document" })
+          ? dnd.up(dragTargetOf(msg), msg, {
+              // A `document` release is normally stamped with the press box, not the
+              // release box (`known: false`); the host's `hit` is the release box.
+              known: msg.type !== "document" || (msg.hit != null && instances.has(msg.hit)),
+              // Only a click actually bundled into this message was swallowed with
+              // it; a click the host sends separately must still be suppressed.
+              bundledClick: msg.type === "document" && msg.events?.includes("click"),
+            })
           : dnd.move(dragTargetOf(msg), msg);
         if (done) {
           if (up) captured = null;

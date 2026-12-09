@@ -17,9 +17,9 @@ function setup(element) {
 // The host's message shapes (see src/render.rs): a press reports its innermost box
 // as `target`, a move its innermost wired element as `id`, and a release both (the
 // release's own element as `id`, the press box still as `target`).
-const down = (el, inner, x = 0, y = 0) => ({ t: "event", id: el.hid, target: inner.hid, type: "mousedown", clientX: x, clientY: y });
+const down = (el, inner, x = 0, y = 0, extra = {}) => ({ t: "event", id: el.hid, target: inner.hid, type: "mousedown", clientX: x, clientY: y, ...extra });
 const move = (el, x, y = 0, extra = {}) => ({ t: "event", id: el.hid, type: "mousemove", clientX: x, clientY: y, ...extra });
-const up = (el, inner, x, y = 0) => ({ t: "event", id: el.hid, target: inner.hid, type: "mouseup", clientX: x, clientY: y });
+const up = (el, inner, x, y = 0, extra = {}) => ({ t: "event", id: el.hid, target: inner.hid, type: "mouseup", clientX: x, clientY: y, ...extra });
 const click = (el, inner) => ({ t: "event", id: el.hid, target: inner.hid, type: "click" });
 
 test("DataTransfer carries data, types and items, with the drag modes", () => {
@@ -350,4 +350,199 @@ test("a document release drops on the last dragover target", async () => {
   // No element reported the release: the host bundles pointerup/mouseup/click at `document`.
   r.dispatch({ t: "event", id: 0, type: "document", events: ["pointerup", "mouseup", "click"], target: src.hid, clientX: 100, clientY: 0 });
   expect(log).toEqual(["drop:x"]);
+});
+
+test("issue 1: a document release without a bundled click still suppresses the separate click", async () => {
+  const log = [];
+  let src, zone, ancestor;
+  function App() {
+    return h("div", { id: "ancestor", ref: (n) => { ancestor = n; }, onClick: () => log.push("ancestor-click") },
+      h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
+      h("div", {
+        id: "zone", ref: (n) => { zone = n; },
+        onDragOver: (e) => e.preventDefault(),
+        onDrop: (e) => { log.push("drop"); e.preventDefault(); },
+      }));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  r.dispatch(down(src, src));
+  r.dispatch(move(zone, 100));
+  // The release lands on the clickable ancestor's unwired area, so the host
+  // reports it at `document` without a click (the click it sends separately).
+  r.dispatch({ t: "event", id: 0, type: "document", events: ["pointerup", "mouseup"], target: src.hid, clientX: 100, clientY: 0 });
+  r.dispatch(click(ancestor, src));
+  expect(log).toEqual(["drop"]);
+});
+
+test("issue 1: a click bundled into the document release is swallowed once, not the next click", async () => {
+  const log = [];
+  let src, zone;
+  function App() {
+    return h("div", { onClick: () => log.push("click") },
+      h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
+      h("div", {
+        id: "zone", ref: (n) => { zone = n; },
+        onDragOver: (e) => e.preventDefault(),
+        onDrop: (e) => { log.push("drop"); e.preventDefault(); },
+      }));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  r.dispatch(down(src, src));
+  r.dispatch(move(zone, 100));
+  r.dispatch({ t: "event", id: 0, type: "document", events: ["pointerup", "mouseup", "click"], target: src.hid, clientX: 100, clientY: 0 });
+  // A later, genuine press+click is not the drag's click and must fire.
+  r.dispatch(down(src, src));
+  r.dispatch(click(src, src));
+  expect(log).toEqual(["drop", "click"]);
+});
+
+test("issue 2: delegated drag handlers see the deepest hit row as the target", async () => {
+  const log = [];
+  let src, list, rows = {};
+  const idOf = (n) => n?.getAttribute?.("id");
+  function App() {
+    return h("div", null,
+      h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
+      h("ul", {
+        id: "list", ref: (n) => { list = n; },
+        onMouseMove: (e) => log.push(`mousemove:t=${idOf(e.target)}:c=${idOf(e.currentTarget)}`),
+        onDragOver: (e) => { log.push(`dragover:t=${idOf(e.target)}:c=${idOf(e.currentTarget)}:row=${idOf(e.target.closest("li"))}`); e.preventDefault(); },
+        onDrop: (e) => { log.push(`drop:t=${idOf(e.target)}:c=${idOf(e.currentTarget)}:row=${idOf(e.target.closest("li"))}`); e.preventDefault(); },
+      },
+        h("li", { id: "row1", ref: (n) => { if (n) rows.row1 = n; } }, "one"),
+        h("li", { id: "row2", ref: (n) => { if (n) rows.row2 = n; } }, "two")));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  // Ordinary moves keep their wired routing (`hit` is for drags): target stays the list.
+  r.dispatch(move(list, 10, 0, { hit: rows.row2.hid }));
+  r.dispatch(down(src, src));
+  // The host shapes after the fix: `id` is the innermost wired element (the list),
+  // `hit` the deepest element under the pointer (the unwired row).
+  r.dispatch(move(list, 100, 0, { hit: rows.row2.hid }));
+  r.dispatch(up(list, src, 100, 0, { hit: rows.row2.hid }));
+  expect(log).toEqual([
+    "mousemove:t=list:c=list",
+    "dragover:t=row2:c=list:row=row2",
+    "drop:t=row2:c=list:row=row2",
+  ]);
+});
+
+test("issue 2: a document release uses its hit as the release target", async () => {
+  const log = [];
+  let src, list, rows = {};
+  const idOf = (n) => n?.getAttribute?.("id");
+  function App() {
+    return h("div", null,
+      h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
+      h("ul", {
+        id: "list", ref: (n) => { list = n; },
+        onDragOver: (e) => { log.push(`dragover:${idOf(e.target)}`); e.preventDefault(); },
+        onDrop: (e) => { log.push(`drop:${idOf(e.target)}`); e.preventDefault(); },
+      },
+        h("li", { id: "row1", ref: (n) => { if (n) rows.row1 = n; } }, "one"),
+        h("li", { id: "row2", ref: (n) => { if (n) rows.row2 = n; } }, "two")));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  r.dispatch(down(src, src));
+  r.dispatch(move(list, 100, 0, { hit: rows.row1.hid }));
+  // No move over row2 was reported, but the document release's `hit` is row2:
+  // the drag enters/overs it first, then drops there (not on the press stamp).
+  r.dispatch({ t: "event", id: 0, type: "document", events: ["pointerup", "mouseup"], target: src.hid, hit: rows.row2.hid, clientX: 110, clientY: 0 });
+  expect(log).toEqual(["dragover:row1", "dragover:row2", "drop:row2"]);
+});
+
+test("issue 3: an uncanceled drop reports dropEffect none at dragend", async () => {
+  const log = [];
+  let src, zone;
+  function App() {
+    return h("div", null,
+      h("span", {
+        id: "src", draggable: true, ref: (n) => { src = n; },
+        onDragStart: (e) => { e.dataTransfer.setData("text/plain", "x"); e.dataTransfer.effectAllowed = "move"; },
+        onDragEnd: (e) => log.push(`dragend:${e.dataTransfer.dropEffect}`),
+      }),
+      h("div", {
+        id: "zone", ref: (n) => { zone = n; },
+        onDragOver: (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; },
+        // No preventDefault on the drop: no operation is performed.
+        onDrop: (e) => log.push(`drop:${e.dataTransfer.dropEffect}`),
+      }));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  r.dispatch(down(src, src));
+  r.dispatch(move(zone, 100));
+  r.dispatch(up(zone, src, 100));
+  // The handler saw the negotiated effect; dragend must not claim a move happened.
+  expect(log).toEqual(["drop:move", "dragend:none"]);
+});
+
+test("issue 4: host modifier fields reach drag events and negotiate the operation", async () => {
+  const log = [];
+  let src, zone;
+  const mods = (e) => [e.ctrlKey, e.shiftKey, e.altKey, e.metaKey].join(",");
+  function App() {
+    return h("div", null,
+      h("span", {
+        id: "src", draggable: true, ref: (n) => { src = n; },
+        onDragStart: (e) => { log.push(`dragstart:${mods(e)}`); e.dataTransfer.setData("text/plain", "x"); e.dataTransfer.effectAllowed = "copyMove"; },
+        onDragEnd: (e) => log.push(`dragend:${e.dataTransfer.dropEffect}`),
+      }),
+      h("div", {
+        id: "zone", ref: (n) => { zone = n; },
+        onDragOver: (e) => { log.push(`dragover:${mods(e)}`); e.preventDefault(); },
+        onDrop: (e) => { log.push(`drop:${e.dataTransfer.dropEffect}`); e.preventDefault(); },
+      }));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  // The real host payload shape (`src/render.rs` `at`): modifier booleans on the
+  // element move/release messages. Shift asks for move (else copy would win).
+  const hostMods = { ctrlKey: false, metaKey: false, shiftKey: true, altKey: false };
+  r.dispatch(down(src, src));
+  r.dispatch(move(zone, 100, 0, hostMods));
+  r.dispatch(up(zone, src, 100, 0, hostMods));
+  // Ctrl asks for copy.
+  r.dispatch(down(src, src));
+  r.dispatch(move(zone, 100, 0, { ctrlKey: true, metaKey: false, shiftKey: false, altKey: false }));
+  r.dispatch(up(zone, src, 100, 0, { ctrlKey: true, metaKey: false, shiftKey: false, altKey: false }));
+  expect(log).toEqual([
+    "dragstart:false,true,false,false",
+    "dragover:false,true,false,false",
+    "drop:move",
+    "dragend:move",
+    "dragstart:true,false,false,false",
+    "dragover:true,false,false,false",
+    "drop:copy",
+    "dragend:copy",
+  ]);
+});
+
+test("issue 5: withdrawing dragover acceptance on the same target cancels the drop", async () => {
+  const log = [];
+  let src, zone, overs = 0;
+  function App() {
+    return h("div", null,
+      h("span", {
+        id: "src", draggable: true, ref: (n) => { src = n; },
+        onDragStart: (e) => e.dataTransfer.setData("text/plain", "x"),
+        onDragEnd: (e) => log.push(`dragend:${e.dataTransfer.dropEffect}`),
+      }),
+      h("div", {
+        id: "zone", ref: (n) => { zone = n; },
+        onDragOver: (e) => { overs++; log.push("dragover"); if (overs === 1) e.preventDefault(); },
+        onDrop: () => log.push("drop"),
+      }));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  r.dispatch(down(src, src));
+  r.dispatch(move(zone, 100)); // accepted
+  r.dispatch(move(zone, 120)); // same target, no longer canceled: withdrawn
+  r.dispatch(up(zone, src, 120));
+  expect(log).toEqual(["dragover", "dragover", "dragend:none"]);
 });
