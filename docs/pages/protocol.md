@@ -41,6 +41,7 @@ Each is an object tagged by `t`.
 | `dialog` | `req`, `kind`, `options` | `open`, `save` or `message`. The host answers `dialog` with `req`. |
 | `notification` | `op`, `nid`, and for `show`: `req`, `appName`, `title`, `body`, `icon`, `tag`, `silent` | `new Notification(...)` (`show`; the host answers `notification` with `req` and the desktop `nativeId`, or an `error`) or `close()` (`close`, fire-and-forget). |
 | `clipboard` | `req`, `op`, `text?` | `write` (with `text`) or `read`, for `navigator.clipboard`. The host answers `clipboard` with `req` and the `text` read (`null` for none), or an `error` |
+| `protocol` | `req`, `op`, `scheme`, `path?`, `args`, `appName` | `register` (`app.setAsDefaultProtocolClient`). The host answers `protocol` with `req` and `ok`, or an `error` when it refused (invalid scheme, no `xdg-mime` on Linux, an unbundled app on macOS, …). Linux registration itself is `src/deeplink.rs` |
 
 A menu item is `{ id, label, type, role, accelerator, checked, enabled, submenu }`, with `id` being the item's `commandId`.
 
@@ -123,6 +124,8 @@ All other messages are events with a node `id` (0 is `<html>`), the source nativ
 | `dialog` | `req`, and the result | A dialog closed |
 | `notification` | `req` with `nid` and `nativeId`/`error`, or `nid` with `name` | A `show` was answered, or a desktop signal: `click` (with `action`) or `close` (with `reason`, or `replaced`) for the JS notification `nid` |
 | `clipboard` | `req`, `text` or `error` | A clipboard read or write finished |
+| `protocol` | `req`, `ok`, `error?` | A protocol registration finished |
+| `open-url` | `url` | LaunchServices handed the app a URL (macOS `on_open_urls`). On Linux the URL arrives as a sidecar argv entry instead, forwarded by the host, and `native.js`'s startup scan delivers it the same way |
 | `benchQuery`, `benchSettle` | `req`, `selector?`, `index?` | Benchmark driver requests |
 
 ### Sync answers

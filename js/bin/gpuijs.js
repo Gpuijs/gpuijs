@@ -9,10 +9,17 @@ import { svgModule } from "../src/svgr.js";
 
 const [command, dir = ".", ...flags] = process.argv.slice(2);
 const sign = flags[0] === "--sign" ? flags[1] : undefined;
-if ((command !== "dev" && command !== "build") || (flags.length && !sign)) {
-  console.error("usage: gpuijs dev <app-dir>\n       gpuijs build <app-dir> [--sign <identity>]");
+const usage = () => {
+  console.error("usage: gpuijs dev <app-dir> [args...]\n       gpuijs build <app-dir> [--sign <identity>]");
   process.exit(1);
-}
+};
+if (command !== "dev" && command !== "build") usage();
+if (command === "build" && flags.length && !sign) usage();
+if (command === "dev" && flags.includes("--sign")) usage();
+// `dev` forwards everything after the app dir to the host (and so to the app's
+// argv): `gpuijs dev . gpuijs-test://open` launches it as a deep link would.
+// A leading `--` separator is dropped, as shells expect.
+const devArgs = command === "dev" ? (flags[0] === "--" ? flags.slice(1) : flags) : [];
 const build = command === "build";
 
 const root = path.resolve(dir);
@@ -21,6 +28,10 @@ mkdirSync(out, { recursive: true });
 const here = import.meta.dir;
 const repo = path.join(here, "../..");
 const env = { ...process.env, GPUIJS_BUN: process.execPath };
+// The host names this script in a dev-mode deep-link entry's Exec line, so a
+// click re-runs `gpuijs dev <app-dir>` (see src/deeplink.rs) instead of
+// launching the bare host without this launch's GPUIJS_* settings.
+env.GPUIJS_CLI = path.join(here, "gpuijs.js");
 const pkg = existsSync(path.join(root, "package.json")) ? await Bun.file(path.join(root, "package.json")).json() : {};
 // `app.getName()`, as Electron takes it from package.json.
 const appName = pkg.gpuijs?.name ?? pkg.productName ?? pkg.name ?? path.basename(root);
@@ -126,7 +137,7 @@ if (build) {
 
 // 3. The native host spawns the bundle back under Bun and connects to it.
 const host = findHost("debug");
-const proc = Bun.spawn([host, path.join(out, "app.js")], { stdio: ["inherit", "inherit", "inherit"], env });
+const proc = Bun.spawn([host, path.join(out, "app.js"), ...devArgs], { stdio: ["inherit", "inherit", "inherit"], env });
 // Stopping the CLI (a benchmark closing its app) closes the window too.
 for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => proc.kill(signal));
 process.exit(await proc.exited);
@@ -185,6 +196,14 @@ async function packageApp() {
     console.error(`gpuijs: package.json needs a name without / or : and a gpuijs.id of letters, digits, . and - (got ${name}, ${id})`);
     process.exit(1);
   }
+  // Deep-link schemes the bundle declares (`CFBundleURLTypes`): LaunchServices
+  // routes `scheme://…` URLs to this app, and gpui forwards them as `open-url`.
+  const protocols = pkg.gpuijs?.protocols ?? [];
+  if (!Array.isArray(protocols) || protocols.some((p) => typeof p !== "string" || !/^[A-Za-z][A-Za-z0-9+.-]*$/.test(p))) {
+    console.error(`gpuijs: package.json gpuijs.protocols must be an array of scheme names like "myapp" (got ${JSON.stringify(protocols)})`);
+    process.exit(1);
+  }
+  const schemes = protocols.map((p) => p.toLowerCase());
   const run = (cmd, opts) => {
     if (Bun.spawnSync(cmd, { stdout: "inherit", stderr: "inherit", ...opts }).exitCode) {
       console.error(`gpuijs: \`${cmd.join(" ")}\` failed`);
@@ -224,7 +243,7 @@ async function packageApp() {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 ${Object.entries(plist).map(([k, v]) => `  <key>${k}</key><string>${xml(v)}</string>`).join("\n")}
-  <key>NSHighResolutionCapable</key><true/>
+${schemes.length ? `  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>${xml(id)}</string><key>CFBundleURLSchemes</key><array>${schemes.map((s) => `<string>${xml(s)}</string>`).join("")}</array></dict></array>\n` : ""}  <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 `,
   );

@@ -74,7 +74,7 @@ function open(windowOptions = {}, id = 1) {
   if (process.env.GPUIJS_CSS) send({ t: "css", text: readFileSync(process.env.GPUIJS_CSS, "utf8"), window: id });
 }
 
-const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard"]);
+const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);
 
 function toHost(msg) {
   connectOnce();
@@ -105,6 +105,10 @@ export function withWindow(win, callback) {
 
 attachHost({
   start: open,
+  // Connects without opening a window: registering an `open-url` listener calls
+  // this (native.js), so a cold deep link can be delivered to a listener that
+  // opens the first window itself.
+  connect: connectOnce,
   started: () => !!send,
   windowStarted: (id) => opened.has(id),
   // The window whose renderer scope this code is running in (see `withWindow` above), or

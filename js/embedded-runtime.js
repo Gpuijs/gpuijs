@@ -12999,6 +12999,18 @@ var app = Object.assign(new EventEmitter, {
   },
   isReady: () => true,
   whenReady: () => Promise.resolve(),
+  setAsDefaultProtocolClient: async (scheme, path2, args) => {
+    const result = await request({
+      t: "protocol",
+      op: "register",
+      scheme: String(scheme ?? ""),
+      path: path2 ?? null,
+      args: Array.isArray(args) ? args.map(String) : [],
+      appName: appName(),
+      window: 0
+    });
+    return result?.ok === true;
+  },
   quit: () => sendApp("quit"),
   hide: () => sendApp("hide"),
   show: () => sendApp("show"),
@@ -13046,6 +13058,38 @@ var app = Object.assign(new EventEmitter, {
     }
   }
 });
+var pendingUrls = [];
+function isUrlLike(arg) {
+  if (typeof arg !== "string")
+    return false;
+  const colon = arg.indexOf(":");
+  return colon > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(arg.slice(0, colon)) && arg.length > colon + 1;
+}
+function argvUrls(argv) {
+  return (argv ?? []).filter(isUrlLike);
+}
+function deliverUrl(url) {
+  if (typeof url !== "string" || !url)
+    return;
+  if (app.listenerCount("open-url"))
+    app.emit("open-url", { preventDefault() {} }, url);
+  else
+    pendingUrls.push(url);
+}
+function flushUrls() {
+  while (pendingUrls.length && app.listenerCount("open-url"))
+    app.emit("open-url", { preventDefault() {} }, pendingUrls.shift());
+}
+app.on("newListener", (type) => {
+  if (type !== "open-url")
+    return;
+  try {
+    host?.connect?.();
+  } catch {}
+  queueMicrotask(flushUrls);
+});
+for (const url of argvUrls(process.argv.slice(1)))
+  deliverUrl(url);
 var dialogCall = (kind) => (win, options) => {
   const owner = win instanceof Window ? win : null;
   return request({ t: "dialog", kind, options: (owner || win == null ? options : win) ?? {}, window: owner?.id ?? 0 });
@@ -13236,6 +13280,7 @@ function hostEvent(msg) {
       return true;
     case "menu-closed":
     case "clipboard":
+    case "protocol":
     case "dialog": {
       const { t, id, type, req, window: _window, ...result } = msg;
       pending.get(req)?.(result);
@@ -13255,6 +13300,9 @@ function hostEvent(msg) {
       }
       return true;
     }
+    case "open-url":
+      deliverUrl(msg.url);
+      return true;
     case "app":
       app.emit(msg.name, {}, false);
       if (msg.name === "window-all-closed" && app.listenerCount("window-all-closed") === 0)
@@ -18288,7 +18336,7 @@ function matchComplex(node, steps, i = steps.length - 1) {
   }
 }
 var PRESSES = new Set(["mousedown", "mouseup", "click"]);
-var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media"]);
+var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
 var LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
@@ -20227,7 +20275,7 @@ function open(windowOptions = {}, id = 1) {
   if (process.env.GPUIJS_CSS)
     send({ t: "css", text: readFileSync3(process.env.GPUIJS_CSS, "utf8"), window: id });
 }
-var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard"]);
+var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);
 function toHost(msg) {
   connectOnce();
   if (!SHELL_MESSAGES.has(msg.t))
@@ -20249,6 +20297,7 @@ function withWindow(win, callback) {
 }
 attachHost({
   start: open,
+  connect: connectOnce,
   started: () => !!send,
   windowStarted: (id) => opened.has(id),
   scopedWindow: () => windowContext.getStore() ?? null,

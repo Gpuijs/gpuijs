@@ -29,6 +29,18 @@ They come from the app's `package.json`:
 
 The name can't contain `/` or `:`. The id may only use letters, digits, `.` and `-`. The build stops with an error otherwise.
 
+## Deep links (URL schemes)
+
+Declare the schemes the app handles in the same object, and the build writes them into `Info.plist` as `CFBundleURLTypes`:
+
+```json
+{ "gpuijs": { "protocols": ["myapp"] } }
+```
+
+With that declaration, LaunchServices routes `myapp://…` clicks to the app: a running app hears `open-url` at once, and a cold click launches the app and delivers the URL to its first `open-url` listener (see [Deep links](api.html#deep-links-app-setasdefaultprotocolclient-and-open-url)). Each entry must be a valid scheme (letters, digits, `+`, `-`, `.`); the build errors otherwise. `app.setAsDefaultProtocolClient(scheme)` at runtime additionally makes the installed bundle the *default* handler for a scheme; the declaration above is what makes the app a candidate in the first place.
+
+To add schemes by hand instead, put a `CFBundleURLTypes` array in `Contents/Info.plist` after building and re-sign the bundle.
+
 The window's size, minimum size and title bar style come from `new Window(...)` in your code, as in development.
 
 ## What's in the bundle
@@ -36,7 +48,7 @@ The window's size, minimum size and title bar style come from `new Window(...)` 
 ```text
 My App.app/
 └── Contents/
-    ├── Info.plist          name, id, version, NSHighResolutionCapable
+    ├── Info.plist          name, id, version, NSHighResolutionCapable, CFBundleURLTypes when gpuijs.protocols is set
     ├── MacOS/
     │   └── My App          the release host (from @gpuijs/darwin-*)
     └── Resources/
@@ -95,7 +107,7 @@ Zip the stapled app (`ditto -c -k --keepParent`) or put it on a disk image (`hdi
 
 - **App icons.** No `.icns` is generated yet. Add one yourself as `Contents/Resources/AppIcon.icns`, add `CFBundleIconFile` to `Info.plist`, and re-sign.
 - **Universal binaries.** The host is built for the machine's architecture. For Apple silicon and Intel, build on each, or build the host with `--target` and `lipo`, and point `GPUIJS_HOST` at the result.
-- **Auto-update, file associations, URL schemes** and other `Info.plist` keys. Add them by hand after building, and re-sign.
+- **Auto-update, file associations** and other `Info.plist` keys. Add them by hand after building, and re-sign. (URL schemes are the `gpuijs.protocols` exception above.)
 - **Windows and Linux.**
 
 ## Build options

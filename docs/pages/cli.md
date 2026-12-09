@@ -3,7 +3,7 @@
 The `gpuijs` command has two subcommands: `dev` runs an app, and `build` packages it.
 
 ```text
-gpuijs dev <app-dir>
+gpuijs dev <app-dir> [args...]
 gpuijs build <app-dir> [--sign <identity>]
 ```
 
@@ -50,6 +50,8 @@ The host binary is `GPUIJS_HOST` if set, else `target/debug/gpuijs` in a gpuijs 
 > [!NOTE]
 > There's no hot reload yet. Restart `gpuijs dev` to see changes.
 
+Arguments after `<app-dir>` are forwarded to the host and reach the app in its `process.argv`, as does a clicked deep link in a packaged or desktop-registered launch. That makes `gpuijs dev . myapp://open` a way to test [deep links](api.html#deep-links-app-setasdefaultprotocolclient-and-open-url) by hand; a leading `--` separator is dropped.
+
 ## `gpuijs build`
 
 ```sh
@@ -72,7 +74,7 @@ The full story, notarization included, is in [Packaging for macOS](shipping.html
 
 | Situation | Result |
 | --- | --- |
-| Unknown command, or flags other than `--sign <identity>` | Prints usage, exits 1 |
+| Unknown command, `build` flags other than `--sign <identity>`, or `--sign` with `dev` | Prints usage, exits 1 |
 | No `src/main.*` | `gpuijs: no src/main.{tsx,jsx,ts,js} in <dir>`, exits 1 |
 | Bundling fails | Bun's build log, exits 1 |
 | Tailwind fails | Tailwind's exit code |

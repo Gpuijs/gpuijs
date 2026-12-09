@@ -1,11 +1,20 @@
 import { expect, test } from "bun:test";
-import { ClipboardItem, Menu, MenuItem, Window, app, attachHost, clipboard, dialog, hostEvent, wire } from "./native.js";
+import { ClipboardItem, Menu, MenuItem, Window, app, argvUrls, attachHost, clipboard, dialog, hostEvent, wire } from "./native.js";
 
 const sent = [];
+const hostCalls = [];
 let started = false;
+let connects = 0;
 attachHost({
-  start: () => (started = true),
+  start: () => {
+    hostCalls.push("start");
+    return (started = true);
+  },
   started: () => started,
+  connect: () => {
+    hostCalls.push("connect");
+    return (connects += 1);
+  },
   send: (msg) => sent.push(msg),
   render: () => {},
 });
@@ -257,6 +266,80 @@ test("clipboard.write with only unsupported types rejects without touching the c
   expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "hello", window: 0 });
   hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req, error: "writing to the clipboard failed" });
   await expect(refused).rejects.toMatchObject({ name: "NotAllowedError", message: "writing to the clipboard failed" });
+});
+
+test("setAsDefaultProtocolClient asks the host to register and resolves from its answer", async () => {
+  const registering = app.setAsDefaultProtocolClient("MyApp");
+  expect(sent.at(-1)).toMatchObject({ t: "protocol", op: "register", scheme: "MyApp", path: null, args: [], window: 0 });
+  expect(sent.at(-1).appName).toEqual(expect.any(String));
+  hostEvent({ t: "event", type: "protocol", req: sent.at(-1).req, ok: true });
+  await expect(registering).resolves.toBe(true);
+
+  // Electron's executable override rides along; a refused host answer resolves false.
+  const refused = app.setAsDefaultProtocolClient("myapp", "/opt/fixture", ["--flag"]);
+  expect(sent.at(-1)).toMatchObject({ t: "protocol", scheme: "myapp", path: "/opt/fixture", args: ["--flag"] });
+  hostEvent({ t: "event", type: "protocol", req: sent.at(-1).req, ok: false, error: "no xdg-mime" });
+  await expect(refused).resolves.toBe(false);
+});
+
+test("argv URL scanning picks scheme arguments and leaves bundle paths and flags", () => {
+  expect(argvUrls(["/usr/bin/bun", ".gpuijs/app.js", "myapp://open/1", "--flag"])).toEqual(["myapp://open/1"]);
+  expect(argvUrls(["myapp:open", "https://example.com/x", "not a url", ""])).toEqual(["myapp:open", "https://example.com/x"]);
+  expect(argvUrls()).toEqual([]);
+  expect(argvUrls([42, null])).toEqual([]);
+});
+
+test("a cold open-url whose listener opens a window connects before that listener runs", async () => {
+  // The carried-over macOS cold-link claim, simulated JS-side (the host side
+  // is `deferred_bridge_queues_until_the_socket_attaches` in src/render.rs,
+  // and `src/main.rs` starts the event loop before JS connects): a URL
+  // arrives before any listener exists, and the listener that receives it
+  // creates a Window inside the handler. Registering the listener must
+  // connect to the host *before* the handler runs — so the window it opens
+  // is not what establishes the connection the URL arrived on.
+  const callsBefore = hostCalls.length;
+  const seen = [];
+  hostEvent({ t: "event", type: "open-url", url: "myapp://cold-window" });
+  const listener = (event, url) => {
+    seen.push(`listener:${url}`);
+    const win = new Window({ title: "Cold link" });
+    seen.push(`window:${win.id}`);
+  };
+  app.on("open-url", listener);
+  // `newListener` fires before the listener is added: the connect has
+  // already happened synchronously, before any flush delivers the URL.
+  expect(hostCalls.slice(callsBefore)).toEqual(["connect"]);
+  await tick();
+  expect(seen).toEqual([`listener:myapp://cold-window`, expect.stringMatching(/^window:\d+$/)]);
+  // The window opened inside the handler went through the already-open
+  // connection (connect first, then the window's start) — no deadlock, no
+  // lost URL.
+  expect(hostCalls.slice(callsBefore)).toEqual(["connect", "start"]);
+  expect(Window.getAllWindows().length).toBeGreaterThan(0);
+  // Restore the no-listener state the next test relies on.
+  app.off("open-url", listener);
+  expect(app.listenerCount("open-url")).toBe(0);
+});
+
+test("open-url host events queue until a listener exists, then flush to it", async () => {
+  // No `open-url` listener yet (this suite never adds one earlier).
+  hostEvent({ t: "event", type: "open-url", url: "myapp://open/1" });
+  hostEvent({ t: "event", type: "open-url", url: "myapp://open/2" });
+  const heard = [];
+  const connectsBefore = connects;
+  app.on("open-url", (event, url) => heard.push([typeof event.preventDefault, url]));
+  // Registering the listener connects to the host at once: the host must not
+  // wait for a first window that a cold macOS link's listener creates itself.
+  expect(connects).toBe(connectsBefore + 1);
+  // Flushed on a microtask, once the listener counts.
+  await tick();
+  expect(heard).toEqual([
+    ["function", "myapp://open/1"],
+    ["function", "myapp://open/2"],
+  ]);
+  // With a listener in place, later URLs arrive at once.
+  hostEvent({ t: "event", type: "open-url", url: "myapp://open/3" });
+  expect(heard.at(-1)).toEqual(["function", "myapp://open/3"]);
 });
 
 test("bounds snapshots derive resize and move from what changed, and nothing from what didn't", async () => {
