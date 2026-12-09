@@ -14403,7 +14403,8 @@ function createEditing(primitives) {
       const { key, metaKey: meta, altKey: alt, shiftKey: shift, ctrlKey: ctrl } = msg;
       const command = meta || ctrl;
       const go = (forward, granularity) => {
-        let to = msg.caretTo ? domPoint(dom.instance(msg.caretTo[0]) ?? selection.focusNode, msg.caretTo[1]) : null;
+        const caretNode = msg.caretTo ? dom.instance(msg.caretTo[0]) ?? selection.focusNode : null;
+        let to = caretNode ? domPoint(caretNode, Math.min(msg.caretTo[1], nodeLength(caretNode))) : null;
         if (!to && !shift && !selection.isCollapsed && granularity === "character") {
           const r = selection.live;
           to = forward ? [r.endContainer, r.endOffset] : [r.startContainer, r.startOffset];

@@ -980,7 +980,10 @@ export function createEditing(primitives) {
       const { key, metaKey: meta, altKey: alt, shiftKey: shift, ctrlKey: ctrl } = msg;
       const command = meta || ctrl;
       const go = (forward, granularity) => {
-        let to = msg.caretTo ? domPoint(dom.instance(msg.caretTo[0]) ?? selection.focusNode, msg.caretTo[1]) : null;
+        // The host's target is a UTF-16 offset from layout time; clamp it to the node's current
+        // length, in case its text has since shrunk (an unclamped offset throws in setStart).
+        const caretNode = msg.caretTo ? (dom.instance(msg.caretTo[0]) ?? selection.focusNode) : null;
+        let to = caretNode ? domPoint(caretNode, Math.min(msg.caretTo[1], nodeLength(caretNode))) : null;
         // Without extending, a selection collapses to its side in the direction of travel.
         if (!to && !shift && !selection.isCollapsed && granularity === "character") {
           const r = selection.live;

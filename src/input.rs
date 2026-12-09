@@ -19,6 +19,7 @@ use gpui::{
 use serde_json::json;
 use unicode_segmentation::*;
 
+use crate::editing::{clamp_offset_to_text, clamp_range_to_text};
 use crate::protocol::Props;
 use crate::render::Bridge;
 
@@ -136,9 +137,9 @@ impl TextInput {
     pub fn set_props(&mut self, props: Props, cx: &mut Context<Self>) {
         if accepts_value(&self.props, &props, self.seq, &self.content) {
             self.content = props.value.clone().unwrap_or_default().into();
-            let end = self.content.len();
-            self.selected_range =
-                self.selected_range.start.min(end)..self.selected_range.end.min(end);
+            // The selection was made against the old text: clamp it to the new text's length
+            // and char boundaries, or painting it could slice a multibyte char mid-way.
+            self.selected_range = clamp_range_to_text(&self.content, self.selected_range.clone());
             self.marked_range = None;
             self.undo_stack.clear();
             self.redo_stack.clear();
@@ -168,7 +169,7 @@ impl TextInput {
 
     fn apply_snapshot(&mut self, snapshot: EditSnapshot, cx: &mut Context<Self>) {
         self.content = snapshot.content;
-        self.selected_range = snapshot.selected_range;
+        self.selected_range = clamp_range_to_text(&self.content, snapshot.selected_range);
         self.selection_reversed = snapshot.selection_reversed;
         self.marked_range = None;
         self.edited();
@@ -325,33 +326,33 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+        let range = clamp_range_to_text(&self.content, self.selected_range.clone());
+        if !range.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.content[range].to_string()));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(
-                self.content[self.selected_range.clone()].to_string(),
-            ));
+        let range = clamp_range_to_text(&self.content, self.selected_range.clone());
+        if !range.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.content[range].to_string()));
             self.replace_text_in_range(None, "", window, cx)
         }
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = clamp_offset_to_text(&self.content, offset);
         self.selected_range = offset..offset;
         cx.notify()
     }
 
     fn cursor_offset(&self) -> usize {
-        if self.selection_reversed {
+        let offset = if self.selection_reversed {
             self.selected_range.start
         } else {
             self.selected_range.end
-        }
+        };
+        clamp_offset_to_text(&self.content, offset)
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
@@ -372,6 +373,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = clamp_offset_to_text(&self.content, offset);
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -385,16 +387,7 @@ impl TextInput {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-        for ch in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-        utf8_offset
+        utf8_offset_for_utf16(&self.content, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -434,6 +427,21 @@ impl TextInput {
     }
 }
 
+/// The byte offset in `text` a UTF-16 offset names: past the end is the end, and an offset
+/// inside a surrogate pair lands after its char — always a char boundary.
+fn utf8_offset_for_utf16(text: &str, offset: usize) -> usize {
+    let mut utf8_offset = 0;
+    let mut utf16_count = 0;
+    for ch in text.chars() {
+        if utf16_count >= offset {
+            break;
+        }
+        utf16_count += ch.len_utf16();
+        utf8_offset += ch.len_utf8();
+    }
+    utf8_offset
+}
+
 /// Whether a `value` prop from JS should overwrite the native text.
 fn accepts_value(old: &Props, new: &Props, sent_seq: u64, content: &str) -> bool {
     new.value != old.value
@@ -449,7 +457,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
+        let range = clamp_range_to_text(&self.content, self.range_from_utf16(&range_utf16));
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
     }
@@ -490,11 +498,14 @@ impl EntityInputHandler for TextInput {
         if self.props.disabled {
             return;
         }
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
+        let range = clamp_range_to_text(
+            &self.content,
+            range_utf16
+                .as_ref()
+                .map(|range_utf16| self.range_from_utf16(range_utf16))
+                .or(self.marked_range.clone())
+                .unwrap_or(self.selected_range.clone()),
+        );
 
         self.push_undo();
         self.content =
@@ -517,26 +528,39 @@ impl EntityInputHandler for TextInput {
         if self.props.disabled {
             return;
         }
-        let range = range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
+        let range = clamp_range_to_text(
+            &self.content,
+            range_utf16
+                .as_ref()
+                .map(|range_utf16| self.range_from_utf16(range_utf16))
+                .or(self.marked_range.clone())
+                .unwrap_or(self.selected_range.clone()),
+        );
 
         self.push_undo();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
         if !new_text.is_empty() {
-            self.marked_range = Some(range.start..range.start + new_text.len());
+            self.marked_range = Some(clamp_range_to_text(
+                &self.content,
+                range.start..range.start + new_text.len(),
+            ));
         } else {
             self.marked_range = None;
         }
-        self.selected_range = new_selected_range_utf16
-            .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .map(|new_range| new_range.start + range.start..new_range.end + range.end)
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+        // `new_selected_range_utf16` is in UTF-16 units of the new (marked) text, placed at
+        // the replaced range's start in the new content.
+        self.selected_range = clamp_range_to_text(
+            &self.content,
+            new_selected_range_utf16
+                .as_ref()
+                .map(|r| {
+                    range.start + utf8_offset_for_utf16(new_text, r.start)
+                        ..range.start + utf8_offset_for_utf16(new_text, r.end)
+                })
+                .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len()),
+        );
         self.edited();
         cx.notify();
     }
@@ -549,7 +573,7 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
-        let range = self.range_from_utf16(&range_utf16);
+        let range = clamp_range_to_text(&self.content, self.range_from_utf16(&range_utf16));
         let (start, end) = (layout.position(range.start), layout.position(range.end));
         Some(Bounds::from_corners(
             bounds.origin + start,
@@ -693,7 +717,10 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
+        // Ranges are kept valid against the content they were made in; sanitize the copies
+        // anyway, so nothing here can split the shown text mid-char after a value change.
+        let selected_range = clamp_range_to_text(&content, input.selected_range.clone());
+        let marked_range = input.marked_range.as_ref().map(|m| clamp_range_to_text(&content, m.clone()));
         let cursor = input.cursor_offset();
         let style = window.text_style();
 
@@ -721,7 +748,7 @@ impl Element for TextElement {
         let (sel_color, sel_bg) = input.selection_style.get().unwrap_or((None, None));
         let len = display_text.len();
         let mut cuts = vec![0, len];
-        if let Some(m) = &input.marked_range {
+        if let Some(m) = &marked_range {
             cuts.push(m.start.min(len));
             cuts.push(m.end.min(len));
         }
@@ -738,10 +765,7 @@ impl Element for TextElement {
                 if a >= b {
                     return None;
                 }
-                let in_marked = input
-                    .marked_range
-                    .as_ref()
-                    .is_some_and(|m| a >= m.start && b <= m.end);
+                let in_marked = marked_range.as_ref().is_some_and(|m| a >= m.start && b <= m.end);
                 let in_selected = !selected_range.is_empty()
                     && a >= selected_range.start
                     && b <= selected_range.end;
@@ -906,6 +930,37 @@ mod tests {
             value: Some(value.into()),
             seq: Some(seq),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn utf16_offsets_land_on_char_boundaries() {
+        // "á😀": á is 1 UTF-16 unit / 2 bytes, 😀 is 2 units / 4 bytes.
+        assert_eq!(utf8_offset_for_utf16("á😀", 0), 0);
+        assert_eq!(utf8_offset_for_utf16("á😀", 1), 2);
+        assert_eq!(utf8_offset_for_utf16("á😀", 2), 6, "inside the surrogate pair is past the char");
+        assert_eq!(utf8_offset_for_utf16("á😀", 3), 6);
+        assert_eq!(utf8_offset_for_utf16("á😀", 99), 6);
+    }
+
+    #[test]
+    fn a_replaced_value_keeps_the_selection_usable() {
+        // What `set_props` does to the selection it kept when JS replaces the value: byte
+        // offsets of the old text against the new, shorter or differently encoded one.
+        let kept = |new: &str, old: Range<usize>| clamp_range_to_text(new, old);
+        assert_eq!(kept("á", 0..4), 0..2, "shorter text clamps to its end");
+        assert_eq!(kept("áé😀", 1..3), 0..4, "offsets inside multibyte chars round outward");
+        assert_eq!(kept("", 2..4), 0..0);
+        assert_eq!(kept("áé😀", 8..8), 8..8, "a caret at the end stays a caret");
+        assert_eq!(kept("áé😀", 3..3), 2..4, "a collapsed range inside a char covers it");
+        for new in ["", "á", "áé😀x"] {
+            for a in 0..10 {
+                for b in 0..10 {
+                    let r = kept(new, a..b);
+                    assert!(r.start <= r.end && new.is_char_boundary(r.start) && new.is_char_boundary(r.end), "{new:?} {a}..{b} -> {r:?}");
+                    let _ = &new[r];
+                }
+            }
         }
     }
 

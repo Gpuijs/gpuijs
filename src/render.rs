@@ -3906,23 +3906,33 @@ impl gpui::EntityInputHandler for Root {
         _: &mut Context<Self>,
     ) -> Option<String> {
         let units: Vec<u16> = self.tree.nodes.get(&self.edit.caret?.0)?.text.as_ref()?.encode_utf16().collect();
-        let range = range.start.min(units.len())..range.end.min(units.len());
+        // Both ends inside the node's UTF-16 units, in order: a range made against older text
+        // must not slice past (or backwards through) the current one.
+        let (lo, hi) = (range.start.min(range.end), range.start.max(range.end));
+        let range = lo.min(units.len())..hi.min(units.len());
         adjusted.replace(range.clone());
         Some(String::from_utf16_lossy(&units[range]))
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<gpui::UTF16Selection> {
         let (node, offset) = self.edit.caret?;
+        // The caret node's UTF-16 length, so a selection sent against older text stays inside it.
+        let len = self.tree.nodes.get(&node).and_then(|n| n.text.as_ref()).map_or(0, |t| t.encode_utf16().count());
+        let clamp = |o: usize| o.min(len);
         // What is selected in the caret's node, when the selection is all in it.
         let range = match self.edit.ranges.as_slice() {
-            [(n, a, b)] if *n == node => *a..*b,
-            _ => offset..offset,
+            [(n, a, b)] if *n == node => clamp(*a).min(clamp(*b))..clamp(*a).max(clamp(*b)),
+            _ => clamp(offset)..clamp(offset),
         };
         Some(gpui::UTF16Selection { range, reversed: false })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.clone()
+        let marked = self.marked.clone()?;
+        // Marked text lives in the caret's node: keep the range the platform sees inside it.
+        let len = self.edit.caret.and_then(|(n, _)| self.tree.get(n).text.as_ref()).map_or(0, |t| t.encode_utf16().count());
+        let (lo, hi) = (marked.start.min(marked.end).min(len), marked.start.max(marked.end).min(len));
+        Some(lo..hi)
     }
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
@@ -4727,6 +4737,52 @@ mod tests {
         assert_eq!(colored(&(8..11)), None);
         // Highlights stay sequential and disjoint, as gpui's runs require.
         assert!(p.highlights.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+    }
+
+    #[test]
+    fn trimmed_trailing_spaces_cap_segments_and_highlights_at_the_break() {
+        use crate::editing::Segment;
+        let red = gpui::rgb(0xff0000).into();
+        // Pre-wrap text ending in spaces before a `<br>`, multibyte text after it: the spaces are
+        // trimmed at the break, so nothing recorded for them may point into the next line.
+        let mut p = Paragraph { segments: Some(Vec::new()), ..Default::default() };
+        p.push_node(Some(1), "á   ", Ws::Preserve, HighlightStyle::color(red));
+        p.line_break(Some(9));
+        p.push_node(Some(2), "😀é", Ws::Preserve, HighlightStyle::default());
+        assert_eq!(p.text, "á\n😀é");
+        let segments = p.segments.clone().unwrap();
+        assert_eq!(segments[0], Segment { node: 1, bytes: vec![0, 2, 2, 2, 2] });
+        assert_eq!(segments[1], Segment { node: 9, bytes: vec![2] });
+        assert_eq!(segments[2], Segment { node: 2, bytes: vec![3, 3, 7, 9] });
+        assert_eq!(p.highlights, vec![(0..2, HighlightStyle::color(red))], "the highlight ends at the break");
+        for s in &segments {
+            assert!(s.bytes.windows(2).all(|w| w[0] <= w[1]), "segment bytes stay in order");
+            assert!(s.bytes.iter().all(|&b| p.text.is_char_boundary(b)), "every mapped byte is a boundary");
+        }
+        // The same trim on an embedded newline (`pre-line`): the node's own bytes cap at it too.
+        let mut p = Paragraph { segments: Some(Vec::new()), ..Default::default() };
+        p.push_node(Some(1), "á  \n😀", Ws::Lines, HighlightStyle::default());
+        assert_eq!(p.text, "á\n😀");
+        assert_eq!(p.segments.clone().unwrap(), vec![Segment { node: 1, bytes: vec![0, 2, 2, 2, 3, 3, 7] }]);
+    }
+
+    #[test]
+    fn recolor_tolerates_stale_and_mid_char_ranges() {
+        let blue = gpui::rgb(0x0000ff).into();
+        let colored = |p: &Paragraph, r: &std::ops::Range<usize>| p.highlights.iter().find(|(h, _)| h == r).map(|(_, s)| s.color);
+        // Offsets inside multibyte chars (or past the end) round outward to the chars they touch.
+        let mut p = Paragraph::default();
+        p.push_node(Some(1), "áé😀x", Ws::Preserve, HighlightStyle::default());
+        p.recolor(&[1..3, 99..200], blue);
+        assert_eq!(colored(&p, &(0..4)), Some(Some(blue)));
+        assert_eq!(colored(&p, &(4..9)), None);
+        let mut p = Paragraph::default();
+        p.push_node(Some(1), "áé😀", Ws::Preserve, HighlightStyle::default());
+        p.recolor(&[1..5], blue);
+        assert_eq!(colored(&p, &(0..8)), Some(Some(blue)));
+        for (r, _) in &p.highlights {
+            assert!(p.text.is_char_boundary(r.start) && p.text.is_char_boundary(r.end), "{r:?} splits mid-char");
+        }
     }
 
     #[test]
@@ -5759,7 +5815,10 @@ impl Paragraph {
             };
             if keep || !c.is_whitespace() {
                 if c == '\n' && ws == Ws::Lines {
-                    self.text.truncate(self.text.trim_end_matches(' ').len());
+                    let len = self.trim_trailing_spaces();
+                    if map {
+                        bytes.iter_mut().for_each(|b| *b = (*b).min(len));
+                    }
                 }
                 self.text.push(c);
             } else if !self.text.is_empty() && !self.text.ends_with([' ', '\n']) {
@@ -5776,12 +5835,36 @@ impl Paragraph {
         }
     }
 
+    /// The trailing spaces before a line break go: what was recorded past them (segment bytes,
+    /// highlights) now points into the next line — mid-char, for multibyte text there. Cap it
+    /// all at the trim point, where the break itself lands. Returns the trimmed length.
+    fn trim_trailing_spaces(&mut self) -> usize {
+        let len = self.text.trim_end_matches(' ').len();
+        self.text.truncate(len);
+        if let Some(segments) = &mut self.segments {
+            for s in segments.iter_mut() {
+                for b in &mut s.bytes {
+                    *b = (*b).min(len);
+                }
+            }
+        }
+        for (r, _) in &mut self.highlights {
+            r.start = r.start.min(len);
+            r.end = r.end.min(len);
+        }
+        len
+    }
+
     /// Gives the ranges their text `color`, splitting the highlights at their edges (gpui's
     /// runs must be sequential and disjoint): `::selection` in editable content.
     fn recolor(&mut self, ranges: &[Range<usize>], color: gpui::Hsla) {
         if ranges.is_empty() {
             return;
         }
+        // Selection bytes can be stale against this text (made before it was trimmed or
+        // replaced): clamp them to it and its char boundaries before they split any run.
+        let ranges: Vec<Range<usize>> = ranges.iter().map(|r| editing::clamp_range_to_text(&self.text, r.clone())).collect();
+        let ranges = &ranges;
         let len = self.text.len();
         let mut cuts = vec![0, len];
         for (r, _) in &self.highlights {
@@ -5817,7 +5900,7 @@ impl Paragraph {
 
     /// `<br>`: the line ends here, whatever the white-space.
     fn line_break(&mut self, node: Option<u64>) {
-        self.text.truncate(self.text.trim_end_matches(' ').len());
+        self.trim_trailing_spaces();
         if let (Some(node), Some(segments)) = (node, &mut self.segments) {
             segments.push(Segment { node, bytes: vec![self.text.len()] });
         }
@@ -5844,7 +5927,8 @@ impl Paragraph {
             self.text.push('\u{200B}');
         }
         for (range, _) in &mut self.highlights {
-            range.end = range.end.min(len);
+            // The trim above can strand a highlight past (or inside) the text's new end.
+            *range = editing::clamp_range_to_text(&self.text[..len], range.clone());
         }
         self.highlights.retain(|(r, _)| !r.is_empty());
         Some(StyledText::new(SharedString::from(self.text)).with_highlights(self.highlights))

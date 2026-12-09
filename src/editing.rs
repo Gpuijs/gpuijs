@@ -37,6 +37,40 @@ impl Segment {
     }
 }
 
+/// A byte range against `text`, clamped to its length and rounded outward to char boundaries:
+/// the start down, the end up, so a partly covered char counts as covered. A range made against
+/// older, longer (or differently encoded) text collapses to the end instead of slicing the new
+/// text mid-char; a reversed range names the same span as its swap. Everything that splits or
+/// paints by a stored range goes through here.
+pub fn clamp_range_to_text(text: &str, range: Range<usize>) -> Range<usize> {
+    let len = text.len();
+    let (a, b) = (range.start.min(len), range.end.min(len));
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    floor_char_boundary(text, lo)..ceil_char_boundary(text, hi)
+}
+
+/// One offset against `text`: clamped to its length and rounded down to a char boundary (a
+/// caret inside a char sits before it).
+pub fn clamp_offset_to_text(text: &str, offset: usize) -> usize {
+    floor_char_boundary(text, offset)
+}
+
+fn floor_char_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+fn ceil_char_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset += 1;
+    }
+    offset
+}
+
 /// A paragraph inside an editing host, as laid out in the last frame.
 pub struct Para {
     pub host: u64,
@@ -230,6 +264,32 @@ mod tests {
         assert_eq!(point_at(&segments, 3), Some((2, 1)));
         assert_eq!(point_at(&segments, 6), Some((4, 1)));
         assert_eq!(point_at(&segments, 99), Some((4, 1)));
+    }
+
+    #[test]
+    fn ranges_clamp_to_the_text_and_its_char_boundaries() {
+        // á: bytes 0..2, é: 2..4, 😀: 4..8.
+        let text = "áé😀";
+        assert_eq!(clamp_range_to_text(text, 1..3), 0..4);
+        assert_eq!(clamp_range_to_text(text, 3..5), 2..8);
+        assert_eq!(clamp_range_to_text(text, 5..99), 4..8);
+        assert_eq!(clamp_range_to_text(text, 99..99), 8..8);
+        assert_eq!(clamp_range_to_text(text, 1..1), 0..2, "a collapsed range inside a char covers it");
+        assert_eq!(clamp_range_to_text(text, 5..2), 2..8, "reversed names the same span");
+        assert_eq!(clamp_range_to_text("", 3..5), 0..0);
+        assert_eq!(clamp_offset_to_text(text, 3), 2);
+        assert_eq!(clamp_offset_to_text(text, 99), 8);
+        // Every stale offset pair yields a range the text can actually be sliced by.
+        for a in 0..12 {
+            for b in 0..12 {
+                let r = clamp_range_to_text(text, a..b);
+                assert!(
+                    r.start <= r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end),
+                    "{a}..{b} -> {r:?}"
+                );
+                let _ = &text[r];
+            }
+        }
     }
 
     #[test]
