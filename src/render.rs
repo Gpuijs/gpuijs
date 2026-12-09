@@ -530,6 +530,9 @@ pub struct Root {
     /// available to that face.
     fonts_done: HashSet<String>,
     inputs: IdMap<Input>,
+    /// Shared with every text field: anything in the page listening for `copy`/`cut`/`paste`
+    /// (sticky once set — a removed listener's deferral costs a millisecond, no more).
+    clipboard_listening: Rc<Cell<bool>>,
     /// Native `<input type=range>` sliders, one entity per node (see `RangeEntry`).
     ranges: IdMap<RangeEntry>,
     /// `<canvas>` pixels, as JS last sent them.
@@ -799,6 +802,7 @@ impl Root {
             fonts_loaded: HashSet::default(),
             fonts_done: HashSet::default(),
             inputs: IdMap::default(),
+            clipboard_listening: Rc::default(),
             ranges: IdMap::default(),
             canvases: IdMap::default(),
             stale_images: Vec::new(),
@@ -1046,6 +1050,15 @@ impl Root {
             // the one that shows it (or its absence).
             Msg::Wheel { seq, prevented } => {
                 wheel_answer(&mut self.wheel_pending.borrow_mut(), seq, prevented);
+                return;
+            }
+            Msg::Clipboard { id, seq, prevented, text } => {
+                // The deferred clipboard default (see `TextInput::clipboard_answer`): it reads
+                // the field's current state, so it needs no sync with the tree's writes.
+                if let Some(input) = self.inputs.get(&id) {
+                    let entity = input.entity.clone();
+                    entity.update(cx, |input, cx| input.clipboard_answer(seq, prevented, text, cx));
+                }
                 return;
             }
             Msg::Frame => unreachable!("handled before it reaches the root"),
@@ -1336,6 +1349,10 @@ impl Root {
                     let bridge = self.bridge.clone();
                     let multiline = tree.get(id).tag == "textarea";
                     let entity = cx.new(|cx| TextInput::new(id, props, multiline, bridge, cx));
+                    {
+                        let cell = self.clipboard_listening.clone();
+                        entity.update(cx, |input, _| input.clipboard_listening = cell);
+                    }
                     let (focus, inert) = (entity.read(cx).focus_handle(cx), entity.read(cx).inert.clone());
                     let placeholder_style = entity.read(cx).placeholder_style.clone();
                     let selection_style = entity.read(cx).selection_style.clone();
@@ -2996,6 +3013,11 @@ impl Root {
         // Cancelable: capture snapshots every container's offset before gpui scrolls (see the
         // window wheel listener in `render`), and JS's answer (before its `settled`) undoes
         // gpui's delta when a handler called `preventDefault()` — `wheel_answer`.
+        // A `copy`/`cut`/`paste` listener anywhere means the fields' clipboard defaults
+        // defer to JS's answers (the event target bubbles to it even from another branch).
+        if props.listens("copy") || props.listens("cut") || props.listens("paste") {
+            self.clipboard_listening.set(true);
+        }
         if props.listens("wheel") && !no_pointer {
             self.reported.any_wheel.set(true);
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
@@ -4396,6 +4418,9 @@ impl Render for Root {
         // Rebuilt below as `boxed` walks the tree: whether anything listens for `wheel`
         // decides whether capture snapshots scroll offsets for cancelable wheels.
         self.reported.any_wheel.set(false);
+        // Likewise for the clipboard events, rebuilt as `boxed` walks the tree: the fields
+        // share this cell, so their copy/paste/cut defer to JS exactly while listeners exist.
+        self.clipboard_listening.set(false);
         // An injected input's time runs until the GPU has finished the first frame drawn with all
         // it changed: a recent draw's, or this one's.
         if let Some(bench) = &mut self.bench {

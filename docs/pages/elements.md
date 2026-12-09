@@ -126,4 +126,4 @@ Components can render `<title>`, `<meta>` and `<link>` anywhere (React 19 encour
 These elements have no native behaviour. They render as empty boxes, or as plain containers for their children:
 
 - `<iframe>`
-- OS file drops into the window, and dragging out to other apps. In-app HTML5 drag and drop (`draggable`, `onDrag*`) works — see [Events: drag and drop](events.html#drag-and-drop). Pointer-event-based libraries like dnd-kit work too.
+- Dragging out to other apps. In-app HTML5 drag and drop (`draggable`, `onDrag*`) works, and dropping files in from the OS file manager fires the drop sequence with `dataTransfer.files` — see [Events: drag and drop](events.html#drag-and-drop). Pointer-event-based libraries like dnd-kit work too.

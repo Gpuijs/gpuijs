@@ -196,12 +196,12 @@
       "dependencies": {
         "@napi-rs/canvas": "^1.1.0",
         "@tailwindcss/cli": "^4",
-        "fonteditor-core": "^2.6.3",
         "react-native-indexeddb-sqlite": "0.2.0",
         "react-reconciler": "0.34.0",
         "tailwindcss": "^4",
       },
       "devDependencies": {
+        "fonteditor-core": "^2.6.3",
         "react": "19.3.1",
       },
       "optionalDependencies": {

@@ -17,7 +17,7 @@ import {
 } from "react-reconciler/constants.js";
 import { styleToCss } from "./style.js";
 import { createDragSession } from "./dnd.js";
-import { createEditing, isContentEditable } from "./editing.js";
+import { DataTransfer, createEditing, isContentEditable } from "./editing.js";
 import { DetailsNode, DialogNode, ImageNode, imageSize } from "./elements.js";
 import { CanvasNode, MediaNode, mediaUpdate, skia } from "./media.js";
 import { decodeImage } from "./webgl.js";
@@ -37,6 +37,9 @@ const EVENTS = {
   onMouseEnter: "mouseenter",
   onMouseLeave: "mouseleave",
   onKeyDown: "keydown",
+  onCopy: "copy",
+  onCut: "cut",
+  onPaste: "paste",
   onContextMenu: "contextmenu",
   onDoubleClick: "dblclick",
   onWheel: "wheel",
@@ -112,6 +115,9 @@ Object.assign(DOM_EVENTS, {
   scroll: [["scroll", false]],
   keydown: [["keydown", true]],
   keyup: [["keyup", true]],
+  copy: [["copy", true]],
+  cut: [["cut", true]],
+  paste: [["paste", true]],
   change: [["input", true]],
   focus: [["focus", false], ["focusin", true]],
   blur: [["blur", false], ["focusout", true]],
@@ -2961,6 +2967,18 @@ export function createRenderer(send, sheets) {
       // up to `document`, all before any effect React runs for it (Radix registers outside-press
       // listeners after opening). Cancelling in capture cancels for React too: Radix Select ignores
       // the release of the press that opened it that way.
+      // Clipboard events carry a DataTransfer as their `clipboardData`: pre-filled and read-only
+      // in a `paste` (handlers read what would be pasted), empty and writable in a `copy`/`cut`
+      // (a canceled one's `setData` is what reaches the clipboard instead of the selection).
+      if (["copy", "cut", "paste"].includes(msg.type) && msg.seq != null) {
+        const dt = new DataTransfer();
+        if (msg.type === "paste") {
+          dt._dragMode("readwrite");
+          dt.setData("text/plain", msg.text ?? "");
+          dt._dragMode("readonly");
+        }
+        msg.clipboardData = dt;
+      }
       const types = msg.type === "change" && target.tag === "select" ? [...DOM_EVENTS.change, ["change", true]] : DOM_EVENTS[msg.type];
       const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
       for (const e of dom) captureOutside(e);
@@ -2972,6 +2990,17 @@ export function createRenderer(send, sheets) {
       // undo lands before the settled draw presents the scrolled frame.
       if (msg.type === "wheel" && msg.seq != null) {
         send({ t: "wheel", seq: msg.seq, prevented: event.defaultPrevented || dom.some((e) => e.defaultPrevented) });
+      }
+      // The deferred clipboard default runs only when this answer is not canceled (see the
+      // host's `clipboard_answer`): a canceled copy/cut writes what the handler's
+      // `clipboardData.setData` collected instead of the selection, a canceled paste inserts
+      // nothing. Sent before the `settled`, like the wheel answer.
+      if (["copy", "cut", "paste"].includes(msg.type) && msg.seq != null) {
+        const prevented = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
+        // An explicit `setData("text/plain", ...)` is the override — even an empty string,
+        // which still clears the clipboard in a browser; no `setData` at all is no override.
+        const overridden = prevented && msg.type !== "paste" && msg.clipboardData.types.includes("text/plain");
+        send({ t: "clipboard", id: target.hid, seq: msg.seq, prevented, ...(overridden ? { text: msg.clipboardData.getData("text/plain") } : {}) });
       }
       if (!event.defaultPrevented) submitFrom(target, msg);
       if (msg.type === "keydown") {
@@ -3056,7 +3085,7 @@ export function createRenderer(send, sheets) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...(msg.clipboardData ? { clipboardData: msg.clipboardData } : {}) };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
@@ -3118,6 +3147,7 @@ export function createRenderer(send, sheets) {
       pseudoElement: msg.pseudoElement,
       // Drag events carry the session's transfer (and the target left/entered); see dnd.js.
       ...(msg.dataTransfer ? { dataTransfer: msg.dataTransfer } : {}),
+      ...(msg.clipboardData ? { clipboardData: msg.clipboardData } : {}),
       ...(msg.relatedTarget !== undefined ? { relatedTarget: msg.relatedTarget } : {}),
       defaultPrevented: prevented,
       preventDefault() {
