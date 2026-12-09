@@ -358,7 +358,11 @@ struct WheelPending {
 /// (after − before; the after is the next snapshot's before, else the live offsets) from the
 /// live offsets, and shift later snapshots by the same delta so their own deltas stay exact
 /// when their answers land. The answered entry and every earlier one drop: earlier entries
-/// were never dispatched to JS (JS answers in order), so their deltas stand.
+/// were never dispatched to JS (JS answers in order), so their deltas stand. The after is
+/// the snapshot *after the answered entry* (`pending[pos]` once it is removed), not the
+/// queue front: an unreported wheel ahead of it (over a region nothing listens on) is
+/// still queued there, and reading its older before as the after would subtract the wrong
+/// delta and scroll farther instead of restoring.
 fn wheel_answer(pending: &mut VecDeque<WheelPending>, seq: u64, prevented: bool) {
     let Some(pos) = pending.iter().position(|p| p.seq == seq) else {
         return;
@@ -368,7 +372,7 @@ fn wheel_answer(pending: &mut VecDeque<WheelPending>, seq: u64, prevented: bool)
     };
     if prevented {
         let next: HashMap<u64, gpui::Point<Pixels>> = pending
-            .front()
+            .get(pos)
             .map(|p| p.before.iter().map(|(id, _, o)| (*id, *o)).collect())
             .unwrap_or_default();
         let mut delta: HashMap<u64, gpui::Point<Pixels>> = HashMap::new();
@@ -382,7 +386,7 @@ fn wheel_answer(pending: &mut VecDeque<WheelPending>, seq: u64, prevented: bool)
             }
         }
         if !delta.is_empty() {
-            for later in pending.iter_mut() {
+            for later in pending.iter_mut().skip(pos) {
                 for (id, _, o) in &mut later.before {
                     if let Some(d) = delta.get(id) {
                         o.x -= d.x;
@@ -4877,6 +4881,23 @@ mod tests {
         assert_eq!(handle.offset(), off(-30.));
         wheel_answer(&mut pending, 3, false);
         assert_eq!(handle.offset(), off(-30.));
+        assert!(pending.is_empty());
+        // An unreported wheel ahead of the canceled one (JS never answers it, so its
+        // snapshot is still queued): canceling a later wheel must end at that wheel's
+        // own successor snapshot, not at the older queued one, or the undo subtracts
+        // the wrong delta and scrolls farther instead of restoring.
+        pending.push_back(WheelPending { seq: 4, before: vec![(9, handle.clone(), off(-30.))] });
+        handle.set_offset(off(-130.));
+        pending.push_back(WheelPending { seq: 5, before: vec![(9, handle.clone(), off(-130.))] });
+        handle.set_offset(off(-180.));
+        pending.push_back(WheelPending { seq: 6, before: vec![(9, handle.clone(), off(-180.))] });
+        handle.set_offset(off(-210.));
+        wheel_answer(&mut pending, 5, true);
+        assert_eq!(handle.offset(), off(-160.));
+        // The later snapshot shifted by the same -50, so canceling it undoes exactly
+        // its own -30 and the unreported wheel's -100 stands.
+        wheel_answer(&mut pending, 6, true);
+        assert_eq!(handle.offset(), off(-130.));
         assert!(pending.is_empty());
     }
 

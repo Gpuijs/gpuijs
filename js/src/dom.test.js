@@ -180,6 +180,51 @@ const checks = {
     io.disconnect(); io2.disconnect();
     return JSON.stringify(seen) === "[[true,0.2,220,-60]]" && JSON.stringify(plain) === "[false]" && io.rootMargin === "0px 60px 0px 60px" && badThreshold && badMargin;
   },
+  "IntersectionObserver viewport rootMargin reaches past the page scroller": async () => {
+    // The implicit root is the viewport: the page scroller (<html>, the host's
+    // viewport-sized scroll container) must not clip targets to the unexpanded
+    // viewport before the margin-expanded root bounds are tested, or a target just
+    // below the fold never intersects early.
+    const htmlEl = document.body.parent;
+    const prev = htmlEl.rect;
+    htmlEl.rect = { x: 0, y: 0, width: 1024, height: 768, overflow: [true, true] };
+    try {
+      const target = document.createElement("div");
+      document.body.appendChild(target);
+      target.rect = { x: 0, y: 800, width: 100, height: 50 };
+      const seen = [];
+      const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio, e.rootBounds.height])), { rootMargin: "100px 0px" });
+      io.observe(target);
+      await new Promise((r) => setTimeout(r, 10));
+      io.disconnect();
+      return JSON.stringify(seen) === "[[true,1,968]]";
+    } finally {
+      if (prev === undefined) delete htmlEl.rect;
+      else htmlEl.rect = prev;
+    }
+  },
+  "IntersectionObserver hidden targets do not force layout every frame": async () => {
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    target.style.display = "none";
+    let rectReads = 0;
+    const orig = target.getBoundingClientRect.bind(target);
+    target.getBoundingClientRect = (...a) => (rectReads++, orig(...a));
+    const seen = [];
+    const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio])));
+    io.observe(target);
+    await new Promise((r) => setTimeout(r, 10));
+    const afterObserve = rectReads;
+    await fromHost({ type: "frame" });
+    await fromHost({ type: "frame" });
+    const afterFrames = rectReads;
+    const hiddenOk = afterObserve === 0 && afterFrames === 0 && JSON.stringify(seen) === "[[false,0]]";
+    // Becoming visible again is picked up from the host's resize report.
+    target.style.display = "";
+    await fromHost({ id: target.hid, type: "resize", rect: { x: 10, y: 10, width: 50, height: 50 } });
+    io.disconnect();
+    return hiddenOk && JSON.stringify(seen) === "[[false,0],[true,1]]";
+  },
   "requestIdleCallback": () => typeof requestIdleCallback === "function",
   "window size": () => typeof innerWidth === "number" && innerWidth > 0 && typeof devicePixelRatio === "number",
   "document.title/readyState": () => typeof document.title === "string" && document.readyState === "complete",

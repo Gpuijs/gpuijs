@@ -25023,6 +25023,21 @@ var ioClips = (el) => {
   const clip = (v) => v != null && String(v) !== "" && String(v) !== "visible";
   return [clip(x) || clip(y) && x === "visible", clip(y) || clip(x) && y === "visible"];
 };
+var ioHidden = (el) => {
+  for (let e = el;e; e = e.parent) {
+    if (e.suspended)
+      return true;
+    const style = e.props?.style;
+    const display = e.styleWrites && "display" in e.styleWrites ? e.styleWrites.display : typeof style === "string" ? null : style?.display;
+    if (display === "none")
+      return true;
+    if (typeof style === "string" && /(?:^|;)\s*display\s*:\s*none\b/i.test(style))
+      return true;
+    if (e.props?.hidden || e.props?.attrs?.hidden || e.hasAttribute?.("hidden"))
+      return true;
+  }
+  return false;
+};
 var ioMargins = (text) => {
   const parts = String(text ?? "0px").trim().split(/\s+/).filter(Boolean);
   const bad = !parts.length || parts.length > 4 || parts.some((p) => !/^-?\d+(?:\.\d+)?(px|%)$/.test(p));
@@ -25063,20 +25078,27 @@ g.IntersectionObserver = class {
     this.thresholds = [...list].sort((x, y) => x - y);
     this.#observer = new ResizeObserver(() => this.#pump());
   }
-  #rootBounds() {
-    const base = this.#rootEl ? ioBox(this.#rootEl) : null;
+  #rootBounds(rectOnly = false) {
+    const base = this.#rootEl ? rectOnly ? this.#rootEl.rect ?? null : ioBox(this.#rootEl) : null;
     const fallback = { x: 0, y: 0, width: g.innerWidth, height: g.innerHeight };
     const r = base ?? fallback;
     const [top, right, bottom, left] = this.#margins.map((m, i) => m.unit === "%" ? m.value / 100 * (i % 2 ? r.width : r.height) : m.value);
     const x = r.x - left, y = r.y - top;
     return ioRect(x, y, Math.max(0, r.width + left + right), Math.max(0, r.height + top + bottom));
   }
+  #boxlessEntry(target) {
+    const zero = ioRect(0, 0, 0, 0);
+    return { target, time: performance.now(), isIntersecting: false, intersectionRatio: 0, boundingClientRect: zero, intersectionRect: zero, rootBounds: this.#rootBounds(true) };
+  }
   #entry(target) {
+    if (ioHidden(target) || this.#targets.get(target)?.boxless && !target.rect)
+      return this.#boxlessEntry(target);
     const r = target.getBoundingClientRect();
     let [left, top, right, bottom] = [r.x, r.y, r.x + r.width, r.y + r.height];
     let inside = this.#rootEl == null || target === this.#rootEl;
+    const boundary = this.#rootEl ?? html();
     for (let a = target.parent;a; a = a.parent) {
-      if (this.#rootEl && a === this.#rootEl) {
+      if (a === boundary || a === documentElement) {
         inside = true;
         break;
       }
@@ -25102,11 +25124,15 @@ g.IntersectionObserver = class {
   #pump() {
     for (const target of this.#targets.keys()) {
       const prev = this.#targets.get(target);
-      const entry = this.#entry(target);
+      let entry = this.#entry(target);
+      const boxless = !target.rect && !target.closestSvg?.();
+      if (boxless)
+        entry = this.#boxlessEntry(target);
       const index = this.thresholds.filter((t) => entry.intersectionRatio >= t).length;
-      if (!prev || prev.isIntersecting !== entry.isIntersecting || prev.index !== index) {
-        this.#targets.set(target, { isIntersecting: entry.isIntersecting, index });
-        this.#queue.push(entry);
+      if (!prev || prev.isIntersecting !== entry.isIntersecting || prev.index !== index || prev.boxless !== boxless) {
+        this.#targets.set(target, { isIntersecting: entry.isIntersecting, index, boxless });
+        if (!prev || prev.isIntersecting !== entry.isIntersecting || prev.index !== index)
+          this.#queue.push(entry);
       }
     }
     if (this.#queue.length && !this.#scheduled) {

@@ -216,14 +216,18 @@ g.CSS ??= {
 };
 // Visibility from the host's layout: an observed element intersects its root (the window, or
 // a root element) after clipping by every ancestor between it and the root whose overflow
-// clips on an axis. The host reports that per axis in a measured rect's `overflow`
-// ([clipsX, clipsY], from the computed style); a scroll container the host reported falls
-// back to clipping both axes, then inline overflow. `rootMargin` expands the root bounds
-// (px, or % of the root's size across that axis, as browsers resolve it). An entry is
-// delivered when first observed and whenever `isIntersecting` or the count of thresholds
-// the ratio has reached changes, pumped by a ResizeObserver on the target, root and
-// ancestors (their boxes are what move) and by a per-frame loop while anything is
-// observed, which is also how scroll-only movement (no size change) gets noticed.
+// clips on an axis — the root itself never clips, so a `rootMargin` reaches past an explicit
+// scroll root's visible box and past the viewport-sized page scroller alike. The host
+// reports that per axis in a measured rect's `overflow` ([clipsX, clipsY], from the computed
+// style); a scroll container the host reported falls back to clipping both axes, then inline
+// overflow. `rootMargin` expands the root bounds (px, or % of the root's size across that
+// axis, as browsers resolve it). An entry is delivered when first observed and whenever
+// `isIntersecting` or the count of thresholds the ratio has reached changes, pumped by a
+// ResizeObserver on the target, root and ancestors (their boxes are what move) and by a
+// per-frame loop while anything is observed, which is also how scroll-only movement (no
+// size change) gets noticed. A target with no box (`display: none` on it or an ancestor)
+// never intersects and must not be measured: measuring it would force a synchronous host
+// layout every frame for a box the host will never create.
 const ioRect = (x, y, width, height) => ({ x, y, top: y, left: x, right: x + width, bottom: y + height, width, height });
 // A node's laid-out box, or null when it has none yet: `getBoundingClientRect` alone would
 // answer zeros for an unmeasured node, which must not read as a 0×0 clipping ancestor.
@@ -251,6 +255,22 @@ const ioClips = (el) => {
   const clip = (v) => v != null && String(v) !== "" && String(v) !== "visible";
   // As browsers compute it: `visible` on one axis becomes a clipping value when the other clips.
   return [clip(x) || (clip(y) && x === "visible"), clip(y) || (clip(x) && y === "visible")];
+};
+// Whether `el` or an ancestor is `display: none` (or `hidden`, or a suspended subtree the
+// renderer wires as `display:none`), from the node's own props/writes only — checking must
+// not measure anything, and must not create style state on the chain it walks. A class or
+// stylesheet can hide a node without any of these showing; the per-frame pump notices that
+// case as a target that still has no box after being measured once (see `#pump`).
+const ioHidden = (el) => {
+  for (let e = el; e; e = e.parent) {
+    if (e.suspended) return true;
+    const style = e.props?.style;
+    const display = e.styleWrites && "display" in e.styleWrites ? e.styleWrites.display : typeof style === "string" ? null : style?.display;
+    if (display === "none") return true;
+    if (typeof style === "string" && /(?:^|;)\s*display\s*:\s*none\b/i.test(style)) return true;
+    if (e.props?.hidden || e.props?.attrs?.hidden || e.hasAttribute?.("hidden")) return true;
+  }
+  return false;
 };
 const ioMargins = (text) => {
   const parts = String(text ?? "0px").trim().split(/\s+/).filter(Boolean);
@@ -290,23 +310,39 @@ g.IntersectionObserver = class {
     this.thresholds = [...list].sort((x, y) => x - y);
     this.#observer = new ResizeObserver(() => this.#pump());
   }
-  #rootBounds() {
-    const base = this.#rootEl ? ioBox(this.#rootEl) : null;
+  // `rectOnly`: the bounds from boxes already reported, for a hidden target's entry —
+  // measuring the root for it would force the layout this path exists to avoid.
+  #rootBounds(rectOnly = false) {
+    const base = this.#rootEl ? (rectOnly ? this.#rootEl.rect ?? null : ioBox(this.#rootEl)) : null;
     const fallback = { x: 0, y: 0, width: g.innerWidth, height: g.innerHeight };
     const r = base ?? fallback;
     const [top, right, bottom, left] = this.#margins.map((m, i) => (m.unit === "%" ? (m.value / 100) * (i % 2 ? r.width : r.height) : m.value));
     const x = r.x - left, y = r.y - top;
     return ioRect(x, y, Math.max(0, r.width + left + right), Math.max(0, r.height + top + bottom));
   }
+  // The entry for a target with no box: measured or not, it does not intersect.
+  #boxlessEntry(target) {
+    const zero = ioRect(0, 0, 0, 0);
+    return { target, time: performance.now(), isIntersecting: false, intersectionRatio: 0, boundingClientRect: zero, intersectionRect: zero, rootBounds: this.#rootBounds(true) };
+  }
   #entry(target) {
+    // No box, no measurement: a hidden target (or one a previous pump already measured
+    // and found boxless) is reported from no rect at all, so the per-frame loop cannot
+    // force a synchronous host layout for it every frame. It recovers through the
+    // ResizeObserver above when the host reports a box for it again.
+    if (ioHidden(target) || (this.#targets.get(target)?.boxless && !target.rect)) return this.#boxlessEntry(target);
     const r = target.getBoundingClientRect();
     let [left, top, right, bottom] = [r.x, r.y, r.x + r.width, r.y + r.height];
     let inside = this.#rootEl == null || target === this.#rootEl;
+    // The root itself does not clip at its padding box: the margin-expanded root bounds
+    // are the boundary (a rootMargin reaches past a scroll root's visible box, as in a
+    // browser), so clipping stops at the ancestors between target and root. With no
+    // explicit root the boundary is the document element — the host's page scroller,
+    // whose box is the unexpanded viewport; clipping to it first would make a positive
+    // rootMargin unable to detect below-the-fold targets ahead of time.
+    const boundary = this.#rootEl ?? html();
     for (let a = target.parent; a; a = a.parent) {
-      // The root itself does not clip at its padding box: the margin-expanded root bounds
-      // are the boundary (a rootMargin reaches past a scroll root's visible box, as in a
-      // browser), so clipping stops at the ancestors between target and root.
-      if (this.#rootEl && a === this.#rootEl) {
+      if (a === boundary || a === documentElement) {
         inside = true;
         break;
       }
@@ -333,11 +369,18 @@ g.IntersectionObserver = class {
   #pump() {
     for (const target of this.#targets.keys()) {
       const prev = this.#targets.get(target);
-      const entry = this.#entry(target);
+      let entry = this.#entry(target);
+      // Measuring a target the host never boxes (hidden by a class or stylesheet, which
+      // `#entry` cannot see in JS) leaves it rectless: report it boxless now, and never
+      // measure it again until the host reports a box (the ResizeObserver above pumps
+      // then, and this target has a rect). SVG inners measure from attributes and may
+      // legitimately have no `rect`, so they are not boxless.
+      const boxless = !target.rect && !target.closestSvg?.();
+      if (boxless) entry = this.#boxlessEntry(target);
       const index = this.thresholds.filter((t) => entry.intersectionRatio >= t).length;
-      if (!prev || prev.isIntersecting !== entry.isIntersecting || prev.index !== index) {
-        this.#targets.set(target, { isIntersecting: entry.isIntersecting, index });
-        this.#queue.push(entry);
+      if (!prev || prev.isIntersecting !== entry.isIntersecting || prev.index !== index || prev.boxless !== boxless) {
+        this.#targets.set(target, { isIntersecting: entry.isIntersecting, index, boxless });
+        if (!prev || prev.isIntersecting !== entry.isIntersecting || prev.index !== index) this.#queue.push(entry);
       }
     }
     if (this.#queue.length && !this.#scheduled) {
