@@ -57,7 +57,9 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   content-box origin so host overlay canvases at the padding corner don't inflate the
 #   scrollable size by the padding, sharing those Taffy-resolved padding/border widths
 #   with the scroll limit so percent padding and borders don't leave the end of the
-#   content unreachable (elements/div.rs, window.rs, taffy.rs);
+#   content unreachable, and deciding scrollability from the unrounded layout extents
+#   so device-pixel rounding of the snapped widths at a fractional scale doesn't give
+#   an exactly-fitting panel a phantom scroll limit (elements/div.rs, window.rs, taffy.rs);
 #   CSS `backdrop-filter: blur()` on macOS: what is behind a box is downsampled, blurred and drawn
 #   back under its background (style.rs, scene.rs, window.rs, elements/div.rs,
 #   platform/mac/metal_renderer.rs, shaders.metal); window visibility (`is_window_visible`,

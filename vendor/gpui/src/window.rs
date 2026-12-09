@@ -3728,6 +3728,41 @@ impl Window {
             .overflow_size(layout_id, self.scale_factor())
     }
 
+    /// gpuijs patch: the layout node's own resolved padding and border widths before
+    /// device-pixel rounding, in CSS pixels and top/right/bottom/left order.
+    pub fn layout_unrounded_edges(&self, layout_id: LayoutId) -> Option<([f32; 4], [f32; 4])> {
+        self.layout_engine
+            .as_ref()
+            .unwrap()
+            .unrounded_edges(layout_id, self.scale_factor())
+    }
+
+    /// gpuijs patch: the layout node's size before device-pixel rounding, in CSS pixels.
+    pub fn layout_unrounded_size(&self, layout_id: LayoutId) -> Size<Pixels> {
+        self.layout_engine
+            .as_ref()
+            .unwrap()
+            .unrounded_size(layout_id, self.scale_factor())
+    }
+
+    /// gpuijs patch: the layout node's unrounded bounds relative to its parent's border
+    /// box, in CSS pixels. For measuring a parent's content extents for the scroll
+    /// decision only; painting uses the snapped cumulative `layout_bounds`.
+    pub fn layout_child_unrounded_bounds(&self, layout_id: LayoutId) -> Bounds<Pixels> {
+        self.layout_engine
+            .as_ref()
+            .unwrap()
+            .child_unrounded_bounds(layout_id, self.scale_factor())
+    }
+
+    /// gpuijs patch: `layout_overflow_size` before device-pixel rounding.
+    pub fn layout_unrounded_overflow_size(&self, layout_id: LayoutId) -> Size<Pixels> {
+        self.layout_engine
+            .as_ref()
+            .unwrap()
+            .unrounded_overflow_size(layout_id, self.scale_factor())
+    }
+
     /// This method should be called during `prepaint`. You can use
     /// the returned [Hitbox] during `paint` or in an event handler
     /// to determine whether the inserted hitbox was the topmost.

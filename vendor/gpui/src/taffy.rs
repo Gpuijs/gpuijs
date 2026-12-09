@@ -276,21 +276,92 @@ impl TaffyLayoutEngine {
             bounds.origin += parent_bounds.origin;
         }
         // gpuijs patch: translate moves the box after layout; children follow through `parent_bounds`.
-        if let Some(t) = self.translations.get(&id) {
-            let resolve = |l: DefiniteLength, size: Pixels| match l {
-                DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => p,
-                DefiniteLength::Fraction(f) => size * f,
-                DefiniteLength::Calc(f, p) => size * f + p,
-                DefiniteLength::Expr(e) => crate::px(e.eval(size.into())),
-                DefiniteLength::Absolute(_) => Pixels::ZERO,
-            };
-            let (t, extra) = t;
-            bounds.origin.x += resolve(t.x, bounds.size.width) + extra.x;
-            bounds.origin.y += resolve(t.y, bounds.size.height) + extra.y;
-        }
+        bounds.origin += self.translation_offset(id, bounds.size);
         self.absolute_layout_bounds.insert(id, bounds);
 
         bounds
+    }
+
+    /// gpuijs patch: a node's `translate` offset resolved against `size`, or zero.
+    fn translation_offset(&self, id: LayoutId, size: Size<Pixels>) -> Point<Pixels> {
+        let Some(t) = self.translations.get(&id) else {
+            return Point::default();
+        };
+        let resolve = |l: DefiniteLength, size: Pixels| match l {
+            DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => p,
+            DefiniteLength::Fraction(f) => size * f,
+            DefiniteLength::Calc(f, p) => size * f + p,
+            DefiniteLength::Expr(e) => crate::px(e.eval(size.into())),
+            DefiniteLength::Absolute(_) => Pixels::ZERO,
+        };
+        let (t, extra) = t;
+        point(
+            resolve(t.x, size.width) + extra.x,
+            resolve(t.y, size.height) + extra.y,
+        )
+    }
+
+    /// gpuijs patch: the node's own resolved padding and border widths before Taffy's
+    /// device-pixel rounding, in CSS pixels and top/right/bottom/left order. The snapped
+    /// widths from `edges` are what painting-aligned measurement uses; scrollability must
+    /// not be decided from them alone, because at a fractional scale each snapped width
+    /// can round up and their sum can exceed the panel, leaving a phantom scroll limit
+    /// for content that exactly fits (see `scroll_max` in elements/div.rs).
+    pub fn unrounded_edges(&self, id: LayoutId, scale_factor: f32) -> Option<([f32; 4], [f32; 4])> {
+        let layout = self.taffy.unrounded_layout(id.into());
+        let edges = |r: TaffyRect<f32>| {
+            [
+                r.top / scale_factor,
+                r.right / scale_factor,
+                r.bottom / scale_factor,
+                r.left / scale_factor,
+            ]
+        };
+        Some((edges(layout.padding), edges(layout.border)))
+    }
+
+    /// gpuijs patch: the node's size before Taffy's device-pixel rounding, in CSS pixels.
+    pub fn unrounded_size(&self, id: LayoutId, scale_factor: f32) -> Size<Pixels> {
+        let layout = self.taffy.unrounded_layout(id.into());
+        size(
+            Pixels(layout.size.width / scale_factor),
+            Pixels(layout.size.height / scale_factor),
+        )
+    }
+
+    /// gpuijs patch: the node's unrounded bounds relative to its parent's border box, in
+    /// CSS pixels, with its own `translate` applied (ancestor translates and positions
+    /// cancel when a parent measures content extents from its content-box origin, which
+    /// is the only use). Unlike `layout_bounds` this neither snaps to device pixels nor
+    /// accumulates ancestor origins, so extents measured from it keep the solver's exact
+    /// fit/overflow relation at any scale factor.
+    pub fn child_unrounded_bounds(&self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
+        let layout = self.taffy.unrounded_layout(id.into());
+        let bounds_size = size(
+            Pixels(layout.size.width / scale_factor),
+            Pixels(layout.size.height / scale_factor),
+        );
+        Bounds {
+            origin: point(
+                Pixels(layout.location.x / scale_factor),
+                Pixels(layout.location.y / scale_factor),
+            ) + self.translation_offset(id, bounds_size),
+            size: bounds_size,
+        }
+    }
+
+    /// gpuijs patch: `overflow_size` before Taffy's device-pixel rounding.
+    pub fn unrounded_overflow_size(&self, id: LayoutId, scale_factor: f32) -> Size<Pixels> {
+        let layout = self.taffy.unrounded_layout(id.into());
+        let overflow = self.taffy.style(id.into()).expect(EXPECT_MESSAGE).overflow;
+        let extent = |size: f32, content: f32, o: taffy::Overflow| match o {
+            taffy::Overflow::Visible => Pixels(size.max(content) / scale_factor),
+            _ => Pixels(size / scale_factor),
+        };
+        size(
+            extent(layout.size.width, layout.content_size.width, overflow.x),
+            extent(layout.size.height, layout.content_size.height, overflow.y),
+        )
     }
 
     /// gpuijs patch: the parent layout node's resolved padding and border widths,

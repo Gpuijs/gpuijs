@@ -120,6 +120,68 @@ fn scroll_max_from_edges(
         .max(&Default::default())
 }
 
+/// gpuijs patch: combine the scroll limit from the snapped (device-pixel-rounded)
+/// measurements painting uses with the same limit computed from the unrounded solver
+/// measurements, per axis. The unrounded limit decides scrollability: at a fractional
+/// scale factor the snapped padding/border widths are each rounded to a whole device
+/// pixel, their rounded sum can exceed the unrounded sum by a device pixel or more,
+/// and a panel whose content exactly fits then gets a tiny positive snapped limit —
+/// enough for its wheel listener to capture gestures that should scroll an ancestor.
+/// Snapped inputs cannot always distinguish that phantom from a real sub-CSS-pixel
+/// overflow snapped to the same device pixel, so the amount alone is not evidence.
+/// Exactly-fitting content has an unrounded limit of zero at every scale; real
+/// overflow (even one CSS pixel, which rounding can snap to zero or a device pixel)
+/// has a positive one. The snapped amount is kept when there is real overflow, so
+/// reach and painting alignment are unchanged; the unrounded amount only takes over
+/// where rounding snapped a real overflow down to zero.
+fn scroll_max_decided(snapped: Size<Pixels>, unrounded: Size<Pixels>) -> Size<Pixels> {
+    let axis = |snapped: Pixels, unrounded: Pixels| {
+        if unrounded == px(0.) {
+            px(0.)
+        } else {
+            snapped.max(unrounded)
+        }
+    };
+    size(
+        axis(snapped.width, unrounded.width),
+        axis(snapped.height, unrounded.height),
+    )
+}
+
+/// gpuijs patch: the measurements `scroll_max_from_edges` needs in unrounded terms —
+/// content size from the content-box origin, panel size, and padding/border widths
+/// (top/right/bottom/left) — for `scroll_max_decided`. Child bounds are relative to
+/// this element's border box, so ancestor positions and translates cancel against the
+/// content-box origin, exactly as in the snapped measurement in Div's prepaint.
+fn scroll_unrounded_measurement(
+    window: &Window,
+    layout_id: LayoutId,
+    child_layout_ids: &[LayoutId],
+) -> Option<(Size<Pixels>, Size<Pixels>, [f32; 4], [f32; 4])> {
+    let (padding, border) = window.layout_unrounded_edges(layout_id)?;
+    let bounds_size = window.layout_unrounded_size(layout_id);
+    let content_size = if child_layout_ids.is_empty() {
+        (bounds_size - edges_size(padding) - edges_size(border))
+            .map(|pixels| pixels.max(px(0.)))
+    } else {
+        let content_origin = point(px(border[3] + padding[3]), px(border[0] + padding[0]));
+        let mut child_min = point(Pixels::MAX, Pixels::MAX);
+        let mut child_max = Point::default();
+        for child_layout_id in child_layout_ids {
+            let child_bounds = window.layout_child_unrounded_bounds(*child_layout_id);
+            child_min = child_min.min(&child_bounds.origin.max(&content_origin));
+            child_max = child_max.max(&child_bounds.bottom_right());
+            let overflow = window.layout_unrounded_overflow_size(*child_layout_id);
+            child_max = child_max.max(&point(
+                child_bounds.origin.x + overflow.width,
+                child_bounds.origin.y + overflow.height,
+            ));
+        }
+        (child_max - child_min).into()
+    };
+    Some((content_size, bounds_size, padding, border))
+}
+
 const DRAG_THRESHOLD: f64 = 2.;
 const TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
 const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
@@ -1526,6 +1588,20 @@ impl Element for Div {
             (child_max - child_min).into()
         };
 
+        // gpuijs patch: alongside the snapped measurement above, measure the same
+        // extents unrounded for scrollable elements only (`scroll_max` is only ever
+        // consulted for those), so `scroll_max_decided` can tell a device-rounding
+        // phantom from real overflow at fractional scale factors.
+        self.interactivity.scroll_unrounded = if self.interactivity.scroll_offset.is_some() {
+            scroll_unrounded_measurement(
+                window,
+                request_layout.layout_id,
+                &request_layout.child_layout_ids,
+            )
+        } else {
+            None
+        };
+
         if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
             scroll_handle.scroll_to_active_item();
         }
@@ -1626,6 +1702,13 @@ pub struct Interactivity {
     /// shared with `scroll_max` so both use the same values. `None` for elements
     /// that don't measure through Div (Img, Svg, UniformList).
     pub(crate) scroll_edges: Option<([f32; 4], [f32; 4])>,
+    /// gpuijs patch: `(content_size, bounds_size, padding, border)` measured without
+    /// device-pixel rounding, set by Div's prepaint alongside `scroll_edges` for
+    /// scrollable elements. `scroll_max` runs `scroll_max_from_edges` on these to
+    /// decide scrollability (see `scroll_max_decided`), because the snapped widths
+    /// above can round up to a phantom limit at a fractional scale factor. `None`
+    /// for elements that don't measure through Div, and for Divs that don't scroll.
+    pub(crate) scroll_unrounded: Option<(Size<Pixels>, Size<Pixels>, [f32; 4], [f32; 4])>,
     pub(crate) key_context: Option<KeyContext>,
     pub(crate) focusable: bool,
     pub(crate) tracked_focus_handle: Option<FocusHandle>,
@@ -1914,6 +1997,11 @@ impl Interactivity {
         // Elements that don't measure through Div pass a `content_size` defined
         // against the border box (Img/Svg pass `bounds.size`, UniformList's already
         // includes its padding), so they keep the previous accounting.
+        // gpuijs patch: where Div's prepaint also stashed the unrounded measurement,
+        // let it decide scrollability (see `scroll_max_decided`): the snapped limit
+        // below is the amount, but a positive snapped limit from device-rounding the
+        // padding/border widths at a fractional scale must not make an exactly-fitting
+        // panel capture wheel gestures.
         let (padding, border) = match self.scroll_edges {
             Some(edges) => edges,
             None => {
@@ -1931,7 +2019,14 @@ impl Interactivity {
                 )
             }
         };
-        scroll_max_from_edges(self.content_size, bounds.size, padding, border)
+        let snapped = scroll_max_from_edges(self.content_size, bounds.size, padding, border);
+        match self.scroll_unrounded {
+            Some((content_size, bounds_size, padding, border)) => scroll_max_decided(
+                snapped,
+                scroll_max_from_edges(content_size, bounds_size, padding, border),
+            ),
+            None => snapped,
+        }
     }
 
     /// Paint this element according to this interactivity state's configured styles
@@ -3535,5 +3630,95 @@ mod tests {
             limit((100.006, 100.014), (100.0, 100.0), [0.0; 4], [0.0; 4]),
             size(px(0.01), px(0.01))
         );
+    }
+
+    #[test]
+    fn scroll_max_fractional_scale_exact_fit_is_zero_and_overflow_scrolls() {
+        // At a fractional scale factor Taffy lays out in device pixels and the
+        // snapped widths `scroll_max` normally consumes are each rounded to a
+        // whole device pixel. Padding of 1.6 and border of 0.6 device pixels a
+        // side snap to 2 and 1, so their snapped sum exceeds the unrounded sum
+        // and content that exactly fills the content box (200x160 device pixels
+        // here) gets a phantom snapped limit of 2 device pixels. The unrounded
+        // limit is zero at every scale, and `scroll_max_decided` (which `scroll_max`
+        // applies to Divs) must take it as the decision; one CSS pixel of real
+        // overflow must scroll, by the snapped amount, even where rounding snaps
+        // a real overflow down to zero.
+        for scale_factor in [1.25, 1.5, 1.75] {
+            let css = |device: f32| device / scale_factor;
+            let snapped_css = |device: f32| css(device.round());
+            let bounds = (200.0, 160.0);
+            let padding = 1.6;
+            let border = 0.6;
+            let content = (
+                bounds.0 - 2.0 * padding - 2.0 * border,
+                bounds.1 - 2.0 * padding - 2.0 * border,
+            );
+            let bounds_css = (css(bounds.0), css(bounds.1));
+            let padding_css = [css(padding); 4];
+            let border_css = [css(border); 4];
+
+            let unrounded = limit(
+                (css(content.0), css(content.1)),
+                bounds_css,
+                padding_css,
+                border_css,
+            );
+            assert_eq!(
+                unrounded,
+                size(px(0.0), px(0.0)),
+                "exact fit at scale {scale_factor}"
+            );
+
+            // Bounds are whole device pixels here, so only the content and edge
+            // widths carry the phantom.
+            let snapped = limit(
+                (snapped_css(content.0), snapped_css(content.1)),
+                bounds_css,
+                [snapped_css(padding); 4],
+                [snapped_css(border); 4],
+            );
+            assert!(
+                snapped.width > px(0.0) && snapped.height > px(0.0),
+                "phantom snapped limit at scale {scale_factor}: {snapped:?}"
+            );
+            assert_eq!(
+                scroll_max_decided(snapped, unrounded),
+                size(px(0.0), px(0.0)),
+                "exact fit must not scroll at scale {scale_factor}"
+            );
+
+            let overflow_content_css = (css(content.0) + 1.0, css(content.1) + 1.0);
+            let unrounded_overflow =
+                limit(overflow_content_css, bounds_css, padding_css, border_css);
+            assert_eq!(
+                unrounded_overflow,
+                size(px(1.0), px(1.0)),
+                "1px overflow at scale {scale_factor}"
+            );
+            let snapped_overflow = limit(
+                (
+                    snapped_css(content.0 + scale_factor),
+                    snapped_css(content.1 + scale_factor),
+                ),
+                bounds_css,
+                [snapped_css(padding); 4],
+                [snapped_css(border); 4],
+            );
+            assert_eq!(
+                scroll_max_decided(snapped_overflow, unrounded_overflow),
+                snapped_overflow,
+                "1px overflow keeps the snapped amount at scale {scale_factor}"
+            );
+            assert!(
+                snapped_overflow.width > px(0.0) && snapped_overflow.height > px(0.0),
+                "1px overflow must scroll at scale {scale_factor}"
+            );
+            assert_eq!(
+                scroll_max_decided(size(px(0.0), px(0.0)), unrounded_overflow),
+                unrounded_overflow,
+                "overflow snapped to zero must still scroll at scale {scale_factor}"
+            );
+        }
     }
 }
