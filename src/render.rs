@@ -151,6 +151,16 @@ fn at(window: &Window) -> serde_json::Value {
     extra
 }
 
+/// The window-space `p` in the hit element's local layout space: inside a transformed
+/// container the layout geometry the caret math compares against is untransformed, so
+/// the press is inverse-mapped the way hit-testing already inverse-maps it for picking.
+fn layout_point(window: &Window, p: gpui::Point<Pixels>) -> gpui::Point<Pixels> {
+    match window.inverse_transform_at(p) {
+        Some(inverse) => inverse.apply(p),
+        None => p,
+    }
+}
+
 /// Adds `hit` — the deepest element under the pointer, wired or not — when known.
 fn with_hit(mut extra: serde_json::Value, hit: Option<u64>) -> serde_json::Value {
     if let Some(hit) = hit {
@@ -2666,25 +2676,25 @@ impl Root {
     /// Shift and drags extend the selection; while focused it holds gpui's focus for typing.
     fn editing_events(&self, id: u64, mut el: Stateful<Div>) -> Stateful<Div> {
         let (this, reported) = (self.this.clone(), self.reported.clone());
-        el = el.on_mouse_down(MouseButton::Left, move |e, _, cx| {
+        el = el.on_mouse_down(MouseButton::Left, move |e, window, cx| {
             reported.editing.set(true);
             let Some(root) = this.upgrade() else { return };
             let root = root.read(cx);
-            if let Some((node, offset)) = root.caret_at(id, e.position) {
+            if let Some((node, offset)) = root.caret_at(id, layout_point(window, e.position)) {
                 let init = json!({ "node": node, "offset": offset, "extend": e.modifiers.shift, "detail": e.click_count });
                 root.bridge.event(id, "caret", init);
             }
         });
         let this = self.this.clone();
         let last = Cell::new(None);
-        el = el.on_mouse_move(move |e, _, cx| {
+        el = el.on_mouse_move(move |e, window, cx| {
             let Some(root) = this.upgrade() else { return };
             let root = root.read(cx);
             // An OS file drag over an editing host is not a caret drag.
             if e.pressed_button != Some(MouseButton::Left) || root.edit.host != Some(id) || cx.active_external_paths().is_some() {
                 return;
             }
-            let point = root.caret_at(id, e.position);
+            let point = root.caret_at(id, layout_point(window, e.position));
             if let Some((node, offset)) = point
                 && last.replace(point) != point
             {

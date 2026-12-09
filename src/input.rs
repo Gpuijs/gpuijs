@@ -372,9 +372,9 @@ impl TextInput {
         window.focus(&self.focus_handle);
         self.is_selecting = true;
         if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), cx);
+            self.select_to(self.index_for_mouse_position(window, event.position), cx);
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), cx)
+            self.move_to(self.index_for_mouse_position(window, event.position), cx)
         }
     }
 
@@ -382,9 +382,9 @@ impl TextInput {
         self.is_selecting = false;
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), cx);
+            self.select_to(self.index_for_mouse_position(window, event.position), cx);
         }
     }
 
@@ -446,10 +446,16 @@ impl TextInput {
         clamp_offset_to_text(&self.content, offset)
     }
 
-    fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+    // Inside a transformed container the layout geometry is untransformed, so the press is
+    // inverse-mapped into local space first — the same inverse hit-testing picks with.
+    fn index_for_mouse_position(&self, window: &Window, position: Point<Pixels>) -> usize {
         if self.content.is_empty() {
             return 0;
         }
+        let position = window
+            .inverse_transform_at(position)
+            .map(|inverse| inverse.apply(position))
+            .unwrap_or(position);
         let (Some(bounds), Some(layout)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
             return 0;
