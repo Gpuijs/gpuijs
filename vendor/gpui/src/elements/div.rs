@@ -48,6 +48,12 @@ thread_local! {
     /// gpuijs patch: the scroller the current wheel gesture is latched to, and when it last
     /// took an event.
     static SCROLL_LATCH: Cell<Option<(usize, Instant)>> = const { Cell::new(None) };
+    /// gpuijs patch: the scroller that already moved for the wheel event currently being
+    /// dispatched. Every scroll listener's capture phase clears it (capture runs whole,
+    /// before any bubble listener, whenever the bubble phase runs at all), so it is scoped
+    /// to one dispatch: one event scrolls at most one container, including a gesture's
+    /// first (`Started`) event, where the latch deliberately does not apply yet.
+    static SCROLL_CLAIMED: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// A latch outlives a gesture's last event by this long; mouse wheels report no gesture phases.
@@ -2680,9 +2686,21 @@ impl Interactivity {
             // scroller it first moves, and only that one scrolls until the gesture ends (so the
             // stray vertical part of a horizontal swipe doesn't scroll the page too). A delta never
             // moves the other axis, and each event moves one axis unless both may move together.
+            // Scrolling is the default action, not a handler: it must not stop the event, or the
+            // `on_scroll_wheel` handlers on this element and its ancestors (registered before
+            // this listener, so bubble order reaches this one first) would never hear a wheel
+            // that scrolls — exactly the wheels a handler may want to cancel. Other scrollers
+            // stay out via the latch and, for a gesture's first event, the per-dispatch claim.
             let me = Rc::as_ptr(&scroll_offset) as usize;
             window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    SCROLL_CLAIMED.set(None);
+                    return;
+                }
                 if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                if SCROLL_CLAIMED.get().is_some_and(|id| id != me) {
                     return;
                 }
                 let latched = SCROLL_LATCH
@@ -2710,8 +2728,7 @@ impl Interactivity {
                 }
                 if moved != *scroll_offset {
                     *scroll_offset = moved;
-                    // The latch can't keep ancestors out yet when this event starts a gesture.
-                    cx.stop_propagation();
+                    SCROLL_CLAIMED.set(Some(me));
                     cx.notify(current_view);
                 }
             });

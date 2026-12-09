@@ -55,8 +55,8 @@ const HANDLERS = {};
 for (const [prop, type] of Object.entries(EVENTS)) (HANDLERS[type] ??= []).push(prop);
 // Capture-phase props make the host report the event too.
 for (const [prop, type] of Object.entries(EVENTS)) if (!NON_BUBBLING_TYPES.includes(type)) EVENTS[prop + "Capture"] = type;
-// Key-ups come with each key-down (see `DOM_EVENTS.keydown`), so onKeyUp asks for key-downs.
-EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keydown";
+// Key-ups are real: the host reports the physical release (see `DOM_EVENTS.keyup`).
+EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keyup";
 HANDLERS.keyup = ["onKeyUp"];
 const EVENT_ENTRIES = Object.entries(EVENTS);
 // Not reported by the host: synthesized here when a button or Enter submits a form. The
@@ -98,8 +98,9 @@ const WIRE_FOR_DOM = { keydown: "keydown" };
 for (const [wire, types] of Object.entries(DOM_EVENTS)) for (const [type] of types) WIRE_FOR_DOM[type] = wire;
 // Fields report these unasked, so they need no wiring. Typing is `input` (a <select> adds `change`):
 // Vue's v-model and Solid's onInput listen for it.
-// shortcut: keyup follows keydown at once; ask the host for real key-ups if timing matters.
-WIRE_FOR_DOM.keyup = "keydown";
+// A DOM `keyup` listener asks the host for real key-ups (the host reports them unasked,
+// like keydowns, so this wiring only matters for Solid's delegated `$$keyup` handlers).
+WIRE_FOR_DOM.keyup = "keyup";
 // Drag events are synthesized in JS from pointer events (dnd.js); a listener for one
 // asks the host for the pointer event that drives it: presses for a source, moves
 // while over a target, the release for the drop.
@@ -109,7 +110,8 @@ Object.assign(DOM_EVENTS, {
   animationend: [["animationend", true]],
   transitionend: [["transitionend", true]],
   scroll: [["scroll", false]],
-  keydown: [["keydown", true], ["keyup", true]],
+  keydown: [["keydown", true]],
+  keyup: [["keyup", true]],
   change: [["input", true]],
   focus: [["focus", false], ["focusin", true]],
   blur: [["blur", false], ["focusout", true]],
@@ -1537,6 +1539,10 @@ export function createRenderer(send, sheets) {
   let buttons = 0;
   // The node holding pointer capture (`setPointerCapture`), until the release.
   let captured = null;
+  // Keys physically down, from the window-level key reports (the one copy of every press):
+  // a keydown for one already here is an auto-repeat. Key-ups are real releases now, so
+  // this set is exact whenever the host delivers both halves.
+  const downKeys = new Set();
   const instances = new Map();
   const ownerForm = (source) => {
     const id = source.props?.form;
@@ -2914,24 +2920,29 @@ export function createRenderer(send, sheets) {
         // Window-level keys go to the app's `document` listeners (Escape to dismiss, shortcuts),
         // from the element JS focused, as a browser targets the active element: MUI's menus close
         // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
+        // `keyup` arrives here on the physical release (the host's root listener), never with
+        // its keydown: held-key repeats are keydowns with `repeat` set and no keyup between.
+        if (msg.type === "keydown" || msg.type === "keyup") {
+          const kid = msg.key?.length === 1 ? msg.key.toLowerCase() : msg.key;
+          msg.repeat = msg.type === "keydown" && kid != null && downKeys.has(kid);
+          if (kid != null) msg.type === "keydown" ? downKeys.add(kid) : downKeys.delete(kid);
+        }
         const { t, id, type, ...init } = msg;
         const dom = makeDomEvent(type, { bubbles: true, cancelable: true }, init);
         const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.tag) ? focused : null;
         if (!el) {
           propagate(dom, body);
-          return void keyDefault(msg, dom.defaultPrevented);
+        } else {
+          captureOutside(dom);
+          const event = fire(el, type, msg, dom.defaultPrevented);
+          if (event.defaultPrevented) dom.preventDefault();
+          if (!event.isPropagationStopped()) bubbleDomEvent(dom, el);
         }
-        captureOutside(dom);
-        const event = fire(el, type, msg, dom.defaultPrevented);
-        if (event.defaultPrevented) dom.preventDefault();
-        if (!event.isPropagationStopped()) bubbleDomEvent(dom, el);
-        // The key's release, at once (see `DOM_EVENTS.keydown`).
-        if (type === "keydown") {
-          const up = makeDomEvent("keyup", { bubbles: true, cancelable: true }, init);
-          captureOutside(up);
-          if (!fire(el, "keyup", msg).isPropagationStopped()) bubbleDomEvent(up, el);
-        }
-        return void keyDefault(msg, dom.defaultPrevented);
+        // A window-level wheel (rare: the host reports wheels from the wired element) is
+        // answered like any other, so canceling it stops the host's scrolling too.
+        if (type === "wheel" && msg.seq != null) send({ t: "wheel", seq: msg.seq, prevented: dom.defaultPrevented });
+        if (type === "keydown") keyDefault(msg, dom.defaultPrevented);
+        return;
       }
       // Browser order: `document`'s capture listeners, React's handlers, then DOM listeners bubbling
       // up to `document`, all before any effect React runs for it (Radix registers outside-press
@@ -2941,8 +2952,14 @@ export function createRenderer(send, sheets) {
       const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
       for (const e of dom) captureOutside(e);
       const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
-      if (msg.type === "keydown") fire(target, "keyup", msg);
       for (const e of dom) bubbleDomEvent(e, target);
+      // Cancelable wheel: the host applied gpui's scrolling for this event synchronously,
+      // before JS saw it, and undoes exactly that delta when this answer says a handler
+      // canceled. Sent now — before the `settled` this dispatch's start scheduled — so the
+      // undo lands before the settled draw presents the scrolled frame.
+      if (msg.type === "wheel" && msg.seq != null) {
+        send({ t: "wheel", seq: msg.seq, prevented: event.defaultPrevented || dom.some((e) => e.defaultPrevented) });
+      }
       if (!event.defaultPrevented) submitFrom(target, msg);
       if (msg.type === "keydown") {
         const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
@@ -3026,7 +3043,7 @@ export function createRenderer(send, sheets) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
@@ -3064,6 +3081,7 @@ export function createRenderer(send, sheets) {
     const event = {
       type,
       key,
+      repeat: Boolean(msg.repeat),
       clientX,
       clientY,
       pageX: clientX,

@@ -17,7 +17,8 @@ use std::time::Instant;
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
-    App, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    App, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
     point, px,
 };
@@ -73,8 +74,21 @@ pub enum Input {
         dx: f32,
         dy: f32,
     },
-    /// One key typed: its key event, then its text into the focused field when printable.
+    /// One key typed: its key-down, its text into the focused field when printable, then
+    /// its key-up — a physical tap, as a person presses and releases.
     Key {
+        text: String,
+        #[serde(default)]
+        modifiers: Modifiers,
+    },
+    /// A physical press with no release and no text (pair with `KeyUp` to time a held key).
+    KeyDown {
+        text: String,
+        #[serde(default)]
+        modifiers: Modifiers,
+    },
+    /// A physical release.
+    KeyUp {
         text: String,
         #[serde(default)]
         modifiers: Modifiers,
@@ -272,7 +286,7 @@ pub fn inject(
             };
             window.simulate_platform_input(
                 PlatformInput::KeyDown(KeyDownEvent {
-                    keystroke,
+                    keystroke: keystroke.clone(),
                     is_held: false,
                 }),
                 cx,
@@ -282,6 +296,43 @@ pub fn inject(
                     field.replace_text_in_range(None, text, window, cx)
                 });
             }
+            // A typed key is released too: its key-up follows the text, as a tap does.
+            window.simulate_platform_input(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        }
+        Input::KeyDown { ref text, modifiers } => {
+            let key_char = (text.chars().count() == 1
+                && !modifiers.control
+                && !modifiers.alt
+                && !modifiers.platform)
+                .then(|| text.clone());
+            window.simulate_platform_input(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke {
+                        modifiers,
+                        key: text.to_lowercase(),
+                        key_char,
+                    },
+                    is_held: false,
+                }),
+                cx,
+            );
+        }
+        Input::KeyUp { ref text, modifiers } => {
+            let key_char = (text.chars().count() == 1
+                && !modifiers.control
+                && !modifiers.alt
+                && !modifiers.platform)
+                .then(|| text.clone());
+            window.simulate_platform_input(
+                PlatformInput::KeyUp(KeyUpEvent {
+                    keystroke: Keystroke {
+                        modifiers,
+                        key: text.to_lowercase(),
+                        key_char,
+                    },
+                }),
+                cx,
+            );
         }
     }
     start

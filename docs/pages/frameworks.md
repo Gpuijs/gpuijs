@@ -72,7 +72,7 @@ When the app's `package.json` depends on `solid-js`, the CLI compiles the app's 
 ## Limits
 
 - SFC `<style>` blocks are plain CSS: no `lang="scss"` or `lang="less"`, and no `src=""`.
-- The host reports key-downs only. `keyup` fires right after each `keydown`, so `@keyup.enter` works, but the two arrive together.
+- The host reports real key-ups: `keyup` fires on the physical release, so `@keyup.enter` sees the real timing.
 - Text fields report Enter, Escape, Tab and the arrow keys as `keydown`. Typed characters arrive as `input` events.
 - A Vue or Solid bundle still includes React, because the host-node layer lives in gpuijs's React renderer.
 - Svelte isn't supported. Svelte 5 needs real DOM classes (`Node.prototype`, `Text`, `Comment`) that host nodes don't have.

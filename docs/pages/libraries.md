@@ -87,7 +87,7 @@ Libraries not listed here may well work. Try them, and watch the terminal for er
 
 Libraries that need these don't work yet:
 
-- **Exact `IntersectionObserver` behavior**: the observer exists, but only the window is supported as its root and margins/thresholds are approximate. Infinite-scroll triggers that depend on the details may still miss callbacks.
+- **Exact `IntersectionObserver` edge cases**: the observer supports window and element roots with ancestor clipping, `rootMargin` and thresholds (see [Browser environment](environment.html#what-isnt-there)); only unlaid-out clipping ancestors are approximated.
 - **Browser form internals**: `form.elements` and constraint validation.
 - **iframes**.
 
