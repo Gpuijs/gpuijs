@@ -2,6 +2,7 @@ mod background;
 mod bench;
 mod css;
 mod cull;
+mod deeplink;
 mod editing;
 mod input;
 #[cfg(target_os = "macos")]
@@ -90,16 +91,26 @@ fn embedded_runtime() -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
-    // `gpuijs <bundle.js>` in development, run under Bun; with no argument, a packaged app.
-    let (mut sidecar, app) = match std::env::args().nth(1) {
+    // `gpuijs <bundle.js>` in development, run under Bun; with no bundle argument, a packaged
+    // app. Arguments after the bundle — or instead of it, when a desktop entry launches a
+    // packaged app with the clicked URL (`Exec=… %u`) — are forwarded to the JS sidecar, whose
+    // startup scan surfaces URL-looking ones as `open-url` (see `deeplink::split_launch_args`).
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let (entry, forwarded) = deeplink::split_launch_args(&argv);
+    let (mut sidecar, app) = match entry {
         Some(entry) => {
             let mut bun =
                 Command::new(std::env::var("GPUIJS_BUN").unwrap_or_else(|_| "bun".into()));
             bun.arg(entry)
+                .args(&forwarded)
                 .env("GPUIJS_EMBEDDED_BUNDLE", embedded_runtime()?);
             (bun, None)
         }
-        None => packaged()?,
+        None => {
+            let (mut sidecar, app) = packaged()?;
+            sidecar.args(&forwarded);
+            (sidecar, app)
+        }
     };
     let socket = std::env::temp_dir().join(format!("gpuijs-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&socket);
@@ -189,6 +200,17 @@ fn main() -> Result<()> {
     let reopen = bridge.clone();
     application.on_reopen(move |_| {
         reopen.event(tree::HTML, "app", serde_json::json!({ "name": "activate" }));
+    });
+    // URLs LaunchServices hands a running (or just-launched) app: JS's `app` hears
+    // `open-url` for each. On Linux gpui stores this callback but never invokes it —
+    // there the URL arrives as an argv entry instead (see above) — and on macOS it
+    // fires only for schemes the bundle declares (`CFBundleURLTypes`, written by
+    // `gpuijs build` from `gpuijs.protocols`) or registered at runtime.
+    let open_urls = bridge.clone();
+    application.on_open_urls(move |urls| {
+        for url in urls {
+            open_urls.event(tree::HTML, "open-url", serde_json::json!({ "url": url }));
+        }
     });
     application.run(move |cx| {
         cx.bind_keys(input::bindings());

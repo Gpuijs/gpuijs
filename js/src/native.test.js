@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ClipboardItem, Menu, MenuItem, Window, app, attachHost, clipboard, dialog, hostEvent, wire } from "./native.js";
+import { ClipboardItem, Menu, MenuItem, Window, app, argvUrls, attachHost, clipboard, dialog, hostEvent, wire } from "./native.js";
 
 const sent = [];
 let started = false;
@@ -171,6 +171,44 @@ test("clipboard.write with only unsupported types rejects without touching the c
   expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "hello", window: 0 });
   hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req, error: "writing to the clipboard failed" });
   await expect(refused).rejects.toMatchObject({ name: "NotAllowedError", message: "writing to the clipboard failed" });
+});
+
+test("setAsDefaultProtocolClient asks the host to register and resolves from its answer", async () => {
+  const registering = app.setAsDefaultProtocolClient("MyApp");
+  expect(sent.at(-1)).toMatchObject({ t: "protocol", op: "register", scheme: "MyApp", path: null, args: [], window: 0 });
+  expect(sent.at(-1).appName).toEqual(expect.any(String));
+  hostEvent({ t: "event", type: "protocol", req: sent.at(-1).req, ok: true });
+  await expect(registering).resolves.toBe(true);
+
+  // Electron's executable override rides along; a refused host answer resolves false.
+  const refused = app.setAsDefaultProtocolClient("myapp", "/opt/fixture", ["--flag"]);
+  expect(sent.at(-1)).toMatchObject({ t: "protocol", scheme: "myapp", path: "/opt/fixture", args: ["--flag"] });
+  hostEvent({ t: "event", type: "protocol", req: sent.at(-1).req, ok: false, error: "no xdg-mime" });
+  await expect(refused).resolves.toBe(false);
+});
+
+test("argv URL scanning picks scheme arguments and leaves bundle paths and flags", () => {
+  expect(argvUrls(["/usr/bin/bun", ".gpuijs/app.js", "myapp://open/1", "--flag"])).toEqual(["myapp://open/1"]);
+  expect(argvUrls(["myapp:open", "https://example.com/x", "not a url", ""])).toEqual(["myapp:open", "https://example.com/x"]);
+  expect(argvUrls()).toEqual([]);
+  expect(argvUrls([42, null])).toEqual([]);
+});
+
+test("open-url host events queue until a listener exists, then flush to it", async () => {
+  // No `open-url` listener yet (this suite never adds one earlier).
+  hostEvent({ t: "event", type: "open-url", url: "myapp://open/1" });
+  hostEvent({ t: "event", type: "open-url", url: "myapp://open/2" });
+  const heard = [];
+  app.on("open-url", (event, url) => heard.push([typeof event.preventDefault, url]));
+  // Flushed on a microtask, once the listener counts.
+  await tick();
+  expect(heard).toEqual([
+    ["function", "myapp://open/1"],
+    ["function", "myapp://open/2"],
+  ]);
+  // With a listener in place, later URLs arrive at once.
+  hostEvent({ t: "event", type: "open-url", url: "myapp://open/3" });
+  expect(heard.at(-1)).toEqual(["function", "myapp://open/3"]);
 });
 
 test("window-all-closed is emitted and quits by default only when unhandled", async () => {

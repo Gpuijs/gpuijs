@@ -74,7 +74,7 @@ function open(windowOptions = {}, id = 1) {
   if (process.env.GPUIJS_CSS) send({ t: "css", text: readFileSync(process.env.GPUIJS_CSS, "utf8"), window: id });
 }
 
-const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard"]);
+const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);
 
 function toHost(msg) {
   connectOnce();

@@ -152,6 +152,20 @@ pub enum Call {
         #[serde(default, rename = "appName")]
         app_name: String,
     },
+    /// `app.setAsDefaultProtocolClient(scheme, path?, args?)` (`register`);
+    /// `protocol` answers with `req` and `ok`, or an `error`. See `deeplink`.
+    Protocol {
+        req: u64,
+        op: String,
+        #[serde(default)]
+        scheme: String,
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default, rename = "appName")]
+        app_name: String,
+    },
     /// `navigator.clipboard.writeText` (`write`, with `text`) or `readText` (`read`);
     /// `clipboard` answers with `req` and the text read, or an `error`.
     Clipboard {
@@ -330,6 +344,78 @@ pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: 
             _ => eprintln!("[gpuijs] unknown notification call: {op}"),
         },
         Call::Clipboard { req, op, text } => clipboard(req, &op, text, bridge, cx),
+        Call::Protocol {
+            req,
+            op,
+            scheme,
+            path,
+            args,
+            app_name,
+        } => protocol(req, &op, &scheme, path.as_deref(), &args, &app_name, bridge, cx),
+    }
+}
+
+/// `app.setAsDefaultProtocolClient`: registration is the host's job (it knows
+/// the executable to put in a desktop entry), answered as `protocol` with `ok`.
+/// Linux writes the entry and calls `xdg-mime` (`deeplink::register`); macOS
+/// asks LaunchServices through gpui's `register_url_scheme`, which needs a
+/// bundled, installed app on macOS 12+ and reports failure honestly otherwise.
+/// The branches are `cfg!`, not `#[cfg]`, so the macOS call typechecks in
+/// Linux builds too (CI builds macOS; this text was checked against vendored
+/// gpui's `App::register_url_scheme`).
+fn protocol(
+    req: u64,
+    op: &str,
+    scheme: &str,
+    path: Option<&str>,
+    args: &[String],
+    app_name: &str,
+    bridge: &Bridge,
+    cx: &mut App,
+) {
+    let reply = |ok: bool, error: Option<String>| {
+        let mut result = json!({ "req": req, "ok": ok });
+        if let Some(error) = error {
+            result["error"] = json!(error);
+        }
+        bridge.event(HTML, "protocol", result);
+    };
+    if op != "register" {
+        reply(false, Some(format!("unknown protocol op: {op}")));
+        return;
+    }
+    let Some(scheme) = crate::deeplink::normalized_scheme(scheme) else {
+        reply(false, Some(format!("invalid protocol scheme: {scheme:?}")));
+        return;
+    };
+    if cfg!(target_os = "linux") {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match crate::deeplink::register(&scheme, app_name, path, &args) {
+            Ok(()) => reply(true, None),
+            Err(error) => reply(false, Some(error)),
+        }
+    } else if cfg!(target_os = "macos") {
+        // Electron's `path`/`args` have no gpui equivalent: LaunchServices
+        // registers this bundle itself. The reply comes back when it answers.
+        let registering = cx.register_url_scheme(&scheme);
+        let bridge = bridge.clone();
+        cx.spawn(async move |_| {
+            let (ok, error) = match registering.await {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(format!("{e}"))),
+            };
+            let mut result = json!({ "req": req, "ok": ok });
+            if let Some(error) = error {
+                result["error"] = json!(error);
+            }
+            bridge.event(HTML, "protocol", result);
+        })
+        .detach();
+    } else {
+        reply(
+            false,
+            Some("protocol registration is not supported on this platform".into()),
+        );
     }
 }
 
@@ -639,6 +725,37 @@ mod tests {
             panic!("not a clipboard call");
         };
         assert_eq!((req, op.as_str(), text), (8, "read", None));
+    }
+
+    #[test]
+    fn protocol_calls_parse_as_written() {
+        let Call::Protocol {
+            req,
+            op,
+            scheme,
+            path,
+            args,
+            app_name,
+        } = serde_json::from_str(
+            r#"{"t":"protocol","req":7,"op":"register","scheme":"myapp","path":null,"args":[],"appName":"Fixture","window":0}"#,
+        )
+        .unwrap()
+        else {
+            panic!("not a protocol call");
+        };
+        assert_eq!(
+            (req, op.as_str(), scheme.as_str(), path.as_deref(), args.len(), app_name.as_str()),
+            (7, "register", "myapp", None, 0, "Fixture")
+        );
+        // Electron's executable override rides along when given.
+        let Call::Protocol { path, args, .. } = serde_json::from_str(
+            r#"{"t":"protocol","req":8,"op":"register","scheme":"myapp","path":"/opt/fixture","args":["--flag"],"appName":"Fixture"}"#,
+        )
+        .unwrap()
+        else {
+            panic!("not a protocol call");
+        };
+        assert_eq!((path.as_deref(), args), (Some("/opt/fixture"), vec!["--flag".to_string()]));
     }
 
     #[test]

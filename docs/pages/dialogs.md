@@ -93,6 +93,7 @@ console.log(app.getName())
 | `app.dock.setMenu(menu)`, `app.dock.getMenu()` | The Dock menu. See [Menus](menus.html#dock-menu). |
 | `app.dock.setBadge(text)`, `app.dock.getBadge()` | The Dock icon's badge label |
 | `app.dock.bounce(type)`, `app.dock.cancelBounce(id)` | Bounces the Dock icon (`"informational"` or `"critical"`) and cancels the request |
+| `app.setAsDefaultProtocolClient(scheme)` | Claims a URL scheme for the app and resolves whether it registered. See [Deep links](api.html#deep-links-app-setasdefaultprotocolclient-and-open-url) |
 
 ### Events
 
@@ -104,3 +105,4 @@ console.log(app.getName())
 | `browser-window-focus` | The window gained focus. Listeners get `(event, window)`. |
 | `browser-window-blur` | The window lost focus. Listeners get `(event, window)`. |
 | `window-all-closed` | The last native window closed. Without a listener the app quits for backward compatibility. |
+| `open-url` | The app was launched with a URL (`scheme://…`). Listeners get `(event, url)`; URLs arriving before the first listener are buffered and flushed to it. There is no single-instance forwarding — a click while the app runs starts a second instance. See [Deep links](api.html#deep-links-app-setasdefaultprotocolclient-and-open-url) |

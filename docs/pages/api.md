@@ -231,6 +231,34 @@ Differences from browsers, honestly:
 
 The global `Notification` is the same class (see [Browser environment](environment.html)), so `new Notification(...)` works in apps that never import it.
 
+### Deep links: `app.setAsDefaultProtocolClient` and `open-url`
+
+```ts
+app.setAsDefaultProtocolClient(scheme: string, path?: string, args?: string[]): Promise<boolean>
+app.on("open-url", (event: { preventDefault(): void }, url: string) => void)
+```
+
+Claims a URL scheme (`my-app://…`) for the app and hears the URLs that arrive on it, in Electron's shapes.
+
+**Registering.** Electron returns a boolean synchronously; gpuijs returns a Promise<boolean> because the host does the registering (it is the executable a registration must launch). Code that ignores the return works unchanged, and `false` means nothing was registered.
+
+- **Linux:** the host writes `<app-name>.desktop` to your applications directory (`~/.local/share/applications`, or `$XDG_DATA_HOME/applications`) with `MimeType=x-scheme-handler/<scheme>` and `Exec=<host binary> [<dev bundle>] %u`, then runs `xdg-mime default …` and best-effort `update-desktop-database`. Registering a second scheme extends the same entry instead of replacing the first. A scheme must be a valid RFC 3986 scheme (letters, digits, `+`, `-`, `.`); it is lowercased. `path`/`args` are Electron's override for what the entry launches instead of this host.
+- **macOS:** the host calls gpui's `register_url_scheme`, which asks LaunchServices to make the *bundled, installed* app the default handler (macOS 12+). `path`/`args` have no equivalent there. Bundles built with `gpuijs.protocols` also declare the schemes in `Info.plist` (see [Packaging](shipping.html#deep-links-url-schemes)), which is what routes URLs to the app reliably. Outside a bundle or on older macOS this resolves `false`.
+- **Elsewhere** (Windows included): resolves `false`. No fake registration is written.
+
+**Receiving.** When the app is launched with a URL, `open-url` fires with it on startup:
+
+- **Linux (and dev):** the desktop entry launches the host with the URL as an argument; the host forwards it to the app process's argv, and the startup scan surfaces URL-looking argv entries as `open-url`. The URL is also simply in `process.argv` for apps that prefer to read it there. `gpuijs dev . myapp://open` launches an app the same way, for manual testing.
+- **macOS:** LaunchServices delivers opened URLs to gpui's `on_open_urls`, forwarded as `open-url` events — for a running app and for one just launched by the click alike.
+
+URLs that arrive before the first `open-url` listener is registered are buffered and flushed to that listener, so a startup handler cannot miss the URL the app was launched with. Check the scheme yourself (`url.startsWith("myapp://")`): with no registration filtering, any URL-shaped launch argument is delivered.
+
+**Honest limits.**
+
+- **There is no single-instance lock.** Nothing forwards a deep link to a running instance, and there is no `requestSingleInstanceLock()`/`second-instance`: clicking a link while the app runs starts a *second* process with its own window. Both instances run until closed. (This is the startup-argv v1 Electron's pattern needs a lock for; gpuijs has none to build on.)
+- **Linux dev mode** registers absolute paths to the host binary and `.gpuijs/app.js` as they were when registration ran. Moving the checkout or the app, or rebuilding into a different path, breaks the entry until the app registers again. There is no Linux packaging yet (`gpuijs build` makes macOS bundles only), so on Linux the registered entry always points at a host+bundle pair you launched it from.
+- Clicking a link in a browser/web page reaches the app only once the desktop environment has the entry as the scheme's default handler — a bare `xdg-open myapp://…` from a terminal does the same lookup, which is how to test it.
+
 ## Host nodes
 
 A ref to a host element, `document.body`, and nodes from `createElement` are host nodes. They implement this subset of the DOM:

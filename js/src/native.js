@@ -388,6 +388,23 @@ export const app = Object.assign(new EventEmitter(), {
   },
   isReady: () => true,
   whenReady: () => Promise.resolve(),
+  // Electron returns a boolean synchronously; registration runs in the host
+  // (it knows the executable a desktop entry must launch), so this resolves
+  // `true`/`false` instead. Code that ignores the result works unchanged.
+  // `path`/`args` are Electron's executable override; without them the host
+  // registers itself (with the dev bundle, in development) plus the URL.
+  setAsDefaultProtocolClient: async (scheme, path, args) => {
+    const result = await request({
+      t: "protocol",
+      op: "register",
+      scheme: String(scheme ?? ""),
+      path: path ?? null,
+      args: Array.isArray(args) ? args.map(String) : [],
+      appName: appName(),
+      window: 0,
+    });
+    return result?.ok === true;
+  },
   quit: () => sendApp("quit"),
   hide: () => sendApp("hide"),
   show: () => sendApp("show"),
@@ -434,6 +451,47 @@ export const app = Object.assign(new EventEmitter(), {
     },
   },
 });
+
+// --- open-url (deep links)
+//
+// A URL reaches JS two ways, both delivered as `open-url` `(event, url)`:
+// the host's startup argv (a desktop launch — or `gpuijs dev <app> <url>` —
+// puts the URL in this process's argv; the host forwards it), and `open-url`
+// host events (macOS LaunchServices, via gpui's `on_open_urls`).
+// There is no single-instance forwarding: a second launch is a second
+// process, so the argv path is this process's own startup arguments only.
+// URLs arriving before any `open-url` listener exists are queued and flushed
+// to the first listener, so module-load registration order cannot lose the
+// URL an app was launched with.
+const pendingUrls = [];
+function isUrlLike(arg) {
+  if (typeof arg !== "string") return false;
+  const colon = arg.indexOf(":");
+  return colon > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(arg.slice(0, colon)) && arg.length > colon + 1;
+}
+
+/** The URL-looking entries of an argv list (the sidecar's own, at startup). */
+export function argvUrls(argv) {
+  return (argv ?? []).filter(isUrlLike);
+}
+
+function deliverUrl(url) {
+  if (typeof url !== "string" || !url) return;
+  if (app.listenerCount("open-url")) app.emit("open-url", { preventDefault() {} }, url);
+  else pendingUrls.push(url);
+}
+
+function flushUrls() {
+  while (pendingUrls.length && app.listenerCount("open-url")) app.emit("open-url", { preventDefault() {} }, pendingUrls.shift());
+}
+
+app.on("newListener", (type) => {
+  // `newListener` fires before the listener is added; flush on a microtask,
+  // once it counts.
+  if (type === "open-url") queueMicrotask(flushUrls);
+});
+
+for (const url of argvUrls(process.argv.slice(1))) deliverUrl(url);
 
 // --- dialog
 
@@ -651,6 +709,7 @@ export function hostEvent(msg) {
       return true;
     case "menu-closed":
     case "clipboard":
+    case "protocol":
     case "dialog": {
       const { t, id, type, req, ...result } = msg;
       pending.get(req)?.(result);
@@ -670,6 +729,9 @@ export function hostEvent(msg) {
       }
       return true;
     }
+    case "open-url":
+      deliverUrl(msg.url);
+      return true;
     case "app":
       app.emit(msg.name, {}, false);
       // gpuijs apps used to exit when their one window closed. Keep that default for

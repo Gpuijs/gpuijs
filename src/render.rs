@@ -79,7 +79,7 @@ const SVG_HOT: Duration = Duration::from_secs(5);
 pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<bool>>, u64);
 
 /// Events that aren't input: JS sends no `settled` for them (see `Msg::Settled`).
-const NOT_INPUT: [&str; 15] = [
+const NOT_INPUT: [&str; 17] = [
     "frame",
     "resize",
     "scroll",
@@ -95,6 +95,8 @@ const NOT_INPUT: [&str; 15] = [
     "app",
     "media",
     "notification",
+    "open-url",
+    "protocol",
 ];
 
 /// A scroll container's handle before its offset first went to JS.
