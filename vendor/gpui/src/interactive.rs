@@ -501,6 +501,12 @@ impl ExternalPaths {
     pub fn paths(&self) -> &[PathBuf] {
         &self.0
     }
+
+    /// Build a collection from paths (gpuijs patch: the field is crate-private,
+    /// so hosts and tests simulating platform file drops need a constructor).
+    pub fn new(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self(paths.into_iter().collect())
+    }
 }
 
 impl Render for ExternalPaths {

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createElement as h } from "react";
-import { DataTransfer } from "./editing.js";
+import { DataTransfer, osFileFromPath } from "./editing.js";
 import { createHead } from "./head.js";
 import { createRenderer } from "./renderer.js";
 
@@ -21,6 +24,9 @@ const down = (el, inner, x = 0, y = 0, extra = {}) => ({ t: "event", id: el.hid,
 const move = (el, x, y = 0, extra = {}) => ({ t: "event", id: el.hid, type: "mousemove", clientX: x, clientY: y, ...extra });
 const up = (el, inner, x, y = 0, extra = {}) => ({ t: "event", id: el.hid, target: inner.hid, type: "mouseup", clientX: x, clientY: y, ...extra });
 const click = (el, inner) => ({ t: "event", id: el.hid, target: inner.hid, type: "click" });
+// The host's OS file-drop steps (src/render.rs `filedrop`): id is `<html>`, the
+// deepest hit under the pointer rides along as `hit`, like a move's.
+const filedrop = (phase, hit, paths, x = 100, y = 0, extra = {}) => ({ t: "event", id: 0, type: "filedrop", phase, paths, hit: hit?.hid, clientX: x, clientY: y, ...extra });
 
 test("DataTransfer carries data, types and items, with the drag modes", () => {
   const dt = new DataTransfer();
@@ -597,4 +603,97 @@ test("stale modifiers: pressing Shift just before mouse-up renegotiates the drop
   r.dispatch(move(zone, 100, 0, noMods)); // no modifiers: negotiates copy
   r.dispatch(up(zone, src, 100, 0, shiftMods)); // Shift pressed with no further move
   expect(log).toEqual(["drop:move:shift=true", "dragend:move:shift=true"]);
+});
+
+test("osFileFromPath reads lazily from disk with stat metadata", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gpuijs-dnd-"));
+  const path = join(dir, "hello.txt");
+  writeFileSync(path, "hello os drop");
+  const file = osFileFromPath(path);
+  expect(file.name).toBe("hello.txt");
+  expect(file.path).toBe(path);
+  expect(file.size).toBe(13);
+  expect(file.type).toBe("text/plain");
+  expect(file.lastModified).toBeGreaterThan(0);
+  expect(await file.text()).toBe("hello os drop");
+  expect(new TextDecoder().decode(await file.arrayBuffer())).toBe("hello os drop");
+  expect(await file.bytes()).toBeInstanceOf(Uint8Array);
+  expect(await file.slice(6, 8).text()).toBe("os");
+  const missing = osFileFromPath(join(dir, "nope.txt"));
+  expect(missing.size).toBe(0);
+  await expect(missing.text()).rejects.toThrow();
+});
+
+test("an OS file drop fills dataTransfer.files and drops where dragover is canceled", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gpuijs-dnd-"));
+  const dropped = join(dir, "hello.txt");
+  writeFileSync(dropped, "hello os drop");
+  const log = [];
+  let zone, clicks = 0;
+  const name = (n) => n?.getAttribute?.("id") ?? "null";
+  function App() {
+    return h("div", { onClick: () => clicks++ },
+      h("div", {
+        id: "zone", ref: (n) => { zone = n; },
+        onDragEnter: (e) => log.push(`dragenter@${name(e.currentTarget)} files=${e.dataTransfer.files.length} types=${e.dataTransfer.types.join(",")}`),
+        onDragOver: (e) => {
+          const f = e.dataTransfer.files[0];
+          log.push(`dragover@${name(e.currentTarget)} name=${f?.name} size=${f?.size} items=${e.dataTransfer.items.length}:${e.dataTransfer.items[0]?.kind}:${e.dataTransfer.items[0]?.getAsFile()?.name}`);
+          e.preventDefault();
+        },
+        onDrop: async (e) => {
+          const f = e.dataTransfer.files[0];
+          log.push(`drop@${name(e.currentTarget)} effect=${e.dataTransfer.dropEffect} text=${await f.text()}`);
+          e.preventDefault();
+        },
+      }));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  r.dispatch(filedrop("entered", zone, [dropped]));
+  r.dispatch(filedrop("pending", zone, [dropped], 120));
+  r.dispatch(filedrop("submit", zone, [dropped], 120));
+  await tick();
+  expect(log).toEqual([
+    "dragenter@zone files=1 types=Files",
+    "dragover@zone name=hello.txt size=13 items=1:file:hello.txt",
+    "dragover@zone name=hello.txt size=13 items=1:file:hello.txt",
+    "drop@zone effect=copy text=hello os drop",
+  ]);
+  // No click follows an OS drop, and none is eaten from a later genuine press.
+  r.dispatch(down(zone, zone));
+  r.dispatch(click(zone, zone));
+  expect(clicks).toBe(1);
+});
+
+test("an OS drag that leaves or is not accepted fires no drop", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gpuijs-dnd-"));
+  const dropped = join(dir, "hello.txt");
+  writeFileSync(dropped, "hello os drop");
+  const log = [];
+  let zone;
+  function App() {
+    return h("div", null,
+      h("div", {
+        id: "zone", ref: (n) => { zone = n; },
+        onDragEnter: () => log.push("dragenter"),
+        onDragLeave: () => log.push("dragleave"),
+        onDragOver: (e) => log.push(`dragover files=${e.dataTransfer.files.length}`),
+        onDrop: () => log.push("drop"),
+      }));
+  }
+  const { r } = setup(h(App));
+  await tick();
+  // Entered, then leaving the window: dragleave, no drop.
+  r.dispatch(filedrop("entered", zone, [dropped]));
+  r.dispatch(filedrop("exited", zone, []));
+  // Entered and released without a canceled dragover: still no drop.
+  r.dispatch(filedrop("entered", zone, [dropped]));
+  r.dispatch(filedrop("submit", zone, [dropped]));
+  // A second exited after the drop is a no-op.
+  r.dispatch(filedrop("exited", zone, []));
+  expect(log).toEqual([
+    "dragenter", "dragover files=1", "dragleave",
+    "dragenter", "dragover files=1",
+  ]);
 });

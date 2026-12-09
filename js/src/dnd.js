@@ -7,15 +7,21 @@
 // The renderer resolves each host pointer message to the node under the pointer and
 // asks this session about it first: `move`/`up` return true when the message became
 // drag events (the ordinary pointer event is then swallowed, as a browser swallows
-// `mousemove`/`mouseup`/`click` during a native drag). OS file drops, drags out to
-// other apps and cross-window drags are out of scope for v1 (see docs/pages/events.md).
+// `mousemove`/`mouseup`/`click` during a native drag). Drags out to other apps and
+// cross-window drags are out of scope (see docs/pages/events.md).
+//
+// OS file drops ride the same session with `external: true`: the host forwards
+// gpui's platform file-drag steps as `filedrop` messages (the renderer routes them
+// to `externalEnter`/`externalMove`/`externalExit`/`externalDrop`), and the
+// transfer carries the dropped files. There is no in-page source, so no
+// `dragstart`/`drag`/`dragend`, and the OS draws the drag cursor itself.
 //
 // `hooks.fireDrag(type, target, fields)` dispatches one drag event (capture listeners,
 // React handlers, then bubbling DOM listeners, as for every other event) and reports
 // whether it was canceled. `hooks.sourceOf(target)` finds the draggable source for a
 // press target, `hooks.isAlive(node)` whether the host still has the node, and
 // `hooks.setCursor(effect)` shows the drag cursor ("copy"/"link"/"move"/"not-allowed").
-import { DataTransfer } from "./editing.js";
+import { DataTransfer, osFileFromPath } from "./editing.js";
 
 // Presses move a few px before a drag rather than a click/selection starts (browsers
 // use ~4-5px): squared, so the check stays cheap.
@@ -99,6 +105,8 @@ export function createDragSession(hooks) {
   }
 
   function cursor() {
+    // An OS file drag's cursor is the OS's own; the injected sheet is for in-app drags.
+    if (session.external) return;
     hooks.setCursor?.(session.allowed && session.effect !== "none" ? session.effect : "not-allowed");
   }
 
@@ -127,7 +135,7 @@ export function createDragSession(hooks) {
     }
     if (target && hooks.isAlive(target)) noteAllowed(session.dt, msg, send("dragover", target, msg, session.dt), "dragover");
     session.enterAccepted = false;
-    send("drag", session.source, msg, session.dt);
+    if (session.source) send("drag", session.source, msg, session.dt);
     cursor();
   }
 
@@ -165,10 +173,13 @@ export function createDragSession(hooks) {
     dt._setDropEffect(result);
     dt._dragMode("protected");
     hooks.setCursor?.(null);
-    // A release the host bundled with its click already swallowed that click; an
-    // element release is followed by a separate click message, suppressed below.
-    suppressClick = !bundledClick;
-    hooks.fireDrag("dragend", source, fieldsOf(msg, dt));
+    if (source) {
+      // A release the host bundled with its click already swallowed that click; an
+      // element release is followed by a separate click message, suppressed below.
+      // (An OS drop has no source and the host sends no click after it.)
+      suppressClick = !bundledClick;
+      hooks.fireDrag("dragend", source, fieldsOf(msg, dt));
+    }
     return true;
   }
 
@@ -236,8 +247,10 @@ export function createDragSession(hooks) {
       pending = null;
       dt._setDropEffect("none");
       hooks.setCursor?.(null);
-      suppressClick = true;
-      hooks.fireDrag("dragend", source, fieldsOf(msg, dt, null, { x, y }));
+      if (source) {
+        suppressClick = true;
+        hooks.fireDrag("dragend", source, fieldsOf(msg, dt, null, { x, y }));
+      }
       return true;
     },
     /** The click after a real drag must not fire: consumes the suppression, once. */
@@ -245,6 +258,54 @@ export function createDragSession(hooks) {
       const take = suppressClick;
       suppressClick = false;
       return take;
+    },
+    /** An OS file drag entered the window over `target` carrying `paths`. */
+    externalEnter(target, msg, paths) {
+      const files = (paths ?? []).map(osFileFromPath);
+      if (session && !session.external) {
+        pending = null;
+        session = null;
+        suppressClick = false;
+        hooks.setCursor?.(null);
+      }
+      if (session?.external) {
+        session.dt._setFiles(files);
+        over(target ?? session.current, msg);
+        return true;
+      }
+      if (!target || !hooks.isAlive(target)) return false;
+      const dt = new DataTransfer();
+      dt._setFiles(files);
+      session = { source: null, external: true, dt, current: null, allowed: false, effect: "none", requested: null, mods: null, enterAccepted: false, x: msg.clientX ?? 0, y: msg.clientY ?? 0 };
+      pending = null;
+      suppressClick = false;
+      over(target, msg);
+      return true;
+    },
+    /** An OS file drag moved over `target`: false when no external drag is running. */
+    externalMove(target, msg) {
+      if (!session?.external) return false;
+      over(target ?? session.current, msg);
+      return true;
+    },
+    /** An OS file drag left the window: `dragleave` on the last target, no `dragend`. */
+    externalExit(msg) {
+      if (!session?.external) return false;
+      const { dt, current, x, y } = session;
+      session = null;
+      pending = null;
+      dt._setDropEffect("none");
+      dt._dragMode("protected");
+      hooks.setCursor?.(null);
+      if (current && hooks.isAlive(current)) hooks.fireDrag("dragleave", current, fieldsOf(msg, dt, null, { x, y }));
+      return true;
+    },
+    /** An OS file drag was released over `target` (see `finish` for the negotiation). */
+    externalDrop(target, msg) {
+      if (!session?.external && session) return false;
+      if (!session) this.externalEnter(target, msg, msg.paths);
+      if (!session?.external) return false;
+      return finish(msg, target, { known: true, bundledClick: true });
     },
     /** The window went away mid-drag: forget the session without firing into it. */
     reset() {

@@ -5,6 +5,8 @@
 // what is typed (src/editing.rs). Editing defaults (typing, Backspace, Enter, paste) run here,
 // after `beforeinput`, which editors usually cancel to edit their own model instead.
 
+import { statSync } from "node:fs";
+
 // The renderer's node primitives and events (see `createEditing`).
 let dom = null;
 
@@ -798,8 +800,57 @@ const dtFormat = (type) => {
 const DROP_EFFECTS = new Set(["none", "copy", "link", "move"]);
 const EFFECTS_ALLOWED = new Set(["none", "copy", "copyLink", "copyMove", "link", "linkMove", "move", "all", "uninitialized"]);
 
-// The string items set with `setData()` (files are out of scope: no OS file drops in v1, so
-// `files` below stays empty and no item has kind "file").
+// A `File` for a path an OS file drag dropped (see dnd.js): the host sends only
+// paths, and the bytes stay on disk — JS runs in Bun with full fs access, so reads
+// delegate lazily to `Bun.file(path)` instead of crossing the host socket. Metadata
+// is a snapshot at drop time: `size`/`lastModified` from stat, `type` guessed from
+// the extension (Bun's table, parameters stripped). The native `File` (where one
+// exists) is constructed empty and its read methods/`size` shadowed to read from
+// the path on demand; `path` is a gpuijs extension naming the source path.
+function osFileFromPath(path) {
+  const source = String(path);
+  const name = source.split(/[\\/]/).filter(Boolean).pop() ?? source;
+  let stat = null;
+  try {
+    stat = statSync(source);
+  } catch {}
+  const bunFile = () => {
+    try {
+      return globalThis.Bun?.file?.(source) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const initial = bunFile();
+  const type = String(initial?.type ?? "").split(";")[0].trim();
+  const lastModified = stat?.mtimeMs != null ? Math.round(stat.mtimeMs) : initial?.lastModified ?? 0;
+  const size = stat?.isDirectory?.() ? 0 : stat?.size ?? initial?.size ?? 0;
+  let file = null;
+  if (typeof File === "function") {
+    try {
+      file = new File([], name, { type, lastModified });
+    } catch {}
+  }
+  file ??= { name, size: 0, type, lastModified };
+  const read = () => bunFile() ?? { text: async () => "", arrayBuffer: async () => new ArrayBuffer(0), stream: () => new ReadableStream(), slice: () => new Blob([]) };
+  Object.defineProperties(file, {
+    size: { value: size, enumerable: true },
+    // Bun's File constructor re-adds parameters (`text/plain;charset=utf-8`); report the bare mime.
+    type: { value: type, enumerable: true },
+    path: { value: source, enumerable: true },
+    text: { value: () => read().text() },
+    arrayBuffer: { value: () => read().arrayBuffer() },
+    stream: { value: (options) => read().stream(options) },
+    slice: { value: (start, end, contentType) => read().slice(start, end, contentType) },
+  });
+  if (typeof file.bytes !== "function") {
+    Object.defineProperty(file, "bytes", { value: async () => new Uint8Array(await read().arrayBuffer()) });
+  }
+  return file;
+}
+
+// The string items set with `setData()`, plus the files of an OS file drop
+// (installed by `_setFiles`, below).
 class DataTransferItemList extends Array {
   add(data, type) {
     this._transfer?.setData(type, data);
@@ -883,12 +934,35 @@ class DataTransfer {
       this.#data.delete(format);
       const at = this.#items.findIndex((i) => i.type === format);
       if (at >= 0) this.#items.splice(at, 1);
+      if (format === "files") {
+        this.files = [];
+        for (let i = this.#items.length - 1; i >= 0; i--) if (this.#items[i].kind === "file") this.#items.splice(i, 1);
+      }
     } else {
       this.#data.clear();
       this.#items.length = 0;
+      this.files = [];
     }
   }
   // Internals for the drag session (dnd.js), not the spec surface.
+  // Installs an OS file drop's files (and their `kind: "file"` items). Files
+  // read in every mode: unlike string data they are not protected mid-drag.
+  _setFiles(files) {
+    this.files = files;
+    for (let i = this.#items.length - 1; i >= 0; i--) if (this.#items[i].kind === "file") this.#items.splice(i, 1);
+    for (const file of files) {
+      this.#items.push({
+        kind: "file",
+        type: file.type || "application/octet-stream",
+        getAsFile() {
+          return file;
+        },
+        getAsString(callback) {
+          callback?.("");
+        },
+      });
+    }
+  }
   _dragMode(mode) {
     this.#mode = mode;
   }
@@ -902,7 +976,7 @@ class DataTransfer {
     this.#dropEffect = DROP_EFFECTS.has(v) ? v : "none";
   }
 }
-export { DataTransfer };
+export { DataTransfer, osFileFromPath };
 
 // What this app last put on the clipboard: its HTML comes back when the text there is still that.
 let copied = null;

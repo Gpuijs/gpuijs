@@ -21,7 +21,9 @@ use gpui::{
     Styled, StyledImage, StyledText, Subscription, TextStyleRefinement, WeakEntity, Window,
     WindowAppearance, canvas, div, img, point, px, ScrollDelta, ScrollHandle,
 };
-use gpui::{DispatchPhase, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent};
+use gpui::{
+    DispatchPhase, FileDropEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent,
+};
 use serde_json::json;
 
 use crate::bench::{self, Replies};
@@ -245,6 +247,17 @@ impl Bridge {
         self.event(HTML, "document", extra);
     }
 
+    /// One step of an OS file drag (`entered`/`pending`/`submit`/`exited`) for
+    /// JS to turn into HTML5 drag events (see dnd.js). `hit` is the deepest
+    /// element under the pointer when one was recorded for the step.
+    fn filedrop(&self, window: &Window, phase: &str, paths: &[PathBuf], hit: Option<u64>) {
+        let mut extra = at(window);
+        extra["phase"] = json!(phase);
+        extra["paths"] = json!(paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>());
+        let extra = with_hit(extra, hit);
+        self.event(HTML, "filedrop", extra);
+    }
+
     pub fn event(&self, id: u64, kind: &str, mut extra: serde_json::Value) {
         extra["t"] = json!("event");
         extra["id"] = json!(id);
@@ -361,6 +374,20 @@ struct Reported {
     /// The last input was a key, not a press: focus shows as `:focus-visible` then, as in a
     /// browser (a menu opened by mouse shows no ring on its focused item).
     keyboard: Cell<bool>,
+    /// The current move/release is gpui's synthetic mouse event for an OS file
+    /// drag (see the `filedrop` reporting in `render`): ordinary move/release
+    /// reporting stays silent for it and JS hears a `filedrop` message instead.
+    /// Set in capture, read by the reporting elements and the root's own
+    /// document fallbacks.
+    ext_move: Cell<bool>,
+    ext_up: Cell<bool>,
+    /// The reporting element of the current OS-drag step (its deepest hit),
+    /// when no recorder named a deeper box: the step's `hit` for JS.
+    ext_hit: Cell<Option<u64>>,
+    /// An OS file drag is over the window: its paths (snapshotted while gpui's
+    /// active drag holds them) and whether JS has heard `entered` for it yet.
+    ext_paths: RefCell<Option<Vec<PathBuf>>>,
+    ext_entered: Cell<bool>,
 }
 
 /// One dispatched wheel event's scroll snapshot: every scroll container's offset before gpui
@@ -2653,7 +2680,8 @@ impl Root {
         el = el.on_mouse_move(move |e, _, cx| {
             let Some(root) = this.upgrade() else { return };
             let root = root.read(cx);
-            if e.pressed_button != Some(MouseButton::Left) || root.edit.host != Some(id) {
+            // An OS file drag over an editing host is not a caret drag.
+            if e.pressed_button != Some(MouseButton::Left) || root.edit.host != Some(id) || cx.active_external_paths().is_some() {
                 return;
             }
             let point = root.caret_at(id, e.position);
@@ -2916,7 +2944,12 @@ impl Root {
                 // A descendant's release recorder has already run by now (bubble order is
                 // innermost first), so `up_target` is the deepest hit when there is one.
                 let hit = Some(deepest(reported.up_target.get(), id));
-                if !reported.up.replace(true) {
+                if reported.ext_up.get() && reported.ext_hit.get().is_none() {
+                    reported.ext_hit.set(hit);
+                }
+                // An OS file drop's synthetic release reports as `filedrop`, never
+                // as a mouseup/click (the flags still claim the event, below).
+                if !reported.up.replace(true) && !reported.ext_up.get() {
                     match up_too {
                         true => bridge.event(id, "mouseup", pressed_at(window, &reported, hit)),
                         false => bridge.document_from(
@@ -2927,7 +2960,7 @@ impl Root {
                         ),
                     }
                 }
-                if !reported.click.replace(true) {
+                if !reported.click.replace(true) && !reported.ext_up.get() {
                     bridge.event(id, "click", pressed_at(window, &reported, hit));
                 }
             });
@@ -3100,8 +3133,12 @@ impl Root {
         if props.listens("mouseup") && !props.disabled {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             el = el.on_mouse_up(MouseButton::Left, move |_, window, _| {
-                if !reported.up.replace(true) {
-                    bridge.event(id, "mouseup", pressed_at(window, &reported, Some(deepest(reported.up_target.get(), id))));
+                let hit = Some(deepest(reported.up_target.get(), id));
+                if reported.ext_up.get() && reported.ext_hit.get().is_none() {
+                    reported.ext_hit.set(hit);
+                }
+                if !reported.up.replace(true) && !reported.ext_up.get() {
+                    bridge.event(id, "mouseup", pressed_at(window, &reported, hit));
                 }
             });
         }
@@ -3109,8 +3146,12 @@ impl Root {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             // Bubbles from the innermost hovered element; only that one reports the move.
             el = el.on_mouse_move(move |_, window, _| {
-                if !reported.moved.replace(true) {
-                    bridge.event(id, "mousemove", with_hit(at(window), Some(deepest(reported.move_target.get(), id))));
+                let hit = Some(deepest(reported.move_target.get(), id));
+                if reported.ext_move.get() && reported.ext_hit.get().is_none() {
+                    reported.ext_hit.set(hit);
+                }
+                if !reported.moved.replace(true) && !reported.ext_move.get() {
+                    bridge.event(id, "mousemove", with_hit(at(window), hit));
                 }
             });
         }
@@ -4649,8 +4690,24 @@ impl Render for Root {
                     up.up_target.set(None);
                     up.click.set(false);
                     up.dblclick.set(false);
+                    // gpui's synthetic release for an OS file drop: snapshot the
+                    // paths now (dispatch clears the active drag when it ends)
+                    // and report a `filedrop` submit instead of a release/click.
+                    let ext_paths = cx.active_external_paths();
+                    up.ext_up.set(ext_paths.is_some());
+                    up.ext_hit.set(None);
+                    if let Some(paths) = &ext_paths {
+                        up.ext_paths.borrow_mut().replace(paths.clone());
+                    }
                     let (up, bridge) = (up.clone(), bridge.clone());
                     window.defer(cx, move |window, _| {
+                        if up.ext_up.get() {
+                            let paths = up.ext_paths.borrow().clone().unwrap_or_default();
+                            bridge.filedrop(window, "submit", &paths, up.ext_hit.get().or_else(|| up.up_target.get()));
+                            up.ext_entered.set(false);
+                            up.ext_paths.borrow_mut().take();
+                            return;
+                        }
                         let mut events = Vec::new();
                         if !up.up.get() {
                             events.extend(["pointerup", "mouseup"]);
@@ -4673,18 +4730,57 @@ impl Render for Root {
                 // `document` tracks the pointer too (Radix keeps a tooltip open while the pointer
                 // travels from its trigger to it). Moves no element reported are sent here, and
                 // the flag is cleared for the next one.
-                let bridge = bridge_move;
-                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
+                let bridge = bridge_move.clone();
+                let moved_exit = moved.clone();
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                     match phase {
                         // Capture runs before any element's bubble handlers: a fresh
                         // deepest-hit for this move (the recorders in `boxed` fill it).
-                        DispatchPhase::Capture => moved.move_target.set(None),
+                        DispatchPhase::Capture => {
+                            moved.move_target.set(None);
+                            moved.ext_hit.set(None);
+                            // gpui's synthetic move for an OS file drag: snapshot
+                            // its paths, and report a `filedrop` step once the
+                            // recorders have named the deepest hit (deferred,
+                            // like the release's document fallback above).
+                            let ext_paths = cx.active_external_paths();
+                            moved.ext_move.set(ext_paths.is_some());
+                            if let Some(paths) = &ext_paths {
+                                moved.ext_paths.borrow_mut().replace(paths.clone());
+                            }
+                            if ext_paths.is_some() {
+                                let (moved2, bridge2) = (moved.clone(), bridge.clone());
+                                window.defer(cx, move |window, _| {
+                                    let paths = moved2.ext_paths.borrow().clone().unwrap_or_default();
+                                    let phase = if moved2.ext_entered.replace(true) { "pending" } else { "entered" };
+                                    bridge2.filedrop(window, phase, &paths, moved2.ext_hit.get().or_else(|| moved2.move_target.get()));
+                                });
+                            }
+                        }
                         DispatchPhase::Bubble => {
-                            if !moved.moved.replace(false) {
+                            if !moved.moved.replace(false) && !moved.ext_move.get() {
                                 bridge.document_from(window, None, moved.move_target.get(), &["pointermove", "mousemove"])
                             }
                         }
                     }
+                });
+                // The one file-drop step gpui does not turn into a mouse event:
+                // leaving the window (`Exited`). Its active drag is already
+                // cleared, so just end JS's session. (Entered/Pending/Submit
+                // reach the move/release listeners above instead.)
+                let bridge = bridge_move.clone();
+                window.on_mouse_event(move |_: &FileDropEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let (moved, bridge) = (moved_exit.clone(), bridge.clone());
+                    window.defer(cx, move |window, _| {
+                        let was = moved.ext_entered.replace(false);
+                        moved.ext_paths.borrow_mut().take();
+                        if was {
+                            bridge.filedrop(window, "exited", &[], None);
+                        }
+                    });
                 });
                 let wheel = wheel.clone();
                 let (wheel_pending, scrolls_cap) = (wheel_pending_cap.clone(), scrolls_cap.clone());
@@ -4716,6 +4812,7 @@ impl Render for Root {
                 present_after::<MouseUpEvent>(window, &bridge_present);
                 present_after::<MouseMoveEvent>(window, &bridge_present);
                 present_after::<ScrollWheelEvent>(window, &bridge_present);
+                present_after::<FileDropEvent>(window, &bridge_present);
             },
         );
         let root = div()

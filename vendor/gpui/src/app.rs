@@ -2024,6 +2024,18 @@ impl App {
         self.active_drag.is_some()
     }
 
+    /// The paths of an OS file drag currently over the window, if any (gpuijs patch:
+    /// `Window::dispatch_input_event` turns platform file drops into synthetic
+    /// mouse moves/releases carrying an `ExternalPaths` drag value, so hosts that
+    /// need the paths — rather than gpui's own `on_drop` — read them here while
+    /// those synthetic events are being dispatched).
+    pub fn active_external_paths(&self) -> Option<Vec<PathBuf>> {
+        self.active_drag
+            .as_ref()
+            .and_then(|drag| drag.value.downcast_ref::<crate::ExternalPaths>())
+            .map(|paths| paths.paths().to_vec())
+    }
+
     /// Gets the cursor style of the currently active drag operation.
     pub fn active_drag_cursor_style(&self) -> Option<CursorStyle> {
         self.active_drag.as_ref().and_then(|drag| drag.cursor_style)
