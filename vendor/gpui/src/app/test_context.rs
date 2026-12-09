@@ -286,8 +286,9 @@ impl TestAppContext {
         &self.text_system
     }
 
-    /// Simulates writing to the platform clipboard
-    pub fn write_to_clipboard(&self, item: ClipboardItem) {
+    /// Simulates writing to the platform clipboard. Returns whether the write
+    /// was handed to the (test) platform. gpuijs patch.
+    pub fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
         self.test_platform.write_to_clipboard(item)
     }
 

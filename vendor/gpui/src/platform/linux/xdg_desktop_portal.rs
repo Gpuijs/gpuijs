@@ -31,11 +31,49 @@ impl XDPEventSource {
             .spawn(async move {
                 let settings = Settings::new().await?;
 
-                if let Ok(initial_appearance) = settings.color_scheme().await {
-                    sender.send(Event::WindowAppearance(WindowAppearance::from_native(
-                        initial_appearance,
-                    )))?;
-                }
+                // gpuijs patch: when the portal has no color-scheme setting (a backend
+                // without it, e.g. a pre-42 GNOME), fall back to the gtk-theme setting:
+                // its initial value and live changes, read as dark when the theme name
+                // says so. The color-scheme stream below is then skipped, so the two
+                // never disagree about which event wins.
+                let scheme_supported = match settings.color_scheme().await {
+                    Ok(initial_appearance) => {
+                        sender.send(Event::WindowAppearance(WindowAppearance::from_native(
+                            initial_appearance,
+                        )))?;
+                        true
+                    }
+                    Err(_) => {
+                        if let Ok(theme) = settings
+                            .read::<String>("org.gnome.desktop.interface", "gtk-theme")
+                            .await
+                        {
+                            sender
+                                .send(Event::WindowAppearance(appearance_from_gtk_theme(&theme)))?;
+                        }
+                        if let Ok(mut theme_changed) = settings
+                            .receive_setting_changed_with_args::<String>(
+                                "org.gnome.desktop.interface",
+                                "gtk-theme",
+                            )
+                            .await
+                        {
+                            let sender = sender.clone();
+                            background
+                                .spawn(async move {
+                                    while let Some(theme) = theme_changed.next().await {
+                                        let theme = theme?;
+                                        sender.send(Event::WindowAppearance(
+                                            appearance_from_gtk_theme(&theme),
+                                        ))?;
+                                    }
+                                    anyhow::Ok(())
+                                })
+                                .detach();
+                        }
+                        false
+                    }
+                };
                 if let Ok(initial_theme) = settings
                     .read::<String>("org.gnome.desktop.interface", "cursor-theme")
                     .await
@@ -89,11 +127,13 @@ impl XDPEventSource {
                         .detach();
                 }
 
-                let mut appearance_changed = settings.receive_color_scheme_changed().await?;
-                while let Some(scheme) = appearance_changed.next().await {
-                    sender.send(Event::WindowAppearance(WindowAppearance::from_native(
-                        scheme,
-                    )))?;
+                if scheme_supported {
+                    let mut appearance_changed = settings.receive_color_scheme_changed().await?;
+                    while let Some(scheme) = appearance_changed.next().await {
+                        sender.send(Event::WindowAppearance(WindowAppearance::from_native(
+                            scheme,
+                        )))?;
+                    }
                 }
 
                 anyhow::Ok(())
@@ -167,5 +207,56 @@ impl WindowAppearance {
     #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
     fn set_native(&mut self, cs: ColorScheme) {
         *self = Self::from_native(cs);
+    }
+}
+
+/// gpuijs patch: a gtk-theme name reads as dark when it says so (`Adwaita-dark`,
+/// `Yaru-dark`); anything else is light. The same guess seeds the initial appearance
+/// in `platform.rs` from `GTK_THEME`.
+fn appearance_from_gtk_theme(theme: &str) -> WindowAppearance {
+    if theme.to_ascii_lowercase().contains("dark") {
+        WindowAppearance::Dark
+    } else {
+        WindowAppearance::Light
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WindowAppearance, appearance_from_gtk_theme};
+    use ashpd::desktop::settings::ColorScheme;
+
+    #[test]
+    fn portal_color_schemes_map_to_appearances() {
+        assert_eq!(
+            WindowAppearance::from_native(ColorScheme::PreferDark),
+            WindowAppearance::Dark
+        );
+        assert_eq!(
+            WindowAppearance::from_native(ColorScheme::PreferLight),
+            WindowAppearance::Light
+        );
+        assert_eq!(
+            WindowAppearance::from_native(ColorScheme::NoPreference),
+            WindowAppearance::Light
+        );
+    }
+
+    #[test]
+    fn gtk_theme_names_read_as_dark_only_when_they_say_so() {
+        for dark in ["Adwaita-dark", "Yaru-dark", "Greybird-Dark", "DarkAdwaita"] {
+            assert_eq!(
+                appearance_from_gtk_theme(dark),
+                WindowAppearance::Dark,
+                "{dark}"
+            );
+        }
+        for light in ["Adwaita", "Yaru", "Greybird", ""] {
+            assert_eq!(
+                appearance_from_gtk_theme(light),
+                WindowAppearance::Light,
+                "{light:?}"
+            );
+        }
     }
 }

@@ -79,7 +79,7 @@ const SVG_HOT: Duration = Duration::from_secs(5);
 pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<bool>>, u64);
 
 /// Events that aren't input: JS sends no `settled` for them (see `Msg::Settled`).
-const NOT_INPUT: [&str; 13] = [
+const NOT_INPUT: [&str; 14] = [
     "frame",
     "resize",
     "scroll",
@@ -90,6 +90,7 @@ const NOT_INPUT: [&str; 13] = [
     "menu",
     "menu-closed",
     "dialog",
+    "clipboard",
     "window",
     "app",
     "media",
@@ -98,6 +99,17 @@ const NOT_INPUT: [&str; 13] = [
 /// A scroll container's handle before its offset first went to JS.
 fn unreported() -> (ScrollHandle, gpui::Point<Pixels>) {
     (ScrollHandle::new(), point(px(f32::NAN), px(f32::NAN)))
+}
+
+/// Whether a window appearance is the dark scheme: the one place the host turns the
+/// platform's appearance (macOS's, or Linux's desktop-portal color scheme, which gpui
+/// reports through the same `Window::appearance`) into the `prefers-color-scheme` its
+/// cascade and `matchMedia` follow.
+fn dark_appearance(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
 }
 
 /// The modifier keys held, as a DOM event's `ctrlKey`/`metaKey`/`shiftKey`/`altKey`
@@ -2478,7 +2490,8 @@ impl Root {
             .clone();
         let (thumb_color, track_color) = match c.scrollbar_color {
             Some((thumb, track)) => (thumb, Some(track)),
-            None => (scrollbar::DEFAULT_THUMB, None),
+            // `auto`: the element's used color scheme decides, as a browser's thumb does.
+            None => (scrollbar::default_thumb(c.dark), None),
         };
         let thickness = scrollbar::thickness(c.scrollbar_width);
         let paint = canvas(
@@ -4120,10 +4133,7 @@ impl Render for Root {
         let env = Env {
             width: size.width.into(),
             height: size.height.into(),
-            dark: matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
+            dark: dark_appearance(window.appearance()),
         };
         let resized = std::mem::take(&mut *self.resized_containers.borrow_mut());
         if !resized.is_empty() {
@@ -4668,7 +4678,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FontClaim, FontFace, Paragraph, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, deepest, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, modifiers_json, place_table_cells, reported_padding, sfnt_bytes, split_words, table_group_ends, valid_sfnt, with_hit, z_priority};
+    use super::{FontClaim, FontFace, Paragraph, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, deepest, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, modifiers_json, place_table_cells, reported_padding, sfnt_bytes, split_words, table_group_ends, valid_sfnt, with_hit, z_priority, dark_appearance};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, Modifiers, px};
 
@@ -4684,6 +4694,15 @@ mod tests {
         assert!(with_hit(serde_json::json!({}), None).get("hit").is_none());
         assert_eq!(deepest(Some(7), 3), 7);
         assert_eq!(deepest(None, 3), 3);
+    }
+
+    #[test]
+    fn window_appearances_read_as_the_dark_scheme_they_report() {
+        use gpui::WindowAppearance;
+        assert!(dark_appearance(WindowAppearance::Dark));
+        assert!(dark_appearance(WindowAppearance::VibrantDark));
+        assert!(!dark_appearance(WindowAppearance::Light));
+        assert!(!dark_appearance(WindowAppearance::VibrantLight));
     }
 
     #[test]

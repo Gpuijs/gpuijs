@@ -819,24 +819,32 @@ impl LinuxClient for WaylandClient {
         }
     }
 
-    fn write_to_clipboard(&self, item: crate::ClipboardItem) {
+    fn write_to_clipboard(&self, item: crate::ClipboardItem) -> bool {
         let mut state = self.0.borrow_mut();
         let (Some(data_device_manager), Some(data_device)) = (
             state.globals.data_device_manager.clone(),
             state.data_device.clone(),
         ) else {
-            return;
+            return false;
         };
-        if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            state.clipboard.set(item);
-            let serial = state.serial_tracker.get(SerialKind::KeyPress);
-            let data_source = data_device_manager.create_data_source(&state.globals.qh, ());
-            for mime_type in TEXT_MIME_TYPES {
-                data_source.offer(mime_type.to_string());
-            }
-            data_source.offer(state.clipboard.self_mime());
-            data_device.set_selection(Some(&data_source), serial);
+        // gpuijs patch: report failure when the write is skipped instead of
+        // silently dropping it — no focused window, or no valid keyboard
+        // serial (the tracker returns 0 when none was seen) to offer it with.
+        if state.mouse_focused_window.is_none() && state.keyboard_focused_window.is_none() {
+            return false;
         }
+        let serial = state.serial_tracker.get(SerialKind::KeyPress);
+        if serial == 0 {
+            return false;
+        }
+        state.clipboard.set(item);
+        let data_source = data_device_manager.create_data_source(&state.globals.qh, ());
+        for mime_type in TEXT_MIME_TYPES {
+            data_source.offer(mime_type.to_string());
+        }
+        data_source.offer(state.clipboard.self_mime());
+        data_device.set_selection(Some(&data_source), serial);
+        true
     }
 
     fn read_from_primary(&self) -> Option<crate::ClipboardItem> {

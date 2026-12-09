@@ -26,14 +26,28 @@ use gpui::{Bounds, Corners, Hsla, Pixels, Window, fill, point, px, size};
 
 use crate::css::props::ScrollbarWidth;
 
-/// The thumb color when `scrollbar-color` sets none: a neutral gray translucent enough to
-/// read on light and dark content alike.
+/// The thumb color when `scrollbar-color` sets none in a light used scheme: a neutral gray
+/// translucent enough to read on light content.
 pub const DEFAULT_THUMB: Hsla = Hsla {
     h: 0.0,
     s: 0.0,
     l: 0.5,
     a: 0.55,
 };
+
+/// The same, in a dark used scheme (`color-scheme: dark`, or `light dark` under a dark
+/// system): the light counterpart, so a dark subtree's scrollbars don't keep a light thumb.
+pub const DARK_THUMB: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.8,
+    a: 0.55,
+};
+
+/// The thumb color `scrollbar-color: auto` paints for an element's used scheme.
+pub fn default_thumb(used_dark: bool) -> Hsla {
+    if used_dark { DARK_THUMB } else { DEFAULT_THUMB }
+}
 
 /// How far the thumb sits in from the container's edge, so it doesn't hug the border.
 const EDGE_INSET: f32 = 2.0;
@@ -275,6 +289,15 @@ mod tests {
         assert_eq!(frame_size((100.0, 50.0), [0.0; 4]), (100.0, 50.0));
         // Borders wider than the box clamp to an empty frame, never negative.
         assert_eq!(frame_size((5.0, 5.0), [4.0, 4.0, 4.0, 4.0]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn default_thumb_follows_the_used_scheme() {
+        assert_eq!(default_thumb(false), DEFAULT_THUMB);
+        assert_eq!(default_thumb(true), DARK_THUMB);
+        // The dark thumb is the lighter gray, readable on dark content.
+        assert!(DARK_THUMB.l > DEFAULT_THUMB.l);
+        assert_eq!(DARK_THUMB.a, DEFAULT_THUMB.a);
     }
 
     #[test]

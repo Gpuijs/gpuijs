@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Menu, MenuItem, Window, app, attachHost, dialog, hostEvent, wire } from "./native.js";
+import { ClipboardItem, Menu, MenuItem, Window, app, attachHost, clipboard, dialog, hostEvent, wire } from "./native.js";
 
 const sent = [];
 let started = false;
@@ -116,6 +116,61 @@ test("app paths, dock calls and popup coordinates use Electron-shaped arguments"
   expect(app.getPath("userData")).toContain("Library/Application Support");
   app.setName("gpuijs");
   app.dock.setBadge("");
+});
+
+test("clipboard writes and reads text through the host; items keep an HTML form while the text is theirs", async () => {
+  const write = clipboard.writeText("hello");
+  expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "hello", window: 0 });
+  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req });
+  await expect(write).resolves.toBeUndefined();
+
+  const read = clipboard.readText();
+  expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "read", window: 0 });
+  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req, text: "hello" });
+  expect(await read).toBe("hello");
+
+  // Nothing readable on the clipboard reads as empty text, as in a browser.
+  const empty = clipboard.readText();
+  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req, text: null });
+  expect(await empty).toBe("");
+
+  const item = new ClipboardItem({ "text/plain": new Blob(["plain"], { type: "text/plain" }), "text/html": "<b>plain</b>" });
+  expect(item.types).toEqual(["text/plain", "text/html"]);
+  const writing = clipboard.write([item]);
+  await tick();
+  expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "plain", window: 0 });
+  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req });
+  await writing;
+
+  const reading = clipboard.read();
+  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req, text: "plain" });
+  const [back] = await reading;
+  expect(back).toBeInstanceOf(ClipboardItem);
+  expect(back.types).toEqual(["text/plain", "text/html"]);
+  expect(await (await back.getType("text/html")).text()).toBe("<b>plain</b>");
+  await expect(back.getType("image/png")).rejects.toMatchObject({ name: "NotFoundError" });
+
+  // Once the system text is someone else's, the remembered HTML no longer rides along.
+  const reread = clipboard.read();
+  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req, text: "theirs" });
+  expect((await reread)[0].types).toEqual(["text/plain"]);
+
+  const failed = clipboard.readText();
+  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req, error: "denied" });
+  await expect(failed).rejects.toMatchObject({ name: "NotAllowedError", message: "denied" });
+});
+
+test("clipboard.write with only unsupported types rejects without touching the clipboard; a refused host write rejects too", async () => {
+  const writesBefore = sent.filter((m) => m.t === "clipboard" && m.op === "write").length;
+  const imageOnly = new ClipboardItem({ "image/png": new Blob(["png"], { type: "image/png" }) });
+  await expect(clipboard.write([imageOnly])).rejects.toMatchObject({ name: "NotAllowedError" });
+  expect(sent.filter((m) => m.t === "clipboard" && m.op === "write").length).toBe(writesBefore);
+
+  // The host answering `error` (e.g. a dropped Wayland write) makes the write reject.
+  const refused = clipboard.writeText("hello");
+  expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "hello", window: 0 });
+  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1).req, error: "writing to the clipboard failed" });
+  await expect(refused).rejects.toMatchObject({ name: "NotAllowedError", message: "writing to the clipboard failed" });
 });
 
 test("window-all-closed is emitted and quits by default only when unhandled", async () => {
