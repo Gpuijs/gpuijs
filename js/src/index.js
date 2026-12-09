@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { createHead } from "./head.js";
+import { createFontResolver } from "./fonts.js";
 import { attachHost, hostEvent } from "./native.js";
 import { createRenderer } from "./renderer.js";
 import { setMetrics } from "./text.js";
@@ -17,6 +18,28 @@ let send;
 // The host's font metrics come first; rendering waits for them so measuring text works.
 let ready = false;
 
+// The CLI compiles the app's CSS (Tailwind included) and points us at the result. Read once;
+// every window open and every font-resolution resend reuses the same text.
+let appCssText;
+const appCss = () => {
+  if (appCssText === undefined) {
+    appCssText = process.env.GPUIJS_CSS ? readFileSync(process.env.GPUIJS_CSS, "utf8") : null;
+  }
+  return appCssText;
+};
+
+// Fonts the host can't load itself — woff2 anywhere, http(s) srcs — are resolved here and
+// reach the host as data: URLs. Resolution is async; when one lands, every open window's
+// stylesheet and injected <style> sheets are re-sent with the rewritten srcs.
+const fonts = createFontResolver(() => {
+  if (!send) return;
+  const css = appCss();
+  for (const id of opened) {
+    if (css != null) send({ t: "css", text: fonts.rewrite(css), window: id });
+    windows.get(id)?.styles.resend();
+  }
+});
+
 function instance(id = 1) {
   if (!windows.has(id)) {
     const forward = (msg) => {
@@ -24,7 +47,7 @@ function instance(id = 1) {
       // belong to the native window that no longer exists; forwarding them must not reopen it.
       if (!closed.has(id) && windows.has(id)) toHost({ ...msg, window: id });
     };
-    const styles = createHead(forward);
+    const styles = createHead(forward, (css) => fonts.rewrite(css));
     windows.set(id, { renderer: createRenderer(forward, styles), styles, pending: null });
   }
   return windows.get(id);
@@ -70,8 +93,8 @@ function open(windowOptions = {}, id = 1) {
   if (opened.has(id)) return;
   opened.add(id);
   send({ t: "window", options: windowOptions, window: id });
-  // The CLI compiles the app's CSS (Tailwind included) and points us at the result.
-  if (process.env.GPUIJS_CSS) send({ t: "css", text: readFileSync(process.env.GPUIJS_CSS, "utf8"), window: id });
+  const css = appCss();
+  if (css != null) send({ t: "css", text: fonts.rewrite(css), window: id });
 }
 
 const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);

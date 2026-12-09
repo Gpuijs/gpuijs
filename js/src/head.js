@@ -4,7 +4,7 @@ const noop = () => {};
 const notifications = new WeakMap();
 const notify = (style) => notifications.get(style.parentNode)?.();
 
-export function createHead(send) {
+export function createHead(send, rewrite = (css) => css) {
   let styles = new Set();
   let queued = false;
   // Edits within one task (insert a rule, remove the old one) reach the host as one update, or
@@ -12,7 +12,7 @@ export function createHead(send) {
   const flush = () => {
     if (!queued) return;
     queued = false;
-    send({ t: "styles", sheets: [...styles].map((s) => [s.text, ...s.rules].join("\n")) });
+    send({ t: "styles", sheets: [...styles].map((s) => rewrite([s.text, ...s.rules].join("\n"))) });
   };
   const changed = () => {
     if (queued) return;
@@ -136,6 +136,12 @@ export function createHead(send) {
     return style;
   }
 
+  // `resend` forces the current sheets out again without an edit: the font resolver uses it
+  // when a remote or woff2 font finishes resolving, since rewriting happens in `flush`.
+  const resend = () => {
+    if (!styles.size) return;
+    send({ t: "styles", sheets: [...styles].map((s) => rewrite([s.text, ...s.rules].join("\n"))) });
+  };
   notifications.set(head, changed);
-  return { head, createStyle, flush };
+  return { head, createStyle, flush, resend };
 }
