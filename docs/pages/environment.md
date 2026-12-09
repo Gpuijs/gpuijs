@@ -29,6 +29,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | `MutationObserver` | Reports child, text and attribute changes to host nodes in a microtask |
 | `getSelection()`, `Range`, `StaticRange` | The caret and selection in editable content. See [Elements: editable content](elements.html#editable-content). |
 | `DOMParser` | Parses markup into detached host nodes |
+| `DataTransfer`, `DragEvent` | The in-app HTML5 drag-and-drop transfer and event classes. A drag's `DataTransfer` supports `types`, `getData`/`setData`/`clearData`, string `items`, `effectAllowed` and `dropEffect` (with the spec's protected/read-only modes); `files` is always empty (no OS file drops). See [Events: drag and drop](events.html#drag-and-drop). |
 | `scrollTo()` | Does nothing |
 | `localStorage` | Persistent. See below. |
 | `location`, `history` | An in-memory history. See below. |

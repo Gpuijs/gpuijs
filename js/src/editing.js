@@ -790,24 +790,116 @@ function deletion(host, inputType) {
 
 // --- Clipboard: the system's, through pbcopy/pbpaste; the app's own HTML kept for pasting back ---
 
+// Formats are ASCII-lowercased, with the spec's two legacy aliases (`text`, `url`).
+const dtFormat = (type) => {
+  const t = String(type).toLowerCase();
+  return t === "text" ? "text/plain" : t === "url" ? "text/uri-list" : t;
+};
+const DROP_EFFECTS = new Set(["none", "copy", "link", "move"]);
+const EFFECTS_ALLOWED = new Set(["none", "copy", "copyLink", "copyMove", "link", "linkMove", "move", "all", "uninitialized"]);
+
+// The string items set with `setData()` (files are out of scope: no OS file drops in v1, so
+// `files` below stays empty and no item has kind "file").
+class DataTransferItemList extends Array {
+  add(data, type) {
+    this._transfer?.setData(type, data);
+  }
+  remove(index) {
+    const item = this[index];
+    if (item) this._transfer?.clearData(item.type);
+  }
+  clear() {
+    this._transfer?.clearData();
+  }
+}
+
+// One DataTransfer serves clipboard events and (see dnd.js) an HTML5 drag. Its mode follows the
+// spec's drag modes: "readwrite" in `dragstart` (and for the clipboard events created here),
+// "protected" while a drag moves (`getData` reads "" until the drop, `setData` is ignored), and
+// "readonly" in `drop`, where the data finally reads. `dnd.js` drives the mode per event with
+// the `_dragMode`/`_setDropEffect` internals.
 class DataTransfer {
   #data = new Map();
-  dropEffect = "none";
-  effectAllowed = "all";
+  #items = new DataTransferItemList();
+  #mode = "readwrite";
+  #dropEffect = "none";
+  #effectAllowed = "all";
+  #dropEffectTouched = false;
   files = [];
-  items = [];
+  constructor() {
+    Object.defineProperty(this.#items, "_transfer", { value: this });
+  }
   get types() {
-    return [...this.#data.keys()];
+    return [...this.#data.keys(), ...(this.files.length ? ["Files"] : [])];
+  }
+  get items() {
+    return this.#items;
+  }
+  get dropEffect() {
+    return this.#dropEffect;
+  }
+  set dropEffect(v) {
+    if (!DROP_EFFECTS.has(String(v))) return;
+    this.#dropEffect = String(v);
+    this.#dropEffectTouched = true;
+  }
+  get effectAllowed() {
+    return this.#effectAllowed;
+  }
+  set effectAllowed(v) {
+    // Writable only while the source fills the transfer (see `_dragMode`).
+    if (this.#mode !== "readwrite" || !EFFECTS_ALLOWED.has(String(v))) return;
+    this.#effectAllowed = String(v);
   }
   getData(type) {
-    return this.#data.get(type === "text" ? "text/plain" : type) ?? "";
+    if (this.#mode === "protected") return "";
+    return this.#data.get(dtFormat(type)) ?? "";
   }
   setData(type, value) {
-    this.#data.set(type === "text" ? "text/plain" : type, String(value));
+    if (this.#mode !== "readwrite") return;
+    const format = dtFormat(type);
+    this.#data.set(format, String(value));
+    if (!this.#items.some((i) => i.type === format)) {
+      const dt = this;
+      this.#items.push({
+        kind: "string",
+        type: format,
+        getAsString(callback) {
+          callback?.(dt.getData(format));
+        },
+        getAsFile() {
+          return null;
+        },
+      });
+    }
   }
+  // No drag preview is rendered in v1 (see docs/pages/events.md); accepted and ignored,
+  // as SortableJS calls this in `dragstart` when it sets its drag image.
+  setDragImage() {}
   clearData(type) {
-    if (type) this.#data.delete(type);
-    else this.#data.clear();
+    if (this.#mode !== "readwrite") return;
+    if (type) {
+      const format = dtFormat(type);
+      this.#data.delete(format);
+      const at = this.#items.findIndex((i) => i.type === format);
+      if (at >= 0) this.#items.splice(at, 1);
+    } else {
+      this.#data.clear();
+      this.#items.length = 0;
+    }
+  }
+  // Internals for the drag session (dnd.js), not the spec surface.
+  _dragMode(mode) {
+    this.#mode = mode;
+  }
+  _beginDropEffect() {
+    this.#dropEffectTouched = false;
+  }
+  get _dropEffectTouched() {
+    return this.#dropEffectTouched;
+  }
+  _setDropEffect(v) {
+    this.#dropEffect = DROP_EFFECTS.has(v) ? v : "none";
   }
 }
 export { DataTransfer };
