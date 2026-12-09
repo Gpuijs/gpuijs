@@ -591,13 +591,43 @@ const dialogCall = (kind) => (win, options) => {
   return request({ t: "dialog", kind, options: (owner || win == null ? options : win) ?? {}, window: owner?.id ?? 0 });
 };
 
+const showMessage = dialogCall("message");
+
 export const dialog = {
-  /** `{ properties: ["openFile" | "openDirectory" | "multiSelections"], buttonLabel }` → `{ canceled, filePaths }`. */
+  /**
+   * `{ properties, buttonLabel, defaultPath, title, filters }` → `{ canceled, filePaths }`
+   * (`error` too when the native panel itself fails, e.g. no portal on Linux).
+   * `properties` is Electron's `openFile`/`openDirectory`/`multiSelections`; `showHiddenFiles`,
+   * `createDirectory` and `securityScopedBookmarks` are accepted but not honoured — see
+   * docs/pages/dialogs.md per platform.
+   */
   showOpenDialog: dialogCall("open"),
-  /** `{ defaultPath }` → `{ canceled, filePath }`. */
+  /** `{ defaultPath, buttonLabel, title, filters }` → `{ canceled, filePath }` (plus `error` as above). */
   showSaveDialog: dialogCall("save"),
-  /** `{ type, message, detail, buttons }` → `{ response, checkboxChecked }`. */
-  showMessageBox: dialogCall("message"),
+  /**
+   * `{ type, message, detail, buttons, defaultId, cancelId, title }` →
+   * `{ response, checkboxChecked }` (`checkboxChecked` is always `false`: no checkbox is shown).
+   */
+  showMessageBox: showMessage,
+  /**
+   * Electron's `showErrorBox(title, content)`: an error message box with a single OK button.
+   * Ours resolves when it is dismissed (Electron's is synchronous `void`); `title` is passed
+   * through but the native prompt has no title slot on Linux/macOS, so the content is the text
+   * shown. It travels as its own `errorbox` dialog kind, not a message: with no open window on
+   * Linux/Windows the host cannot prompt, so it spawns zenity/kdialog detached when one is on
+   * PATH — and when none is, it writes the error to stderr and this promise rejects with an
+   * `error` instead of resolving as if a box nobody saw had been dismissed. See
+   * docs/pages/dialogs.md.
+   */
+  showErrorBox: (title, content) =>
+    request({
+      t: "dialog",
+      kind: "errorbox",
+      options: { title: String(title ?? ""), message: String(content ?? "") },
+      window: 0,
+    }).then((result) => {
+      if (result?.error) throw new Error(result.error);
+    }),
 };
 
 // --- Notification
@@ -800,7 +830,8 @@ export function hostEvent(msg) {
     case "menu-closed":
     case "clipboard":
     case "dialog": {
-      const { t, id, type, req, ...result } = msg;
+      // The host stamps every event with its window; it is not part of these answers.
+      const { t, id, type, req, window: _window, ...result } = msg;
       pending.get(req)?.(result);
       pending.delete(req);
       return true;

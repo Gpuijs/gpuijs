@@ -64,7 +64,8 @@ test("dialogs resolve with the host's answer; window state follows its events", 
   const answer = dialog.showOpenDialog(win, { properties: ["openFile", "multiSelections"] });
   const req = sent.at(-1);
   expect(req).toMatchObject({ t: "dialog", kind: "open", options: { properties: ["openFile", "multiSelections"] } });
-  hostEvent({ t: "event", type: "dialog", id: 0, req: req.req, canceled: false, filePaths: ["/tmp/a"] });
+  // The host stamps its window on the event; it must not leak into the dialog's answer.
+  hostEvent({ t: "event", type: "dialog", id: 0, req: req.req, window: 1, canceled: false, filePaths: ["/tmp/a"] });
   expect(await answer).toEqual({ canceled: false, filePaths: ["/tmp/a"] });
 
   const seen = [];
@@ -74,6 +75,91 @@ test("dialogs resolve with the host's answer; window state follows its events", 
   hostEvent({ t: "event", type: "window", name: "resize", focused: true, maximized: true, fullScreen: true, bounds });
   expect(seen).toEqual(["focus", "maximize", "enter-full-screen"]);
   expect([win.isFocused(), win.isMaximized(), win.getSize()]).toEqual([true, true, [800, 600]]);
+});
+
+test("dialogs pass Electron's options through verbatim, with or without a window", async () => {
+  const win = Window.getAllWindows()[0];
+
+  const opened = dialog.showOpenDialog({
+    properties: ["openDirectory"],
+    buttonLabel: "Choose",
+    defaultPath: "/tmp/picked",
+    title: "Pick a folder",
+    filters: [{ name: "Markdown", extensions: ["md"] }],
+  });
+  expect(sent.at(-1)).toMatchObject({
+    t: "dialog",
+    kind: "open",
+    window: 0,
+    options: {
+      properties: ["openDirectory"],
+      buttonLabel: "Choose",
+      defaultPath: "/tmp/picked",
+      title: "Pick a folder",
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    },
+  });
+  hostEvent({ t: "event", type: "dialog", id: 0, req: sent.at(-1).req, canceled: true, filePaths: [] });
+  expect(await opened).toEqual({ canceled: true, filePaths: [] });
+
+  const saved = dialog.showSaveDialog(win, {
+    defaultPath: "notes.md",
+    buttonLabel: "Save",
+    title: "Save note",
+    filters: [{ name: "Markdown", extensions: ["md"] }],
+  });
+  expect(sent.at(-1)).toMatchObject({
+    t: "dialog",
+    kind: "save",
+    window: win.id,
+    options: { defaultPath: "notes.md", buttonLabel: "Save", title: "Save note" },
+  });
+  hostEvent({ t: "event", type: "dialog", id: 0, req: sent.at(-1).req, canceled: false, filePath: "/tmp/notes.md" });
+  expect(await saved).toEqual({ canceled: false, filePath: "/tmp/notes.md" });
+});
+
+test("showMessageBox carries defaultId/cancelId to the host; showErrorBox is an OK error box", async () => {
+  const win = Window.getAllWindows()[0];
+  const answer = dialog.showMessageBox(win, {
+    type: "warning",
+    message: "Delete this note?",
+    detail: "You can't undo this.",
+    buttons: ["Delete", "Cancel"],
+    defaultId: 1,
+    cancelId: 1,
+    title: "Notes",
+  });
+  expect(sent.at(-1)).toMatchObject({
+    t: "dialog",
+    kind: "message",
+    window: win.id,
+    options: { type: "warning", message: "Delete this note?", buttons: ["Delete", "Cancel"], defaultId: 1, cancelId: 1, title: "Notes" },
+  });
+  hostEvent({ t: "event", type: "dialog", id: 0, req: sent.at(-1).req, response: 1, checkboxChecked: false });
+  expect(await answer).toEqual({ response: 1, checkboxChecked: false });
+
+  const errored = dialog.showErrorBox("Save failed", "The disk is full.");
+  expect(sent.at(-1)).toMatchObject({
+    t: "dialog",
+    kind: "errorbox",
+    window: 0,
+    options: { title: "Save failed", message: "The disk is full." },
+  });
+  // Displayed (a window prompt, the macOS alert, or a spawned zenity/kdialog): no `error`, resolves.
+  hostEvent({ t: "event", type: "dialog", id: 0, req: sent.at(-1).req, response: 0, checkboxChecked: false });
+  expect(await errored).toBeUndefined();
+
+  // Nothing could be shown (windowless Linux/Windows with no zenity/kdialog: the host wrote the
+  // error to stderr instead): the reply's `error` rejects, never a silent success.
+  const unshown = dialog.showErrorBox("Save failed", "The disk is full.");
+  hostEvent({
+    t: "event",
+    type: "dialog",
+    id: 0,
+    req: sent.at(-1).req,
+    error: "showErrorBox could not be displayed: no open window, and no zenity or kdialog found to show it on; the error was written to stderr instead",
+  });
+  await expect(unshown).rejects.toThrow("could not be displayed");
 });
 
 test("each Window has its own id, state, methods and close teardown", () => {

@@ -223,6 +223,8 @@ pub(crate) trait Platform: 'static {
         &self,
         directory: &Path,
         suggested_name: Option<&str>,
+        // gpuijs patch: the save panel's label/title/file types (Electron `buttonLabel`/`title`/`filters`).
+        options: &NewPathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>>;
     /// gpuijs patch: a platform alert not attached to any window, for Electron's windowless
     /// `showMessageBox`. Platforms without one report no implementation and the caller answers
@@ -1395,6 +1397,24 @@ pub struct PathPromptOptions {
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
     /// gpuijs patch: file extensions the panel accepts, without their leading dot.
+    pub file_types: Vec<String>,
+    /// gpuijs patch: folder the panel opens in (Electron's open-dialog `defaultPath`, reduced to
+    /// its folder by the caller), when one was named.
+    pub initial_directory: Option<PathBuf>,
+    /// gpuijs patch: the panel's title (Electron's `title`), when one was named; a platform
+    /// without a titled panel uses its own.
+    pub title: Option<SharedString>,
+}
+
+/// gpuijs patch: the save panel's extras beyond its folder and suggested name (Electron's
+/// `showSaveDialog` `buttonLabel`, `title` and `filters`, as extensions without their leading dot).
+#[derive(Clone, Debug, Default)]
+pub struct NewPathPromptOptions {
+    /// The confirm button's label.
+    pub prompt: Option<SharedString>,
+    /// The panel's title.
+    pub title: Option<SharedString>,
+    /// File extensions the panel accepts, without their leading dot.
     pub file_types: Vec<String>,
 }
 

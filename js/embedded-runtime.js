@@ -13050,10 +13050,20 @@ var dialogCall = (kind) => (win, options) => {
   const owner = win instanceof Window ? win : null;
   return request({ t: "dialog", kind, options: (owner || win == null ? options : win) ?? {}, window: owner?.id ?? 0 });
 };
+var showMessage = dialogCall("message");
 var dialog = {
   showOpenDialog: dialogCall("open"),
   showSaveDialog: dialogCall("save"),
-  showMessageBox: dialogCall("message")
+  showMessageBox: showMessage,
+  showErrorBox: (title, content) => request({
+    t: "dialog",
+    kind: "errorbox",
+    options: { title: String(title ?? ""), message: String(content ?? "") },
+    window: 0
+  }).then((result) => {
+    if (result?.error)
+      throw new Error(result.error);
+  })
 };
 var notifications2 = new Map;
 var byTag = new Map;
@@ -13227,7 +13237,7 @@ function hostEvent(msg) {
     case "menu-closed":
     case "clipboard":
     case "dialog": {
-      const { t, id, type, req, ...result } = msg;
+      const { t, id, type, req, window: _window, ...result } = msg;
       pending.get(req)?.(result);
       pending.delete(req);
       return true;
@@ -25424,6 +25434,7 @@ for (const type of "input change click keydown keyup focus blur submit selection
   }
 }
 g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path5.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
+g.sessionStorage = createStorage();
 g.navigator ??= {};
 g.navigator.language ??= "en-US";
 g.navigator.clipboard ??= clipboard;

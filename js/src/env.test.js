@@ -57,6 +57,21 @@ test("navigator.clipboard is the async clipboard API, and without a host its cal
   expect(out).toEqual(["function", "function", "function", "function", "function", ["text/plain", "text/html"], true]);
 });
 
+test("sessionStorage is a separate in-memory Storage, empty in a fresh run", () => {
+  const code = `
+    sessionStorage.setItem("theme", "dark");
+    localStorage.setItem("theme", "light");
+    console.log(JSON.stringify([
+      sessionStorage.getItem("theme"), localStorage.getItem("theme"),
+      sessionStorage.length, sessionStorage.key(0), typeof sessionStorage.clear,
+      window.sessionStorage === sessionStorage,
+    ]));
+  `;
+  expect(run(code)).toEqual(["dark", "light", 1, "theme", "function", true]);
+  // A new run (a new session) starts empty, and nothing above reached localStorage's store.
+  expect(run(`console.log(JSON.stringify([sessionStorage.length, sessionStorage.getItem("theme")]));`)).toEqual([0, null]);
+});
+
 test("sibling framework modules see document while IndexedDB initializes", () => {
   const dir = mkdtempSync(join(tmpdir(), "gpuijs-env-order-"));
   try {
