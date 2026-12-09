@@ -91,7 +91,7 @@ React events bubble through the **component** tree. A portal's events bubble to 
 
 Pointer and mouse events are `PointerEvent`/`MouseEvent` instances with `clientX`/`clientY`, `pageX`/`pageY` (relative to `<body>`, so they follow page scrolling), screen/movement coordinates, `button`, `buttons`, modifier keys, `detail`, `pointerType`, `pointerId`, pressure and `isPrimary`. Keyboard events are `KeyboardEvent` instances with `key`, modifiers, `code`, legacy `keyCode`/`which` and `getModifierState()`. Events have a `composedPath()` that runs from the target up to `document` and `window`.
 
-Adding a DOM listener for one of the pointer types (or `keydown`) on a host node tells the host to start reporting that event for the node, just as a React prop would. Fields report edits and focus changes without being asked. Form submission (a submit button, or Enter in a text field) reaches React's `onSubmit` only; Vue and Solid apps handle the button's click or the field's Enter key instead.
+Adding a DOM listener for one of the pointer types (or `keydown`) on a host node tells the host to start reporting that event for the node, just as a React prop would. Fields report edits and focus changes without being asked. Form submission (a submit button, or Enter in a text field) dispatches a `submit` event every framework hears: Vue's `@submit` and Solid's `onSubmit` as DOM/delegated handlers, then React's `onSubmit`.
 
 ### Pointer capture
 

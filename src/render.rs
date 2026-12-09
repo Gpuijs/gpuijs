@@ -32,7 +32,7 @@ use crate::css::props::{AppRegion, Disp, GENERATED, REM, ScrollbarWidth, TableRo
 use crate::css::{Env, FontFace, Pseudo, Stylesheet, warn_once};
 use crate::cull::{self, Cull, Kid, List};
 use crate::editing::{self, Segment};
-use crate::input::TextInput;
+use crate::input::{RangeInput, TextInput};
 use crate::media::{self, Player};
 use crate::scrollbar;
 use crate::sticky::Sticky;
@@ -79,7 +79,7 @@ const SVG_HOT: Duration = Duration::from_secs(5);
 pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<bool>>, u64);
 
 /// Events that aren't input: JS sends no `settled` for them (see `Msg::Settled`).
-const NOT_INPUT: [&str; 17] = [
+const NOT_INPUT: [&str; 18] = [
     "frame",
     "resize",
     "scroll",
@@ -97,6 +97,7 @@ const NOT_INPUT: [&str; 17] = [
     "notification",
     "open-url",
     "protocol",
+    "selection",
 ];
 
 /// A scroll container's handle before its offset first went to JS.
@@ -354,9 +355,18 @@ struct Input {
     focus: FocusHandle,
     /// The field's `inert` (see `TextInput`).
     inert: Rc<Cell<bool>>,
-    placeholder_color: Rc<Cell<Option<gpui::Hsla>>>,
+    placeholder_style: Rc<RefCell<Option<crate::css::cascade::PlaceholderStyle>>>,
     selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
     grows: Rc<Cell<bool>>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// A native `<input type=range>` entity (see `RangeInput`), kept like `Input`.
+struct RangeEntry {
+    entity: Entity<RangeInput>,
+    focus: FocusHandle,
+    accent: Rc<Cell<Option<gpui::Hsla>>>,
+    inert: Rc<Cell<bool>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -407,6 +417,8 @@ pub struct Root {
     /// available to that face.
     fonts_done: HashSet<String>,
     inputs: IdMap<Input>,
+    /// Native `<input type=range>` sliders, one entity per node (see `RangeEntry`).
+    ranges: IdMap<RangeEntry>,
     /// `<canvas>` pixels, as JS last sent them.
     canvases: IdMap<Arc<RenderImage>>,
     /// Pictures no longer shown (a canvas's past frames), given back to the GPU at the next render.
@@ -647,6 +659,7 @@ impl Root {
             fonts_loaded: HashSet::default(),
             fonts_done: HashSet::default(),
             inputs: IdMap::default(),
+            ranges: IdMap::default(),
             canvases: IdMap::default(),
             stale_images: Vec::new(),
             media: IdMap::default(),
@@ -905,6 +918,13 @@ impl Root {
                 self.edit = selection;
                 return;
             }
+            Msg::SetSelection { id, start, end, backward } => {
+                if let Some(input) = self.inputs.get(&id) {
+                    let entity = input.entity.clone();
+                    entity.update(cx, |input, cx| input.set_selection_utf16(start, end, backward, cx));
+                }
+                return;
+            }
             Msg::Media { id, op, value } => {
                 let Some(Some(player)) = self.media.get_mut(&id) else {
                     return;
@@ -1151,7 +1171,7 @@ impl Root {
                     let multiline = tree.get(id).tag == "textarea";
                     let entity = cx.new(|cx| TextInput::new(id, props, multiline, bridge, cx));
                     let (focus, inert) = (entity.read(cx).focus_handle(cx), entity.read(cx).inert.clone());
-                    let placeholder_color = entity.read(cx).placeholder_color.clone();
+                    let placeholder_style = entity.read(cx).placeholder_style.clone();
                     let selection_style = entity.read(cx).selection_style.clone();
                     let grows = entity.read(cx).grows.clone();
                     // JS learns of focus changes too, for onFocus/onBlur and document.activeElement.
@@ -1171,12 +1191,63 @@ impl Root {
                             entity,
                             focus,
                             inert,
-                            placeholder_color,
+                            placeholder_style,
                             selection_style,
                             grows,
                             _subscriptions,
                         },
                     );
+                }
+            }
+        }
+    }
+
+    /// Keeps one native slider entity per `<input type=range>` node, pushing new props into
+    /// it (see `RangeInput`). Ranges discovered from newly attached subtrees and from props
+    /// changes, so a `type` flipped to `range` in place gets one too.
+    fn sync_ranges(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tree = &self.tree;
+        let is_range = |id: u64| {
+            let node = tree.nodes.get(&id);
+            node.is_some_and(|n| {
+                n.tag == "input" && n.props.attrs.get("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("range"))
+            })
+        };
+        self.ranges.retain(|id, _| is_range(*id));
+        let mut ids: Vec<u64> = self.ranges.keys().copied().collect();
+        let mut stack = self.changes.attached.clone();
+        stack.extend(self.changes.props.iter().copied());
+        while let Some(n) = stack.pop() {
+            if is_range(n) && !ids.contains(&n) {
+                ids.push(n);
+            }
+            if let Some(node) = tree.nodes.get(&n) {
+                stack.extend(&node.children);
+            }
+        }
+        for id in ids {
+            let props = tree.get(id).props.clone();
+            match self.ranges.get(&id) {
+                Some(range) => range.entity.update(cx, |range, cx| range.set_props(props, cx)),
+                None => {
+                    let bridge = self.bridge.clone();
+                    let entity = cx.new(|cx| RangeInput::new(id, props, bridge, cx));
+                    let (focus, accent, inert) = (
+                        entity.read(cx).focus_handle(cx),
+                        entity.read(cx).accent.clone(),
+                        entity.read(cx).inert.clone(),
+                    );
+                    let _subscriptions = [
+                        cx.on_focus(&focus, window, move |root, _, cx| {
+                            root.bridge.event(id, "focus", json!({}));
+                            root.set_state(id, |s| s.focused = true, cx)
+                        }),
+                        cx.on_blur(&focus, window, move |root, _, cx| {
+                            root.bridge.event(id, "blur", json!({}));
+                            root.set_state(id, |s| s.focused = false, cx)
+                        }),
+                    ];
+                    self.ranges.insert(id, RangeEntry { entity, focus, accent, inert, _subscriptions });
                 }
             }
         }
@@ -1234,7 +1305,7 @@ impl Root {
         }
         if let Some(input) = self.inputs.get(&id) {
             input.inert.set(c.no_pointer);
-            input.placeholder_color.set(c.placeholder);
+            *input.placeholder_style.borrow_mut() = c.placeholder.clone();
             input.selection_style.set(c.selection);
             input.grows.set(c.field_grows);
             let el = self.boxed(id, c).child(input.entity.clone());
@@ -1628,66 +1699,26 @@ impl Root {
         }
     }
 
-    /// An `<input type=range>`: its track filled up to the thumb, in Chrome's colors. Pressing or
-    /// dragging along it sets the value, reported as `change` (React's `onChange` and `onInput`).
+    /// An `<input type=range>`: its slider entity (see `RangeInput`) in the styled box, which
+    /// focuses the slider on a press and keeps the root from treating it as an outside press,
+    /// as with text fields. Without an entity yet (the frame that discovers the node) the box
+    /// is empty; `sync_ranges` makes one before the next build.
     fn range(&self, id: u64, c: &Computed) -> AnyElement {
-        let node = self.tree.get(id);
-        let num = |k: &str| node.props.attrs.get(k).and_then(|v| v.trim().parse::<f32>().ok());
-        let (min, max) = (num("min").unwrap_or(0.0), num("max").unwrap_or(100.0));
-        let max = if max > min { max } else { min + 1.0 };
-        let step = num("step").filter(|s| *s > 0.0).unwrap_or(1.0);
-        let value = node.props.value.as_deref().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or((min + max) / 2.0);
-        let at = ((value - min) / (max - min)).clamp(0.0, 1.0);
-        let blue = c.accent.unwrap_or_else(|| gpui::rgb(0x0075ff).into());
-        let thumb = px(14.5);
-        let track = gauge_track(0.47).child(div().h_full().w(gpui::relative(at)).bg(blue));
-        // The thumb's center travels the track less its own width.
-        let knob = div()
-            .absolute()
-            .top(gpui::relative(0.5))
-            .mt(-thumb / 2.0)
-            .left(gpui::relative(at))
-            .ml(-thumb * at)
-            .size(thumb)
-            .rounded_full()
-            .bg(blue);
-        let mut el = self.boxed(id, c).child(track).child(knob);
-        if node.props.disabled {
+        let Some(range) = self.ranges.get(&id) else {
+            return self.boxed(id, c).into_any_element();
+        };
+        range.inert.set(c.no_pointer);
+        range.accent.set(c.accent);
+        let el = self.boxed(id, c).child(range.entity.clone());
+        if c.no_pointer {
             return el.into_any_element();
         }
-        let set = move |bridge: &Bridge, bounds: Bounds<Pixels>, x: Pixels, last: &Cell<f32>| {
-            let f = ((x - bounds.left() - thumb / 2.0) / (bounds.size.width - thumb).max(px(1.0))).clamp(0.0, 1.0);
-            let v = (min + ((f * (max - min)) / step).round() * step).clamp(min, max);
-            if v != last.replace(v) {
-                bridge.event(id, "change", json!({ "value": format!("{v}") }));
-            }
-        };
-        let (bridge, last) = (self.bridge.clone(), Rc::new(Cell::new(value)));
-        let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
-        let dragging = Rc::new(Cell::new(false));
-        let measure = bounds.clone();
-        el = el
-            .child(gpui::canvas(move |b, _, _, _| measure.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
-            .on_mouse_down(MouseButton::Left, {
-                let (bridge, last, bounds, dragging) = (bridge.clone(), last.clone(), bounds.clone(), dragging.clone());
-                move |e, _, _| {
-                    if let Some(b) = bounds.get() {
-                        dragging.set(true);
-                        set(&bridge, b, e.position.x, &last);
-                    }
-                }
-            })
-            .on_mouse_move({
-                let (bounds, dragging) = (bounds.clone(), dragging.clone());
-                move |e, _, _| match e.pressed_button {
-                    Some(MouseButton::Left) if dragging.get() => {
-                        if let Some(b) = bounds.get() {
-                            set(&bridge, b, e.position.x, &last);
-                        }
-                    }
-                    _ => dragging.set(false),
-                }
-            });
+        let (focus, this) = (range.focus.clone(), self.this.clone());
+        let el = el.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.focus(&focus);
+            let _ = this.update(cx, |root, cx| root.set_state(id, |s| s.focused = true, cx));
+            cx.stop_propagation();
+        });
         el.into_any_element()
     }
 
@@ -2421,7 +2452,12 @@ impl Root {
         if let Some(prev) = self.js_focused.take() {
             self.set_state(prev, |s| s.focused = false, cx);
         }
-        match target.and_then(|id| self.inputs.get(&id).map(|i| i.focus.clone())) {
+        match target.and_then(|id| {
+            self.inputs
+                .get(&id)
+                .map(|i| i.focus.clone())
+                .or_else(|| self.ranges.get(&id).map(|r| r.focus.clone()))
+        }) {
             Some(handle) => window.focus(&handle),
             None => {
                 // An editing host takes typed text through `Root`'s input handler.
@@ -4184,6 +4220,7 @@ impl Render for Root {
         }
         if self.dirty || self.env != Some(env) {
             self.sync_inputs(window, cx);
+            self.sync_ranges(window, cx);
             if self.env != Some(env) {
                 self.style_cache = StyleCache::default();
                 self.changes.all = true;
@@ -4290,9 +4327,11 @@ impl Render for Root {
         let native = self
             .inputs
             .iter()
-            .filter(|(_, i)| i.focus.is_focused(window));
+            .filter(|(_, i)| i.focus.is_focused(window))
+            .map(|(&id, _)| id)
+            .chain(self.ranges.iter().filter(|(_, r)| r.focus.is_focused(window)).map(|(&id, _)| id));
         let keep: Vec<u64> = focused
-            .chain(native.map(|(&id, _)| id))
+            .chain(native)
             .chain(self.hovered.borrow().iter().copied())
             .chain(std::mem::take(&mut *self.animated.borrow_mut()))
             .chain(self.js_focused)

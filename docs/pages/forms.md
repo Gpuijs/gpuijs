@@ -20,7 +20,7 @@ function Search() {
 
 In Vue, `v-model` works on text fields, checkboxes, radios and `<select>`. In Solid, pair `value` with `onInput`.
 
-Every `<input>` that isn't a checkbox or radio becomes a native single-line text field, and every `<textarea>` becomes a native multiline one.
+Every `<input>` that isn't a checkbox, radio or range becomes a native single-line text field, and every `<textarea>` becomes a native multiline one.
 
 ### Typing never waits on JavaScript
 
@@ -46,16 +46,28 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 | Shift+Left, Shift+Right selection | Yes |
 | Select all, copy, cut, paste | Cmd+A, Cmd+C, Cmd+X, Cmd+V. Pasted newlines become spaces. |
 | Mouse | Click to place the cursor, Shift+click or drag to select |
-| `placeholder` | Drawn in the text color at half opacity |
+| `placeholder` | Drawn in `::placeholder`'s style (see below), else in the text color at half opacity |
+| `type="password"` | Masked with bullets, as in a browser (see below) |
+| `selectionStart`, `selectionEnd`, `selectionDirection`, `setSelectionRange()`, `setRangeText()`, `select()` | Yes, on text-like inputs and textareas (see below) |
 | `disabled` | Yes, and `:disabled` matches |
 | `:placeholder-shown`, `:focus`, `:focus-visible` | Yes |
+
+### Password fields
+
+`type="password"` shows a bullet (`•`) per character while the value keeps the real text, so caret and selection positions are the value's own. Toggling `type` between `password` and `text` masks and unmasks the same field. Copy and cut are suppressed entirely in a password field: nothing (real text or bullets) reaches the clipboard, and cut deletes nothing.
+
+### Selection
+
+Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s expose the browser's selection API. Reads reflect the native caret and selection — what was typed, clicked, or set from script — in JS string (UTF-16) offsets, with `selectionDirection` reporting `"forward"`, `"backward"` or `"none"` (a collapsed caret). `setSelectionRange(start, end, direction)` and `select()` move the native caret and selection at once; the selection is clamped to the value, and an explicit `"backward"` puts the caret at the start. `setRangeText(replacement, start?, end?, selectMode?)` replaces a range (defaulting to the current selection) the way `el.value` assignment does — no `input` event — honouring `maxLength` and the `preserve`/`select`/`start`/`end` modes, and throwing on a readonly or disabled field. Types with no text selection (`range`, `number`, …) read `null` and throw on write, as in a browser. Changing the selection fires `selectionchange` on `document`, once per task.
+
+### Placeholder styling
+
+`::placeholder` rules style an empty field's placeholder text: its `color`, `opacity` and font properties (`font-family`, `font-size`, `font-weight`, `font-style`, …). A rule that sets no color inherits the field's color, dimmed to half opacity by default (unless the rule sets its own `opacity`); a rule that sets a color draws it at full strength. Styling other properties (backgrounds, borders) has no box to draw on and is skipped.
 
 ### Limitations
 
 - **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. The resize-handle grip is missing.
-- **No masking.** `type="password"` isn't masked yet, and no input type gets special behaviour (`number`, `date`, `range`, `file` and `color` are plain text fields).
-- **`::placeholder` rules don't apply.** The placeholder color comes from the field's `color`.
-- `selectionStart`, `setSelectionRange()` and `select()` aren't available.
+- **Other input types are text fields.** `number`, `date`, `file` and `color` have no special behaviour yet (they edit as plain text). `password` and `range` do, below.
 
 ## Checkboxes and radios
 
@@ -75,6 +87,16 @@ Checkboxes and radios are boxes you style with CSS. A click toggles them, as in 
 A controlled input (`checked={...}`) shows what React renders next, as react-dom restores it.
 
 `:checked` matches checked inputs, so sibling selectors like `peer-checked:` in Tailwind work. That's also how "hidden native input plus styled dot" radio patterns work (an `sr-only` input inside a `<label>`).
+
+## Range
+
+```tsx
+<input type="range" min={0} max={100} step={5} value={volume} onChange={(e) => setVolume(e.target.value)} />
+```
+
+`type="range"` is a native slider: a track filled to a thumb, in the accent color (`accent-color`, else the link blue). Pressing or dragging along it sets the value, and `onInput`/`onChange` fire with the new value in `e.target.value` (Vue's `v-model` and Solid's `onInput` hear the DOM `input` event, as with text fields). The arrow keys step when it has focus (Left/Right and Up/Down), Home and End jump to the limits, and PageUp/PageDown step by ten.
+
+`min`, `max` and `step` work as in a browser (defaults 0, 100 and 1; `step="any"` disables snapping, and the arrows then move by 1). The value is always sanitized — clamped to `[min, max]` and snapped to the step grid — so `el.value` reads back the snapped value, a value of the maximum reads back the maximum, and with no value at all it reads the (snapped) midpoint. A `disabled` range is unfocusable and painted grey; a `readOnly` one takes focus but ignores presses and keys. CSS sizes and styles the box as usual; vertical sliders (`orient`, writing modes) aren't supported.
 
 ## Labels
 
@@ -117,7 +139,7 @@ A form is submitted when:
 - a submit button is clicked (a `<button>` without `type`, or with `type="submit"`), unless the button is disabled; or
 - Enter is pressed in a text field inside it.
 
-The form is the button's `form` attribute (a form `id`), or its nearest `<form>` ancestor. Submitting runs React `onSubmit` handlers and nothing else. Vue's `@submit` and Solid's `onSubmit` don't fire yet: handle the button's click or the field's Enter key. There's no page to navigate, so calling `preventDefault()` is harmless but not needed.
+The form is the button's `form` attribute (a form `id`), or its nearest `<form>` ancestor. Submitting dispatches a `submit` event to every framework alike: Vue's `@submit` and Solid's `onSubmit` (DOM listeners and delegated handlers) hear it, then React's `onSubmit` runs — in that order, and a DOM handler calling `preventDefault()` is seen by the React one. There's no page to navigate, so calling `preventDefault()` is harmless but not needed (except in a `<form method="dialog">`, where it cancels the close).
 
 `new FormData(form)` reads the form's named, enabled inputs, selects and textareas. `form.elements` is the live list of the form's controls, indexable by position or `name` (with `namedItem`).
 

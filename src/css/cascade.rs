@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, black, white};
+use gpui::{AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, TextStyleRefinement, black, white};
 use lightningcss::declaration::DeclarationBlock;
 use lightningcss::properties::custom::{CustomProperty, CustomPropertyName, TokenList};
 use lightningcss::properties::{Property, PropertyId};
@@ -20,6 +20,16 @@ use super::{
 };
 use crate::transition::{Animation, Look, Transition};
 use crate::tree::{HTML, IdMap, IdSet, Tree};
+
+/// A text field's `::placeholder` style: the color to draw placeholder text in (the rule's, or
+/// the field's when the rule sets none), the effective opacity to apply to it, and the rule's
+/// font refinement (`font-family`/`size`/`weight`/`style` it set), if any.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaceholderStyle {
+    pub color: Hsla,
+    pub opacity: Option<f32>,
+    pub text: Option<TextStyleRefinement>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computed {
@@ -109,8 +119,8 @@ pub struct Computed {
     pub bg_layers: Rc<[BgLayer]>,
     /// `order` among flex and grid siblings.
     pub order: i32,
-    /// A text field's `::placeholder` color.
-    pub placeholder: Option<Hsla>,
+    /// A text field's `::placeholder` style.
+    pub placeholder: Option<PlaceholderStyle>,
     /// `::selection`'s (text color, background) for selected text in this subtree, inherited
     /// like `color`; `None` is the platform highlight. When a rule matched, the text color is
     /// `Some` (the rule's, or the element's when it sets none) and the background is the rule's
@@ -894,8 +904,15 @@ impl Walk<'_> {
             }
         }
         let placeholder = &pseudo[Pseudo::Placeholder as usize];
-        computed.placeholder = (!placeholder.is_empty())
-            .then(|| self.memo_cascade(placeholder, &None, &inherited).inherited.color);
+        computed.placeholder = (!placeholder.is_empty()).then(|| {
+            let c = self.memo_cascade(placeholder, &None, &inherited);
+            // The rule's own color when it sets one; otherwise the field's color, dimmed to
+            // half opacity unless the rule sets an opacity of its own. A rule that sets a
+            // color gets no extra dimming, so `color: red` draws at full strength.
+            let set_color = c.style.text.as_ref().and_then(|t| t.color);
+            let opacity = c.style.opacity.or_else(|| set_color.is_none().then_some(0.5));
+            PlaceholderStyle { color: set_color.unwrap_or(c.inherited.color), opacity, text: c.style.text.clone() }
+        });
         let backdrop = &pseudo[Pseudo::Backdrop as usize];
         computed.backdrop_box = (node.tag == "dialog" && !backdrop.is_empty())
             .then(|| Rc::new(generated(self.memo_cascade(backdrop, &None, &inherited))));

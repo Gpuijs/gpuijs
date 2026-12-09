@@ -17539,6 +17539,50 @@ function propagate(event, target, outerCaptured = false) {
       at2(event, o, 3), (o.dispatchBubble ?? o.dispatchEvent)?.call(o, event);
   at2(event, null, 0);
 }
+function inputTypeOf(n) {
+  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").toLowerCase();
+}
+var SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
+function selectionSupported(n) {
+  return n.tag === "textarea" || n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n));
+}
+var isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
+function rangeSpecOf(n) {
+  const num = (k, d) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    if (raw == null || raw === "")
+      return d;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : d;
+  };
+  const min = num("min", 0);
+  let max = num("max", 100);
+  if (max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
+  return { min, max, step };
+}
+function sanitizeRange(n, raw) {
+  const { min, max, step } = rangeSpecOf(n);
+  const text = raw == null ? "" : String(raw).trim();
+  let v = text === "" ? NaN : Number(text);
+  if (!Number.isFinite(v))
+    v = (min + max) / 2;
+  v = Math.min(max, Math.max(min, v));
+  if (step != null && v !== min && v !== max)
+    v = Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step));
+  const r = Math.round(v * 10000000000) / 10000000000;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+function clampSelectionIndex(v, len) {
+  const n = Number(v);
+  if (Number.isNaN(n))
+    return 0;
+  const t = Math.trunc(n);
+  return t < 0 || t > len ? len : t;
+}
+var selectionError = (message, name = "InvalidStateError") => new DOMException(message, name);
 var HostNode = {
   nodeType: 1,
   get tagName() {
@@ -17571,30 +17615,142 @@ var HostNode = {
       const current = String(this._value);
       return options.some((o) => optionValue(o) === current) ? current : "";
     }
+    if (isRangeInput(this))
+      return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
     return this._value ?? (field ? "" : undefined);
   },
   set value(v) {
-    this._value = this.written = String(v);
+    this._value = this.written = isRangeInput(this) ? sanitizeRange(this, v) : String(v);
     this.dom.touch(this);
   },
   get selectionStart() {
-    return this._selectionStart ?? 0;
+    if (this.tag !== "input" && this.tag !== "textarea")
+      return;
+    if (!selectionSupported(this))
+      return null;
+    return Math.min(this._selectionStart ?? 0, String(this.value ?? "").length);
   },
   set selectionStart(v) {
-    this._selectionStart = Number(v) || 0;
+    if (this.tag !== "input" && this.tag !== "textarea")
+      return;
+    if (!selectionSupported(this))
+      throw selectionError("Failed to set the 'selectionStart' property on 'HTMLInputElement': This input element does not support selection.");
+    const len = String(this.value ?? "").length;
+    const s = clampSelectionIndex(v, len);
+    let e = clampSelectionIndex(this._selectionEnd ?? s, len);
+    if (s > e)
+      e = s;
+    this._selectionStart = s;
+    this._selectionEnd = e;
+    if (s === e)
+      this._selectionDirection = "none";
+    this.dom?.setSelection?.(this, s, e, this._selectionDirection === "backward");
   },
   get selectionEnd() {
-    return this._selectionEnd ?? 0;
+    if (this.tag !== "input" && this.tag !== "textarea")
+      return;
+    if (!selectionSupported(this))
+      return null;
+    return Math.min(this._selectionEnd ?? 0, String(this.value ?? "").length);
   },
   set selectionEnd(v) {
-    this._selectionEnd = Number(v) || 0;
+    if (this.tag !== "input" && this.tag !== "textarea")
+      return;
+    if (!selectionSupported(this))
+      throw selectionError("Failed to set the 'selectionEnd' property on 'HTMLInputElement': This input element does not support selection.");
+    const len = String(this.value ?? "").length;
+    const e = clampSelectionIndex(v, len);
+    let s = clampSelectionIndex(this._selectionStart ?? e, len);
+    if (e < s)
+      s = e;
+    this._selectionStart = s;
+    this._selectionEnd = e;
+    if (s === e)
+      this._selectionDirection = "none";
+    this.dom?.setSelection?.(this, s, e, this._selectionDirection === "backward");
   },
-  setSelectionRange(start, end) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
+  get selectionDirection() {
+    if (this.tag !== "input" && this.tag !== "textarea")
+      return;
+    if (!selectionSupported(this))
+      return null;
+    return this.selectionStart === this.selectionEnd ? "none" : this._selectionDirection === "backward" ? "backward" : "forward";
+  },
+  setSelectionRange(start, end, direction) {
+    if (this.tag !== "input" && this.tag !== "textarea")
+      return;
+    if (!selectionSupported(this))
+      throw selectionError("Failed to execute 'setSelectionRange' on 'HTMLInputElement': This input element does not support selection.");
+    if (direction !== undefined && !["forward", "backward", "none"].includes(direction))
+      throw selectionError(`Failed to execute 'setSelectionRange' on 'HTMLInputElement': The direction '${direction}' is not one of 'forward', 'backward' or 'none'.`, "SyntaxError");
+    const len = String(this.value ?? "").length;
+    const s = clampSelectionIndex(start, len);
+    const e = Math.max(s, clampSelectionIndex(end, len));
+    this._selectionStart = s;
+    this._selectionEnd = e;
+    this._selectionDirection = s === e ? "none" : direction === "backward" ? "backward" : "forward";
+    this.dom?.setSelection?.(this, s, e, direction === "backward" && s !== e);
+  },
+  setRangeText(replacement, start, end, selectMode) {
+    if (this.tag !== "input" && this.tag !== "textarea")
+      return;
+    if (!selectionSupported(this))
+      throw selectionError("Failed to execute 'setRangeText' on 'HTMLInputElement': This input element does not support selection.");
+    if (on(this.props?.disabled) || this.hasAttribute?.("disabled"))
+      throw selectionError("Failed to execute 'setRangeText' on 'HTMLInputElement': This input element is disabled.");
+    const ro = this.props?.readOnly ?? this.props?.readonly ?? this.getAttribute?.("readonly");
+    if (ro != null && ro !== false && String(ro).toLowerCase() !== "false")
+      throw selectionError("Failed to execute 'setRangeText' on 'HTMLInputElement': This input element is readonly.");
+    const mode = selectMode ?? "preserve";
+    if (!["preserve", "select", "start", "end"].includes(mode))
+      throw selectionError(`Failed to execute 'setRangeText' on 'HTMLInputElement': The selectMode '${mode}' is not one of 'preserve', 'select', 'start' or 'end'.`, "SyntaxError");
+    const value = String(this.value ?? "");
+    const len = value.length;
+    const s = start === undefined ? this.selectionStart : clampSelectionIndex(start, len);
+    const e = end === undefined ? start === undefined ? this.selectionEnd : s : clampSelectionIndex(end, len);
+    if (e < s)
+      throw selectionError("Failed to execute 'setRangeText' on 'HTMLInputElement': The end index is before the start index.", "IndexSizeError");
+    let text = String(replacement ?? "");
+    if (this.tag === "input")
+      text = text.replace(/[\r\n]/g, "");
+    const mlRaw = this.props?.maxLength ?? this.getAttribute?.("maxlength");
+    const ml = Number(mlRaw);
+    if (mlRaw != null && Number.isFinite(ml) && ml >= 0)
+      text = text.slice(0, Math.max(0, ml - (len - (e - s))));
+    const newValue = value.slice(0, s) + text + value.slice(e);
+    let ns, ne, direction;
+    if (mode === "select") {
+      ns = s;
+      ne = s + text.length;
+      direction = ne > ns ? "forward" : "none";
+    } else if (mode === "start") {
+      ns = ne = s;
+      direction = "none";
+    } else if (mode === "end") {
+      ns = ne = s + text.length;
+      direction = "none";
+    } else {
+      const adj = (o) => o <= s ? o : o >= e ? o + (text.length - (e - s)) : s + text.length;
+      ns = Math.min(adj(this.selectionStart), newValue.length);
+      ne = Math.min(adj(this.selectionEnd), newValue.length);
+      if (ne < ns)
+        ne = ns;
+      direction = ns === ne ? "none" : this._selectionDirection === "backward" ? "backward" : "forward";
+    }
+    this.value = newValue;
+    this._selectionStart = ns;
+    this._selectionEnd = ne;
+    this._selectionDirection = direction;
+    this.dom?.setSelection?.(this, ns, ne, direction === "backward");
   },
   select() {
-    this.setSelectionRange(0, String(this.value ?? "").length);
+    if (!selectionSupported(this))
+      return;
+    const len = String(this.value ?? "").length;
+    this._selectionStart = 0;
+    this._selectionEnd = len;
+    this._selectionDirection = len ? "forward" : "none";
+    this.dom?.setSelection?.(this, 0, len, false);
   },
   get options() {
     return this.tag === "select" ? (this.kids ?? []).filter((k) => k.tag === "option") : undefined;
@@ -17637,8 +17793,12 @@ var HostNode = {
       this.listeners[type] = list.filter((l) => l.listener !== listener || l.capture !== capture);
   },
   dispatchEvent(event) {
-    if (event?.type === "submit" && this.tag === "form")
+    if (event?.type === "submit" && this.tag === "form") {
       this.fireSubmit?.(event.defaultPrevented);
+      propagate(event, this);
+      this.fireDelegatedSubmit?.(event);
+      return !event.defaultPrevented;
+    }
     propagate(event, this);
     return !event.defaultPrevented;
   },
@@ -18336,7 +18496,7 @@ function matchComplex(node, steps, i = steps.length - 1) {
   }
 }
 var PRESSES = new Set(["mousedown", "mouseup", "click"]);
-var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol"]);
+var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
 var LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
@@ -18744,8 +18904,7 @@ function createRenderer(send, sheets) {
     inst.requestSubmit = () => {
       if (!validateForm(inst))
         return;
-      const domSubmitted = domEvent("submit", inst, {}, true);
-      fire(inst, "submit", {}, domSubmitted.defaultPrevented);
+      dispatchSubmit(inst);
     };
   };
   const validateForm = (form) => {
@@ -18895,6 +19054,12 @@ function createRenderer(send, sheets) {
       ops.push({ scroll: [n.hid, x, y] });
       later();
     },
+    setSelection(n, start, end, backward) {
+      if (!instances.has(n.hid))
+        return;
+      flushStyleWrites();
+      send({ t: "setselection", id: n.hid, start, end, backward: Boolean(backward) });
+    },
     setText(n, text) {
       const old = n.text;
       n.text = text;
@@ -18916,6 +19081,7 @@ function createRenderer(send, sheets) {
         addControlApi(inst);
       if (type === "form") {
         inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        inst.fireDelegatedSubmit = (event) => delegatedSubmit(inst, event);
         addFormApi(inst);
       }
       instances.set(inst.hid, inst);
@@ -19024,6 +19190,15 @@ function createRenderer(send, sheets) {
       }
     });
   }
+  Object.defineProperty(Shared, "$$submit", {
+    get() {
+      return this.delegated?.submit;
+    },
+    set(fn) {
+      (this.delegated ??= {}).submit = fn;
+      this.dom.touch(this);
+    }
+  });
   const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, img: ImageNode };
   for (const [type, api] of Object.entries(kinds))
     kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
@@ -19388,6 +19563,7 @@ function createRenderer(send, sheets) {
         addControlApi(inst);
       if (type === "form") {
         inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        inst.fireDelegatedSubmit = (event) => delegatedSubmit(inst, event);
         addFormApi(inst);
       }
       instances.set(inst.hid, inst);
@@ -19599,6 +19775,13 @@ function createRenderer(send, sheets) {
       send({ t: "settled" });
     }, 0);
   }
+  let selectionNotice = null;
+  function notifySelection() {
+    selectionNotice ??= setTimeout(() => {
+      selectionNotice = null;
+      globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
+    }, 0);
+  }
   function setHidden(next) {
     if (hidden === next)
       return;
@@ -19807,6 +19990,19 @@ function createRenderer(send, sheets) {
         target.value = msg.value;
       else
         target._value = msg.value;
+      if (msg.selStart != null) {
+        target._selectionStart = msg.selStart;
+        target._selectionEnd = msg.selEnd;
+        target._selectionDirection = msg.selDirection ?? "none";
+        notifySelection();
+      }
+    }
+    if (msg.type === "selection") {
+      target._selectionStart = msg.selStart ?? 0;
+      target._selectionEnd = msg.selEnd ?? 0;
+      target._selectionDirection = msg.selDirection ?? "none";
+      notifySelection();
+      return;
     }
     if (msg.type === "focus") {
       if (focused === target)
@@ -19834,8 +20030,10 @@ function createRenderer(send, sheets) {
             continue;
           const event = domEvent(type, from, msg, true);
           seen.push(event);
-          if (type === "click" && !event.defaultPrevented)
+          if (type === "click" && !event.defaultPrevented) {
+            submitFrom(from, { type: "click" });
             activate(from);
+          }
         }
         if (msg.events.includes("mousedown") && !seen.some((e) => e.defaultPrevented))
           dnd.begin(from, msg);
@@ -20142,6 +20340,23 @@ function createRenderer(send, sheets) {
     const next = backward ? order[(at <= 0 ? order.length : at) - 1] : order[(at + 1) % order.length];
     next?.focus();
   }
+  function delegatedSubmit(form, event) {
+    if (globalThis.document?.["_$DX_DELEGATE"]?.has?.("submit"))
+      return;
+    for (let n = form;n && !event[STOPPED]; n = n.parent) {
+      const fn = n.delegated?.submit;
+      if (!fn)
+        continue;
+      at2(event, n, 3);
+      typeof fn === "function" ? fn.call(n, event) : fn.handleEvent?.(event);
+    }
+    at2(event, null, 0);
+  }
+  function dispatchSubmit(form) {
+    const domSubmitted = domEvent("submit", form, {}, true);
+    delegatedSubmit(form, domSubmitted);
+    return fire(form, "submit", {}, domSubmitted.defaultPrevented);
+  }
   function submitFrom(target, msg) {
     let source = null;
     if (msg.type === "click") {
@@ -20168,8 +20383,7 @@ function createRenderer(send, sheets) {
     const noValidate = form.props?.noValidate || form.hasAttribute("novalidate") || source.props?.formNoValidate || source.hasAttribute?.("formnovalidate");
     if (!noValidate && !validateForm(form))
       return;
-    const domSubmitted = domEvent("submit", form, {}, true);
-    const submitted = fire(form, "submit", {}, domSubmitted.defaultPrevented);
+    const submitted = dispatchSubmit(form);
     if (submitted.defaultPrevented || String(form.props.method ?? "").toLowerCase() !== "dialog")
       return;
     let dialog = form.parent;
