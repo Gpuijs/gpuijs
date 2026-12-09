@@ -1,5 +1,5 @@
 use crate::{
-    AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
+    AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, Corners, DefiniteLength, Element, ElementId,
     Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
     Interactivity, IntoElement, LayoutId, Length, ObjectFit, Pixels, Point, RenderImage, Resource,
     SMOOTH_SVG_SCALE_FACTOR, SharedString, SharedUri, StyleRefinement, Styled, SvgSize, Task,
@@ -131,6 +131,8 @@ pub struct ImageStyle {
     /// gpuijs patch: CSS `object-position`, where the fitted image sits as fractions of the room
     /// left around it (0.5 centers it).
     object_position: Point<f32>,
+    /// gpuijs patch: CSS `background-repeat` per axis — the image tiles instead of fitting.
+    tile: [bool; 2],
     loading: Option<Box<dyn Fn() -> AnyElement>>,
     fallback: Option<Box<dyn Fn() -> AnyElement>>,
 }
@@ -141,6 +143,7 @@ impl Default for ImageStyle {
             grayscale: false,
             object_fit: ObjectFit::Contain,
             object_position: point(0.5, 0.5),
+            tile: [false, false],
             loading: None,
             fallback: None,
         }
@@ -167,6 +170,13 @@ pub trait StyledImage: Sized {
     /// gpuijs patch: where the fitted image sits, as fractions of the room left around it.
     fn object_position(mut self, position: Point<f32>) -> Self {
         self.image_style().object_position = position;
+        self
+    }
+
+    /// gpuijs patch: CSS `background-repeat` — tile the image per axis at its natural size
+    /// instead of fitting it into the box once.
+    fn tiled(mut self, tile: [bool; 2]) -> Self {
+        self.image_style().tile = tile;
         self
     }
 
@@ -495,6 +505,66 @@ impl Element for Img {
                     window,
                     cx,
                 ) {
+                    // gpuijs patch: a tiled image covers the box with natural-size copies, the
+                    // grid anchored where `object-position` puts the first tile (`background-position`
+                    // does the same in CSS). Tiles clip square to the box; rounded corners clip
+                    // only the un-tiled path (a shortcut — tiled backgrounds on rounded boxes
+                    // keep square corners).
+                    if self.style.tile != [false, false] {
+                        // Natural size in the same units the fit path uses (device pixels as
+                        // logical ones, as `ObjectFit::get_bounds` converts).
+                        let natural = data
+                            .size(layout_state.frame_index)
+                            .map(|dimension| Pixels::from(u32::from(dimension)));
+                        let at = self.style.object_position;
+                        let anchor = point(
+                            bounds.origin.x + (bounds.size.width - natural.width) * at.x,
+                            bounds.origin.y + (bounds.size.height - natural.height) * at.y,
+                        );
+                        // Tiles repeat in both directions from the anchor; on a no-repeat axis
+                        // there is just the anchor's own row or column.
+                        let start = |anchor: Pixels, tile: Pixels, edge: Pixels, repeat: bool| {
+                            if repeat && tile > px(0.) {
+                                anchor - ((anchor - edge) / tile).ceil() * tile
+                            } else {
+                                anchor
+                            }
+                        };
+                        let end = |anchor: Pixels, tile: Pixels, edge: Pixels, repeat: bool| {
+                            if repeat { edge } else { anchor + tile }
+                        };
+                        let mut y = start(anchor.y, natural.height, bounds.origin.y, self.style.tile[1]);
+                        let stop_y = end(anchor.y, natural.height, bounds.origin.y + bounds.size.height, self.style.tile[1]);
+                        while y < stop_y {
+                            let mut x = start(anchor.x, natural.width, bounds.origin.x, self.style.tile[0]);
+                            let stop_x = end(anchor.x, natural.width, bounds.origin.x + bounds.size.width, self.style.tile[0]);
+                            while x < stop_x {
+                                let placed = Bounds { origin: point(x, y), size: natural };
+                                let visible = placed.intersect(&bounds);
+                                if visible.size.width > px(0.) && visible.size.height > px(0.) {
+                                    window
+                                        .paint_image_within(
+                                            placed,
+                                            visible,
+                                            Corners::default(),
+                                            data.clone(),
+                                            layout_state.frame_index,
+                                            self.style.grayscale,
+                                        )
+                                        .log_err();
+                                }
+                                if natural.width <= px(0.) {
+                                    break;
+                                }
+                                x += natural.width;
+                            }
+                            if natural.height <= px(0.) {
+                                break;
+                            }
+                            y += natural.height;
+                        }
+                        return;
+                    }
                     // gpuijs patch: placed by `object_position`, and what falls outside the box
                     // (`cover`, `none`) cropped away, as CSS clips replaced content to its box.
                     let fit = self

@@ -139,7 +139,9 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `box-shadow` | Multiple shadows, `inset` shadows, spread, blur. Animatable. |
 | `outline`, `outline-width`, `outline-style`, `outline-color`, `outline-offset` | Drawn as a ring outside the border |
 
-Radial gradients at other positions or sizes draw at the center, at farthest-corner size. `background-repeat`, `background-clip`, `background-origin` and `background-attachment` are accepted and ignored.
+Radial gradients at other positions or sizes draw at the center, at farthest-corner size. `background-clip`, `background-origin` and `background-attachment` are accepted and ignored.
+
+`background-repeat` tiles url() images at their natural size on each repeated axis (`repeat`, `repeat-x`, `repeat-y`, `no-repeat`), the grid anchored at `background-position` like a browser's. Shortcuts: tiling ignores `background-size` (tiles stay natural-size) and `space`/`round` behave as plain `repeat`; tiles clip square even inside a rounded box.
 
 ### Effects
 
@@ -193,7 +195,7 @@ A list composes as translate, rotate, scale, then any translate that came after 
 
 These parse without a warning but change nothing. Most have no effect in gpuijs, or are always effectively on:
 
-`box-sizing`, `appearance`, `user-select`, `resize`, `vertical-align`, `text-indent`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `print-color-adjust`, `background-repeat`, `background-clip`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
+`box-sizing`, `appearance`, `user-select`, `resize`, `vertical-align`, `text-indent`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `print-color-adjust`, `background-clip`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
 
 ## Known gaps
 
