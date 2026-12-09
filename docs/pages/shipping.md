@@ -58,7 +58,9 @@ My App-linux-x86_64/
 └── dev.example.myapp.desktop   desktop entry — copy into ~/.local/share/applications to install
 ```
 
-The directory is portable: it runs from wherever the user puts it (`./AppRun` or `bin/My App`). The desktop entry's `Exec` line points at where the package was built, so rewrite it if the package moves; with `gpuijs.protocols` set it also declares the `x-scheme-handler` MimeTypes, and the runtime registration keeps them updated (see [Deep links](api.html#deep-links-app-setasdefaultprotocolclient-and-open-url)). Distribute it as a tarball (`tar czf MyApp.tgz -C .gpuijs "My App-linux-x86_64"`); there is no AppImage or .deb output yet.
+The directory is portable: it runs from wherever the user puts it (`./AppRun` or `bin/My App`). The desktop entry's `Exec` line points at where the package was built, so rewrite it if the package moves; with `gpuijs.protocols` set it also declares the `x-scheme-handler` MimeTypes, and the runtime registration keeps them updated (see [Deep links](api.html#deep-links-app-setasdefaultprotocolclient-and-open-url)). Distribute it as a tarball (`tar czf MyApp.tgz -C .gpuijs "My App-linux-x86_64"`); there is no AppImage output yet.
+
+`gpuijs build --deb` also writes a Debian package next to the directory (`<name>_<version>_<arch>.deb`): the payload installs into `/usr/lib/<package>`, a launcher into `/usr/bin` and the desktop entry into `/usr/share/applications`, so after `dpkg -i` the app is on the menu and the path (remove it with `dpkg -r`). The package name is the lowercase npm `name` (Debian's rules: lowercase letters, digits, `+`, `-`, `.`), the version and description come from package.json.
 
 ## What's in the macOS bundle
 

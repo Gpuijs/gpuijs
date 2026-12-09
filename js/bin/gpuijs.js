@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 // `gpuijs dev <app-dir>`: bundle src/main.*, compile the CSS it imports (Tailwind included), launch the native host.
-// `gpuijs build <app-dir> [--sign <identity>]`: the same, packaged in <app-dir>/.gpuijs —
-// a macOS .app bundle, or a portable Linux directory with a desktop entry.
-import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+// `gpuijs build <app-dir> [--sign <identity>] [--deb]`: the same, packaged in <app-dir>/.gpuijs —
+// a macOS .app bundle, or a portable Linux directory with a desktop entry (--deb adds a .deb).
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { cssImportsOf, importedCss } from "../src/css-imports.js";
 import { vueModule } from "../src/sfc.js";
@@ -10,12 +10,14 @@ import { svgModule } from "../src/svgr.js";
 
 const [command, dir = ".", ...flags] = process.argv.slice(2);
 const sign = flags[0] === "--sign" ? flags[1] : undefined;
+const deb = flags.includes("--deb");
 const usage = () => {
-  console.error("usage: gpuijs dev <app-dir> [args...]\n       gpuijs build <app-dir> [--sign <identity>]");
+  console.error("usage: gpuijs dev <app-dir> [args...]\n       gpuijs build <app-dir> [--sign <identity>] [--deb]");
   process.exit(1);
 };
 if (command !== "dev" && command !== "build") usage();
-if (command === "build" && flags.length && !sign) usage();
+if (command === "build" && flags.length && !sign && !deb) usage();
+if (deb && sign) usage();
 if (command === "dev" && flags.includes("--sign")) usage();
 // `dev` forwards everything after the app dir to the host (and so to the app's
 // argv): `gpuijs dev . gpuijs-test://open` launches it as a deep link would.
@@ -263,6 +265,82 @@ async function packageLinuxApp() {
   ].join("\n");
   await Bun.write(path.join(app, `${id}.desktop`), desktop);
   console.log(`gpuijs: built ${path.relative(process.cwd(), app)}`);
+  if (deb) await buildDebianPackage({ app, name, id, arch, out, run });
+}
+
+// A .deb of the portable directory: the payload lands in /usr/lib/<package>, a launcher
+// symlink in /usr/bin and the desktop entry in /usr/share/applications, so the app is on
+// the menu and the path after `dpkg -i`. `ar` and `tar` are base system tools the format needs.
+async function buildDebianPackage({ app, name, id, arch, out, run }) {
+  // Debian package names are lowercase letters, digits, +, - and .; npm's scoped and
+  // camelCased names are neither.
+  const pkgName = (pkg.name ?? name).replace(/^@/, "").replace(/\//g, "-").toLowerCase().replace(/[^a-z0-9+.-]/g, "-");
+  const version = (pkg.version ?? "0.0.0").replace(/[^0-9A-Za-z.:+-]/g, "");
+  if (!/^[a-z0-9][a-z0-9+.-]*$/.test(pkgName) || !/^[0-9]/.test(version)) {
+    console.error(`gpuijs: can't make a Debian package name/version of ${pkg.name}@${pkg.version} (got ${pkgName}, ${version})`);
+    process.exit(1);
+  }
+  const debArch = { x86_64: "amd64", aarch64: "arm64" }[arch] ?? arch;
+  const stage = path.join(out, "deb");
+  rmSync(stage, { recursive: true, force: true });
+  const lib = path.join(stage, "data", "usr", "lib", pkgName);
+  mkdirSync(lib, { recursive: true });
+  cpSync(app, lib, { recursive: true });
+  // The launcher in /usr/bin: a symlink would work after installation, but a script also
+  // survives the package being moved by hand.
+  const binDir = path.join(stage, "data", "usr", "bin");
+  mkdirSync(binDir, { recursive: true });
+  await Bun.write(path.join(binDir, pkgName), `#!/bin/sh\nexec "/usr/lib/${pkgName}/bin/${name}" "$@"\n`);
+  const appsDir = path.join(stage, "data", "usr", "share", "applications");
+  mkdirSync(appsDir, { recursive: true });
+  const desktop = [
+    "[Desktop Entry]",
+    "Type=Application",
+    `Name=${name}`,
+    `Exec=/usr/bin/${pkgName}${pkg.gpuijs?.protocols?.length ? " %u" : ""}`,
+    "Terminal=false",
+    `X-gpuijs-id=${id}`,
+    ...(pkg.gpuijs?.protocols?.length ? [`MimeType=${pkg.gpuijs.protocols.map((s) => `x-scheme-handler/${s.toLowerCase()}`).join(";")};`] : []),
+    "",
+  ].join("\n");
+  await Bun.write(path.join(appsDir, `${id}.desktop`), desktop);
+  run(["chmod", "+x", path.join(binDir, pkgName)]);
+
+  function* walkSizes(d) {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) yield* walkSizes(p);
+      else yield statSync(p).size;
+    }
+  }
+  const size = Math.ceil([...walkSizes(path.join(stage, "data"))].reduce((a, b) => a + b, 0) / 1024);
+  const controlDir = path.join(stage, "control");
+  mkdirSync(controlDir, { recursive: true });
+  await Bun.write(
+    path.join(controlDir, "control"),
+    [
+      `Package: ${pkgName}`,
+      `Version: ${version}`,
+      `Architecture: ${debArch}`,
+      `Maintainer: ${pkg.author?.name ?? pkg.author ?? pkgName}`,
+      `Installed-Size: ${size}`,
+      "Section: utils",
+      "Priority: optional",
+      `Description: ${pkg.description ?? name}`,
+      "",
+    ].join("\n"),
+  );
+
+  // The ar archive the format is: debian-binary, control.tar.gz, data.tar.gz, in order.
+  // Root owns what dpkg installs, not whoever built the package.
+  run(["tar", "--owner=0", "--group=0", "-czf", path.join(stage, "data.tar.gz"), "-C", path.join(stage, "data"), "."]);
+  run(["tar", "--owner=0", "--group=0", "-czf", path.join(stage, "control.tar.gz"), "-C", controlDir, "."]);
+  await Bun.write(path.join(stage, "debian-binary"), "2.0\n");
+  const debFile = path.join(out, `${pkgName}_${version}_${debArch}.deb`);
+  rmSync(debFile, { force: true });
+  run(["ar", "rc", debFile, path.join(stage, "debian-binary"), path.join(stage, "control.tar.gz"), path.join(stage, "data.tar.gz")]);
+  rmSync(stage, { recursive: true, force: true });
+  console.log(`gpuijs: built ${path.relative(process.cwd(), debFile)}`);
 }
 
 async function packageMacApp() {
