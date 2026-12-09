@@ -4,7 +4,7 @@ The `gpuijs` command has two subcommands: `dev` runs an app, and `build` package
 
 ```text
 gpuijs dev <app-dir> [args...]
-gpuijs build <app-dir> [--sign <identity>]
+gpuijs build <app-dir> [--sign <identity>] [--deb]
 ```
 
 `<app-dir>` defaults to the current directory. The `@gpuijs/core` package installs it: an app calls `gpuijs` from its `package.json` scripts, or runs `bunx gpuijs`. In the gpuijs repository, call the CLI as `bun js/bin/gpuijs.js`.
