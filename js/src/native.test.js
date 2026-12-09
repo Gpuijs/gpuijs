@@ -173,6 +173,84 @@ test("clipboard.write with only unsupported types rejects without touching the c
   await expect(refused).rejects.toMatchObject({ name: "NotAllowedError", message: "writing to the clipboard failed" });
 });
 
+test("bounds snapshots derive resize and move from what changed, and nothing from what didn't", () => {
+  const win = new Window({ width: 800, height: 600 });
+  const seen = [];
+  for (const name of ["ready-to-show", "focus", "blur", "resize", "move", "minimize", "restore"]) {
+    win.on(name, () => seen.push(name));
+  }
+  const snap = (name, bounds, extra = {}) =>
+    hostEvent({
+      t: "event",
+      type: "window",
+      window: win.id,
+      name,
+      focused: false,
+      maximized: false,
+      minimized: false,
+      fullScreen: false,
+      bounds,
+      ...extra,
+    });
+  const at = (x, y, width, height) => ({ x, y, width, height });
+
+  // The first snapshot establishes the baseline: no geometry events for the opening size.
+  snap("ready-to-show", at(10, 20, 800, 600));
+  expect(seen).toEqual(["ready-to-show"]);
+
+  // A move changes only the origin; a resize only the size; both change both.
+  snap("bounds", at(110, 20, 800, 600));
+  snap("resize", at(110, 20, 900, 600));
+  snap("bounds", at(210, 120, 900, 700));
+  // Rereported snapshots and a focus change move nothing.
+  snap("bounds", at(210, 120, 900, 700));
+  snap("focus", at(210, 120, 900, 700), { focused: true });
+  snap("focus", at(210, 120, 900, 700), { focused: true });
+  snap("blur", at(210, 120, 900, 700), { focused: false });
+  snap("blur", at(210, 120, 900, 700), { focused: false });
+  expect(seen).toEqual(["ready-to-show", "move", "resize", "resize", "move", "focus", "blur"]);
+  expect([win.getPosition(), win.getSize()]).toEqual([[210, 120], [900, 700]]);
+
+  // Minimized state derives minimize/restore, and isMinimized follows it.
+  snap("state-change", at(210, 120, 900, 700), { minimized: true });
+  expect(win.isMinimized()).toBe(true);
+  snap("state-change", at(210, 120, 900, 700), { minimized: true });
+  snap("state-change", at(210, 120, 900, 700), { minimized: false });
+  expect(seen.slice(-2)).toEqual(["minimize", "restore"]);
+  expect(win.isMinimized()).toBe(false);
+
+  // A minimized window is not focused, even if the snapshot still says it is: the
+  // minimize carries the blur, and the restore carries the focus back.
+  snap("focus", at(210, 120, 900, 700), { focused: true });
+  snap("state-change", at(210, 120, 900, 700), { focused: true, minimized: true });
+  expect(win.isFocused()).toBe(false);
+  snap("state-change", at(210, 120, 900, 700), { focused: true, minimized: false });
+  expect(seen.slice(-5)).toEqual(["focus", "minimize", "blur", "restore", "focus"]);
+  expect(win.isFocused()).toBe(true);
+
+  // `setSize` updates the JS bounds at once; the host's confirmation of the same
+  // size is still a resize.
+  win.setSize(1000, 700);
+  snap("bounds", at(210, 120, 1000, 700), { focused: true });
+  expect(seen.at(-1)).toBe("resize");
+
+  win.restore();
+  expect(sent.at(-1)).toMatchObject({ t: "win", op: "restore", window: win.id });
+});
+
+test("show and hide fire once per change from show()/hide()", () => {
+  const win = Window.getAllWindows().at(-1);
+  const seen = [];
+  win.on("show", () => seen.push("show"));
+  win.on("hide", () => seen.push("hide"));
+  win.show();
+  win.hide();
+  win.hide();
+  win.show();
+  expect(seen).toEqual(["hide", "show"]);
+  expect(win.isVisible()).toBe(true);
+});
+
 test("window-all-closed is emitted and quits by default only when unhandled", async () => {
   const { app } = await import("./native.js");
   const before = sent.length;

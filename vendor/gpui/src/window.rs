@@ -890,6 +890,8 @@ pub struct Window {
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
     /// gpuijs patch: see `Context::observe_window_visibility`.
     pub(crate) visibility_observers: SubscriberSet<(), AnyObserver>,
+    /// gpuijs patch: see `Context::observe_window_state_change`.
+    pub(crate) state_change_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
     pending_input: Option<PendingInput>,
@@ -1133,6 +1135,19 @@ impl Window {
                     .log_err();
             }
         }));
+        platform_window.on_window_state_change(Box::new({
+            let mut cx = cx.to_async();
+            move || {
+                handle
+                    .update(&mut cx, |_, window, cx| {
+                        window
+                            .state_change_observers
+                            .clone()
+                            .retain(&(), |callback| callback(window, cx));
+                    })
+                    .log_err();
+            }
+        }));
         platform_window.on_active_status_change(Box::new({
             let mut cx = cx.to_async();
             move |active| {
@@ -1298,6 +1313,7 @@ impl Window {
             refreshing: false,
             activation_observers: SubscriberSet::new(),
             visibility_observers: SubscriberSet::new(),
+            state_change_observers: SubscriberSet::new(),
             focus: None,
             focus_enabled: true,
             pending_input: None,
@@ -4592,6 +4608,17 @@ impl Window {
     /// Minimize the current window at the platform level.
     pub fn minimize_window(&self) {
         self.platform_window.minimize();
+    }
+
+    /// gpuijs patch: whether the window is minimized, where the platform
+    /// reports it (see `PlatformWindow::is_minimized`).
+    pub fn is_minimized(&self) -> bool {
+        self.platform_window.is_minimized()
+    }
+
+    /// gpuijs patch: un-minimize the window, where the platform supports it.
+    pub fn unminimize_window(&self) {
+        self.platform_window.unminimize();
     }
 
     /// Toggle full screen status on the current window at the platform level.

@@ -22,6 +22,7 @@ let nextWindowId = 1;
 const initialState = () => ({
   focused: false,
   maximized: false,
+  minimized: false,
   fullScreen: false,
   visible: true,
   alwaysOnTop: false,
@@ -39,6 +40,8 @@ export class Window extends EventEmitter {
     this.id = nextWindowId++;
     this.title = options.title ?? appName();
     this.state = initialState();
+    // Bounds as the host last reported them (see `windowEvent`); `null` until then.
+    this._reportedBounds = null;
     this.destroyed = false;
     windows.set(this.id, this);
     // Something reached the host first (a render, or DOM in an earlier task) and opened a default one.
@@ -78,6 +81,12 @@ export class Window extends EventEmitter {
   minimize() {
     this.call("minimize");
   }
+  isMinimized() {
+    return this.state.minimized;
+  }
+  restore() {
+    this.call("restore");
+  }
   maximize() {
     this.call("maximize");
   }
@@ -109,12 +118,18 @@ export class Window extends EventEmitter {
     return this.state.focused;
   }
   show() {
+    const was = this.state.visible;
     this.state.visible = true;
     this.call("show");
+    // `show`/`hide` are reported from these calls (as `visible` itself is tracked
+    // here): minimizing is its own event and does not fire `hide`.
+    if (!was && !this.destroyed) this.emit("show");
   }
   hide() {
+    const was = this.state.visible;
     this.state.visible = false;
     this.call("hide");
+    if (was && !this.destroyed) this.emit("hide");
   }
   isVisible() {
     return this.state.visible && !this.destroyed;
@@ -152,8 +167,14 @@ export class Window extends EventEmitter {
   }
 }
 
-// The host reports a window event with the window's state; changes in that state are Electron's
-// other events.
+// The host reports the window's state, named for what prompted it (`focus`, `bounds`,
+// `state-change`...); changes in that state are Electron's events. Geometry events are
+// derived from the bounds change itself, so the host's one bounds callback — which fires
+// for resizes, moves and activations alike — reports a move as `move`, not `resize`, and
+// a focus that moved nothing as neither. The first snapshot (at `ready-to-show`) only
+// establishes the baseline both are measured from. Geometry is measured from the last
+// bounds the host reported, not `state.bounds`: `setSize`/`setPosition` update that
+// optimistically, and the host's confirmation of them must still fire its event.
 function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const current = windows.get(windowId ?? 1);
   if (!current || current.destroyed) return;
@@ -166,12 +187,46 @@ function windowEvent({ t, id, type, window: windowId, name, ...next }) {
     current.emit("closed");
     return;
   }
-  if (name === "focus") for (const other of windows.values()) if (other !== current) other.state.focused = false;
-  current.emit(name);
-  if (next.maximized !== prev.maximized) current.emit(next.maximized ? "maximize" : "unmaximize");
-  if (next.fullScreen !== prev.fullScreen) current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
-  if (name === "focus") app.emit("browser-window-focus", {}, current);
-  if (name === "blur") app.emit("browser-window-blur", {}, current);
+  const prevBounds = current._reportedBounds;
+  const hasBaseline = !!prevBounds && (prevBounds.width !== 0 || prevBounds.height !== 0);
+  const sizeChanged =
+    hasBaseline &&
+    next.bounds &&
+    (next.bounds.width !== prevBounds.width || next.bounds.height !== prevBounds.height);
+  const moved =
+    hasBaseline &&
+    next.bounds &&
+    (next.bounds.x !== prevBounds.x || next.bounds.y !== prevBounds.y);
+  if (next.bounds) current._reportedBounds = { ...next.bounds };
+  // Effective focus (see the focus transition below) is settled now, so listeners of
+  // any of this snapshot's events already read the new `isFocused()`.
+  const focusedNow = ("focused" in next ? next.focused : prev.focused) && !current.state.minimized;
+  current.state.focused = focusedNow;
+  if (name === "ready-to-show") {
+    current.emit("ready-to-show");
+  } else if (!["focus", "blur", "bounds", "state-change", "resize", "move"].includes(name)) {
+    current.emit(name);
+  }
+  if (sizeChanged) current.emit("resize");
+  if (moved) current.emit("move");
+  if ("maximized" in next && next.maximized !== prev.maximized)
+    current.emit(next.maximized ? "maximize" : "unmaximize");
+  if ("fullScreen" in next && next.fullScreen !== prev.fullScreen)
+    current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
+  if ("minimized" in next && next.minimized !== prev.minimized)
+    current.emit(next.minimized ? "minimize" : "restore");
+  // Focus is a transition like the rest, on effective focus: a minimized window is not
+  // focused however the host's last focus report read (X11 reports a minimize as a
+  // focus-out, a minimized snapshot, then a stray focus-in). Deriving it here keeps
+  // `blur` with the minimize that caused it and `focus` with the restore.
+  if (focusedNow && !prev.focused) {
+    for (const other of windows.values()) if (other !== current) other.state.focused = false;
+    current.emit("focus");
+    app.emit("browser-window-focus", {}, current);
+  } else if (!focusedNow && prev.focused) {
+    current.emit("blur");
+    app.emit("browser-window-blur", {}, current);
+  }
 }
 
 // --- Menu

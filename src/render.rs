@@ -745,7 +745,8 @@ impl Root {
         }
     }
 
-    /// Tells JS's `Window` what happened to the window (`focus`, `resize`...), with its new state.
+    /// Tells JS's `Window` the window's new state, named for what prompted it (`focus`,
+    /// `bounds`, `state-change`...); JS derives the Electron events from the change.
     pub fn window_event(&self, name: &str, window: &Window) {
         self.bridge
             .event(HTML, "window", native::window_state(name, window));

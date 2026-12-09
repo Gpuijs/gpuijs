@@ -367,6 +367,7 @@ pub fn window_state(name: &str, window: &Window) -> Value {
         "name": name,
         "focused": window.is_window_active(),
         "maximized": window.is_maximized(),
+        "minimized": window.is_minimized(),
         "fullScreen": window.is_fullscreen(),
         "bounds": {
             "x": f32::from(b.origin.x),
@@ -381,6 +382,7 @@ fn window_op(window: AnyWindowHandle, op: &str, arg: &Value, cx: &mut App) {
     let _ = window.update(cx, |_, window, _| match op {
         "setTitle" => window.set_window_title(arg.as_str().unwrap_or_default()),
         "minimize" => window.minimize_window(),
+        "restore" => window.unminimize_window(),
         "zoom" => window.zoom_window(),
         "maximize" if !window.is_maximized() => window.zoom_window(),
         "unmaximize" if window.is_maximized() => window.zoom_window(),

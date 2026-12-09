@@ -7,7 +7,7 @@ use crate::{
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
     Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowDecorations, WindowKind, WindowParams, X11ClientStatePtr, px, size,
+    WindowDecorations, WindowKind, WindowParams, X11ClientStatePtr, point, px, size,
 };
 
 use blade_graphics as gpu;
@@ -65,6 +65,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_FULLSCREEN,
         _NET_WM_STATE_HIDDEN,
+        _NET_WM_STATE_ABOVE, // gpuijs patch: `set_always_on_top`
         _NET_WM_STATE_FOCUSED,
         _NET_ACTIVE_WINDOW,
         _NET_WM_SYNC_REQUEST,
@@ -245,6 +246,8 @@ pub struct Callbacks {
     should_close: Option<Box<dyn FnMut() -> bool>>,
     close: Option<Box<dyn FnOnce()>>,
     appearance_changed: Option<Box<dyn FnMut()>>,
+    /// gpuijs patch: see `PlatformWindow::on_window_state_change`.
+    window_state_change: Option<Box<dyn FnMut()>>,
 }
 
 pub struct X11WindowState {
@@ -750,8 +753,9 @@ impl Drop for X11Window {
 }
 
 enum WmHintPropertyState {
-    // Remove = 0,
-    // Add = 1,
+    // gpuijs patch: `Remove`/`Add` for always-on-top.
+    Remove = 0,
+    Add = 1,
     Toggle = 2,
 }
 
@@ -893,9 +897,29 @@ impl X11WindowStatePtr {
     }
 
     pub fn property_notify(&self, event: xproto::PropertyNotifyEvent) -> anyhow::Result<()> {
+        // gpuijs patch: `_NET_WM_STATE` is how the WM reports maximized,
+        // fullscreen and minimized (hidden); tell observers when it changes,
+        // as no resize/move/focus callback need accompany it.
         let mut state = self.state.borrow_mut();
         if event.atom == state.atoms._NET_WM_STATE {
+            let before = (
+                !state.hidden && state.maximized_vertical && state.maximized_horizontal,
+                state.fullscreen,
+                state.hidden,
+            );
             self.set_wm_properties(state)?;
+            let state = self.state.borrow();
+            let after = (
+                !state.hidden && state.maximized_vertical && state.maximized_horizontal,
+                state.fullscreen,
+                state.hidden,
+            );
+            drop(state);
+            if after != before
+                && let Some(ref mut fun) = self.callbacks.borrow_mut().window_state_change
+            {
+                fun();
+            }
         } else if event.atom == state.atoms._GTK_EDGE_CONSTRAINTS {
             self.set_edge_constraints(state)?;
         }
@@ -1284,6 +1308,9 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
+        // gpuijs patch: re-map a window `hide_window` unmapped, so showing
+        // it again works; mapping a mapped window is a no-op at the server.
+        self.0.xcb.map_window(self.0.x_window).log_err();
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
             32,
@@ -1397,6 +1424,99 @@ impl PlatformWindow for X11Window {
                 xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
                 message,
             ),
+        )
+        .log_err();
+    }
+
+    // gpuijs patch: `_NET_WM_STATE_HIDDEN` is set by the WM while minimized.
+    fn is_minimized(&self) -> bool {
+        self.0.state.borrow().hidden
+    }
+
+    // gpuijs patch: restore a minimized window the two ways a client may ask:
+    // ICCCM `WM_CHANGE_STATE` with NormalState (the inverse of `minimize`'s
+    // IconicState), and EWMH `_NET_ACTIVE_WINDOW`, which restores a minimized
+    // window as it activates it. Removing `_NET_WM_STATE_HIDDEN` on its own
+    // is ignored by KWin for an iconic window.
+    fn unminimize(&self) {
+        let state = self.0.state.borrow();
+        const WINDOW_NORMAL_STATE: u32 = 0;
+        for message in [
+            ClientMessageEvent::new(
+                32,
+                self.0.x_window,
+                state.atoms.WM_CHANGE_STATE,
+                [WINDOW_NORMAL_STATE, 0, 0, 0, 0],
+            ),
+            ClientMessageEvent::new(
+                32,
+                self.0.x_window,
+                state.atoms._NET_ACTIVE_WINDOW,
+                [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0],
+            ),
+        ] {
+            check_reply(
+                || "X11 SendEvent to unminimize a window failed.",
+                self.0.xcb.send_event(
+                    false,
+                    state.x_root_window,
+                    xproto::EventMask::SUBSTRUCTURE_REDIRECT
+                        | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+                    message,
+                ),
+            )
+            .log_err();
+        }
+        xcb_flush(&self.0.xcb);
+    }
+
+    fn on_window_state_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().window_state_change = Some(callback);
+    }
+
+    // gpuijs patch: unmaps the window. `activate` re-maps it (see there),
+    // which is what showing it again goes through.
+    fn hide_window(&self) {
+        check_reply(
+            || "X11 UnmapWindow failed.",
+            self.0.xcb.unmap_window(self.0.x_window),
+        )
+        .log_err();
+        xcb_flush(&self.0.xcb);
+    }
+
+    // gpuijs patch: moves the window within its display, in device pixels.
+    fn move_window(&self, origin: Point<Pixels>) {
+        let state = self.0.state.borrow();
+        let origin = point(
+            DevicePixels((origin.x.0 * state.scale_factor) as i32),
+            DevicePixels((origin.y.0 * state.scale_factor) as i32),
+        );
+        check_reply(
+            || "X11 ConfigureWindow failed. move",
+            self.0.xcb.configure_window(
+                self.0.x_window,
+                &xproto::ConfigureWindowAux::new()
+                    .x(origin.x.0 as i32)
+                    .y(origin.y.0 as i32),
+            ),
+        )
+        .log_err();
+        xcb_flush(&self.0.xcb);
+    }
+
+    // gpuijs patch: `_NET_WM_STATE_ABOVE` add/remove.
+    fn set_always_on_top(&self, on_top: bool) {
+        let state = self.0.state.borrow();
+        self.set_wm_hints(
+            || "X11 SendEvent to set always-on-top failed.",
+            if on_top {
+                WmHintPropertyState::Add
+            } else {
+                WmHintPropertyState::Remove
+            },
+            state.atoms._NET_WM_STATE_ABOVE,
+            xproto::AtomEnum::NONE.into(),
         )
         .log_err();
     }

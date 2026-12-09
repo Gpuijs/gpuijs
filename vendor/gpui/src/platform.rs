@@ -517,6 +517,20 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_title(&mut self, title: &str);
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
     fn minimize(&self);
+    /// gpuijs patch: whether the window is minimized. Platforms that don't
+    /// report it (Wayland: the protocol has no minimized state) keep the
+    /// default `false`.
+    fn is_minimized(&self) -> bool {
+        false
+    }
+    /// gpuijs patch: undoes `minimize`. The default does nothing, for the
+    /// platforms that don't report minimized state.
+    fn unminimize(&self) {}
+    /// gpuijs patch: called when the maximized, fullscreen or minimized
+    /// state changes (X11 `_NET_WM_STATE`, Wayland xdg configure), beyond
+    /// what resize/move/focus callbacks already carry. Platforms that
+    /// don't report it never call it.
+    fn on_window_state_change(&self, _callback: Box<dyn FnMut()>) {}
     fn zoom(&self);
     fn toggle_fullscreen(&self);
     fn is_fullscreen(&self) -> bool;

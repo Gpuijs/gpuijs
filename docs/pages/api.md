@@ -195,6 +195,47 @@ Downloads a remote URL into the asset cache. It resolves to the local file path,
 | `Notification` | [Notification](#notification) |
 | `clipboard`, `ClipboardItem` | [Browser environment: navigator.clipboard](environment.html) |
 
+### `Window`
+
+Electron's `BrowserWindow` as `Window` (see [Window](window.html) for options, platform notes and examples):
+
+```ts
+new Window(options?: { width?, height?, minWidth?, minHeight?, title?, resizable?, minimizable?, titleBarStyle?, trafficLightPosition? }): Window
+Window.getAllWindows(): Window[]
+Window.getFocusedWindow(): Window | null
+Window.fromId(id: number): Window | null
+win.id: number
+win.render(element): void
+win.setTitle(title: string): void
+win.getTitle(): string
+win.minimize(): void
+win.restore(): void
+win.isMinimized(): boolean
+win.maximize(): void
+win.unmaximize(): void
+win.isMaximized(): boolean
+win.setFullScreen(flag: boolean): void
+win.isFullScreen(): boolean
+win.focus(): void
+win.isFocused(): boolean
+win.show(): void
+win.hide(): void
+win.isVisible(): boolean
+win.setAlwaysOnTop(flag: boolean): void
+win.isAlwaysOnTop(): boolean
+win.close(): void
+win.destroy(): void
+win.isDestroyed(): boolean
+win.getBounds(): { x, y, width, height }
+win.setBounds(bounds): void
+win.getSize(): [number, number]
+win.setSize(width: number, height: number): void
+win.getPosition(): [number, number]
+win.setPosition(x: number, y: number): void
+```
+
+`Window` is a Node `EventEmitter` for `ready-to-show`, `focus`, `blur`, `resize`, `move`, `maximize`, `unmaximize`, `minimize`, `restore`, `enter-full-screen`, `leave-full-screen`, `show`, `hide`, `close` and `closed`. `resize` fires only when the size changes (`move` covers position-only changes); a minimized window reports `isVisible() === true` and `isMinimized() === true`. On Linux/Wayland the compositor reports neither position nor minimized state, so `move`/`minimize`/`restore` don't fire there and `getPosition()` is `[0, 0]`; on macOS `minimize()` works but GPUI doesn't surface miniaturize state yet. Details and caveats: [Window](window.html#events).
+
 ### `Notification`
 
 ```ts
