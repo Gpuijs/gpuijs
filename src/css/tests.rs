@@ -4,7 +4,7 @@ use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, R
 
 use super::cascade::{Changes, Computed, StyleCache, compute, restyle};
 use super::props::{AppRegion, Disp, Float, Paint};
-use super::{Env, Stylesheet};
+use super::{Env, Stylesheet, media_matches};
 use crate::protocol::{Op, Props};
 use crate::transition::Look;
 use crate::tree::{BODY, IdMap, Tree};
@@ -2289,7 +2289,7 @@ fn font_face_extracts_family_src_weight_and_style() {
     assert_eq!(sheet.fonts.len(), 1);
     let face = &sheet.fonts[0];
     assert_eq!(face.family, "My Font");
-    assert_eq!(face.src, "fonts/my.woff2");
+    assert_eq!(face.srcs, ["fonts/my.woff2"]);
     assert_eq!(face.weight, Some(700.0));
     assert_eq!(face.style, Some(gpui::FontStyle::Italic));
 }
@@ -2307,20 +2307,66 @@ fn font_face_keeps_every_weight_and_skips_faces_without_a_loadable_url() {
         "#,
     )
     .unwrap();
-    let faces: Vec<(&str, &str, Option<f32>)> = sheet
+    let faces: Vec<(&str, Vec<String>, Option<f32>)> = sheet
         .fonts
         .iter()
-        .map(|f| (f.family.as_str(), f.src.as_str(), f.weight))
+        .map(|f| (f.family.as_str(), f.srcs.clone(), f.weight))
         .collect();
     assert_eq!(
         faces,
         [
-            ("InterX", "inter-400.woff2", Some(400.0)),
-            ("InterX", "inter-700.woff2", Some(700.0)),
-            ("Ranged", "ranged.ttf", Some(100.0)),
-            ("EotFirst", "a.woff2", None),
+            ("InterX", vec!["inter-400.woff2".to_string()], Some(400.0)),
+            ("InterX", vec!["inter-700.woff2".to_string()], Some(700.0)),
+            (
+                "Ranged",
+                vec!["ranged.ttf".to_string()],
+                Some(100.0)
+            ),
+            ("EotFirst", vec!["a.woff2".to_string()], None),
         ]
     );
+}
+
+#[test]
+fn font_face_keeps_src_fallbacks_in_order() {
+    let sheet = Stylesheet::parse(
+        r#"@font-face { font-family: F; src: local("F"), url(f.eot) format("embedded-opentype"), url(f.woff2) format("woff2"), url(f.woff) format("woff"), url(f.ttf) format("truetype") }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        sheet.fonts[0].srcs,
+        ["f.woff2", "f.woff", "f.ttf"],
+        "local/eot skipped, the rest kept in order for fallback at load time"
+    );
+}
+
+#[test]
+fn font_face_in_media_registers_only_when_the_window_matches() {
+    let sheet = Stylesheet::parse(
+        r#"
+        @media print { @font-face { font-family: Printed; src: url(printed.ttf) } }
+        @media (min-width: 600px) { @font-face { font-family: Wide; src: url(wide.ttf) } }
+        @font-face { font-family: Always; src: url(always.ttf) }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(sheet.fonts.len(), 3);
+    let matches = |family: &str, env: &Env| {
+        let face = sheet.fonts.iter().find(|f| f.family == family).unwrap();
+        media_matches(&face.media, env)
+    };
+    assert!(!matches("Printed", &WIDE), "print never matches the screen env");
+    assert!(matches("Wide", &WIDE));
+    assert!(
+        !matches(
+            "Wide",
+            &Env {
+                width: 500.0,
+                ..WIDE
+            }
+        )
+    );
+    assert!(matches("Always", &WIDE));
 }
 
 #[test]

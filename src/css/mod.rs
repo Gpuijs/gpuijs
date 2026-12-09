@@ -93,17 +93,20 @@ pub struct Registered {
     pub initial: Option<String>,
 }
 
-/// One `@font-face` face named by a stylesheet: the family CSS asks for, the first loadable
-/// `url()` in its `src` (`local()` and eot/svg formats are skipped), and its weight/style
-/// descriptors. Registering matches on the font file's own family/weight/style, so a family
-/// that differs from the file's internal name cannot be matched (see `render::register_fonts`).
+/// One `@font-face` face named by a stylesheet: the family CSS asks for, its loadable `url()`s
+/// in `src` order (`local()` and eot/svg formats are skipped), its weight/style descriptors,
+/// and the `@media` lists enclosing it. Registering matches on the font file's own
+/// family/weight/style, so a family that differs from the file's internal name cannot be
+/// matched (see `render::register_fonts`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct FontFace {
     pub family: String,
-    pub src: String,
+    pub srcs: Vec<String>,
     /// The descriptor's weight (the low end of a range); the file's own weight is what matches.
     pub weight: Option<f32>,
     pub style: Option<gpui::FontStyle>,
+    /// All must match for the face to register (nested `@media` blocks).
+    pub media: Vec<MediaList<'static>>,
 }
 
 /// What `@media` queries are evaluated against.
@@ -278,7 +281,7 @@ impl Stylesheet {
                     self.keyframes.insert(name, frames);
                 }
                 CssRule::FontFace(rule) => {
-                    if let Some(face) = font_face(rule)
+                    if let Some(face) = font_face(rule, media)
                         && !self.fonts.contains(&face)
                     {
                         self.fonts.push(face);
@@ -385,22 +388,24 @@ impl Stylesheet {
 }
 
 /// The face a `@font-face` rule names, or none when it has no family or no loadable `url()`.
-fn font_face(rule: &FontFaceRule) -> Option<FontFace> {
-    let (mut family, mut src, mut weight, mut style) = (None, None, None, None);
+fn font_face(rule: &FontFaceRule, media: &[MediaList<'static>]) -> Option<FontFace> {
+    let (mut family, mut srcs, mut weight, mut style) = (None, Vec::new(), None, None);
     for property in &rule.properties {
         match property {
             FontFaceProperty::FontFamily(CssFontFamily::FamilyName(name)) => {
                 family = Some(css_text(name).trim_matches(['"', '\'']).to_owned());
             }
             FontFaceProperty::Source(sources) => {
-                if src.is_none() {
-                    // Embedded OpenType and SVG fonts are the ones gpui cannot load.
-                    src = sources.iter().find_map(|source| match source {
-                        Source::Url(url) if supported_format(&url.format) => {
-                            Some(url.url.url.to_string())
+                // `src` is a fallback list: keep every loadable url() in order.
+                for source in sources {
+                    if let Source::Url(url) = source
+                        && supported_format(&url.format)
+                    {
+                        let src = url.url.url.to_string();
+                        if !srcs.contains(&src) {
+                            srcs.push(src);
                         }
-                        _ => None,
-                    });
+                    }
                 }
             }
             FontFaceProperty::FontWeight(w) => {
@@ -422,15 +427,21 @@ fn font_face(rule: &FontFaceRule) -> Option<FontFace> {
             _ => {}
         }
     }
+    let family = family?;
+    if srcs.is_empty() {
+        return None;
+    }
     Some(FontFace {
-        family: family?,
-        src: src?,
+        family,
+        srcs,
         weight,
         style,
+        media: media.to_vec(),
     })
 }
 
 fn supported_format(format: &Option<FontFormat>) -> bool {
+    // WOFF2 stays a candidate: the loader rejects it and the next src is tried.
     match format {
         None
         | Some(

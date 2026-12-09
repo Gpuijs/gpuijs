@@ -27,7 +27,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `@layer` | Yes |
 | `@keyframes` | Yes. The last definition of a name wins. |
 | `@property` | Yes |
-| `@font-face` | Yes, for local fonts. The first loadable `url()` in `src` is registered with the text system before the next restyle: a file path or `file:` URL (resolved as for CSS `url()` images: under `public/`, else as a path), or a `data:` URL. `local()` sources and `embedded-opentype`/`svg` formats are skipped; `http(s)` fonts aren't fetched. The `font-family` name must match the font file's own family name — a renamed face can't be aliased — and weight/style come from the file, matched within the family as usual. Faces in `<svg>` markup don't apply. |
+| `@font-face` | Yes, for local fonts. The `url()`s in `src` are tried in order until one loads, and registered with the text system before the next restyle: a file path or `file:` URL (resolved as for CSS `url()` images: under `public/`, else as a path), or a `data:` URL. `woff` fonts are decompressed first; `woff2` fonts are not supported, so the next `src` is tried. `local()` sources and `embedded-opentype`/`svg` formats are skipped; `http(s)` fonts aren't fetched. The `font-family` name must match the font file's own family name — a renamed face can't be aliased — and weight/style come from the file, matched within the family as usual. A face inside `@media` registers only when the window matches at registration (resizing to match registers it later; registered faces aren't unregistered). Faces in `<svg>` markup don't apply. |
 | `@page`, `@counter-style`, `@namespace` | No |
 
 ## Selectors

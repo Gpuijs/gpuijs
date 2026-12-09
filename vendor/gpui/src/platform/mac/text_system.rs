@@ -224,10 +224,11 @@ impl MacTextSystemState {
         let name = crate::text_system::font_name_with_fallbacks(name, ".AppleSystemUIFont");
 
         let mut font_ids = SmallVec::new();
-        let family = self
-            .memory_source
-            .select_family_by_name(name)
-            .or_else(|_| self.system_source.select_family_by_name(name))?;
+        // gpuijs patch: remember whether the family came from `add_fonts` (memory source).
+        let (family, in_memory) = match self.memory_source.select_family_by_name(name) {
+            Ok(family) => (family, true),
+            Err(_) => (self.system_source.select_family_by_name(name)?, false),
+        };
         for font in family.fonts() {
             let mut font = font.load()?;
 
@@ -247,7 +248,9 @@ impl MacTextSystemState {
                 // the Storybook (on macOS).
                 let is_segoe_fluent_icons = font.full_name() == "Segoe Fluent Icons";
 
-                if !has_m_glyph && !is_segoe_fluent_icons {
+                // gpuijs patch: in-memory fonts (@font-face, embedded) bypass the 'm' check:
+                // icon and subset fonts legitimately lack 'm'.
+                if !has_m_glyph && !is_segoe_fluent_icons && !in_memory {
                     // I spent far too long trying to track down why a font missing the 'm'
                     // character wasn't loading. This log statement will hopefully save
                     // someone else from suffering the same fate.

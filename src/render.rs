@@ -317,8 +317,9 @@ pub struct Root {
     bridge: Bridge,
     /// Fonts' `1ch` as a fraction of their size (`None`: not installed), looked up as the cascade asks.
     font_ch: RefCell<HashMap<String, Option<f32>>>,
-    /// `@font-face` srcs this window already tried to register, so a re-parsed stylesheet
+    /// `@font-face` srcs this window already tried (loaded or not), so a re-parsed stylesheet
     /// (injected `<style>`s restyle from the app sheet) never loads or adds the same font twice.
+    /// A media-gated face tries none of its srcs until its media matches, so it can register later.
     fonts_loaded: HashSet<String>,
     inputs: IdMap<Input>,
     /// `<canvas>` pixels, as JS last sent them.
@@ -703,25 +704,44 @@ impl Root {
         self.changes.all = true;
     }
 
-    /// Registers the sheet's `@font-face` faces not loaded yet, before the next restyle shapes
+    /// Registers the sheet's `@font-face` faces not attempted yet, before the next restyle shapes
     /// text with them. gpui matches a family on the font file's internal name, its weight and
     /// its style within the family, so registration is just feeding it the bytes: a `@font-face`
     /// family that differs from the file's own name (allowed in CSS) cannot be aliased here.
-    fn register_fonts(&mut self, cx: &gpui::App) {
+    /// Each face's srcs are tried in order until one loads; a face is attempted once all fail
+    /// or one succeeds. A face inside `@media` registers only when the media matches `env`
+    /// (the window's env at registration; resizing to match registers it later, and a registered
+    /// face is never unregistered).
+    fn register_fonts(&mut self, cx: &gpui::App, env: Option<Env>) {
         let faces = self.sheet.fonts.clone();
         let text = cx.text_system();
         for face in faces {
-            if !self.fonts_loaded.insert(face.src.clone()) {
+            if !face.media.is_empty()
+                && env.is_none_or(|env| !crate::css::media_matches(&face.media, &env))
+            {
                 continue;
             }
-            let Some(bytes) = font_bytes(&face.src) else {
-                continue;
-            };
-            if let Err(e) = text.add_fonts(vec![std::borrow::Cow::Owned(bytes)]) {
-                warn_once(&format!(
-                    "@font-face {} could not be loaded: {e}",
-                    face.family
-                ));
+            let mut loaded = false;
+            let mut error = None;
+            for src in &face.srcs {
+                if !self.fonts_loaded.insert(src.clone()) {
+                    continue;
+                }
+                let Some(bytes) = font_bytes(src) else {
+                    continue;
+                };
+                match text.add_fonts(vec![std::borrow::Cow::Owned(bytes)]) {
+                    Ok(()) => {
+                        loaded = true;
+                        break;
+                    }
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
+            if !loaded {
+                if let Some(e) = error {
+                    warn_once(&format!("@font-face {} could not be loaded: {e}", face.family));
+                }
                 continue;
             }
             // A family asked about before this face arrived was cached as missing.
@@ -741,7 +761,7 @@ impl Root {
                 Ok(sheet) => {
                     self.app_sheet = sheet;
                     self.restyle_sheets();
-                    self.register_fonts(cx);
+                    self.register_fonts(cx, self.env);
                 }
                 Err(e) => eprintln!("[gpuijs] stylesheet rejected: {e:#}"),
             },
@@ -758,7 +778,7 @@ impl Root {
                     }
                     _ => self.restyle_sheets(),
                 }
-                self.register_fonts(cx);
+                self.register_fonts(cx, self.env);
             }
             Msg::Sync => {}
             Msg::Settled => self.bridge.settled(),
@@ -3754,6 +3774,11 @@ impl Render for Root {
             self.bridge
                 .event(HTML, "appearance", json!({ "dark": env.dark }));
         }
+        // `@media`-gated faces deferred until the window was known, and faces a resize now
+        // matches, register before this frame's restyle shapes text with them.
+        if self.env != Some(env) {
+            self.register_fonts(cx, Some(env));
+        }
         if self.dirty || self.env != Some(env) {
             self.sync_inputs(window, cx);
             if self.env != Some(env) {
@@ -4231,7 +4256,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, font_bytes, layer_z, reported_padding, z_priority};
+    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, font_bytes, layer_z, reported_padding, sfnt_bytes, z_priority};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
 
@@ -4421,6 +4446,63 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(font_bytes("file:///gpuijs-no-such-font.ttf").is_none());
     }
+
+    #[test]
+    fn woff1_inflates_to_sfnt_and_woff2_is_rejected() {
+        use std::io::Write as _;
+        // Two tables: one stored literally, one zlib-compressed, in a minimal WOFF1 container.
+        let literal = b"head-table-bytes";
+        let repeated = [b'A'; 200];
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&repeated).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert_ne!(compressed.len(), repeated.len());
+        let flavor = 0x0001_0000u32;
+        let directory = 44;
+        let first_at = directory + 40;
+        let second_at = first_at + literal.len();
+        let mut woff = Vec::new();
+        let header = |v: &mut Vec<u8>, bytes: &[u8]| v.extend_from_slice(bytes);
+        header(&mut woff, b"wOFF");
+        header(&mut woff, &flavor.to_be_bytes());
+        header(&mut woff, &((second_at + compressed.len()) as u32).to_be_bytes());
+        header(&mut woff, &2u16.to_be_bytes());
+        header(&mut woff, &0u16.to_be_bytes());
+        header(&mut woff, &0u32.to_be_bytes()); // totalSfntSize: unused by the decoder
+        woff.resize(44, 0);
+        let record = |woff: &mut Vec<u8>, tag: &[u8; 4], at: u32, comp: u32, orig: u32, sum: u32| {
+            woff.extend_from_slice(tag);
+            woff.extend_from_slice(&at.to_be_bytes());
+            woff.extend_from_slice(&comp.to_be_bytes());
+            woff.extend_from_slice(&orig.to_be_bytes());
+            woff.extend_from_slice(&sum.to_be_bytes());
+        };
+        record(&mut woff, b"head", first_at as u32, literal.len() as u32, literal.len() as u32, 0x1111_1111);
+        record(&mut woff, b"name", second_at as u32, compressed.len() as u32, repeated.len() as u32, 0x2222_2222);
+        woff.extend_from_slice(literal);
+        woff.extend_from_slice(&compressed);
+
+        let sfnt = sfnt_bytes(woff).expect("woff1 inflates");
+        let u32be = |at: usize| u32::from_be_bytes(sfnt[at..at + 4].try_into().unwrap());
+        let u16be = |at: usize| u16::from_be_bytes(sfnt[at..at + 2].try_into().unwrap());
+        assert_eq!(u32be(0), flavor);
+        assert_eq!((u16be(4), u16be(6), u16be(8), u16be(10)), (2, 32, 1, 0));
+        assert_eq!(&sfnt[12..16], b"head");
+        assert_eq!(u32be(16), 0x1111_1111);
+        assert_eq!(&sfnt[28..32], b"name");
+        assert_eq!(u32be(32), 0x2222_2222);
+        let (first, second) = (u32be(20) as usize, u32be(36) as usize);
+        assert_eq!(&sfnt[first..first + literal.len()], literal);
+        assert_eq!(&sfnt[second..second + repeated.len()], &repeated[..]);
+        assert_eq!(u32be(24), literal.len() as u32);
+        assert_eq!(u32be(40), repeated.len() as u32);
+
+        assert_eq!(sfnt_bytes(b"wOF2garbage".to_vec()), None, "woff2 has no decoder");
+        assert_eq!(sfnt_bytes(b"plain sfnt bytes".to_vec()), Some(b"plain sfnt bytes".to_vec()));
+        assert_eq!(sfnt_bytes(b"wOFFtruncated".to_vec()), None);
+    }
+
 
     #[test]
     fn box_outline_rotates_after_translating() {
@@ -4755,10 +4837,12 @@ fn font_bytes(src: &str) -> Option<Vec<u8>> {
             Some(_) => decode_base64(body),
             None => Some(percent_decode(body)),
         };
-        return bytes.or_else(|| {
-            warn_once("@font-face data: url that cannot be decoded");
-            None
-        });
+        return bytes
+            .or_else(|| {
+                warn_once("@font-face data: url that cannot be decoded");
+                None
+            })
+            .and_then(sfnt_bytes);
     }
     if src.starts_with("http://") || src.starts_with("https://") {
         warn_once("@font-face with an http(s) src (only local files and data: urls are loaded)");
@@ -4766,12 +4850,102 @@ fn font_bytes(src: &str) -> Option<Vec<u8>> {
     }
     let path = file_url_path(src).or_else(|| css_asset(src))?;
     match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
+        Ok(bytes) => sfnt_bytes(bytes),
         Err(e) => {
             warn_once(&format!("@font-face could not be read: {}: {e}", path.display()));
             None
         }
     }
+}
+
+/// Font bytes as raw sfnt, as fontdb parses only raw sfnt (`ttf_parser::RawFace::parse`):
+/// a WOFF1 container is inflated to sfnt, a WOFF2 container is rejected (no lightweight
+/// pure-Rust decoder with its glyf/loca transforms is in the tree), anything else passes through.
+fn sfnt_bytes(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    match bytes.get(..4) {
+        Some(b"wOFF") => woff1_to_sfnt(&bytes).or_else(|| {
+            warn_once("@font-face woff file that cannot be decompressed");
+            None
+        }),
+        Some(b"wOF2") => {
+            warn_once("@font-face woff2 fonts are not supported (use woff, ttf or otf)");
+            None
+        }
+        _ => Some(bytes),
+    }
+}
+
+/// A WOFF1 container as raw sfnt: tables are zlib-inflated unless stored literally
+/// (compressed length equal to original), then laid out behind an sfnt directory.
+fn woff1_to_sfnt(data: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let u32be = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+    };
+    let u16be = |at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
+    };
+    if data.len() < 44 || &data[..4] != b"wOFF" {
+        return None;
+    }
+    let flavor = u32be(4)?;
+    let num_tables = u16be(12)? as usize;
+    if num_tables == 0 || data.len() < 44 + 20 * num_tables {
+        return None;
+    }
+    let mut tables = Vec::with_capacity(num_tables);
+    for i in 0..num_tables {
+        let at = 44 + 20 * i;
+        let tag: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+        let offset = u32be(at + 4)? as usize;
+        let comp_len = u32be(at + 8)? as usize;
+        let orig_len = u32be(at + 12)? as usize;
+        let checksum = u32be(at + 16)?;
+        let stored = data.get(offset..offset + comp_len)?;
+        let table = match comp_len == orig_len {
+            true => stored.to_vec(),
+            false => {
+                let mut table = Vec::with_capacity(orig_len);
+                flate2::read::ZlibDecoder::new(stored)
+                    .take(orig_len as u64 + 1)
+                    .read_to_end(&mut table)
+                    .ok()?;
+                if table.len() != orig_len {
+                    return None;
+                }
+                table
+            }
+        };
+        tables.push((tag, checksum, table));
+    }
+    // sfnt header search parameters for num_tables directory entries.
+    let entry_selector = usize::BITS - num_tables.leading_zeros() - 1;
+    let search_range = (1usize << entry_selector) * 16;
+    let mut out = Vec::new();
+    out.extend_from_slice(&flavor.to_be_bytes());
+    out.extend_from_slice(&(num_tables as u16).to_be_bytes());
+    out.extend_from_slice(&(search_range as u16).to_be_bytes());
+    out.extend_from_slice(&(entry_selector as u16).to_be_bytes());
+    out.extend_from_slice(&((num_tables * 16 - search_range) as u16).to_be_bytes());
+    // Table offsets, each aligned to 4 bytes after the header and directory.
+    let mut offsets = Vec::with_capacity(num_tables);
+    let mut at = 12 + 16 * num_tables;
+    for (_, _, table) in &tables {
+        at = at.div_ceil(4) * 4;
+        offsets.push(at);
+        at += table.len();
+    }
+    for ((tag, checksum, table), offset) in tables.iter().zip(&offsets) {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&checksum.to_be_bytes());
+        out.extend_from_slice(&(*offset as u32).to_be_bytes());
+        out.extend_from_slice(&(table.len() as u32).to_be_bytes());
+    }
+    for ((_, _, table), offset) in tables.iter().zip(&offsets) {
+        out.resize(*offset, 0);
+        out.extend_from_slice(table);
+    }
+    Some(out)
 }
 
 /// A CSS `url()` as a local file, as JS's `assetPath` resolves `<img src>`: root-relative URLs are
