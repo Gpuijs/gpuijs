@@ -17,7 +17,7 @@ import {
   ResizeObserver, requestAnimationFrame, cancelAnimationFrame, visibilityState,
   setRootClass, setRootAttribute, prefersDark,
   measureText, assetPath, fetchAsset,
-  Window, Menu, MenuItem, app, dialog,
+  Window, Menu, MenuItem, app, dialog, clipboard, ClipboardItem,
 } from "@gpuijs/core/react" // or gpuijs/vue, gpuijs/solid
 ```
 
@@ -80,7 +80,7 @@ Sets an attribute on `<html>`, or removes it when `value` is `null`. For example
 prefersDark(): boolean
 ```
 
-Whether the macOS appearance is dark. `window` hears an `appearance` event when it changes. `(prefers-color-scheme: dark)` media queries follow the same setting.
+Whether the system appearance is dark: the macOS appearance, or on Linux the desktop color scheme (see [Browser environment](environment.html#matchmedia)). `window` hears an `appearance` event when it changes. `(prefers-color-scheme: dark)` media queries follow the same setting.
 
 ## Styles
 
@@ -192,6 +192,7 @@ Downloads a remote URL into the asset cache. It resolves to the local file path,
 | `Menu`, `MenuItem` | [Menus](menus.html) |
 | `app` | [Dialogs and app: app](dialogs.html#app) |
 | `dialog` | [Dialogs and app: dialog](dialogs.html#dialog) |
+| `clipboard`, `ClipboardItem` | [Browser environment: navigator.clipboard](environment.html) |
 
 ## Host nodes
 

@@ -12972,6 +12972,62 @@ var dialog = {
   showSaveDialog: dialogCall("save"),
   showMessageBox: dialogCall("message")
 };
+var richCopy = null;
+var clipboardError = (message, name = "NotAllowedError") => Object.assign(new Error(message), { name });
+var asText = async (value) => typeof value === "string" ? value : value instanceof Blob ? await value.text() : String(value);
+
+class ClipboardItem {
+  constructor(data = {}, options = {}) {
+    this._data = new Map(Object.entries(data).map(([type, value]) => [type.toLowerCase(), value]));
+    this.presentationStyle = options.presentationStyle ?? "unspecified";
+  }
+  get types() {
+    return [...this._data.keys()];
+  }
+  async getType(type) {
+    const value = this._data.get(type.toLowerCase());
+    if (value === undefined)
+      throw clipboardError(`no ${type} representation`, "NotFoundError");
+    return value instanceof Blob ? value : new Blob([await asText(value)], { type: type.toLowerCase() });
+  }
+}
+async function clipboardWrite(text) {
+  const { error } = await request({ t: "clipboard", op: "write", text, window: 0 });
+  if (error)
+    throw clipboardError(error);
+}
+var clipboard = {
+  async writeText(text) {
+    await clipboardWrite(String(text));
+    richCopy = null;
+  },
+  async readText() {
+    const { text, error } = await request({ t: "clipboard", op: "read", window: 0 });
+    if (error)
+      throw clipboardError(error);
+    return text ?? "";
+  },
+  async write(items) {
+    const [item] = items ?? [];
+    if (!item || typeof item.getType !== "function")
+      throw new TypeError("clipboard.write needs a ClipboardItem");
+    const types = (item.types ?? []).map((type) => String(type).toLowerCase());
+    if (!types.includes("text/plain") && !types.includes("text/html")) {
+      throw clipboardError("clipboard.write: item has no text/plain or text/html representation");
+    }
+    const html = types.includes("text/html") ? await asText(await item.getType("text/html")) : null;
+    const plain = types.includes("text/plain") ? await asText(await item.getType("text/plain")) : (html ?? "").replace(/<[^>]*>/g, "");
+    await clipboardWrite(plain);
+    richCopy = html == null ? null : { plain, html };
+  },
+  async read() {
+    const text = await clipboard.readText();
+    const data = { "text/plain": text };
+    if (richCopy?.plain === text)
+      data["text/html"] = richCopy.html;
+    return [new ClipboardItem(data)];
+  }
+};
 var pending = new Map;
 var nextReq = 1;
 function request(msg) {
@@ -12987,6 +13043,7 @@ function hostEvent(msg) {
       clicked(msg.item);
       return true;
     case "menu-closed":
+    case "clipboard":
     case "dialog": {
       const { t, id, type, req, ...result } = msg;
       pending.get(req)?.(result);
@@ -17731,7 +17788,7 @@ function matchComplex(node, steps, i = steps.length - 1) {
   }
 }
 var PRESSES = new Set(["mousedown", "mouseup", "click"]);
-var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "window", "app", "media"]);
+var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
 var LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
@@ -19545,7 +19602,7 @@ function open(windowOptions = {}, id = 1) {
   if (process.env.GPUIJS_CSS)
     send({ t: "css", text: readFileSync3(process.env.GPUIJS_CSS, "utf8"), window: id });
 }
-var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog"]);
+var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "clipboard"]);
 function toHost(msg) {
   connectOnce();
   if (!SHELL_MESSAGES.has(msg.t))
@@ -24752,6 +24809,8 @@ for (const type of "input change click keydown keyup focus blur submit selection
 g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path5.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
 g.navigator ??= {};
 g.navigator.language ??= "en-US";
+g.navigator.clipboard ??= clipboard;
+g.ClipboardItem ??= ClipboardItem;
 var entries = [{ state: null, url: process.env.ROUTE ?? "/" }];
 var index = 0;
 g.location = new URL("http://localhost/");
@@ -24798,6 +24857,7 @@ setTimeout(() => {
   g.dispatchEvent(new Event("load"));
 });
 export {
+  ClipboardItem,
   Menu,
   MenuItem,
   ResizeObserver,
@@ -24808,6 +24868,7 @@ export {
   body,
   bodyForWindow,
   cancelAnimationFrame,
+  clipboard,
   createComment,
   createDocumentFragment,
   createElement,

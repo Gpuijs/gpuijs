@@ -451,6 +451,69 @@ export const dialog = {
   showMessageBox: dialogCall("message"),
 };
 
+// --- clipboard (`navigator.clipboard`)
+
+// Plain text rides the host's clipboard (src/native.rs, the same gpui clipboard the text
+// fields use). An item's HTML form is remembered here — as editing.js remembers a copy's
+// HTML — and rides along while the system text is still the one this app wrote; other
+// apps see plain text only, since that clipboard carries no HTML format.
+let richCopy = null;
+const clipboardError = (message, name = "NotAllowedError") => Object.assign(new Error(message), { name });
+const asText = async (value) => (typeof value === "string" ? value : value instanceof Blob ? await value.text() : String(value));
+
+export class ClipboardItem {
+  constructor(data = {}, options = {}) {
+    this._data = new Map(Object.entries(data).map(([type, value]) => [type.toLowerCase(), value]));
+    this.presentationStyle = options.presentationStyle ?? "unspecified";
+  }
+  get types() {
+    return [...this._data.keys()];
+  }
+  async getType(type) {
+    const value = this._data.get(type.toLowerCase());
+    if (value === undefined) throw clipboardError(`no ${type} representation`, "NotFoundError");
+    return value instanceof Blob ? value : new Blob([await asText(value)], { type: type.toLowerCase() });
+  }
+}
+
+async function clipboardWrite(text) {
+  const { error } = await request({ t: "clipboard", op: "write", text, window: 0 });
+  if (error) throw clipboardError(error);
+}
+
+export const clipboard = {
+  async writeText(text) {
+    await clipboardWrite(String(text));
+    richCopy = null;
+  },
+  async readText() {
+    const { text, error } = await request({ t: "clipboard", op: "read", window: 0 });
+    if (error) throw clipboardError(error);
+    return text ?? "";
+  },
+  async write(items) {
+    const [item] = items ?? [];
+    if (!item || typeof item.getType !== "function") throw new TypeError("clipboard.write needs a ClipboardItem");
+    const types = (item.types ?? []).map((type) => String(type).toLowerCase());
+    // An item with neither supported text form must not erase the clipboard with
+    // an empty write: reject before touching it, as a browser does.
+    if (!types.includes("text/plain") && !types.includes("text/html")) {
+      throw clipboardError("clipboard.write: item has no text/plain or text/html representation");
+    }
+    const html = types.includes("text/html") ? await asText(await item.getType("text/html")) : null;
+    // shortcut: an HTML-only item writes its tags stripped as the plain form.
+    const plain = types.includes("text/plain") ? await asText(await item.getType("text/plain")) : (html ?? "").replace(/<[^>]*>/g, "");
+    await clipboardWrite(plain);
+    richCopy = html == null ? null : { plain, html };
+  },
+  async read() {
+    const text = await clipboard.readText();
+    const data = { "text/plain": text };
+    if (richCopy?.plain === text) data["text/html"] = richCopy.html;
+    return [new ClipboardItem(data)];
+  },
+};
+
 // --- host replies
 
 const pending = new Map();
@@ -470,6 +533,7 @@ export function hostEvent(msg) {
       clicked(msg.item);
       return true;
     case "menu-closed":
+    case "clipboard":
     case "dialog": {
       const { t, id, type, req, ...result } = msg;
       pending.get(req)?.(result);

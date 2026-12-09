@@ -1552,9 +1552,10 @@ impl LinuxClient for X11Client {
             .log_with_level(log::Level::Debug);
     }
 
-    fn write_to_clipboard(&self, item: crate::ClipboardItem) {
+    fn write_to_clipboard(&self, item: crate::ClipboardItem) -> bool {
         let mut state = self.0.borrow_mut();
-        state
+        // gpuijs patch: report what `set_text` reports (logged as before).
+        let written = state
             .clipboard
             .set_text(
                 std::borrow::Cow::Owned(item.text().unwrap_or_default()),
@@ -1562,8 +1563,12 @@ impl LinuxClient for X11Client {
                 clipboard::WaitConfig::None,
             )
             .context("X11: Failed to write to clipboard (clipboard)")
-            .log_with_level(log::Level::Debug);
-        state.clipboard_item.replace(item);
+            .log_with_level(log::Level::Debug)
+            .is_some();
+        if written {
+            state.clipboard_item.replace(item);
+        }
+        written
     }
 
     fn read_from_primary(&self) -> Option<crate::ClipboardItem> {

@@ -49,14 +49,18 @@ details:not([open]) > :not(summary) { display: none; }
 [contenteditable="false"] { cursor: default; }
 summary { display: list-item; list-style-type: disclosure-closed; list-style-position: inside; cursor: default; }
 details[open] > summary { list-style-type: disclosure-open; }
-/* Form controls as Chrome draws them unstyled (Tailwind's preflight resets all of this). */
-input, textarea, select, button { font-size: 13.333px; color: #000; }
-input, textarea, select { border: 1px solid #767676; border-radius: 2px; background-color: #fff; }
+/* Form controls as Chrome draws them unstyled (Tailwind's preflight resets all of this).
+   The colors follow the element's used color scheme: dark only when that scheme includes
+   dark (`color-scheme: dark`, or `light dark` under a dark system). `normal` stays light —
+   this sheet does not opt the document in, so a dark system alone must not flip controls
+   on a hardcoded light background. */
+input, textarea, select, button { font-size: 13.333px; color: light-dark(#000, #fff); }
+input, textarea, select { border: 1px solid #767676; border-radius: 2px; background-color: light-dark(#fff, #3b3b3b); }
 input, textarea { padding: 1px 2px; }
 textarea { font-family: monospace; }
-button { border: 1px solid #767676; border-radius: 3px; background-color: #efefef; padding: 1px 6px; }
-button:disabled, input:disabled, select:disabled, textarea:disabled { color: rgba(16, 16, 16, .3); border-color: rgba(118, 118, 118, .3); }
-button:disabled { background-color: rgba(239, 239, 239, .3); }
+button { border: 1px solid #767676; border-radius: 3px; background-color: light-dark(#efefef, #6b6b6b); padding: 1px 6px; }
+button:disabled, input:disabled, select:disabled, textarea:disabled { color: light-dark(rgba(16, 16, 16, .3), rgba(255, 255, 255, .3)); border-color: rgba(118, 118, 118, .3); }
+button:disabled { background-color: light-dark(rgba(239, 239, 239, .3), rgba(107, 107, 107, .3)); }
 progress, meter { display: inline-block; block-size: 1em; vertical-align: -0.2em; }
 progress { inline-size: 10em; }
 meter { inline-size: 5em; }
@@ -73,7 +77,7 @@ hr { border-top: 1px solid #ccc; margin: .5em 0; }
 /* Head-only elements render nowhere; React 19 leaves <title>/<meta> where components put them. */
 [hidden], head, title, meta, link, base, template, noscript, style, script { display: none; }
 /* Chrome's dialog: centered when shown, in the top layer over a backdrop when modal. */
-dialog { position: absolute; left: 0; right: 0; margin: auto; border: solid; padding: 1em; background-color: white; color: black; width: fit-content; height: fit-content; }
+dialog { position: absolute; left: 0; right: 0; margin: auto; border: solid; padding: 1em; background-color: Canvas; color: CanvasText; width: fit-content; height: fit-content; }
 dialog:not([open]) { display: none; }
 dialog:modal { position: fixed; top: 0; bottom: 0; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); overflow: auto; }
 dialog::backdrop { background-color: rgba(0, 0, 0, .1); }

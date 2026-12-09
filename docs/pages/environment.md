@@ -20,7 +20,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | `innerWidth`, `innerHeight` | The window's content size (1024×768 until the first layout) |
 | `scrollX`, `scrollY`, `pageXOffset`, `pageYOffset` | How far `<body>` has scrolled within the window |
 | `resize` event | Fires after each layout that changes the window size, including once right after the first |
-| `appearance` event | Fires when the macOS appearance switches between light and dark |
+| `appearance` event | Fires when the system appearance switches between light and dark: the macOS appearance, or on Linux the desktop color scheme from the XDG settings portal (with the GTK theme name as a fallback when the portal has no color-scheme) |
 | `popstate` event | Fires on `history.back()`, `forward()` and `go()` |
 | `matchMedia(query)` | See below |
 | `getComputedStyle(el)` | See below |
@@ -33,6 +33,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | `localStorage` | Persistent. See below. |
 | `location`, `history` | An in-memory history. See below. |
 | `navigator.language` | `"en-US"` unless something set it |
+| `navigator.clipboard` | `writeText(text)` and `readText()` settle with promises over the system clipboard (`readText()` is `""` when nothing readable is there); `write(items)`/`read()` take and return `ClipboardItem`s. The plain-text form reaches the system clipboard; an HTML form is remembered by the app and comes back from `read()` only while the system text is still the one this app wrote, so other apps see plain text only |
 | `Image` | An `<img>` element: loads its `src`, fires `load` or `error`, and reports `naturalWidth`/`naturalHeight` |
 | `WebGLRenderingContext`, `WebGL2RenderingContext` | And the `WebGL*` object classes, for `instanceof` checks. See [Elements: canvas](elements.html#canvas). |
 
@@ -40,7 +41,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 
 | Query | `matches` |
 | --- | --- |
-| `(prefers-color-scheme: dark)` / `(prefers-color-scheme: light)` | Follows the macOS appearance, and listeners hear changes |
+| `(prefers-color-scheme: dark)` / `(prefers-color-scheme: light)` | Follows the system appearance (the `appearance` event above), and listeners hear changes |
 | `(hover: hover)`, `(pointer: fine)`, and `any-` forms | `true`, because a desktop pointer is a mouse |
 | Anything else | `false` |
 
@@ -127,5 +128,5 @@ Libraries test values with `instanceof`, so the environment defines these classe
 ## What isn't there
 
 - Bun already provides `fetch`, `URL`, `TextEncoder`, `crypto`, timers, `EventTarget`, `Event`, `AbortController`, `structuredClone`, `WebSocket`, `Worker` and `BroadcastChannel`, so the environment leaves them alone.
-- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter), `sessionStorage`, `navigator.clipboard`, or `Notification`. `IntersectionObserver` exists, but only the window is supported as its root and root margins/thresholds are approximate.
+- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter), `sessionStorage`, or `Notification`. `IntersectionObserver` exists, but only the window is supported as its root and root margins/thresholds are approximate.
 - Bun's `alert()`, `confirm()` and `prompt()` read from the terminal, not the window. Use [`dialog.showMessageBox`](dialogs.html#showmessagebox) instead.

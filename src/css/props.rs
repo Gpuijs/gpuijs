@@ -49,7 +49,7 @@ use lightningcss::properties::text::{
     WhiteSpace as CssWhiteSpace,
 };
 use lightningcss::properties::transform::{Rotate, Scale, Transform, Translate};
-use lightningcss::properties::ui::{ColorOrAuto, CursorKeyword};
+use lightningcss::properties::ui::{ColorOrAuto, ColorScheme as CssColorScheme, CursorKeyword};
 use lightningcss::stylesheet::PrinterOptions;
 use lightningcss::traits::{Parse, ToCss};
 use lightningcss::values::angle::Angle;
@@ -132,6 +132,14 @@ pub struct Ctx {
     pub rtl: bool,
     pub vw: f32,
     pub vh: f32,
+    /// Whether the media preference is dark (`prefers-color-scheme`): what an element
+    /// supporting both schemes in its `color-scheme` uses. `normal` (neither) is light:
+    /// the system preference alone never flips it to dark.
+    pub media_dark: bool,
+    /// Inherited `color-scheme`: the schemes this element supports.
+    pub color_scheme: ColorScheme,
+    /// Whether this element's used color scheme is dark: its `color-scheme` against
+    /// `media_dark`. `light-dark()` and the system colors resolve against it.
     pub dark: bool,
     /// The opaque color showing through behind the element.
     pub backdrop: Hsla,
@@ -143,6 +151,28 @@ pub struct Ctx {
 pub enum AppRegion {
     Drag,
     NoDrag,
+}
+
+/// The schemes an element supports, from its `color-scheme`; neither flag is `normal`
+/// (or `only` on its own: there is no UA scheme here for `only` to forbid overriding).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ColorScheme {
+    pub light: bool,
+    pub dark: bool,
+}
+
+impl ColorScheme {
+    /// The used scheme: a lone supported scheme wins; supporting both follows the
+    /// media preference, as `color-scheme: light dark` does. Neither (`normal`) is
+    /// always light — dark requires opting in with `dark` or `light dark`, so the
+    /// system preference cannot flip controls on a hardcoded light background.
+    pub fn used_dark(self, preferred_dark: bool) -> bool {
+        match (self.light, self.dark) {
+            (false, true) => true,
+            (true, true) => preferred_dark,
+            _ => false,
+        }
+    }
 }
 
 /// CSS `scrollbar-width` (unknown to lightningcss, read as a custom property).
@@ -1109,15 +1139,29 @@ impl<'f> Builder<'f> {
             Property::Direction(direction) => {
                 self.ctx.rtl = matches!(direction, CssDirection::Rtl);
             }
+            // Early so this element's own `light-dark()`s (its `color` above included)
+            // resolve against its used scheme, whatever the declaration order. The
+            // cascade applies only the winning declaration (see `cascade.rs`).
+            Property::ColorScheme(scheme) => self.apply_color_scheme(*scheme),
             _ => return false,
         }
         true
+    }
+
+    fn apply_color_scheme(&mut self, scheme: CssColorScheme) {
+        self.ctx.color_scheme = ColorScheme {
+            light: scheme.contains(CssColorScheme::Light),
+            dark: scheme.contains(CssColorScheme::Dark),
+        };
+        self.ctx.dark = self.ctx.color_scheme.used_dark(self.ctx.media_dark);
     }
 
     pub fn apply(&mut self, p: &Property) {
         use Property as P;
         match p {
             P::Display(d) => self.display(d),
+            // `apply_early` takes it in the cascade; kept here so a direct `apply` agrees.
+            P::ColorScheme(scheme) => self.apply_color_scheme(*scheme),
             P::AccentColor(value) => {
                 self.ctx.accent = match value {
                     ColorOrAuto::Auto => None,
@@ -1918,8 +1962,7 @@ impl<'f> Builder<'f> {
             | P::FlexAlign(..)
             | P::FlexItemAlign(..)
             | P::FlexLinePack(..)
-            // Only native widgets follow these (`light-dark()` follows the window's appearance).
-            | P::ColorScheme(..)
+            // Only native widgets follow these.
             | P::PrintColorAdjust(..)
             // shortcut: the last line is aligned as the others; MUI sets it on one-line selects.
             | P::TextAlignLast(..)
@@ -2053,6 +2096,7 @@ impl<'f> Builder<'f> {
     fn color_with(&self, c: &CssColor, current: Hsla) -> Option<Hsla> {
         match c {
             CssColor::CurrentColor => Some(current),
+            // Against this element's used scheme (`color-scheme`), not just the media's.
             CssColor::LightDark(light, dark) => {
                 self.color_with(if self.ctx.dark { dark } else { light }, current)
             }

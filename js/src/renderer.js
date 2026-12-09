@@ -1120,7 +1120,7 @@ function matchComplex(node, steps, i = steps.length - 1) {
 
 const PRESSES = new Set(["mousedown", "mouseup", "click"]);
 // Host events that aren't input; the rest get a `settled` once handled (`NOT_INPUT` in src/render.rs).
-const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "window", "app", "media"]);
+const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media"]);
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
 const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);

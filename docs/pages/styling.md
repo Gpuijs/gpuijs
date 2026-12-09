@@ -57,7 +57,7 @@ MUI's CSS variables mode and many theme libraries write an attribute on `<html>`
 
 ### Following the system
 
-`@media (prefers-color-scheme: dark)` matches the macOS appearance and updates live when it changes. So do `light-dark()` colors and `matchMedia("(prefers-color-scheme: dark)")`, whose listeners hear changes. In code, [`prefersDark()`](api.html#prefersdark) reads it, and `window` hears an `appearance` event when it changes.
+`@media (prefers-color-scheme: dark)` matches the macOS appearance and updates live when it changes. So does `matchMedia("(prefers-color-scheme: dark)")`, whose listeners hear changes. (`light-dark()` colors follow the element's used `color-scheme` instead: dark only under `color-scheme: dark` or `light dark`.) In code, [`prefersDark()`](api.html#prefersdark) reads it, and `window` hears an `appearance` event when it changes.
 
 ```ts
 const sync = () => setRootClass(prefersDark() ? "dark" : "")
