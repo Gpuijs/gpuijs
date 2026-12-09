@@ -107,7 +107,7 @@ The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are rea
 
 ## Generated content
 
-`::before` and `::after` with a string `content` generate a box, styled from the element's rules. Counters, `attr()` and image content generate nothing. `::placeholder` takes its `color`, `opacity` and font properties on an empty text field (inheriting the field's color at half opacity when it sets no color), and `::selection` colors selected text in fields and editable content. Other pseudo-elements (`::marker`, `::-webkit-scrollbar`) have no box to style and are skipped.
+`::before` and `::after` with a string `content` generate a box, styled from the element's rules. `content` strings mix `attr()` and `counter()`/`counters()` values, resolved in document order against `counter-reset` and `counter-increment`; image content generates nothing. `::placeholder` takes its `color`, `opacity` and font properties on an empty text field (inheriting the field's color at half opacity when it sets no color), and `::selection` colors selected text in fields and editable content. A list item's `::marker` takes its `color` and font properties for the marker text, and a string `content` re-labels the marker. `::-webkit-scrollbar`, `-thumb` and `-track` style the overlay scrollbars; see [CSS](css.html).
 
 ## Links
 

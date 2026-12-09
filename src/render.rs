@@ -1591,8 +1591,12 @@ impl Root {
             Some((marker, true)) => {
                 el.style().display = Some(gpui::Display::Flex);
                 let content = self.children(div().id(("list-item", id)).flex_1().min_w_0(), id, c.disp);
+                let mut m = div().flex_none().whitespace_nowrap();
+                if let Some(t) = c.marker.as_ref().and_then(|m| m.text.clone()) {
+                    *m.text_style() = Some(t);
+                }
                 el.items_baseline()
-                    .child(div().flex_none().whitespace_nowrap().child(marker))
+                    .child(m.child(marker))
                     .child(content)
             }
             _ => self.children(el, id, c.disp),
@@ -3420,7 +3424,11 @@ impl Root {
         }
         if let Some((marker, false)) = self.marker(id) {
             // An outside marker ends where the item's box begins.
-            let mut m = div().absolute().top_0().whitespace_nowrap().child(marker);
+            let mut m = div().absolute().top_0().whitespace_nowrap();
+            if let Some(t) = self.styles.get(&id).and_then(|c| c.marker.as_ref()).and_then(|m| m.text.clone()) {
+                *m.text_style() = Some(t);
+            }
+            let mut m = m.child(marker);
             m.style().inset.right = Some(gpui::relative(1.).into());
             el = el.child(m);
         }
@@ -4013,7 +4021,15 @@ impl Root {
             .filter(|k| self.styles.get(k).is_some_and(|s| s.list.item && s.disp != Disp::None))
             .count() as i32;
         let value = self.tree.get(id).props.attrs.get("value").and_then(|v| v.trim().parse().ok());
-        Some((marker.label(value.unwrap_or(start + before))?, inside))
+        let mut label = marker.label(value.unwrap_or(start + before))?;
+        // `::marker { content: "…" }` re-labels the marker, as in a browser.
+        if let Some(c) = self.styles.get(&id)
+            && let Some(m) = &c.marker
+            && let Some(content) = &m.content
+        {
+            label = content.clone();
+        }
+        Some((label, inside))
     }
 
     /// Inline text in `id` that one gpui text can't draw: another font size or family, raised

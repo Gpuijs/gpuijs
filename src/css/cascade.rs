@@ -21,6 +21,15 @@ use super::{
 use crate::transition::{Animation, Look, Transition};
 use crate::tree::{HTML, IdMap, IdSet, Tree};
 
+/// A list item's `::marker` style (see `Computed::marker`): the text refinement to merge over
+/// the item's own (color, font family, weight, size), and a plain-string `content` replacing
+/// the `list-style-type` label when the rule sets one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MarkerStyle {
+    pub text: Option<TextStyleRefinement>,
+    pub content: Option<String>,
+}
+
 /// A text field's `::placeholder` style: the color to draw placeholder text in (the rule's, or
 /// the field's when the rule sets none), the effective opacity to apply to it, and the rule's
 /// font refinement (`font-family`/`size`/`weight`/`style` it set), if any.
@@ -135,6 +144,9 @@ pub struct Computed {
     pub order: i32,
     /// A text field's `::placeholder` style.
     pub placeholder: Option<PlaceholderStyle>,
+    /// A list item's `::marker` style: color and font size for the marker text, and a `content`
+    /// string replacing the `list-style-type` label when the rule sets one.
+    pub marker: Option<MarkerStyle>,
     /// `::selection`'s (text color, background) for selected text in this subtree, inherited
     /// like `color`; `None` is the platform highlight. When a rule matched, the text color is
     /// `Some` (the rule's, or the element's when it sets none) and the background is the rule's
@@ -724,7 +736,7 @@ impl Walk<'_> {
         let node = self.tree.get(id);
         let mut base = Vec::new();
         let mut stateful = Vec::new();
-        let mut pseudo: [Vec<&Entry>; 8] = Default::default();
+        let mut pseudo: [Vec<&Entry>; 9] = Default::default();
         for e in self
             .sheet
             .candidates(&node.tag, node.props.id.as_deref(), &node.classes)
@@ -906,6 +918,7 @@ impl Walk<'_> {
             bg_layers,
             order,
             placeholder: None,
+            marker: None,
             selection: inherited.selection,
             backdrop_box: None,
             webkit_scrollbar: None,
@@ -929,6 +942,14 @@ impl Walk<'_> {
             let set_color = c.style.text.as_ref().and_then(|t| t.color);
             let opacity = c.style.opacity.or_else(|| set_color.is_none().then_some(0.5));
             PlaceholderStyle { color: set_color.unwrap_or(c.inherited.color), opacity, text: c.style.text.clone() }
+        });
+        // `::marker` colors, sizes and can re-label the item's marker text. Only color,
+        // font-size and a plain-string content carry over — the marker is drawn as text
+        // inside the item, not as a box of its own.
+        let marker_rules = &pseudo[Pseudo::Marker as usize];
+        computed.marker = (!marker_rules.is_empty()).then(|| {
+            let c = self.memo_cascade(marker_rules, &None, &inherited);
+            MarkerStyle { text: c.style.text.clone(), content: c.content.clone() }
         });
         let backdrop = &pseudo[Pseudo::Backdrop as usize];
         computed.backdrop_box = (node.tag == "dialog" && !backdrop.is_empty())
@@ -1412,6 +1433,7 @@ fn generated(c: Cascaded) -> Computed {
         bg_layers: c.bg_layers,
         order: c.order,
         placeholder: None,
+        marker: None,
         selection: c.inherited.selection,
         backdrop_box: None,
         webkit_scrollbar: None,
