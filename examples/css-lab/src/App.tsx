@@ -207,6 +207,8 @@ const pages: Record<string, ReactNode> = {
       <Cell name="inline bg + padding"><div className="lorem">a <span style={{ background: '#fde68a', padding: '2px 6px', borderRadius: 4 }}>highlighted span</span> in text that wraps along</div></Cell>
       <Cell name="mixed sizes inline"><div>small <span style={{ fontSize: 22 }}>BIG</span> small</div></Cell>
       <Cell name="inline font-family"><div>plain <span style={{ fontFamily: 'ui-monospace, monospace' }}>mono</span> plain</div><div><span style={{ fontFamily: 'Georgia, serif' }}>serif only</span></div></Cell>
+      <Cell name="@font-face woff2 (local file)"><div style={{ fontFamily: "'Dancing Script', cursive", fontSize: 21 }}>Dancing glyphs 123</div></Cell>
+      
       <Cell name="inline bold/color/link"><div className="lorem">plain <b>bold</b> <span style={{ color: '#dc2626' }}>red</span> <a href="#x">a link</a></div></Cell>
       <Cell name="word-break: break-all"><div style={{ wordBreak: 'break-all', fontSize: 12 }}>Supercalifragilisticexpialidocious</div></Cell>
       <Cell name="overflow-wrap: anywhere"><div style={{ overflowWrap: 'anywhere', fontSize: 12, width: 90 }}>https://example.com/a/very/long/path</div></Cell>
