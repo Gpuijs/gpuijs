@@ -121,7 +121,7 @@ for (const type of ["toggle", "cancel", "close", "load"]) {
 HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
 // React prop -> attribute, for attributes selectors or the host read.
-const ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+const ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
 // Attribute name -> canonical prop key (the one get/set/removeAttribute use).
 const ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
 // Prop spellings frameworks disagree on (React `rowSpan`, Vue/Solid `rowspan`): the other input lands on the canonical prop.
@@ -1109,7 +1109,14 @@ function reflectedSpan(n, prop) {
   return Math.min(v, SPAN_LIMITS[prop]);
 }
 function setReflectedSpan(n, prop, v) {
-  n.setAttribute(prop.toLowerCase(), typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : v);
+  // WebIDL unsigned long conversion (`>>> 0` is exactly it: ToNumber, truncate toward zero,
+  // mod 2^32, NaN/±∞ → 0, Symbol/BigInt throw), then reflection's range check (a value above
+  // 2^31−1 keeps the default 1, so negatives read 1 as in browsers), then the clamp above:
+  // the host table parser reads the stored string strictly, so it must be the canonical
+  // integer the getter reports (`"2.5"` stores `"2"`, `colSpan` 0/NaN stores `"1"`).
+  const u = v >>> 0;
+  const value = u > 2147483647 ? 1 : u === 0 ? (prop === "colSpan" ? 1 : 0) : Math.min(u, SPAN_LIMITS[prop]);
+  n.setAttribute(prop.toLowerCase(), value);
 }
 // A boolean prop or attribute is on: React's `true`, or a script's `disabled=""`.
 const on = (v) => v === "" || Boolean(v);

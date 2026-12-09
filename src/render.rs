@@ -29,7 +29,7 @@ use crate::css::cascade::{
     Changes, Computed, PSEUDO, PSEUDO_TEXT, StyleCache, pseudo_id, restyle_in_place,
 };
 use crate::css::props::{AppRegion, Disp, GENERATED, REM, TableRole, Ws, counter_style};
-use crate::css::{Env, Pseudo, Stylesheet, warn_once};
+use crate::css::{Env, FontFace, Pseudo, Stylesheet, warn_once};
 use crate::cull::{self, Cull, Kid, List};
 use crate::editing::{self, Segment};
 use crate::input::TextInput;
@@ -317,12 +317,21 @@ pub struct Root {
     bridge: Bridge,
     /// Fonts' `1ch` as a fraction of their size (`None`: not installed), looked up as the cascade asks.
     font_ch: RefCell<HashMap<String, Option<f32>>>,
-    /// `@font-face` srcs this window already tried (loaded or not), plus the fallback srcs a
-    /// loaded face never needed, so a re-parsed stylesheet (injected `<style>`s restyle from the
-    /// app sheet) never loads or adds the same font twice, and a later pass never registers a
-    /// fallback beside the src that already loaded.
+    /// `@font-face` srcs this window already tried (loaded or a failure to read/parse/register):
+    /// a src is attempted once, so a re-parsed stylesheet (injected `<style>`s restyle from the
+    /// app sheet) never retries a corrupt src. A face's untried fallbacks are *not* marked here
+    /// (see `fonts_done`), so another face sharing one can still load it.
     /// A media-gated face tries none of its srcs until its media matches, so it can register later.
     fonts_tried: HashSet<String>,
+    /// Srcs successfully registered with the text system (a subset of `fonts_tried`): another
+    /// face listing one reuses it — fontdb does not dedupe, so registering the same bytes again
+    /// would add a duplicate face — and still counts as loaded for that face.
+    fonts_loaded: HashSet<String>,
+    /// Faces (by content key, see `font_face_key`) one of whose srcs loaded, so a later pass
+    /// never registers a fallback beside the src that loaded, merging a second font into the
+    /// family. Per-face, unlike `fonts_tried`: a fallback shared with a different face stays
+    /// available to that face.
+    fonts_done: HashSet<String>,
     inputs: IdMap<Input>,
     /// `<canvas>` pixels, as JS last sent them.
     canvases: IdMap<Arc<RenderImage>>,
@@ -558,6 +567,8 @@ impl Root {
             bridge,
             font_ch: RefCell::default(),
             fonts_tried: HashSet::default(),
+            fonts_loaded: HashSet::default(),
+            fonts_done: HashSet::default(),
             inputs: IdMap::default(),
             canvases: IdMap::default(),
             stale_images: Vec::new(),
@@ -725,14 +736,27 @@ impl Root {
             }
             let mut loaded = false;
             let mut error = None;
-            while let Some(src) = claim_font_src(&mut self.fonts_tried, &face.srcs) {
+            while let Some(claim) = claim_font_src(
+                &mut self.fonts_tried,
+                &self.fonts_loaded,
+                &self.fonts_done,
+                &face,
+            ) {
+                // An already-registered src serves this face too, without registering it again.
+                let src = match claim {
+                    FontClaim::Reuse => {
+                        loaded = true;
+                        break;
+                    }
+                    FontClaim::Load(src) => src,
+                };
                 let Some(bytes) = font_bytes(&src) else {
                     continue;
                 };
                 match text.add_fonts(vec![std::borrow::Cow::Owned(bytes)]) {
                     Ok(()) => {
+                        self.fonts_loaded.insert(src);
                         loaded = true;
-                        finish_font_face(&mut self.fonts_tried, &face.srcs);
                         break;
                     }
                     Err(e) => error = Some(e.to_string()),
@@ -744,6 +768,7 @@ impl Root {
                 }
                 continue;
             }
+            finish_font_face(&mut self.fonts_done, &face);
             // A family asked about before this face arrived was cached as missing.
             self.font_ch.borrow_mut().remove(&face.family);
             if !text.all_font_names().iter().any(|n| n == &face.family) {
@@ -4316,7 +4341,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, finish_font_face, fixed_order, font_bytes, inline_font_differs, layer_z, place_table_cells, reported_padding, sfnt_bytes, table_group_ends, valid_sfnt, z_priority};
+    use super::{FontClaim, FontFace, Paragraph, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, finish_font_face, fixed_order, font_bytes, inline_font_differs, layer_z, place_table_cells, reported_padding, sfnt_bytes, table_group_ends, valid_sfnt, z_priority};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
 
@@ -4591,29 +4616,110 @@ mod tests {
         assert!(!valid_sfnt(&ttc), "ttcf face offset past the bytes");
     }
 
+    fn face(family: &str, srcs: &[&str]) -> FontFace {
+        FontFace {
+            family: family.to_string(),
+            srcs: srcs.iter().map(|s| s.to_string()).collect(),
+            weight: None,
+            style: None,
+            media: Vec::new(),
+        }
+    }
+
     #[test]
     fn a_loaded_face_claims_no_fallback_on_the_next_pass() {
         // The first src loads; the fallback was for that face only, so a later pass (a
-        // resize re-registers) must not register it beside the src that loaded.
-        let srcs = vec!["good.woff".to_string(), "backup.ttf".to_string()];
-        let mut tried = std::collections::HashSet::new();
-        assert_eq!(claim_font_src(&mut tried, &srcs).as_deref(), Some("good.woff"));
-        finish_font_face(&mut tried, &srcs);
-        assert_eq!(claim_font_src(&mut tried, &srcs), None, "the fallback stays unregistered");
+        // resize re-registers) must not register it beside the src that loaded. It is
+        // also never marked tried, which is what lets another face load it (next test).
+        let a = face("A", &["good.woff", "backup.ttf"]);
+        let (mut tried, mut loaded, mut done) = (
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        );
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            Some(FontClaim::Load("good.woff".to_string()))
+        );
+        loaded.insert("good.woff".to_string());
+        finish_font_face(&mut done, &a);
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            None,
+            "the fallback stays unregistered"
+        );
+        assert!(!tried.contains("backup.ttf"), "the fallback was never claimed");
     }
 
     #[test]
     fn a_failed_src_falls_through_once_and_is_never_retried() {
-        let srcs = vec!["corrupt.ttf".to_string(), "good.ttf".to_string()];
-        let mut tried = std::collections::HashSet::new();
-        assert_eq!(claim_font_src(&mut tried, &srcs).as_deref(), Some("corrupt.ttf"));
+        let a = face("A", &["corrupt.ttf", "good.ttf"]);
+        let (mut tried, mut loaded, mut done) = (
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        );
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            Some(FontClaim::Load("corrupt.ttf".to_string()))
+        );
         // The corrupt src failed, so the next candidate is claimed in the same pass.
-        assert_eq!(claim_font_src(&mut tried, &srcs).as_deref(), Some("good.ttf"));
-        finish_font_face(&mut tried, &srcs);
-        assert_eq!(claim_font_src(&mut tried, &srcs), None);
-        // And no later face listing the corrupt src retries loading it.
-        let other = vec!["corrupt.ttf".to_string()];
-        assert_eq!(claim_font_src(&mut tried, &other), None);
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            Some(FontClaim::Load("good.ttf".to_string()))
+        );
+        loaded.insert("good.ttf".to_string());
+        finish_font_face(&mut done, &a);
+        assert_eq!(claim_font_src(&mut tried, &loaded, &done, &a), None);
+        // And no later face listing the corrupt src retries loading it (it never loaded,
+        // so there is nothing to reuse either).
+        let other = face("B", &["corrupt.ttf"]);
+        assert_eq!(claim_font_src(&mut tried, &loaded, &done, &other), None);
+    }
+
+    #[test]
+    fn a_src_shared_across_faces_loads_once_and_serves_each_face() {
+        // Face A loads `main.woff`; its fallback `shared.ttf` is that face's alone, so a
+        // different face listing `shared.ttf` (another family or weight sharing the file)
+        // still loads it — marking it tried when A finished (the old behavior) blocked B.
+        // A third face then reuses the registered bytes instead of registering them again.
+        let a = face("A", &["main.woff", "shared.ttf"]);
+        let b = face("B", &["shared.ttf"]);
+        let c = face("C", &["shared.ttf"]);
+        let (mut tried, mut loaded, mut done) = (
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        );
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            Some(FontClaim::Load("main.woff".to_string()))
+        );
+        loaded.insert("main.woff".to_string());
+        finish_font_face(&mut done, &a);
+        assert!(!tried.contains("shared.ttf"), "A finishing did not claim its fallback");
+
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &b),
+            Some(FontClaim::Load("shared.ttf".to_string()))
+        );
+        loaded.insert("shared.ttf".to_string());
+        finish_font_face(&mut done, &b);
+
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &c),
+            Some(FontClaim::Reuse),
+            "already registered: serves C without registering again"
+        );
+        finish_font_face(&mut done, &c);
+
+        // Every finished face stays finished, and reuse claims nothing past the reused src.
+        for f in [&a, &b, &c] {
+            assert_eq!(claim_font_src(&mut tried, &loaded, &done, f), None);
+        }
+        let d = face("D", &["shared.ttf", "extra.ttf"]);
+        assert_eq!(claim_font_src(&mut tried, &loaded, &done, &d), Some(FontClaim::Reuse));
+        assert!(!tried.contains("extra.ttf"), "D's fallback was not claimed past the reuse");
     }
 
     #[test]
@@ -5067,23 +5173,55 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The face's next src not tried yet, marked tried whether it loads or not: a failed src falls
-/// through to the next in the same pass and is never retried, and `None` once every src was
-/// tried or a sibling src already loaded (see `finish_font_face`).
-fn claim_font_src(tried: &mut HashSet<String>, srcs: &[String]) -> Option<String> {
-    for src in srcs {
+/// A face's identity for "already loaded" purposes: its whole descriptor (family, srcs, weight,
+/// style, media), so a re-parsed stylesheet still recognizes it even if faces moved or one was
+/// removed, while the same file at another weight or behind another `@media` is its own face.
+fn font_face_key(face: &FontFace) -> String {
+    format!("{face:?}")
+}
+
+/// What a face's next src needs (see `claim_font_src`).
+#[derive(Debug, PartialEq)]
+enum FontClaim {
+    /// Register this src, claimed in `tried`: it is attempted once, whether it loads or not.
+    Load(String),
+    /// A src already registered (`loaded`) serves this face too: it counts as loaded for the
+    /// face without registering the same bytes again (fontdb does not dedupe).
+    Reuse,
+}
+
+/// The face's next action, in `src` order: `Reuse` at the first already-registered src, else
+/// the first src not tried yet, marked tried whether it loads or not (a failed src falls
+/// through to the next in the same pass and is never retried, by any face). `None` once the
+/// face already loaded (`done`, see `finish_font_face`) or every src was tried and failed —
+/// the face's remaining fallbacks are never claimed, but they stay untried for other faces
+/// that list them, unlike the one global `tried` set this used to also record them in.
+fn claim_font_src(
+    tried: &mut HashSet<String>,
+    loaded: &HashSet<String>,
+    done: &HashSet<String>,
+    face: &FontFace,
+) -> Option<FontClaim> {
+    if done.contains(&font_face_key(face)) {
+        return None;
+    }
+    for src in &face.srcs {
+        if loaded.contains(src) {
+            return Some(FontClaim::Reuse);
+        }
         if tried.insert(src.clone()) {
-            return Some(src.clone());
+            return Some(FontClaim::Load(src.clone()));
         }
     }
     None
 }
 
-/// Marks every src of a face one of whose srcs loaded: the rest were fallbacks for that face
-/// only, so a later pass (a resize re-registers media-gated faces) must never register one
-/// beside the src that loaded, merging a second font into the family.
-fn finish_font_face(tried: &mut HashSet<String>, srcs: &[String]) {
-    tried.extend(srcs.iter().cloned());
+/// Marks a face one of whose srcs loaded (registered, or reused): a later pass (a resize
+/// re-registers media-gated faces) must never register one of its fallbacks beside the src
+/// that loaded, merging a second font into the family. Per-face only — the fallbacks
+/// themselves are not marked tried, so a different face sharing one can still load it.
+fn finish_font_face(done: &mut HashSet<String>, face: &FontFace) {
+    done.insert(font_face_key(face));
 }
 
 /// A `@font-face` `src` url() as font bytes: a `data:` URL's, or a local file's (see `css_asset`:

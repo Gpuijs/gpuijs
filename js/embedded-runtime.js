@@ -16707,7 +16707,7 @@ for (const type of ["toggle", "cancel", "close", "load"]) {
 }
 HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
-var ATTRS2 = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+var ATTRS2 = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
 var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
 var PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor" };
 var PROP_SPELLINGS = {};
@@ -17721,7 +17721,9 @@ function reflectedSpan(n, prop) {
   return Math.min(v, SPAN_LIMITS[prop]);
 }
 function setReflectedSpan(n, prop, v) {
-  n.setAttribute(prop.toLowerCase(), typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : v);
+  const u = v >>> 0;
+  const value = u > 2147483647 ? 1 : u === 0 ? prop === "colSpan" ? 1 : 0 : Math.min(u, SPAN_LIMITS[prop]);
+  n.setAttribute(prop.toLowerCase(), value);
 }
 var on = (v) => v === "" || Boolean(v);
 var TextNode = {

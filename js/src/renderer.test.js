@@ -995,6 +995,52 @@ test("a React cell's colSpan/rowSpan are numbers too", async () => {
   expect(el.getAttribute("colspan")).toBe("4");
 });
 
+test("assigning to colSpan/rowSpan stores the WebIDL-canonical integer, not the raw string", async () => {
+  // An unsigned-long IDL setter converts first (ToNumber, truncate, mod 2^32, NaN → 0) and
+  // stores that canonical string: `cell.colSpan = "2.5"` must leave `colspan="2"` for the
+  // host table parser, which parses strictly and would otherwise reject `"2.5"` as one column.
+  const { r } = setup(h("div", null));
+  await tick();
+  const td = r.createElement("td");
+  td.colSpan = "2.5";
+  expect(td.getAttribute("colspan")).toBe("2");
+  expect(td.colSpan).toBe(2);
+  td.rowSpan = "2.5";
+  expect(td.getAttribute("rowspan")).toBe("2");
+  expect(td.rowSpan).toBe(2);
+  td.colSpan = 2.5;
+  expect(td.getAttribute("colspan")).toBe("2");
+  // NaN converts to 0, then the span's minimum applies (1 for colSpan, a real 0 for rowSpan).
+  td.colSpan = NaN;
+  expect([td.getAttribute("colspan"), td.colSpan]).toEqual(["1", 1]);
+  td.rowSpan = NaN;
+  expect([td.getAttribute("rowspan"), td.rowSpan]).toEqual(["0", 0]);
+  td.colSpan = "nope";
+  expect([td.getAttribute("colspan"), td.colSpan]).toEqual(["1", 1]);
+  // A negative converts mod 2^32 and is out of the reflected setter's range, keeping the
+  // default 1 — as in browsers, where it reads (and stores) 1, never a huge span.
+  td.colSpan = -1;
+  expect([td.getAttribute("colspan"), td.colSpan]).toEqual(["1", 1]);
+  td.colSpan = 0;
+  expect([td.getAttribute("colspan"), td.colSpan]).toEqual(["1", 1]);
+  td.rowSpan = 0;
+  expect([td.getAttribute("rowspan"), td.rowSpan]).toEqual(["0", 0]);
+  // Over the limits the stored string is the clamped value the getter reports.
+  td.colSpan = 2000;
+  expect([td.getAttribute("colspan"), td.colSpan]).toEqual(["1000", 1000]);
+  td.rowSpan = 70000;
+  expect([td.getAttribute("rowspan"), td.rowSpan]).toEqual(["65534", 65534]);
+});
+
+test("a React cell assigned a string span stores the canonical integer too", async () => {
+  let el;
+  setup(h("td", { ref: (n) => (el = n) }));
+  await tick();
+  el.colSpan = "2.5";
+  expect(el.getAttribute("colspan")).toBe("2");
+  expect(el.colSpan).toBe(2);
+});
+
 test("lowercase rowspan/colspan props are the rowspan/colspan attributes", async () => {
   let box, el;
   const { sent } = setup(
@@ -1044,6 +1090,55 @@ test("a lowercase tabindex prop and the tabIndex property share one attribute", 
   el.removeAttribute("tabindex");
   expect(el.getAttribute("tabindex")).toBeNull();
   expect(el.tabIndex).toBe(-1);
+});
+
+test("tabIndex reaches the host as tabindex on HTML and SVG elements, never tab-index", async () => {
+  // The canonical prop is `tabIndex` (DOM bookkeeping), but the wire/host attribute must be
+  // the spec name `tabindex`: the host matches `[tabindex]` against the wire attrs, and an
+  // SVG element's attrs are also serialized verbatim into its markup. `tab-index` (what
+  // kebab-casing the canonical prop gives) matches neither.
+  let g;
+  const { sent } = setup(
+    h(
+      "div",
+      null,
+      h("li", { tabIndex: -1 }, "x"),
+      h("svg", null, h("g", { tabIndex: 0, ref: (n) => (g = n) }, h("circle", { tabindex: 2 }))),
+    ),
+  );
+  await tick();
+  const attrsOf = (tag) =>
+    sent
+      .flatMap((m) => m.ops ?? [])
+      .filter((op) => op.el?.[1] === tag)
+      .map((op) => op.el[2].attrs ?? {});
+  expect(attrsOf("li").some((a) => a.tabindex === "-1")).toBe(true);
+  for (const [tag, value] of [["g", "0"], ["circle", "2"]]) {
+    expect(attrsOf(tag).some((a) => a.tabindex === value && !("tab-index" in a))).toBe(true);
+  }
+  // setAttribute("tabindex") on an SVG element takes the same path to the host.
+  g.setAttribute("tabindex", "7");
+  await tick();
+  const sets = sent
+    .flatMap((m) => m.ops ?? [])
+    .filter((op) => op.set?.[0] === g.hid)
+    .map((op) => op.set[1].attrs ?? {});
+  expect(sets.some((a) => a.tabindex === "7" && !("tab-index" in a))).toBe(true);
+  expect(g.matches("[tabindex]")).toBe(true);
+  expect(g.outerHTML).toContain('tabindex="7"');
+  expect(g.outerHTML).not.toContain("tab-index");
+});
+
+test("colSpan/rowSpan/readOnly/autoPlay keep their spec attribute names on SVG elements", async () => {
+  // These canonical props are already in ATTRS, so the SVG kebab-casing must not leak
+  // `col-span`/`row-span`/`read-only`/`auto-play` onto the wire (the tabIndex bug above).
+  const { sent } = setup(h("svg", null, h("g", { colSpan: 2, rowSpan: 3, readOnly: true, autoPlay: true })));
+  await tick();
+  const attrs = sent
+    .flatMap((m) => m.ops ?? [])
+    .filter((op) => op.el?.[1] === "g")
+    .map((op) => op.el[2].attrs ?? {});
+  expect(attrs).toContainEqual({ colspan: "2", rowspan: "3", readonly: "true", autoplay: "true" });
 });
 
 test("a window key reaches the focused element's handlers, then document", async () => {
