@@ -12417,7 +12417,7 @@ __export(exports_webgl, {
 });
 
 // src/env.js
-import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync5, statSync } from "fs";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync5, statSync as statSync2 } from "fs";
 import os2 from "os";
 import path5 from "path";
 import { DatabaseSync } from "node:sqlite";
@@ -13675,6 +13675,7 @@ function styleToCss(style) {
 }
 
 // src/editing.js
+import { statSync } from "fs";
 var dom = null;
 var isText = (n) => n != null && typeof n.text === "string" && n.tag === undefined && n.nodeType !== 8;
 var kidsOf = (n) => n?.kids ?? [];
@@ -14519,6 +14520,46 @@ var dtFormat = (type) => {
 };
 var DROP_EFFECTS = new Set(["none", "copy", "link", "move"]);
 var EFFECTS_ALLOWED = new Set(["none", "copy", "copyLink", "copyMove", "link", "linkMove", "move", "all", "uninitialized"]);
+function osFileFromPath(path) {
+  const source = String(path);
+  const name = source.split(/[\\/]/).filter(Boolean).pop() ?? source;
+  let stat = null;
+  try {
+    stat = statSync(source);
+  } catch {}
+  const bunFile = () => {
+    try {
+      return globalThis.Bun?.file?.(source) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const initial = bunFile();
+  const type = String(initial?.type ?? "").split(";")[0].trim();
+  const lastModified = stat?.mtimeMs != null ? Math.round(stat.mtimeMs) : initial?.lastModified ?? 0;
+  const size = stat?.isDirectory?.() ? 0 : stat?.size ?? initial?.size ?? 0;
+  let file = null;
+  if (typeof File === "function") {
+    try {
+      file = new File([], name, { type, lastModified });
+    } catch {}
+  }
+  file ??= { name, size: 0, type, lastModified };
+  const read = () => bunFile() ?? { text: async () => "", arrayBuffer: async () => new ArrayBuffer(0), stream: () => new ReadableStream, slice: () => new Blob([]) };
+  Object.defineProperties(file, {
+    size: { value: size, enumerable: true },
+    type: { value: type, enumerable: true },
+    path: { value: source, enumerable: true },
+    text: { value: () => read().text() },
+    arrayBuffer: { value: () => read().arrayBuffer() },
+    stream: { value: (options) => read().stream(options) },
+    slice: { value: (start, end, contentType) => read().slice(start, end, contentType) }
+  });
+  if (typeof file.bytes !== "function") {
+    Object.defineProperty(file, "bytes", { value: async () => new Uint8Array(await read().arrayBuffer()) });
+  }
+  return file;
+}
 
 class DataTransferItemList extends Array {
   add(data, type) {
@@ -14602,9 +14643,34 @@ class DataTransfer {
       const at = this.#items.findIndex((i) => i.type === format);
       if (at >= 0)
         this.#items.splice(at, 1);
+      if (format === "files") {
+        this.files = [];
+        for (let i = this.#items.length - 1;i >= 0; i--)
+          if (this.#items[i].kind === "file")
+            this.#items.splice(i, 1);
+      }
     } else {
       this.#data.clear();
       this.#items.length = 0;
+      this.files = [];
+    }
+  }
+  _setFiles(files) {
+    this.files = files;
+    for (let i = this.#items.length - 1;i >= 0; i--)
+      if (this.#items[i].kind === "file")
+        this.#items.splice(i, 1);
+    for (const file of files) {
+      this.#items.push({
+        kind: "file",
+        type: file.type || "application/octet-stream",
+        getAsFile() {
+          return file;
+        },
+        getAsString(callback) {
+          callback?.("");
+        }
+      });
     }
   }
   _dragMode(mode) {
@@ -14920,6 +14986,8 @@ function createDragSession(hooks) {
     dt._setDropEffect(session.effect);
   }
   function cursor() {
+    if (session.external)
+      return;
     hooks.setCursor?.(session.allowed && session.effect !== "none" ? session.effect : "not-allowed");
   }
   function over(target, msg) {
@@ -14943,7 +15011,8 @@ function createDragSession(hooks) {
     if (target && hooks.isAlive(target))
       noteAllowed(session.dt, msg, send("dragover", target, msg, session.dt), "dragover");
     session.enterAccepted = false;
-    send("drag", session.source, msg, session.dt);
+    if (session.source)
+      send("drag", session.source, msg, session.dt);
     cursor();
   }
   function finish(msg, target, { known = true, bundledClick = false } = {}) {
@@ -14967,8 +15036,10 @@ function createDragSession(hooks) {
     dt._setDropEffect(result);
     dt._dragMode("protected");
     hooks.setCursor?.(null);
-    suppressClick = !bundledClick;
-    hooks.fireDrag("dragend", source, fieldsOf(msg, dt));
+    if (source) {
+      suppressClick = !bundledClick;
+      hooks.fireDrag("dragend", source, fieldsOf(msg, dt));
+    }
     return true;
   }
   return {
@@ -15031,14 +15102,67 @@ function createDragSession(hooks) {
       pending = null;
       dt._setDropEffect("none");
       hooks.setCursor?.(null);
-      suppressClick = true;
-      hooks.fireDrag("dragend", source, fieldsOf(msg, dt, null, { x, y }));
+      if (source) {
+        suppressClick = true;
+        hooks.fireDrag("dragend", source, fieldsOf(msg, dt, null, { x, y }));
+      }
       return true;
     },
     takeSuppressClick() {
       const take = suppressClick;
       suppressClick = false;
       return take;
+    },
+    externalEnter(target, msg, paths) {
+      const files = (paths ?? []).map(osFileFromPath);
+      if (session && !session.external) {
+        pending = null;
+        session = null;
+        suppressClick = false;
+        hooks.setCursor?.(null);
+      }
+      if (session?.external) {
+        session.dt._setFiles(files);
+        over(target ?? session.current, msg);
+        return true;
+      }
+      if (!target || !hooks.isAlive(target))
+        return false;
+      const dt = new DataTransfer;
+      dt._setFiles(files);
+      session = { source: null, external: true, dt, current: null, allowed: false, effect: "none", requested: null, mods: null, enterAccepted: false, x: msg.clientX ?? 0, y: msg.clientY ?? 0 };
+      pending = null;
+      suppressClick = false;
+      over(target, msg);
+      return true;
+    },
+    externalMove(target, msg) {
+      if (!session?.external)
+        return false;
+      over(target ?? session.current, msg);
+      return true;
+    },
+    externalExit(msg) {
+      if (!session?.external)
+        return false;
+      const { dt, current, x, y } = session;
+      session = null;
+      pending = null;
+      dt._setDropEffect("none");
+      dt._dragMode("protected");
+      hooks.setCursor?.(null);
+      if (current && hooks.isAlive(current))
+        hooks.fireDrag("dragleave", current, fieldsOf(msg, dt, null, { x, y }));
+      return true;
+    },
+    externalDrop(target, msg) {
+      if (!session?.external && session)
+        return false;
+      if (!session)
+        this.externalEnter(target, msg, msg.paths);
+      if (!session?.external)
+        return false;
+      return finish(msg, target, { known: true, bundledClick: true });
     },
     reset() {
       pending = null;
@@ -19862,7 +19986,7 @@ function createRenderer(send, sheets) {
   });
   function dragTargetOf(msg) {
     let node = msg.hit != null && instances.get(msg.hit) || (msg.type === "document" ? instances.get(msg.target) ?? body : instances.get(msg.id) ?? body);
-    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup" || msg.type === "document"))
+    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup" || msg.type === "document" || msg.type === "filedrop"))
       node = svgTarget(node, msg.clientX, msg.clientY) ?? node;
     return node;
   }
@@ -19900,6 +20024,19 @@ function createRenderer(send, sheets) {
     }
     if (msg.type === "benchSettle")
       return setTimeout(() => send({ t: "bench", req: msg.req }), 0);
+    if (msg.type === "filedrop") {
+      const target = dragTargetOf(msg);
+      if (msg.phase === "entered")
+        dnd.externalEnter(target, msg, msg.paths);
+      else if (msg.phase === "pending") {
+        if (!dnd.externalMove(target, msg))
+          dnd.externalEnter(target, msg, msg.paths);
+      } else if (msg.phase === "submit")
+        dnd.externalDrop(target, msg);
+      else if (msg.phase === "exited")
+        dnd.externalExit(msg);
+      return;
+    }
     if (captured && !instances.has(captured.hid))
       captured = null;
     if (msg.type === "mousedown") {
@@ -25854,7 +25991,7 @@ for (const type of "input change click keydown keyup focus blur submit selection
     if (url.origin !== g.location.origin)
       return null;
     const file = path5.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
-    return existsSync3(file) && statSync(file).isFile() ? file : null;
+    return existsSync3(file) && statSync2(file).isFile() ? file : null;
   };
   if (nativeFetch) {
     g.fetch = (input, init) => {

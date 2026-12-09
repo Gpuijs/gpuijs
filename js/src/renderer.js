@@ -2710,7 +2710,7 @@ export function createRenderer(send, sheets) {
   // still resolves `id`/`target` as before.
   function dragTargetOf(msg) {
     let node = (msg.hit != null && instances.get(msg.hit)) || (msg.type === "document" ? instances.get(msg.target) ?? body : instances.get(msg.id) ?? body);
-    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup" || msg.type === "document")) node = svgTarget(node, msg.clientX, msg.clientY) ?? node;
+    if (msg.clientX != null && (msg.type === "mousemove" || msg.type === "mouseup" || msg.type === "document" || msg.type === "filedrop")) node = svgTarget(node, msg.clientX, msg.clientY) ?? node;
     return node;
   }
 
@@ -2752,6 +2752,19 @@ export function createRenderer(send, sheets) {
       return send({ t: "bench", req: msg.req, rect });
     }
     if (msg.type === "benchSettle") return setTimeout(() => send({ t: "bench", req: msg.req }), 0);
+    // OS file drops (dnd.js): the host forwards gpui's platform drag steps
+    // instead of the synthetic mouse events it makes from them; the external
+    // session turns each step into dragenter/dragover/dragleave/drop. A pending
+    // step whose enter was missed starts the session here.
+    if (msg.type === "filedrop") {
+      const target = dragTargetOf(msg);
+      if (msg.phase === "entered") dnd.externalEnter(target, msg, msg.paths);
+      else if (msg.phase === "pending") {
+        if (!dnd.externalMove(target, msg)) dnd.externalEnter(target, msg, msg.paths);
+      } else if (msg.phase === "submit") dnd.externalDrop(target, msg);
+      else if (msg.phase === "exited") dnd.externalExit(msg);
+      return;
+    }
     if (captured && !instances.has(captured.hid)) captured = null;
     // HTML5 drag (dnd.js) sees pointer messages before pointer capture rewrites them,
     // with their real targets — the capture node is not the element under the pointer.

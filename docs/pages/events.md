@@ -109,7 +109,22 @@ While dragging, `dragenter`/`dragleave` fire as the element under the pointer ch
 
 DOM listeners (`addEventListener("dragstart", …)` and friends, as Vue, Solid and SortableJS use) receive the same events, bubbling to `document` and `window`. Pointer-capture libraries (dnd-kit, vaul-style drags) are unaffected: they never set `draggable`.
 
-Not in v1: dropping OS files into the window (`dataTransfer.files` is always empty), dragging out to other apps, custom drag images (no drag preview is rendered; `setDragImage` is accepted and ignored), and cross-window drags (a drag stays in the window it started in; a release delivered to another window never drops, and the next press in the source window abandons the stale session). `<img>` and link default-draggable behavior is not implemented — set `draggable` explicitly.
+### Dropping OS files
+
+Dragging files in from the OS file manager (or another app) fires the same `dragenter`/`dragover`/`dragleave`/`drop` sequence as the pointer moves over the window — there is no `dragstart`/`drag`/`dragend`, since the source isn't in the page. The allow-a-drop rule is the same: cancel `dragenter` or `dragover` (`e.preventDefault()`) where a drop should land. Leaving the window fires `dragleave` on the last target and no `drop`.
+
+`dataTransfer.files` carries one `File` per dropped path during the whole drag (so `dragover` handlers can check names and sizes before the drop), `dataTransfer.types` includes `"Files"`, and `dataTransfer.items` has a `kind: "file"` item per file (`getAsFile()`). A `File` reports `name`, `size`, `type` (guessed from the extension) and `lastModified`, and reads lazily from disk — `text()`, `arrayBuffer()`, `stream()` and `slice()` work as usual, without the bytes crossing the host. As a gpuijs extension, `file.path` is the dropped file's source path. The operation is a copy; nothing is moved or deleted. Dropping a directory lists it as an entry whose reads fail.
+
+```tsx
+<div
+  onDragOver={(e) => e.preventDefault()}
+  onDrop={async (e) => {
+    for (const f of e.dataTransfer.files) console.log(f.name, await f.text())
+  }}
+/>
+```
+
+Not in v1: dragging out to other apps, custom drag images (no drag preview is rendered; `setDragImage` is accepted and ignored), and cross-window drags (a drag stays in the window it started in; a release delivered to another window never drops, and the next press in the source window abandons the stale session). `<img>` and link default-draggable behavior is not implemented — set `draggable` explicitly.
 
 ### Events on `document`
 
