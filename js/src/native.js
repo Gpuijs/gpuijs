@@ -486,9 +486,25 @@ function flushUrls() {
 }
 
 app.on("newListener", (type) => {
+  if (type !== "open-url") return;
+  // Connect to the host now, rather than when the first window opens. The host
+  // starts its event loop without waiting for this connection (its bridge
+  // queues anything sent before the socket attaches), but a macOS cold launch
+  // whose first window is created inside this very listener still deadlocked
+  // on the old ordering — host waiting for the connection, connection waiting
+  // for a window, window waiting for the URL the host had not started AppKit
+  // to deliver. Registering the listener is the moment the app says it can
+  // receive URLs, so it is the moment to connect. A failed connect (no socket
+  // in this process, as in a bare `bun app.js`) is left for the first
+  // window/send to report, exactly as before.
+  try {
+    host?.connect?.();
+  } catch {
+    // Retried by the first send; see above.
+  }
   // `newListener` fires before the listener is added; flush on a microtask,
   // once it counts.
-  if (type === "open-url") queueMicrotask(flushUrls);
+  queueMicrotask(flushUrls);
 });
 
 for (const url of argvUrls(process.argv.slice(1))) deliverUrl(url);

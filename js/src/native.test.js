@@ -3,9 +3,11 @@ import { ClipboardItem, Menu, MenuItem, Window, app, argvUrls, attachHost, clipb
 
 const sent = [];
 let started = false;
+let connects = 0;
 attachHost({
   start: () => (started = true),
   started: () => started,
+  connect: () => (connects += 1),
   send: (msg) => sent.push(msg),
   render: () => {},
 });
@@ -199,7 +201,11 @@ test("open-url host events queue until a listener exists, then flush to it", asy
   hostEvent({ t: "event", type: "open-url", url: "myapp://open/1" });
   hostEvent({ t: "event", type: "open-url", url: "myapp://open/2" });
   const heard = [];
+  const connectsBefore = connects;
   app.on("open-url", (event, url) => heard.push([typeof event.preventDefault, url]));
+  // Registering the listener connects to the host at once: the host must not
+  // wait for a first window that a cold macOS link's listener creates itself.
+  expect(connects).toBe(connectsBefore + 1);
   // Flushed on a microtask, once the listener counts.
   await tick();
   expect(heard).toEqual([

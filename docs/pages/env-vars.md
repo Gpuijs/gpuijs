@@ -28,6 +28,8 @@ You don't set these. They're listed to explain what's going on, and for debuggin
 | `GPUIJS_APP_NAME` | CLI, or the packaged host | The app's name, for `app.getName()` and menu role labels |
 | `GPUIJS_BODY_CLASS` | CLI | Classes from `index.html`'s `<body class>`, added to `<body>`. A packaged app has them compiled into its bundle. |
 | `GPUIJS_BUN` | CLI | The Bun executable the host uses to run the bundle in development |
+| `GPUIJS_CLI` | CLI | The `gpuijs.js` script itself; the host names it (with an absolute `GPUIJS_BUN`) in a dev-mode deep-link entry so a click re-runs `gpuijs dev <app-dir>` |
+| `GPUIJS_INDEXEDDB` | App (you set it) | The IndexedDB SQLite file; by default it is under the app's data directory |
 | `GPUIJS_SOCKET` | Host | The Unix socket the app connects to for host-to-app messages |
 | `GPUIJS_IN` | Host | The named pipe the app writes its messages to |
 | `GPUIJS_SYNC` | Host | The named pipe the host answers forced layouts on |

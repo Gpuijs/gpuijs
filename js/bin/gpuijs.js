@@ -28,6 +28,10 @@ mkdirSync(out, { recursive: true });
 const here = import.meta.dir;
 const repo = path.join(here, "../..");
 const env = { ...process.env, GPUIJS_BUN: process.execPath };
+// The host names this script in a dev-mode deep-link entry's Exec line, so a
+// click re-runs `gpuijs dev <app-dir>` (see src/deeplink.rs) instead of
+// launching the bare host without this launch's GPUIJS_* settings.
+env.GPUIJS_CLI = path.join(here, "gpuijs.js");
 const pkg = existsSync(path.join(root, "package.json")) ? await Bun.file(path.join(root, "package.json")).json() : {};
 // `app.getName()`, as Electron takes it from package.json.
 const appName = pkg.gpuijs?.name ?? pkg.productName ?? pkg.name ?? path.basename(root);

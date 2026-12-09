@@ -188,11 +188,31 @@ fn main() -> Result<()> {
         }
         // Dropping `tx` here ends the UI's message stream, which quits the app.
     });
-    let stream = accept(&listener, &mut child);
-    let _ = std::fs::remove_file(&socket);
-    let stream = stream?;
-    let _ = child_tx.send(child);
-    let bridge = Bridge::new(stream);
+    // The event loop starts before JS connects, not after: on macOS a cold
+    // deep link is delivered by AppKit, which only runs inside `run` below,
+    // so waiting for JS's connection first deadlocked an app whose first
+    // window is opened by its `open-url` listener (host waiting for the
+    // connection, JS waiting for the URL). The deferred bridge queues any
+    // event sent before the socket attaches and flushes it in order; JS
+    // connects when its first `open-url` listener registers (native.js), and
+    // at the latest when it first sends. Accepting stays fail-fast on a sidecar
+    // that dies before connecting, just on its own thread now.
+    let (bridge, stream_tx) = Bridge::deferred();
+    std::thread::spawn(move || {
+        match accept(&listener, &mut child) {
+            Ok(stream) => {
+                let _ = std::fs::remove_file(&socket);
+                if stream_tx.send(stream).is_err() {
+                    eprintln!("[gpuijs] js connected after the host stopped listening for it");
+                }
+                let _ = child_tx.send(child);
+            }
+            Err(error) => {
+                eprintln!("[gpuijs] {error:?}");
+                std::process::exit(1);
+            }
+        }
+    });
     let app_name = app.as_ref().map(|a| a.name.clone());
 
     let application = Application::new();
@@ -205,7 +225,11 @@ fn main() -> Result<()> {
     // `open-url` for each. On Linux gpui stores this callback but never invokes it —
     // there the URL arrives as an argv entry instead (see above) — and on macOS it
     // fires only for schemes the bundle declares (`CFBundleURLTypes`, written by
-    // `gpuijs build` from `gpuijs.protocols`) or registered at runtime.
+    // `gpuijs build` from `gpuijs.protocols`) or registered at runtime. The
+    // event loop is already running by the time JS connects (see the deferred
+    // bridge above), so a just-launched app's URL is queued on the bridge and
+    // delivered as soon as JS attaches its socket — and buffered again JS-side
+    // until an `open-url` listener exists.
     let open_urls = bridge.clone();
     application.on_open_urls(move |urls| {
         for url in urls {

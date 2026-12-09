@@ -105,6 +105,10 @@ export function withWindow(win, callback) {
 
 attachHost({
   start: open,
+  // Connects without opening a window: registering an `open-url` listener calls
+  // this (native.js), so a cold deep link can be delivered to a listener that
+  // opens the first window itself.
+  connect: connectOnce,
   started: () => !!send,
   windowStarted: (id) => opened.has(id),
   // The window whose renderer scope this code is running in (see `withWindow` above), or

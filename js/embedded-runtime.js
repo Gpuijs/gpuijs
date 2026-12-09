@@ -12998,8 +12998,12 @@ function flushUrls() {
     app.emit("open-url", { preventDefault() {} }, pendingUrls.shift());
 }
 app.on("newListener", (type) => {
-  if (type === "open-url")
-    queueMicrotask(flushUrls);
+  if (type !== "open-url")
+    return;
+  try {
+    host?.connect?.();
+  } catch {}
+  queueMicrotask(flushUrls);
 });
 for (const url of argvUrls(process.argv.slice(1)))
   deliverUrl(url);
@@ -20200,6 +20204,7 @@ function withWindow(win, callback) {
 }
 attachHost({
   start: open,
+  connect: connectOnce,
   started: () => !!send,
   windowStarted: (id) => opened.has(id),
   scopedWindow: () => windowContext.getStore() ?? null,

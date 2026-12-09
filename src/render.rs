@@ -156,17 +156,45 @@ fn pressed_at(window: &Window, reported: &Reported, hit: Option<u64>) -> serde_j
     with_hit(extra, hit)
 }
 
-impl Bridge {
-    pub fn new(mut stream: UnixStream) -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            for line in rx {
-                if let Err(e) = writeln!(stream, "{line}") {
-                    eprintln!("[gpuijs] failed to send a message to js: {e}");
-                }
+/// The writer thread behind a `Bridge`: drains queued lines onto JS's socket.
+fn spawn_writer(rx: std::sync::mpsc::Receiver<String>, mut stream: UnixStream) {
+    std::thread::spawn(move || {
+        for line in rx {
+            if let Err(e) = writeln!(stream, "{line}") {
+                eprintln!("[gpuijs] failed to send a message to js: {e}");
             }
-        });
+        }
+    });
+}
+
+impl Bridge {
+    /// An already-attached bridge (the tests' socket pairs); production uses
+    /// `deferred` so the event loop need not wait for JS to connect.
+    #[allow(dead_code)]
+    pub fn new(stream: UnixStream) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        spawn_writer(rx, stream);
         Bridge(tx, Rc::default(), 1)
+    }
+
+    /// A bridge whose JS socket has not connected yet. The returned sender
+    /// attaches the stream when the deferred `accept` gets it; lines sent
+    /// before then queue in the channel and flush in order once it attaches.
+    /// This lets the host start its event loop (AppKit on macOS, where a cold
+    /// deep link is delivered) before JS connects, instead of deadlocking on
+    /// an app whose first window is opened by the `open-url` listener itself:
+    /// host waiting for the connection, connection waiting for the window,
+    /// window waiting for the URL.
+    pub fn deferred() -> (Self, std::sync::mpsc::Sender<UnixStream>) {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let (stream_tx, stream_rx) = std::sync::mpsc::channel::<UnixStream>();
+        std::thread::spawn(move || {
+            // Blocks until the accept thread hands over JS's connection (or
+            // every sender drops, when there will never be one).
+            let Ok(stream) = stream_rx.recv() else { return };
+            spawn_writer(rx, stream);
+        });
+        (Bridge(tx, Rc::default(), 1), stream_tx)
     }
 
     /// The same socket, addressed as one window's events. Input settlement is per window.
@@ -4697,6 +4725,23 @@ mod tests {
         assert!(with_hit(serde_json::json!({}), None).get("hit").is_none());
         assert_eq!(deepest(Some(7), 3), 7);
         assert_eq!(deepest(None, 3), 3);
+    }
+
+    #[test]
+    fn deferred_bridge_queues_until_the_socket_attaches() {
+        use super::Bridge;
+        use std::io::{BufRead, BufReader};
+        // A cold deep link can be delivered before JS has connected: the line
+        // must queue host-side and flush, in order, once the socket attaches.
+        let (host_end, js_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        js_end.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let (bridge, attach) = Bridge::deferred();
+        bridge.event(1, "open-url", serde_json::json!({ "url": "myapp://open" }));
+        attach.send(host_end).unwrap();
+        let mut line = String::new();
+        BufReader::new(js_end).read_line(&mut line).unwrap();
+        assert!(line.contains("\"type\":\"open-url\""), "{line}");
+        assert!(line.contains("\"url\":\"myapp://open\""), "{line}");
     }
 
     #[test]
