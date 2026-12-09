@@ -343,9 +343,12 @@ pub struct Root {
     frame: Cell<u64>,
     /// resvg's font database is loaded, so SVGs with text can be drawn without blocking.
     svg_fonts_ready: bool,
-    scale: Cell<f32>,
-    /// When each element's current `@keyframes` animation started, by animation name.
-    animation_clocks: RefCell<IdMap<(String, Instant)>>,
+    scale: Rc<Cell<f32>>,
+    /// When each element's current `@keyframes` animation started, by animation name, and
+    /// whether its end was already reported to JS.
+    animation_clocks: RefCell<IdMap<(String, Instant, bool)>>,
+    /// The transition start instants whose `transitionend` already went to JS.
+    transition_reported: RefCell<IdMap<Instant>>,
     /// Newly shown overlays JS positions from their size (floating-ui popovers): kept invisible
     /// until that size reached JS and JS answered, as a browser lays out before it paints.
     /// Value: when first built, and whether it may show.
@@ -582,7 +585,7 @@ impl Root {
             svg_parts: RefCell::default(),
             frame: Cell::new(0),
             svg_fonts_ready: false,
-            scale: Cell::new(1.0),
+            scale: Rc::new(Cell::new(1.0)),
             measured: Rc::default(),
             scrolls: Rc::default(),
             rects: Rc::default(),
@@ -592,6 +595,7 @@ impl Root {
             containing_blocks: Rc::default(),
             resized_containers: Rc::default(),
             animation_clocks: RefCell::default(),
+            transition_reported: RefCell::default(),
             reveal: RefCell::default(),
             fixed_wrappers: RefCell::default(),
             open_select: None,
@@ -1500,7 +1504,7 @@ impl Root {
         let dragging = Rc::new(Cell::new(false));
         let measure = bounds.clone();
         el = el
-            .child(gpui::canvas(move |b, _, _| measure.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
+            .child(gpui::canvas(move |b, _, _, _| measure.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
             .on_mouse_down(MouseButton::Left, {
                 let (bridge, last, bounds, dragging) = (bridge.clone(), last.clone(), bounds.clone(), dragging.clone());
                 move |e, _, _| {
@@ -2089,7 +2093,7 @@ impl Root {
         let scale = style.scale.take().map_or((1.0, 1.0), |s| (s.x, s.y));
         let after = style.translate_after.take();
         let paint = canvas(
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |bounds, (), window, _| {
                 let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                 let along =
@@ -2167,30 +2171,41 @@ impl Root {
         let state = self.states.get(&id);
         let target = self.target(id, c);
         let mut style = target.clone();
-        if let (Some(t), Some((since, from))) =
-            (&c.transition, state.and_then(|s| s.changed.as_ref()))
-            && !t.is_done(since.elapsed())
-        {
-            Look::mix(
-                from,
-                &Look::of(target).resolved(c.color),
-                t.progress(since.elapsed()),
-                t,
-            )
-            .apply(&mut style);
-            self.animating.set(true);
-            self.animated.borrow_mut().insert(id);
+        if let (Some(t), Some((since, from))) = (&c.transition, state.and_then(|s| s.changed.as_ref())) {
+            if !t.is_done(since.elapsed()) {
+                Look::mix(
+                    from,
+                    &Look::of(target).resolved(c.color),
+                    t.progress(since.elapsed()),
+                    t,
+                )
+                .apply(&mut style);
+                self.animating.set(true);
+                self.animated.borrow_mut().insert(id);
+            } else if self.transition_reported.borrow().get(&id) != Some(since) {
+                // Finished this frame: a `transitionend` per property that changed, as the DOM
+                // fires — the real property names even for `transition-property: all`.
+                self.transition_reported.borrow_mut().insert(id, *since);
+                let to = Look::of(target).resolved(c.color);
+                for property in from.moving(&to, t) {
+                    self.bridge.event(
+                        id,
+                        "transitionend",
+                        json!({ "propertyName": property, "elapsedTime": t.duration }),
+                    );
+                }
+            }
         }
         let mut clocks = self.animation_clocks.borrow_mut();
         match &c.animation {
             Some(animation) => {
                 // An animation starts when the element first shows with it, and again if it changes.
                 let now = Instant::now();
-                let (name, start) = clocks
+                let (name, start, reported) = clocks
                     .entry(id)
-                    .or_insert_with(|| (animation.name.clone(), now));
+                    .or_insert_with(|| (animation.name.clone(), now, false));
                 if *name != animation.name {
-                    (*name, *start) = (animation.name.clone(), now);
+                    (*name, *start, *reported) = (animation.name.clone(), now, false);
                 }
                 let elapsed = now.duration_since(*start).as_secs_f32();
                 if let Some(look) = animation.sample(&Look::of(&style), elapsed) {
@@ -2199,6 +2214,16 @@ impl Root {
                 if !animation.is_done(elapsed) {
                     self.animating.set(true);
                     self.animated.borrow_mut().insert(id);
+                } else if !*reported {
+                    *reported = true;
+                    self.bridge.event(
+                        id,
+                        "animationend",
+                        json!({
+                            "animationName": animation.name,
+                            "elapsedTime": animation.duration * animation.iterations,
+                        }),
+                    );
                 }
             }
             None => {
@@ -2369,12 +2394,14 @@ impl Root {
         }
         // A scroll container's offset goes to JS as it changes: `scroll` events and `scrollTop`.
         let scroller = [el.style().overflow.x, el.style().overflow.y].contains(&Some(gpui::Overflow::Scroll));
+        let mut own_scroll = None;
         if scroller {
             let handle = self.scrolls.borrow_mut().entry(id).or_insert_with(unreported).0.clone();
             el = el.track_scroll(&handle);
+            own_scroll = Some(handle);
             let (scrolls, bridge) = (self.scrolls.clone(), self.bridge.clone());
             let probe = canvas(
-                move |_, _, _| {
+                move |_, _, _, _| {
                     if let Some((handle, last)) = scrolls.borrow_mut().get_mut(&id) {
                         let now = handle.offset();
                         if now != *last {
@@ -2496,7 +2523,7 @@ impl Root {
             // `@container` rules read the laid-out size, so a new width restyles the subtree and
             // the frame is drawn again before it shows, as a browser does it within the same one.
             let probe = canvas(
-                move |bounds, window, _| {
+                move |bounds, _, window, _| {
                     let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                     let old = sizes.borrow_mut().insert(id, size);
                     if old.is_none_or(|(width, _)| (width - size.0).abs() >= 0.5) {
@@ -2513,7 +2540,7 @@ impl Root {
             // Where it is drawn, translation included, for the fixed boxes it contains; a change is
             // drawn again before it shows, as `@container` sizes are.
             let probe = canvas(
-                move |bounds, window, _| {
+                move |bounds, _, window, _| {
                     let old = blocks.borrow_mut().insert(id, Some(bounds));
                     if old != Some(Some(bounds)) {
                         window.redraw_before_present();
@@ -2524,21 +2551,49 @@ impl Root {
             el = el.child(probe.absolute().top_0().left_0().size_full());
         }
         if props.measure {
-            let (bridge, measured, rects) = (
+            let (bridge, measured, rects, scale) = (
                 self.bridge.clone(),
                 self.measured.clone(),
                 self.rects.clone(),
+                self.scale.clone(),
             );
-            let (padding, border) = box_edges(&c.base);
+            let shown = el.style();
+            let (_, border) = box_edges(shown);
+            let specified_padding = [
+                shown.padding.top,
+                shown.padding.right,
+                shown.padding.bottom,
+                shown.padding.left,
+            ];
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
             // padding box, which the borders grow to the border box JS reads.
+            // The probe rides the scrolled content, so a scroller's own box reads shifted by its
+            // scroll: subtract that offset — the box itself does not move when its content does.
             let probe = canvas(
-                move |bounds, _, _| {
-                    if measured.borrow_mut().insert(id, bounds) != Some(bounds) {
-                        let (o, s) = (bounds.origin, bounds.size);
-                        let [top, right, bottom, left] = border;
-                        let rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border });
-                        rects.borrow_mut().insert(id, rect.clone());
+                move |bounds, layout, window, _| {
+                    let bounds = match &own_scroll {
+                        Some(handle) => gpui::Bounds {
+                            origin: bounds.origin - handle.offset(),
+                            size: bounds.size,
+                        },
+                        None => bounds,
+                    };
+                    measured.borrow_mut().insert(id, bounds);
+                    let (layout_padding, layout_border) = window
+                        .layout_parent_edges(layout)
+                        .unwrap_or((specified_padding.map(|l| reported_padding(l, 0.0)), border));
+                    let padding: [f32; 4] = std::array::from_fn(|i| reported_padding(specified_padding[i], layout_padding[i]));
+                    let (o, s) = (bounds.origin, bounds.size);
+                    let [top, right, bottom, left] = layout_border;
+                    let mut rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "layoutPadding": layout_padding, "layoutBorder": layout_border, "scale": scale.get() });
+                    if let Some((width, height)) = window.layout_parent_device_content_size(layout) {
+                        rect["deviceContentWidth"] = json!(width);
+                        rect["deviceContentHeight"] = json!(height);
+                    }
+                    let mut rects = rects.borrow_mut();
+                    let changed = rects.insert(id, rect.clone()).as_ref() != Some(&rect);
+                    drop(rects);
+                    if changed {
                         bridge.event(id, "resize", json!({ "rect": rect }));
                     }
                 },
@@ -2642,7 +2697,7 @@ impl Root {
         let cull = self.cull.clone();
         let guessed = found.guessed;
         let probe = canvas(
-            move |bounds, window, _| {
+            move |bounds, _, window, _| {
                 let mask = window.content_mask().bounds;
                 let origin = f32::from(bounds.origin.y);
                 let mut c = cull.borrow_mut();
@@ -2723,7 +2778,7 @@ impl Root {
         let (_, border) = box_edges(&c.base);
         let cull = self.cull.clone();
         let probe = canvas(
-            move |bounds, _, _| {
+            move |bounds, _, _, _| {
                 let mut c = cull.borrow_mut();
                 let Some(l) = c.lists.get(&list).filter(|l| l.frame == c.frame).copied() else {
                     return;
@@ -2776,7 +2831,7 @@ impl Root {
         el.style().margin.bottom = last.and_then(|m| m.bottom);
         let cull = self.cull.clone();
         let probe = canvas(
-            move |bounds, window, _| {
+            move |bounds, _, window, _| {
                 let mut c = cull.borrow_mut();
                 if let Some(l) = c.lists.get(&list).filter(|l| l.frame == c.frame).copied() {
                     c.moved(&run, f32::from(bounds.origin.y) - l.origin);
@@ -2817,7 +2872,7 @@ impl Root {
             let b = &c.base.border_widths;
             let [t, r, bm, l] = [w(b.top), w(b.right), w(b.bottom), w(b.left)];
             let mut layer = canvas(
-                |_, _, _| {},
+                |_, _, _, _| {},
                 move |bounds, _, window, _| {
                     let o = bounds.origin;
                     let (wd, ht) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -2859,7 +2914,7 @@ impl Root {
         {
             let (layers, radii) = (c.bg_layers.clone(), c.base.corner_radii.clone());
             let layer = canvas(
-                |_, _, _| {},
+                |_, _, _, _| {},
                 move |bounds, _, window, _| {
                     let rem = window.rem_size();
                     let r = |l: Option<AbsoluteLength>| l.map_or(px(0.0), |l| l.to_pixels(rem));
@@ -3181,7 +3236,7 @@ impl Root {
         marks.caret_color = std::iter::successors(Some(first), |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.color);
         self.editables.borrow_mut().push(editing::Para { host, layout: layout.clone(), segments });
-        let marks = canvas(|_, _, _| {}, move |_, _, window, _| editing::paint(&layout, &marks, window))
+        let marks = canvas(|_, _, _, _| {}, move |_, _, window, _| editing::paint(&layout, &marks, window))
             .absolute()
             .size_full();
         div().relative().child(marks).child(text).into_any_element()
@@ -3891,7 +3946,7 @@ impl Render for Root {
             .and_then(|_| self.this.upgrade())
             .map(|root| (self.edit_focus.clone(), root));
         let document = canvas(
-            |_, _, _| {},
+            |_, _, _, _| {},
             move |bounds, _, window, cx| {
                 if let Some((focus, root)) = typing {
                     window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, root), cx);
@@ -3992,7 +4047,7 @@ impl Render for Root {
             .child({
                 let this = self.this.clone();
                 gpui::deferred(canvas(
-                    move |_, window, cx| {
+                    move |_, _, window, cx| {
                         // A draw to be redone has stale rects; the redraw answers.
                         if window.redraw_pending() {
                             return;
@@ -4155,9 +4210,18 @@ fn box_outline(
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, layer_z, z_priority};
+    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, layer_z, reported_padding, z_priority};
     use crate::css::props::Ws;
-    use gpui::HighlightStyle;
+    use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
+
+    #[test]
+    fn reported_padding_keeps_exact_absolute_lengths_and_uses_layout_for_relative_ones() {
+        let abs = |p| Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(p))));
+        assert_eq!(reported_padding(abs(0.25), 0.0), 0.25);
+        assert_eq!(reported_padding(Some(DefiniteLength::Calc(0.0, px(0.5))), 1.0), 0.5);
+        assert_eq!(reported_padding(Some(DefiniteLength::Fraction(0.1)), 12.0), 12.0);
+        assert_eq!(reported_padding(None, 3.0), 3.0);
+    }
 
     #[test]
     fn paragraphs_keep_whitespace_as_white_space_says() {
@@ -4772,6 +4836,17 @@ fn highlight(t: &TextStyleRefinement) -> HighlightStyle {
         underline: t.underline,
         strikethrough: t.strikethrough,
         fade_out: None,
+    }
+}
+
+/// The padding to report for a measured box. Layout gives relative and mixed lengths, but is
+/// rounded to device pixels; a purely absolute length keeps its exact CSS value instead.
+fn reported_padding(l: Option<DefiniteLength>, resolved: f32) -> f32 {
+    match l {
+        Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(p))) => f32::from(p),
+        Some(DefiniteLength::Absolute(AbsoluteLength::Rems(r))) => r.0 * REM,
+        Some(DefiniteLength::Calc(0.0, p)) => f32::from(p),
+        _ => resolved,
     }
 }
 

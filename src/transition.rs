@@ -231,22 +231,51 @@ impl Look {
     /// value at once and leave a running transition alone, as in CSS: react-spring writing an
     /// element's opacity every frame mustn't restart its height transition (MUI's Collapse).
     pub fn moves(&self, to: &Look, tr: &Transition) -> bool {
+        !self.moving(to, tr).is_empty()
+    }
+
+    /// The animatable properties whose values differ here and in `to`, by their real names —
+    /// what `transitionend` reports, even for `transition-property: all`.
+    pub fn moving(&self, to: &Look, tr: &Transition) -> Vec<&'static str> {
         let on = |names: &[&str]| names.iter().any(|&n| tr.animates(n));
         let transform = |name| on(&[name, "transform"]);
-        (on(&["background-color"]) && self.bg != to.bg)
-            || (on(&["color"]) && self.color != to.color)
-            || (on(&["border-color"]) && self.border != to.border)
-            || (on(&["box-shadow"]) && self.shadows != to.shadows)
-            || (on(&["opacity"]) && self.opacity != to.opacity)
-            || (transform("translate") && self.translate != to.translate)
-            || (transform("rotate") && self.rotate != to.rotate)
-            || (transform("scale") && self.scale != to.scale)
-            || (on(&["width"]) && self.width != to.width)
-            || (on(&["height"]) && self.height != to.height)
-            || ["top", "right", "bottom", "left"]
-                .iter()
-                .enumerate()
-                .any(|(i, &side)| on(&[side, "inset"]) && self.inset[i] != to.inset[i])
+        let mut out = Vec::new();
+        if on(&["background-color"]) && self.bg != to.bg {
+            out.push("background-color");
+        }
+        if on(&["color"]) && self.color != to.color {
+            out.push("color");
+        }
+        if on(&["border-color"]) && self.border != to.border {
+            out.push("border-color");
+        }
+        if on(&["box-shadow"]) && self.shadows != to.shadows {
+            out.push("box-shadow");
+        }
+        if on(&["opacity"]) && self.opacity != to.opacity {
+            out.push("opacity");
+        }
+        if transform("translate") && self.translate != to.translate {
+            out.push("translate");
+        }
+        if transform("rotate") && self.rotate != to.rotate {
+            out.push("rotate");
+        }
+        if transform("scale") && self.scale != to.scale {
+            out.push("scale");
+        }
+        if on(&["width"]) && self.width != to.width {
+            out.push("width");
+        }
+        if on(&["height"]) && self.height != to.height {
+            out.push("height");
+        }
+        for (i, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
+            if on(&[side, "inset"]) && self.inset[i] != to.inset[i] {
+                out.push(side);
+            }
+        }
+        out
     }
 
     /// This look with whatever `over` sets taking precedence (a keyframe over the element's own).

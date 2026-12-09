@@ -73,8 +73,7 @@ A ref to an element (`<div ref={ref}>` in React or Solid, `ref="el"` in Vue) giv
 
 The full list is in [API reference: host nodes](api.html#host-nodes). Geometry reads can force a layout. See [Layout and measuring](layout.html#reading-sizes-from-javascript).
 
-> [!NOTE]
-> `scrollTop` and `scrollLeft` always read 0, and `scrollTo()` and `scrollIntoView()` do nothing. Scrolling is native and its offsets aren't reported to JavaScript yet.
+`scrollTop` and `scrollLeft` reflect a scroll container's current offset, and `scrollTo()`/`scrollIntoView()` update it. Scrolling itself is native.
 
 ## Library-built DOM
 

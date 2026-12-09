@@ -236,7 +236,7 @@ These selectors run in JavaScript over host nodes, not against the stylesheet. T
 
 `getBoundingClientRect()`, `getClientRects()`, `offsetWidth`, `offsetHeight`, `offsetTop`, `offsetLeft`, `offsetParent`, `clientWidth`, `clientHeight`, `clientTop`, `clientLeft`, `scrollWidth` and `scrollHeight`. SVG elements also have `getBBox()` and `getComputedTextLength()`. Reads may force a layout. See [Layout: reading sizes](layout.html#reading-sizes-from-javascript).
 
-`scrollTop` and `scrollLeft` are always 0. `scrollTo()` and `scrollIntoView()` do nothing.
+`scrollTop` and `scrollLeft` read a scroll container's current offset. `scrollTo()` and `scrollBy()` update it, and `scrollIntoView()` scrolls the nearest reported container so the element is visible.
 
 ### Events, focus and forms
 

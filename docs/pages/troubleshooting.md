@@ -62,7 +62,7 @@ Inline text can't change `font-size` or `font-family` inside a paragraph yet (lo
 
 ### A virtualized list only shows its first rows
 
-Scroll offsets aren't reported to JavaScript, so virtualizers never see the list scroll. Render the full list. gpuijs culls off-screen rows natively. See [Layout: long lists](layout.html#long-lists).
+Scroll offsets reach JavaScript, but a virtualizer that measures rows or positions them absolutely can still confuse the native culling. Render the full list: gpuijs culls off-screen rows natively. See [Layout: long lists](layout.html#long-lists).
 
 ### An image doesn't show
 
@@ -86,10 +86,6 @@ These events aren't supported yet. See [Events](events.html#not-supported-yet).
 ### Keyboard shortcuts don't work while typing
 
 A focused text field keeps most keys to itself. App-wide shortcuts are best as menu item [accelerators](menus.html#accelerators), which work everywhere.
-
-### Tab doesn't move between fields
-
-Keyboard focus navigation isn't implemented yet.
 
 ### A password field shows its text
 

@@ -119,10 +119,14 @@ A form is submitted when:
 
 The form is the button's `form` attribute (a form `id`), or its nearest `<form>` ancestor. Submitting runs React `onSubmit` handlers and nothing else. Vue's `@submit` and Solid's `onSubmit` don't fire yet: handle the button's click or the field's Enter key. There's no page to navigate, so calling `preventDefault()` is harmless but not needed.
 
-`FormData` built from a form element doesn't work, because host nodes aren't DOM forms. Keep field values in state, or use a form library that does (react-hook-form with controlled fields, TanStack Form).
+`new FormData(form)` reads the form's named, enabled inputs, selects and textareas. `form.elements` is the live list of the form's controls, indexable by position or `name` (with `namedItem`).
+
+### Constraint validation
+
+Before a submit fires, the form validates as a browser does: an invalid control blocks the submission, hears `invalid` (React `onInvalid` too) and the first one takes focus — unless the form has `noValidate` or the submitter `formNoValidate`. Controls expose `validity`, `validationMessage`, `willValidate`, `checkValidity()`, `reportValidity()` and `setCustomValidity()`; forms expose `checkValidity()`, `reportValidity()` and `requestSubmit()`. `required`, `type="email"`/`"url"`, `pattern`, `minLength`/`maxLength` and `min`/`max` on numbers are checked; `step` and date constraints aren't yet, and there is no native validation bubble — `reportValidity` is `checkValidity` plus focus.
 
 ## Form libraries
 
-Libraries that keep field values in framework state work: TanStack Form (the `next-shadcn-dashboard` example uses it), and react-hook-form through `Controller` or controlled inputs. Anything that reads values out of a DOM form (`new FormData(form)`, `form.elements`) doesn't.
+Libraries that keep field values in framework state work: TanStack Form (the `next-shadcn-dashboard` example uses it), and react-hook-form through `Controller` or controlled inputs; its validation resolver path can read `validity` and `form.elements` now.
 
 zod validation works. The browser environment defines `FileList` and `HTMLFormElement` classes so zod's `instanceof` checks don't throw.

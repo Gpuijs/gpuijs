@@ -74,8 +74,8 @@ The cascade runs in the host, so `getComputedStyle(el)` can't report every compu
 | `createTreeWalker(root, show, filter)` | Walks elements under `root` with `nextNode()` (Radix FocusScope uses it) |
 | `createEvent()` | A plain `Event` |
 | `getElementById(id)` | Style elements in `head` by id, then elements under `body` |
-| `querySelector`, `querySelectorAll` | Return `null` and `[]`. Query from `document.body` instead. |
-| `getElementsByTagName` | Returns `[]` |
+| `querySelector`, `querySelectorAll` | Search the document's host nodes with the same selector subset as element queries |
+| `getElementsByTagName` | Matching elements in the document |
 | `contains(node)` | Whether the node is in the window |
 | `getRootNode()` | `document` |
 | `defaultView` | `window` |
@@ -96,7 +96,7 @@ The cascade runs in the host, so `getComputedStyle(el)` can't report every compu
 - **In development** it's in memory and starts empty each run.
 - **In a packaged app** it persists in `~/Library/Application Support/<bundle id>/localStorage.json`. Each write is saved to a temporary file and renamed, so a crash never leaves a half-written store. An unreadable file is ignored with a warning.
 
-`sessionStorage` and IndexedDB aren't provided.
+`sessionStorage` isn't provided. IndexedDB is available through the standard `indexedDB` global; committed transactions persist in the app's data directory (or `GPUIJS_INDEXEDDB` when set).
 
 ## History and location
 
@@ -127,5 +127,5 @@ Libraries test values with `instanceof`, so the environment defines these classe
 ## What isn't there
 
 - Bun already provides `fetch`, `URL`, `TextEncoder`, `crypto`, timers, `EventTarget`, `Event`, `AbortController`, `structuredClone`, `WebSocket`, `Worker` and `BroadcastChannel`, so the environment leaves them alone.
-- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter), `IntersectionObserver`, `sessionStorage`, IndexedDB, `navigator.clipboard`, or `Notification`.
+- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter), `sessionStorage`, `navigator.clipboard`, or `Notification`. `IntersectionObserver` exists, but only the window is supported as its root and root margins/thresholds are approximate.
 - Bun's `alert()`, `confirm()` and `prompt()` read from the terminal, not the window. Use [`dialog.showMessageBox`](dialogs.html#showmessagebox) instead.

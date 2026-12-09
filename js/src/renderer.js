@@ -42,6 +42,8 @@ const EVENTS = {
   onScroll: "scroll",
   onChange: "change",
   onInput: "change",
+  onAnimationEnd: "animationend",
+  onTransitionEnd: "transitionend",
 };
 // React's onScroll doesn't bubble (React 17 on), as the DOM's `scroll` on elements doesn't.
 const NON_BUBBLING_TYPES = ["mouseenter", "mouseleave", "scroll"];
@@ -58,6 +60,8 @@ HANDLERS.keyup = ["onKeyUp"];
 const EVENT_ENTRIES = Object.entries(EVENTS);
 // Not reported by the host: synthesized here when a button or Enter submits a form.
 HANDLERS.submit = ["onSubmit"];
+// Nor is `invalid`: synthesized by constraint validation, which never runs native code here.
+HANDLERS.invalid = ["onInvalid"];
 // Editable content's `input` (see editing.js); a field's onInput comes with its `change`.
 HANDLERS.input = ["onInput"];
 // The DOM events each host mouse event becomes, in browser order, and whether they bubble.
@@ -81,12 +85,36 @@ for (const [wire, types] of Object.entries(DOM_EVENTS)) for (const [type] of typ
 WIRE_FOR_DOM.keyup = "keydown";
 // The host reports every scroll container's offset as it changes: no wiring.
 Object.assign(DOM_EVENTS, {
+  animationend: [["animationend", true]],
+  transitionend: [["transitionend", true]],
   scroll: [["scroll", false]],
   keydown: [["keydown", true], ["keyup", true]],
   change: [["input", true]],
   focus: [["focus", false], ["focusin", true]],
   blur: [["blur", false], ["focusout", true]],
 });
+
+const EVENT_CONSTRUCTORS = [
+  [/^pointer/, "PointerEvent"],
+  [/^wheel$/, "WheelEvent"],
+  [/^(mouse|click$|dblclick$|auxclick$|contextmenu$)/, "MouseEvent"],
+  [/^(drag|drop$)/, "DragEvent"],
+  [/^key/, "KeyboardEvent"],
+  [/^(focus|blur)/, "FocusEvent"],
+  [/^(input|beforeinput)$/, "InputEvent"],
+  [/^animation/, "AnimationEvent"],
+  [/^transition/, "TransitionEvent"],
+  [/^(copy|cut|paste)$/, "ClipboardEvent"],
+  [/^composition/, "CompositionEvent"],
+  [/^touch/, "TouchEvent"],
+];
+// In an app env.js supplies the DOM event classes and their standard defaults; renderer unit tests
+// run without it, so plain Events carry the same fields there.
+function makeDomEvent(type, options, fields) {
+  const name = EVENT_CONSTRUCTORS.find(([match]) => match.test(type))?.[1];
+  const Ctor = name && globalThis[name];
+  return typeof Ctor === "function" && Ctor.prototype instanceof Event ? new Ctor(type, { ...options, ...fields }) : Object.assign(new Event(type, options), fields);
+}
 // Media events, which the host reports (see `mediaEvent`); none bubble.
 for (const prop of "onDurationChange onLoadedMetadata onLoadedData onCanPlay onCanPlayThrough onPlay onPlaying onPause onTimeUpdate onSeeked onEnded onError onVolumeChange onRateChange".split(" ")) {
   const type = prop.slice(2).toLowerCase();
@@ -335,6 +363,22 @@ const HostNode = {
   // An input's text. A script writing it (flatpickr shows the picked dates) shows it in the host.
   get value() {
     const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
+    if (this.tag === "select") {
+      // Options can nest in <optgroup>; the effective value is always one of them.
+      const options = [];
+      const walk = (n) => {
+        for (const k of n.kids ?? []) (k.tag === "option" ? options.push(k) : walk(k));
+      };
+      walk(this);
+      // A script's `option.value = ...` reaches the host (`written`); it is the option's value too.
+      const optionValue = (o) =>
+        String(o.props?.value ?? o.getAttribute?.("value") ?? o._value ?? (o.kids ?? []).map((k) => k.text ?? "").join(""));
+      // With nothing set, the select shows its first option, so that option is its value.
+      if (this._value == null) return options.length ? optionValue(options[0]) : "";
+      // A value no option has is no selection: the control shows its blank placeholder.
+      const current = String(this._value);
+      return options.some((o) => optionValue(o) === current) ? current : "";
+    }
     return this._value ?? (field ? "" : undefined);
   },
   set value(v) {
@@ -407,8 +451,10 @@ const HostNode = {
     propagate(event, this);
     return !event.defaultPrevented;
   },
-  focus() {
+  focus(options) {
     this.setFocus(this);
+    // Browsers scroll a focused element into view; `focus({ preventScroll: true })` opts out.
+    if (!options?.preventScroll) this.scrollIntoView({ block: "nearest" });
   },
   blur() {
     if (this.isFocused()) this.setFocus(null);
@@ -521,7 +567,17 @@ const HostNode = {
   },
   get tabIndex() {
     const v = parseInt(this.getAttribute("tabindex"));
-    return Number.isNaN(v) ? (INTERACTIVE.has(this.tag) ? 0 : -1) : v;
+    if (!Number.isNaN(v)) return v;
+    // Editing hosts and a disclosure's first summary are keyboard-focusable in a browser.
+    // The host only: editability inherits to descendants, but they are not tab stops.
+    if (INTERACTIVE.has(this.tag)) return 0;
+    const editable = this.props.contentEditable ?? this.props.contenteditable ?? this.getAttribute?.("contenteditable");
+    if (editable != null && editable !== false && String(editable) !== "false") return 0;
+    if (this.tag === "summary" && this.parent?.tag === "details") {
+      const first = (this.parent.kids ?? []).find((k) => k.tag === "summary");
+      if (first === this) return 0;
+    }
+    return -1;
   },
   set tabIndex(v) {
     this.setAttribute("tabindex", v);
@@ -802,10 +858,12 @@ const HostNode = {
   },
   // Its left and top border widths.
   get clientLeft() {
-    return this.laidOut().border?.[3] ?? 0;
+    const r = this.laidOut();
+    return (r.layoutBorder ?? r.border)?.[3] ?? 0;
   },
   get clientTop() {
-    return this.laidOut().border?.[0] ?? 0;
+    const r = this.laidOut();
+    return (r.layoutBorder ?? r.border)?.[0] ?? 0;
   },
   get offsetTop() {
     return (this.laidOut().y ?? 0) - (this.parent?.rect?.y ?? 0);
@@ -815,12 +873,14 @@ const HostNode = {
   },
   // The padding box: the border box less its borders.
   get clientWidth() {
-    const { width = 0, border: [, r = 0, , l = 0] = [] } = this.laidOut();
-    return width - l - r;
+    const { width = 0, border, layoutBorder } = this.laidOut();
+    const [, r = 0, , l = 0] = layoutBorder ?? border ?? [];
+    return Math.max(0, width - l - r);
   },
   get clientHeight() {
-    const { height = 0, border: [t = 0, , b = 0] = [] } = this.laidOut();
-    return height - t - b;
+    const { height = 0, border, layoutBorder } = this.laidOut();
+    const [t = 0, , b = 0] = layoutBorder ?? border ?? [];
+    return Math.max(0, height - t - b);
   },
   get scrollWidth() {
     const r = this.laidOut();
@@ -888,7 +948,8 @@ const HostNode = {
       if (where === "center") return pos + start + size / 2 - (viewStart + viewSize / 2);
       return start < viewStart ? pos + start - viewStart : end > viewEnd ? pos + Math.min(end - viewEnd, start - viewStart) : pos;
     };
-    box.scrollTo(place(box.scrollLeft, r.left, r.width, b.left, b.width, inline), place(box.scrollTop, r.top, r.height, b.top, b.height, block));
+    const to = [place(box.scrollLeft, r.left, r.width, b.left, b.width, inline), place(box.scrollTop, r.top, r.height, b.top, b.height, block)];
+    if (to[0] !== box.scrollLeft || to[1] !== box.scrollTop) box.scrollTo(...to);
   },
 };
 
@@ -1198,6 +1259,7 @@ function sameEntries(a, b) {
 }
 
 function domRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
+  if (typeof globalThis.DOMRect === "function") return new globalThis.DOMRect(x, y, width, height);
   return { x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON: () => ({ x, y, width, height }) };
 }
 
@@ -1252,6 +1314,180 @@ export function createRenderer(send, sheets) {
     if (id) return [...instances.values()].find((i) => i.tag === "form" && i.props?.id === id) ?? null;
     for (let n = source.parent; n; n = n.parent) if (n.tag === "form") return n;
     return null;
+  };
+  // Constraint validation: what form libraries (react-hook-form, formik) read before they take
+  // over submission. Validatable controls are inputs/selects/textareas; buttons only submit.
+  const VALIDATABLE = new Set(["input", "select", "textarea"]);
+  const LISTED = new Set(["input", "select", "textarea", "button"]);
+  // Types barred from constraint validation in a browser.
+  const NONVALIDATING = new Set(["hidden", "submit", "button", "reset"]);
+  const controlType = (inst) => (inst.tag === "input" ? String(inst.props?.type ?? "text").toLowerCase() : inst.tag);
+  const propOrAttr = (inst, prop, attr = prop.toLowerCase()) => inst.props?.[prop] ?? (inst.hasAttribute(attr) ? inst.getAttribute(attr) : undefined);
+  const controlValid = (inst) => {
+    const flags = {
+      valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
+      rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false,
+      customError: Boolean(inst.customValidationMessage), valid: true,
+    };
+    const type = controlType(inst);
+    const value = String(inst.value ?? "");
+    const empty = value === "";
+    const checkbox = type === "checkbox" || type === "radio";
+    const required = propOrAttr(inst, "required") != null && propOrAttr(inst, "required") !== false;
+    if (required && checkbox && type === "checkbox" && !inst.checked) flags.valueMissing = true;
+    if (type === "radio") {
+      // A radio group is valid when any of its members is checked, and required when any is.
+      // Nameless radios belong to no group: each stands alone, as in a browser.
+      const name = propOrAttr(inst, "name");
+      const form = ownerForm(inst);
+      const group = name == null
+        ? [inst]
+        : [...instances.values()].filter(
+            (n) => n.tag === "input" && controlType(n) === "radio" && propOrAttr(n, "name") === name && ownerForm(n) === form,
+          );
+      const groupRequired = group.some((n) => propOrAttr(n, "required") != null && propOrAttr(n, "required") !== false);
+      if (groupRequired && !group.some((n) => n.checked)) flags.valueMissing = true;
+    }
+    if (required && !checkbox && empty) flags.valueMissing = true;
+    if (!empty) {
+      if (type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) flags.typeMismatch = true;
+      if (type === "url") {
+        try {
+          new URL(value);
+        } catch {
+          flags.typeMismatch = true;
+        }
+      }
+      const pattern = propOrAttr(inst, "pattern");
+      if (inst.tag === "input" && pattern != null) {
+        try {
+          if (!new RegExp(`^(?:${pattern})$`, "u").test(value)) flags.patternMismatch = true;
+        } catch {}
+      }
+      const minLength = Number(propOrAttr(inst, "minLength") ?? propOrAttr(inst, "minlength"));
+      if (Number.isFinite(minLength) && propOrAttr(inst, "minLength") != null && value.length < minLength) flags.tooShort = true;
+      const maxLength = Number(propOrAttr(inst, "maxLength") ?? propOrAttr(inst, "maxlength"));
+      if (Number.isFinite(maxLength) && maxLength >= 0 && propOrAttr(inst, "maxLength") != null && value.length > maxLength) flags.tooLong = true;
+      if (type === "number" || type === "range") {
+        const num = Number(value);
+        if (Number.isNaN(num)) flags.badInput = true;
+        else {
+          const min = Number(propOrAttr(inst, "min"));
+          const max = Number(propOrAttr(inst, "max"));
+          if (propOrAttr(inst, "min") != null && Number.isFinite(min) && num < min) flags.rangeUnderflow = true;
+          if (propOrAttr(inst, "max") != null && Number.isFinite(max) && num > max) flags.rangeOverflow = true;
+        }
+      }
+    }
+    flags.valid = !Object.entries(flags).some(([k, v]) => k !== "valid" && v);
+    return flags;
+  };
+  const validationMessageFor = (inst) => {
+    if (!inst.willValidate) return "";
+    if (inst.customValidationMessage) return inst.customValidationMessage;
+    const v = controlValid(inst);
+    const type = controlType(inst);
+    if (v.valueMissing) return type === "checkbox" || type === "radio" ? "Please check this box if you want to proceed." : inst.tag === "select" ? "Please select an item in the list." : "Please fill out this field.";
+    if (v.typeMismatch) return type === "email" ? "Please enter an email address." : "Please enter a URL.";
+    if (v.patternMismatch) return "Please match the requested format.";
+    if (v.tooLong) return "Please shorten this text.";
+    if (v.tooShort) return "Please lengthen this text.";
+    if (v.rangeUnderflow) return `Value must be greater than or equal to ${propOrAttr(inst, "min")}.`;
+    if (v.rangeOverflow) return `Value must be less than or equal to ${propOrAttr(inst, "max")}.`;
+    if (v.badInput) return "Please enter a number.";
+    return "";
+  };
+  // A control's `invalid` event: it does not bubble. React's `onInvalid` hears it too.
+  const fireInvalid = (control) => {
+    const evt = domEvent("invalid", control, {}, false);
+    fire(control, "invalid", {}, evt.defaultPrevented);
+  };
+  // A form's controls are its descendants plus anywhere-in-the-document controls whose `form`
+  // attribute names it, as in the DOM's `form.elements`.
+  const formControls = (form) => {
+    const inside = new Set(subtree(form).slice(1).filter((n) => LISTED.has(n.tag)));
+    const outside = [...instances.values()].filter((n) => LISTED.has(n.tag) && !inside.has(n) && n.isConnected && ownerForm(n) === form);
+    return [...inside, ...outside];
+  };
+  const validatable = (inst) => {
+    if (!VALIDATABLE.has(inst.tag) || NONVALIDATING.has(controlType(inst))) return false;
+    return !(inst.props?.disabled || inst.hasAttribute("disabled"));
+  };
+  // The DOM properties and methods of a form control, defined per instance because controls
+  // reach the tree through both React and library-built DOM.
+  const addControlApi = (inst) => {
+    Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true, configurable: true });
+    if (!VALIDATABLE.has(inst.tag)) return;
+    Object.defineProperties(inst, {
+      willValidate: { get: () => validatable(inst), enumerable: true },
+      validity: { get: () => controlValid(inst), enumerable: true },
+      validationMessage: { get: () => validationMessageFor(inst), enumerable: true },
+    });
+    inst.setCustomValidity = (message) => {
+      inst.customValidationMessage = String(message ?? "");
+    };
+    inst.checkValidity = () => {
+      if (!validatable(inst) || controlValid(inst).valid) return true;
+      fireInvalid(inst);
+      return false;
+    };
+    // No native validation UI to show: reporting is checking, with focus on the control.
+    inst.reportValidity = () => {
+      const ok = inst.checkValidity();
+      if (!ok) inst.focus();
+      return ok;
+    };
+  };
+  const addFormApi = (inst) => {
+    // `form.elements`: a live list of the form's controls, indexable by position or name.
+    Object.defineProperty(inst, "elements", {
+      get: () => {
+        const list = formControls(inst);
+        const namedItem = (name) => list.find((c) => c.props?.name === name || c.getAttribute("name") === name || c.props?.id === name || c.getAttribute("id") === name) ?? null;
+        return new Proxy(list, {
+          get: (target, key) => {
+            if (key === "namedItem") return namedItem;
+            if (Reflect.has(target, key)) return Reflect.get(target, key);
+            return typeof key === "string" ? (namedItem(key) ?? undefined) : undefined;
+          },
+        });
+      },
+      enumerable: true,
+    });
+    inst.checkValidity = () => {
+      let ok = true;
+      for (const c of formControls(inst)) if (validatable(c) && !controlValid(c).valid) {
+        fireInvalid(c);
+        ok = false;
+      }
+      return ok;
+    };
+    inst.reportValidity = () => {
+      let first = null;
+      for (const c of formControls(inst)) if (validatable(c) && !controlValid(c).valid) {
+        fireInvalid(c);
+        first ??= c;
+      }
+      first?.focus();
+      return !first;
+    };
+    // `form.requestSubmit()`: validate like a submit button would, then dispatch `submit`.
+    inst.requestSubmit = () => {
+      if (!validateForm(inst)) return;
+      const domSubmitted = domEvent("submit", inst, {}, true);
+      fire(inst, "submit", {}, domSubmitted.defaultPrevented);
+    };
+  };
+  // Every invalid control hears `invalid` and the first takes focus; submission stops there.
+  const validateForm = (form) => {
+    let first = null;
+    for (const c of formControls(form)) {
+      if (!validatable(c) || controlValid(c).valid) continue;
+      fireInvalid(c);
+      first ??= c;
+    }
+    first?.focus();
+    return !first;
   };
   // Nodes whose `style` JS wrote since the last flush.
   const restyled = new Set();
@@ -1420,8 +1656,11 @@ export function createRenderer(send, sheets) {
           set: (v) => (typeof v === "boolean" ? (v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop)) : inst.setAttribute(prop, v)),
         });
       }
-      if (["button", "input", "select", "textarea"].includes(type)) Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
-      if (type === "form") inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+      if (["button", "input", "select", "textarea"].includes(type)) addControlApi(inst);
+      if (type === "form") {
+        inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        addFormApi(inst);
+      }
       instances.set(inst.hid, inst);
       inst.wired = wire(inst);
       ops.push({ el: [inst.hid, type, inst.wired] });
@@ -1449,6 +1688,7 @@ export function createRenderer(send, sheets) {
       return adoptNode(child);
     },
     release(n) {
+      unfocusIfInside(n);
       instances.delete(n.hid);
     },
     attributeChanged: (n, name, old) => editing.attributeChanged(n, name, old),
@@ -1822,6 +2062,7 @@ export function createRenderer(send, sheets) {
     child.parent = null;
     if (!owned(parent) || !live(parent) || !live(child)) return;
     ops.push({ remove: [parent.hid, child.hid] });
+    unfocusIfInside(child);
     forget(child);
   }
   // The host frees a removed node's whole subtree at once, library-built nodes in it included, so
@@ -1830,6 +2071,10 @@ export function createRenderer(send, sheets) {
   function forget(n) {
     instances.delete(n.hid);
     for (const k of n.kids ?? []) forget(k);
+  }
+  // A removed subtree can't stay focused: focus falls back to nothing (<body>), as in a browser.
+  function unfocusIfInside(n) {
+    if (focused && (focused === n || subtree(n).includes(focused))) setFocus(null);
   }
   function sendPixels() {
     flush();
@@ -1872,8 +2117,11 @@ export function createRenderer(send, sheets) {
       // DOM `type` is the control type; the internal tag is separate.
       // Only elements with a DOM `type` get the read-only accessor; it slows every other node.
       if (TYPED.has(type)) Object.defineProperty(inst, "type", { get: () => inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined), set() {}, enumerable: true });
-      if (["button", "input", "select", "textarea"].includes(type)) Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
-      if (type === "form") inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+      if (["button", "input", "select", "textarea"].includes(type)) addControlApi(inst);
+      if (type === "form") {
+        inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        addFormApi(inst);
+      }
       instances.set(inst.hid, inst);
       inst.wired = wire(inst);
       ops.push({ el: [inst.hid, type, inst.wired] });
@@ -1897,8 +2145,11 @@ export function createRenderer(send, sheets) {
     shouldSetTextContent: () => false,
     commitUpdate(inst, type, oldProps, newProps) {
       if (oldProps.className !== newProps.className) inst.classEdits?.clear();
-      // A new value from React replaces one a script wrote.
-      if (oldProps.value !== newProps.value) inst.written = undefined;
+      // A new value from React replaces one a script wrote, and is what the control now shows.
+      if (oldProps.value !== newProps.value) {
+        inst.written = undefined;
+        if (newProps.value != null) inst._value = String(newProps.value);
+      }
       // So does one for an attribute a script wrote; the others keep the script's value.
       if (inst.attrWrites) {
         const kept = {};
@@ -1938,8 +2189,8 @@ export function createRenderer(send, sheets) {
     },
     detachDeletedInstance(inst) {
       if (inst.sheet) sheets.head.removeChild(inst.sheet);
+      unfocusIfInside(inst);
       instances.delete(inst.hid);
-      if (focused === inst) focused = null;
     },
     getInstanceFromNode: () => null,
     beforeActiveInstanceBlur() {},
@@ -2002,8 +2253,21 @@ export function createRenderer(send, sheets) {
     }
     notify(target) {
       const rect = domRect(target.rect);
-      const box = [{ inlineSize: rect.width, blockSize: rect.height }];
-      this.#callback([{ target, contentRect: rect, borderBoxSize: box, contentBoxSize: box }], this);
+      const borderBox = [{ inlineSize: rect.width, blockSize: rect.height }];
+      const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = target.rect?.padding ?? [];
+      const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = target.rect?.border ?? [];
+      const contentWidth = Math.max(0, rect.width - padLeft - padRight - borderLeft - borderRight);
+      const contentHeight = Math.max(0, rect.height - padTop - padBottom - borderTop - borderBottom);
+      const contentBox = [{ inlineSize: contentWidth, blockSize: contentHeight }];
+      const [layoutPadTop = 0, layoutPadRight = 0, layoutPadBottom = 0, layoutPadLeft = 0] = target.rect?.layoutPadding ?? target.rect?.padding ?? [];
+      const [layoutBorderTop = 0, layoutBorderRight = 0, layoutBorderBottom = 0, layoutBorderLeft = 0] = target.rect?.layoutBorder ?? target.rect?.border ?? [];
+      const layoutWidth = Math.max(0, rect.width - layoutPadLeft - layoutPadRight - layoutBorderLeft - layoutBorderRight);
+      const layoutHeight = Math.max(0, rect.height - layoutPadTop - layoutPadBottom - layoutBorderTop - layoutBorderBottom);
+      const dpr = target.rect?.scale ?? globalThis.devicePixelRatio ?? 1;
+      const deviceWidth = target.rect?.deviceContentWidth ?? Math.round(layoutWidth * dpr);
+      const deviceHeight = target.rect?.deviceContentHeight ?? Math.round(layoutHeight * dpr);
+      const deviceBox = [{ inlineSize: deviceWidth, blockSize: deviceHeight }];
+      this.#callback([{ target, contentRect: rect, borderBoxSize: borderBox, contentBoxSize: contentBox, devicePixelContentBoxSize: deviceBox }], this);
     }
   }
 
@@ -2155,10 +2419,19 @@ export function createRenderer(send, sheets) {
       if (inner && msg.type !== "mouseenter" && msg.type !== "mouseleave") target = inner;
     }
     if (msg.type === "scroll") {
+      const before = [...(target.scrolled ?? [msg.scrollLeft, msg.scrollTop])];
       const at = [msg.scrollLeft, msg.scrollTop];
       target.scrolled ? target.scrolled.splice(0, 2, ...at) : (target.scrolled = at);
       // The first report only says the box scrolls; the page's scroll is `document`'s, heard by `window`.
       if (msg.init) return;
+      // The content moved in the window by exactly the scroll delta: shift cached boxes with it,
+      // keeping them valid for synchronous readers (svg hit-testing) without a re-measure.
+      const [dx, dy] = [at[0] - before[0], at[1] - before[1]];
+      if (dx || dy) {
+        for (const n of subtree(target).slice(1)) {
+          if (n.rect) n.rect = { ...n.rect, x: n.rect.x - dx, y: n.rect.y - dy };
+        }
+      }
       if (target === html) return void globalThis.document?.dispatchEvent?.(new Event("scroll", { bubbles: true }));
     }
     if (msg.type === "change") {
@@ -2200,7 +2473,7 @@ export function createRenderer(send, sheets) {
         // from the element JS focused, as a browser targets the active element: MUI's menus close
         // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
         const { t, id, type, ...init } = msg;
-        const dom = Object.assign(new Event(type, { bubbles: true, cancelable: true }), init);
+        const dom = makeDomEvent(type, { bubbles: true, cancelable: true }, init);
         const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.tag) ? focused : null;
         if (!el) {
           propagate(dom, body);
@@ -2212,7 +2485,7 @@ export function createRenderer(send, sheets) {
         if (!event.isPropagationStopped()) bubbleDomEvent(dom, el);
         // The key's release, at once (see `DOM_EVENTS.keydown`).
         if (type === "keydown") {
-          const up = Object.assign(new Event("keyup", { bubbles: true, cancelable: true }), init);
+          const up = makeDomEvent("keyup", { bubbles: true, cancelable: true }, init);
           captureOutside(up);
           if (!fire(el, "keyup", msg).isPropagationStopped()) bubbleDomEvent(up, el);
         }
@@ -2229,7 +2502,11 @@ export function createRenderer(send, sheets) {
       if (msg.type === "keydown") fire(target, "keyup", msg);
       for (const e of dom) bubbleDomEvent(e, target);
       if (!event.defaultPrevented) submitFrom(target, msg);
-      if (msg.type === "keydown") keyDefault(msg, event.defaultPrevented || dom.some((e) => e.defaultPrevented));
+      if (msg.type === "keydown") {
+        const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
+        if (preventedHere) suppressedKeys.set(msg.key + (msg.shiftKey ? "+shift" : ""), performance.now());
+        keyDefault(msg, preventedHere, "input");
+      }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target);
     } finally {
       priority = prev;
@@ -2302,8 +2579,10 @@ export function createRenderer(send, sheets) {
     if (!body.measured) body.measure();
     const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey };
-    const event = Object.assign(new Event(type, { bubbles, cancelable: true }), init);
+    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
+    const { animationName, elapsedTime, propertyName } = msg;
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
+    const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
     // `composedPath()[0]`.
@@ -2336,6 +2615,7 @@ export function createRenderer(send, sheets) {
   function fire(target, type, msg = {}, prevented = false) {
     let stopped = false;
     const { key, clientX = 0, clientY = 0 } = msg;
+    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const event = {
       type,
       key,
@@ -2343,6 +2623,10 @@ export function createRenderer(send, sheets) {
       clientY,
       pageX: clientX,
       pageY: clientY,
+      deltaX,
+      deltaY,
+      deltaZ,
+      deltaMode,
       target,
       currentTarget: target,
       // Primary-button press with no modifiers: what routers' links and Radix triggers check for.
@@ -2352,6 +2636,10 @@ export function createRenderer(send, sheets) {
       metaKey: msg.metaKey ?? false,
       shiftKey: msg.shiftKey ?? false,
       altKey: msg.altKey ?? false,
+      animationName: msg.animationName,
+      propertyName: msg.propertyName,
+      elapsedTime: msg.elapsedTime,
+      pseudoElement: msg.pseudoElement,
       defaultPrevented: prevented,
       preventDefault() {
         event.defaultPrevented = true;
@@ -2422,10 +2710,81 @@ export function createRenderer(send, sheets) {
     flush();
   }
 
-  // A key's default action once its listeners let it: Escape closes the topmost modal dialog.
-  function keyDefault(msg, prevented) {
-    if (prevented || editing.keydown(msg) || msg.key !== "Escape") return;
-    [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
+  // A key's default action once its listeners let it: Escape closes the topmost modal
+  // dialog, and Tab moves focus through the focusable elements.
+  // A press in a native field is reported twice — targeted at the field, and at the window —
+  // so the field-targeted copy never runs the default: the window copy always follows, and a
+  // held key's repeats then count in full, wherever focus is.
+  // A press a field listener cancelled suppresses the default its window copy would run.
+  const suppressedKeys = new Map();
+  function keyDefault(msg, prevented, copy = "window") {
+    if (copy !== "window" || prevented || editing.keydown(msg)) return;
+    const sig0 = msg.key + (msg.shiftKey ? "+shift" : "");
+    if (performance.now() - (suppressedKeys.get(sig0) ?? -1000) < 100) return;
+    // Enter or Space presses the focused summary, button or link: its click handlers run, then
+    // the click's default actions (a summary toggles its details), exactly as a mouse click's.
+    if ((msg.key === "Enter" || msg.key === " ") && focused && instances.has(focused.hid)) {
+      // The pressed element is fixed now: a handler moving focus must not retarget the click.
+      const pressed = focused;
+      // Links answer Enter only: Space scrolls the page in a browser, it never clicks them.
+      const activatable =
+        pressed.tag === "summary" ||
+        pressed.tag === "button" ||
+        (msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href")));
+      if (activatable && !on(pressed.props.disabled)) {
+        // The same pipeline as a host click: DOM listeners (Vue's, Solid's) hear it too.
+        const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, pressed, msg, bubbles));
+        for (const e of dom) captureOutside(e);
+        const event = fire(pressed, "click", {}, dom.some((e) => e.defaultPrevented));
+        for (const e of dom) bubbleDomEvent(e, pressed);
+        if (!event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) {
+          submitFrom(pressed, { type: "click" });
+          activate(pressed);
+        }
+      }
+      return;
+    }
+    if (msg.key !== "Escape" && msg.key !== "Tab") return;
+    if (msg.key === "Escape") {
+      [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
+    } else {
+      tabNavigate(msg.shiftKey);
+    }
+  }
+
+  // Tab moves focus as a browser's does: positive `tabindex` first in ascending order, then the
+  // interactive elements and `tabindex="0"` ones in tree order. `Shift+Tab` walks backwards.
+  function tabNavigate(backward) {
+    // Hidden means no box, so nothing to focus: a closed dialog or details (their summary
+    // excepted), a `hidden` attribute or `display: none` on the node or an ancestor.
+    const hidden = (n) => {
+      for (let e = n; e?.tag; e = e.parent) {
+        if (e !== n && e.tag === "details" && !e.open) {
+          // The first summary shows even closed — and so does everything inside it.
+          let inside = false;
+          for (let a = n; a && a !== e; a = a.parent) if (a.tag === "summary" && a.parent === e) inside = true;
+          if (!inside && !(n.tag === "summary" && n.parent === e)) return true;
+        }
+        if (e.tag === "dialog" && !e.open) return true;
+        if (on(e.props.hidden) || e.hasAttribute?.("hidden")) return true;
+        if ((e.props.style?.display ?? e.style?.display) === "none") return true;
+      }
+      return false;
+    };
+    const focusable = (n) => n.isConnected && !hidden(n) && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag) && on(n.props.disabled));
+    // A modal dialog traps focus: Tab cycles inside it, as the pointer is blocked outside it.
+    const modal = [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal);
+    const order = subtree(modal ?? body).filter((n) => n !== body && focusable(n));
+    order.sort((a, b) => {
+      const [ta, tb] = [a.tabIndex, b.tabIndex].map((t) => (t > 0 ? t : Number.MAX_SAFE_INTEGER));
+      return ta - tb;
+    });
+    if (!order.length) return;
+    const at = order.indexOf(focused);
+    const next = backward
+      ? order[(at <= 0 ? order.length : at) - 1]
+      : order[(at + 1) % order.length];
+    next?.focus();
   }
 
   // The browser's default actions that submit a form: clicking a submit button, or Enter in a text field.
@@ -2443,6 +2802,10 @@ export function createRenderer(send, sheets) {
     if (formId) form = [...instances.values()].find((i) => i.tag === "form" && i.props.id === formId);
     else for (let n = source.parent; n && !form; n = n.parent) if (n.tag === "form") form = n;
     if (!form) return;
+    // Constraint validation runs first, unless the form or submitter opts out; an invalid
+    // control blocks the submit event itself.
+    const noValidate = form.props?.noValidate || form.hasAttribute("novalidate") || source.props?.formNoValidate || source.hasAttribute?.("formnovalidate");
+    if (!noValidate && !validateForm(form)) return;
     // Dispatch the DOM event as well as gpuijs's React handlers: a react-dom app (rather than
     // gpuijs's own reconciler) listens for `submit` through its root listener.
     const domSubmitted = domEvent("submit", form, {}, true);

@@ -60,7 +60,7 @@ gpuijs is early software.
 > [!WARNING]
 > gpuijs is **macOS only** for now. Several features (backdrop blur, CSS filters, group opacity, inset shadows, gradients) use Metal shaders in a patched copy of GPUI.
 
-It is not a browser. Your components run unchanged, but it renders to a native tree, not a DOM. Code that expects a full DOM API (`document.querySelector` across the whole page, `<iframe>`) won't work. [Troubleshooting](troubleshooting.html) lists the known gaps.
+It is not a browser. Your components run unchanged, but it renders to a native tree, not a DOM. Code that expects a full DOM API (`<iframe>`, shadow DOM, exact browser layout behavior) won't work. [Troubleshooting](troubleshooting.html) lists the known gaps.
 
 ## Where to next
 

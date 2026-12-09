@@ -45,8 +45,7 @@ Boxes are always sized as `box-sizing: border-box` (what Tailwind's preflight se
 
 `<html>` is the viewport and scrolls the page, so a page taller than the window scrolls. `position: fixed` boxes stay put.
 
-> [!NOTE]
-> Scroll offsets aren't reported to JavaScript yet. `scrollTop` reads 0, `onScroll` never fires, and `scrollTo()`/`scrollIntoView()` do nothing. Virtualized lists that compute their window from `scrollTop` (react-window, TanStack Virtual) only render their first page. Long lists don't need virtualizing, though (see the next section).
+Native scroll containers report their offsets to JavaScript: `scrollTop`/`scrollLeft` read the current offset, `onScroll` fires when the host scrolls, and `scrollTo()`/`scrollBy()` update it. `scrollIntoView()` scrolls the nearest reported container so the element is visible. Long lists usually still don't need virtualizing, though (see the next section).
 
 ## Long lists
 
@@ -93,7 +92,7 @@ useEffect(() => {
 }, [])
 ```
 
-`ResizeObserver` is a global, or import it from `@gpuijs/core`. The host reports an observed node's size after each layout that changes it, and an observation starts with the current size, as in the DOM. Entries have `target`, `contentRect`, `borderBoxSize` and `contentBoxSize`.
+`ResizeObserver` is a global, or import it from `@gpuijs/core`. The host reports an observed node's size after each layout that changes it, and an observation starts with the current size, as in the DOM. Entries have `target`, `contentRect`, `borderBoxSize`, `contentBoxSize` and `devicePixelContentBoxSize`.
 
 > [!NOTE]
 > `contentRect` is the border box, not the content box: padding and borders are included. This is fine for unpadded chart and scroll containers, which is the usual use.
