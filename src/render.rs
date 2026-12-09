@@ -1,7 +1,7 @@
 //! Tree + computed styles -> gpui elements, rebuilt on every render.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::ops::Range;
 use std::os::unix::net::UnixStream;
@@ -28,12 +28,13 @@ use crate::bench::{self, Replies};
 use crate::css::cascade::{
     Changes, Computed, PSEUDO, PSEUDO_TEXT, StyleCache, pseudo_id, restyle_in_place,
 };
-use crate::css::props::{AppRegion, Disp, GENERATED, REM, TableRole, Ws, counter_style};
-use crate::css::{Env, Pseudo, Stylesheet, warn_once};
+use crate::css::props::{AppRegion, Disp, GENERATED, REM, ScrollbarWidth, TableRole, Ws, counter_style};
+use crate::css::{Env, FontFace, Pseudo, Stylesheet, warn_once};
 use crate::cull::{self, Cull, Kid, List};
 use crate::editing::{self, Segment};
 use crate::input::TextInput;
 use crate::media::{self, Player};
+use crate::scrollbar;
 use crate::sticky::Sticky;
 use crate::native;
 use crate::protocol::{Msg, Op};
@@ -282,6 +283,7 @@ struct Input {
     /// The field's `inert` (see `TextInput`).
     inert: Rc<Cell<bool>>,
     placeholder_color: Rc<Cell<Option<gpui::Hsla>>>,
+    selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
     grows: Rc<Cell<bool>>,
     _subscriptions: [Subscription; 2],
 }
@@ -317,6 +319,21 @@ pub struct Root {
     bridge: Bridge,
     /// Fonts' `1ch` as a fraction of their size (`None`: not installed), looked up as the cascade asks.
     font_ch: RefCell<HashMap<String, Option<f32>>>,
+    /// `@font-face` srcs this window already tried (loaded or a failure to read/parse/register):
+    /// a src is attempted once, so a re-parsed stylesheet (injected `<style>`s restyle from the
+    /// app sheet) never retries a corrupt src. A face's untried fallbacks are *not* marked here
+    /// (see `fonts_done`), so another face sharing one can still load it.
+    /// A media-gated face tries none of its srcs until its media matches, so it can register later.
+    fonts_tried: HashSet<String>,
+    /// Srcs successfully registered with the text system (a subset of `fonts_tried`): another
+    /// face listing one reuses it — fontdb does not dedupe, so registering the same bytes again
+    /// would add a duplicate face — and still counts as loaded for that face.
+    fonts_loaded: HashSet<String>,
+    /// Faces (by content key, see `font_face_key`) one of whose srcs loaded, so a later pass
+    /// never registers a fallback beside the src that loaded, merging a second font into the
+    /// family. Per-face, unlike `fonts_tried`: a fallback shared with a different face stays
+    /// available to that face.
+    fonts_done: HashSet<String>,
     inputs: IdMap<Input>,
     /// `<canvas>` pixels, as JS last sent them.
     canvases: IdMap<Arc<RenderImage>>,
@@ -451,7 +468,7 @@ impl Root {
                         .detach();
                     }
                     // Between frames: `*` keeps it out of the next frame's total.
-                    gpui::profile::time("apply*", || root.handle(msg));
+                    gpui::profile::time("apply*", || root.handle(msg, cx));
                     if sync {
                         cx.notify();
                     }
@@ -554,6 +571,9 @@ impl Root {
             env: None,
             bridge,
             font_ch: RefCell::default(),
+            fonts_tried: HashSet::default(),
+            fonts_loaded: HashSet::default(),
+            fonts_done: HashSet::default(),
             inputs: IdMap::default(),
             canvases: IdMap::default(),
             stale_images: Vec::new(),
@@ -703,12 +723,76 @@ impl Root {
         self.changes.all = true;
     }
 
-    fn handle(&mut self, msg: Msg) {
+    /// Registers the sheet's `@font-face` faces not attempted yet, before the next restyle shapes
+    /// text with them. gpui matches a family on the font file's internal name, its weight and
+    /// its style within the family, so registration is just feeding it the bytes: a `@font-face`
+    /// family that differs from the file's own name (allowed in CSS) cannot be aliased here.
+    /// Each face's srcs are tried in order until one loads; a face is attempted once all fail
+    /// or one succeeds. A face inside `@media` registers only when the media matches `env`
+    /// (the window's env at registration; resizing to match registers it later, and a registered
+    /// face is never unregistered).
+    fn register_fonts(&mut self, cx: &gpui::App, env: Option<Env>) {
+        let faces = self.sheet.fonts.clone();
+        let text = cx.text_system();
+        for face in faces {
+            if !face.media.is_empty()
+                && env.is_none_or(|env| !crate::css::media_matches(&face.media, &env))
+            {
+                continue;
+            }
+            let mut loaded = false;
+            let mut error = None;
+            while let Some(claim) = claim_font_src(
+                &mut self.fonts_tried,
+                &self.fonts_loaded,
+                &self.fonts_done,
+                &face,
+            ) {
+                // An already-registered src serves this face too, without registering it again.
+                let src = match claim {
+                    FontClaim::Reuse => {
+                        loaded = true;
+                        break;
+                    }
+                    FontClaim::Load(src) => src,
+                };
+                let Some(bytes) = font_bytes(&src) else {
+                    continue;
+                };
+                match text.add_fonts(vec![std::borrow::Cow::Owned(bytes)]) {
+                    Ok(()) => {
+                        self.fonts_loaded.insert(src);
+                        loaded = true;
+                        break;
+                    }
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
+            if !loaded {
+                if let Some(e) = error {
+                    warn_once(&format!("@font-face {} could not be loaded: {e}", face.family));
+                }
+                continue;
+            }
+            finish_font_face(&mut self.fonts_done, &face);
+            // A family asked about before this face arrived was cached as missing.
+            self.font_ch.borrow_mut().remove(&face.family);
+            if !text.all_font_names().iter().any(|n| n == &face.family) {
+                warn_once(&format!(
+                    "@font-face family `{}` differs from the font file's own name, so `font-family: {}` cannot match it",
+                    face.family, face.family
+                ));
+            }
+        }
+    }
+
+    fn handle(&mut self, msg: Msg, cx: &mut gpui::App) {
         match msg {
             Msg::Css { text } => match Stylesheet::parse(&text) {
                 Ok(sheet) => {
                     self.app_sheet = sheet;
                     self.restyle_sheets();
+                    self.register_fonts(cx, self.env);
                 }
                 Err(e) => eprintln!("[gpuijs] stylesheet rejected: {e:#}"),
             },
@@ -725,6 +809,7 @@ impl Root {
                     }
                     _ => self.restyle_sheets(),
                 }
+                self.register_fonts(cx, self.env);
             }
             Msg::Sync => {}
             Msg::Settled => self.bridge.settled(),
@@ -994,6 +1079,7 @@ impl Root {
                     let entity = cx.new(|cx| TextInput::new(id, props, multiline, bridge, cx));
                     let (focus, inert) = (entity.read(cx).focus_handle(cx), entity.read(cx).inert.clone());
                     let placeholder_color = entity.read(cx).placeholder_color.clone();
+                    let selection_style = entity.read(cx).selection_style.clone();
                     let grows = entity.read(cx).grows.clone();
                     // JS learns of focus changes too, for onFocus/onBlur and document.activeElement.
                     let _subscriptions = [
@@ -1013,6 +1099,7 @@ impl Root {
                             focus,
                             inert,
                             placeholder_color,
+                            selection_style,
                             grows,
                             _subscriptions,
                         },
@@ -1075,6 +1162,7 @@ impl Root {
         if let Some(input) = self.inputs.get(&id) {
             input.inert.set(c.no_pointer);
             input.placeholder_color.set(c.placeholder);
+            input.selection_style.set(c.selection);
             input.grows.set(c.field_grows);
             let el = self.boxed(id, c).child(input.entity.clone());
             if c.no_pointer {
@@ -1163,6 +1251,8 @@ impl Root {
             }
             _ => self.children(el, id, c.disp),
         };
+        // The host-painted overlay thumb goes on last, over the content (see `scrollbar`).
+        let el = self.scrollbar(el, id, c);
         let el = el.into_any_element();
         Some(match sticky_top {
             Some(Length::Definite(DefiniteLength::Absolute(top))) => {
@@ -1625,8 +1715,9 @@ impl Root {
     /// A `<table>` as a grid with one track per column: `auto` sizes columns by content like table
     /// layout does, and a cell's percent or px width sizes its whole column (the `max-w-0 w-2/3`
     /// truncating-column trick included). Rows have no box of their
-    /// own: their border and background go on each cell.
-    /// shortcut: no rowspan, and row hover styles don't apply; revisit if a table needs them.
+    /// own: their border and background go on each cell. A cell's `colspan`/`rowspan` spans its
+    /// grid area (`rowspan="0"` to its row group's end; spans never cross the group boundary).
+    /// shortcut: row hover styles don't apply.
     fn table(&self, id: u64, c: &Computed) -> AnyElement {
         use gpui::{GridLocation, GridPlacement, GridTrack};
         let shown = |id: &u64| self.styles.get(id).is_some_and(|c| c.disp != Disp::None);
@@ -1652,29 +1743,26 @@ impl Root {
         }
         let attr = |cell: u64, name: &str| {
             let attrs = &self.tree.get(cell).props.attrs;
-            attrs.get(name).and_then(|n| n.trim().parse().ok()).unwrap_or(1u16).max(1)
+            attrs.get(name).and_then(|n| n.trim().parse().ok()).unwrap_or(1u16)
         };
+        // Each row's cells with their spans (a `rowspan` of 0 kept: it spans to its group's end).
+        let rows_cells: Vec<Vec<(u64, u16, u16)>> = rows
+            .iter()
+            .map(|&row| kids(row).map(|cell| (cell, attr(cell, "colspan"), attr(cell, "rowspan"))).collect())
+            .collect();
+        // A span never crosses its row group: `thead`/`tbody`/`tfoot` rows end at their group's
+        // end, and rows right in the table share one implicit group.
+        let group = |row: u64| {
+            self.tree
+                .get(row)
+                .parent
+                .filter(|&p| p != id && role(p) == Some(TableRole::RowGroup))
+        };
+        let groups: Vec<Option<u64>> = rows.iter().map(|&row| group(row)).collect();
+        let group_ends = table_group_ends(&groups);
         // Each cell's row and column, past the cells spanning down from rows above.
-        let mut taken: Vec<Vec<bool>> = vec![Vec::new(); rows.len()];
-        let mut cells = Vec::new();
-        for (r, &row) in rows.iter().enumerate() {
-            let mut col = 0;
-            for cell in kids(row) {
-                while taken[r].get(col).copied().unwrap_or(false) {
-                    col += 1;
-                }
-                let (cs, rs) = (attr(cell, "colspan") as usize, (attr(cell, "rowspan") as usize).min(rows.len() - r));
-                for line in &mut taken[r..r + rs] {
-                    if line.len() < col + cs {
-                        line.resize(col + cs, false);
-                    }
-                    line[col..col + cs].fill(true);
-                }
-                cells.push((cell, row, r, col, cs, rs));
-                col += cs;
-            }
-        }
-        let cols = taken.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        let cells = place_table_cells(&rows, &rows_cells, &group_ends);
+        let cols = cells.iter().map(|&(_, _, _, col, cs, _)| col + cs).max().unwrap_or(1).max(1);
         // Inherited, as `border-collapse` and `border-spacing` are.
         let up = || {
             std::iter::successors(Some(id), |&n| self.tree.get(n).parent).filter_map(|n| self.styles.get(&n))
@@ -2320,6 +2408,84 @@ impl Root {
         for id in focused {
             self.set_state(id, |s| s.focused = false, cx);
         }
+    }
+
+    /// A scroll container's host-painted overlay scrollbar (see `scrollbar`), added as the
+    /// box's last child so it paints over the content. The canvas is prepainted shifted by the
+    /// container's scroll offset like any child, so the offset is subtracted back out: the
+    /// thumb belongs to the container's frame and stays at its edge while content moves under
+    /// it. Sizes and ranges come from the `ScrollHandle` gpui updates in the container's own
+    /// prepaint, which runs before its children's. No hitbox: wheel scrolling over the thumb
+    /// scrolls the container as before.
+    ///
+    /// The canvas is laid out 0x0 at the padding-box corner, not full-size: gpui measures a
+    /// scroll container's content from its direct children's layout bounds and adds the
+    /// padding on top, so a full-size overlay canvas made a panel whose content exactly fits
+    /// scrollable by the padding (capturing wheel events that should scroll the page). A 0x0
+    /// box at the corner contributes only that corner point (clamped to the content-box
+    /// origin by the vendored div), and the frame comes from the `ScrollHandle` bounds minus
+    /// the border instead. Painting is unaffected: the canvas's overflow is visible, so its
+    /// own bounds don't mask the quads (the container's padding-box mask still does).
+    fn scrollbar(&self, mut el: Stateful<Div>, id: u64, c: &Computed) -> Stateful<Div> {
+        if c.scrollbar_width == ScrollbarWidth::None
+            || el.style().visibility == Some(gpui::Visibility::Hidden)
+        {
+            return el;
+        }
+        let (overflow_x, overflow_y) = (el.style().overflow.x, el.style().overflow.y);
+        let scroll = (
+            overflow_x == Some(gpui::Overflow::Scroll),
+            overflow_y == Some(gpui::Overflow::Scroll),
+        );
+        if !scroll.0 && !scroll.1 {
+            return el;
+        }
+        let handle = self
+            .scrolls
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(unreported)
+            .0
+            .clone();
+        let (thumb_color, track_color) = match c.scrollbar_color {
+            Some((thumb, track)) => (thumb, Some(track)),
+            None => (scrollbar::DEFAULT_THUMB, None),
+        };
+        let thickness = scrollbar::thickness(c.scrollbar_width);
+        let paint = canvas(
+            move |bounds, layout, window, _| {
+                let offset = handle.offset();
+                let origin = (
+                    f32::from(bounds.origin.x - offset.x),
+                    f32::from(bounds.origin.y - offset.y),
+                );
+                // The canvas is 0x0 (see above), so the frame is the container's padding box:
+                // its border-box size from the handle (updated in the container's prepaint,
+                // before this child's) less the resolved border widths. That padding box is
+                // also the scrollport `max_offset` is measured against (vendored gpui adds
+                // the borders back to the scroll limit), so `bars` takes the frame itself
+                // as the visible size; for a borderless panel it is the border box either way.
+                let view = handle.bounds().size;
+                let view = (f32::from(view.width), f32::from(view.height));
+                let frame = match window.layout_parent_edges(layout) {
+                    Some((_, border)) => scrollbar::frame_size(view, border),
+                    None => view,
+                };
+                let max = handle.max_offset();
+                scrollbar::bars(
+                    origin,
+                    frame,
+                    (f32::from(max.width), f32::from(max.height)),
+                    (-f32::from(offset.x), -f32::from(offset.y)),
+                    scroll,
+                    thickness,
+                    thumb_color,
+                    track_color,
+                )
+            },
+            |_, bars, window, _| scrollbar::paint(&bars, window),
+        );
+        el.child(paint.absolute().top_0().left_0().size_0())
     }
 
     /// A div carrying the node's own box: styles, state styles and events.
@@ -3185,6 +3351,14 @@ impl Root {
                 copy.finish()
             });
             let segments = p.segments.take();
+            // `::selection`'s text color: the selected ranges take it over their runs' color.
+            if let Some(host) = host
+                && let Some(color) = self.styles.get(&host).and_then(|c| c.selection).and_then(|s| s.0)
+                && let Some(segments) = &segments
+            {
+                let ranges = self.edit.marks(host, segments).ranges;
+                p.recolor(&ranges, color);
+            }
             let p = p.finish()?;
             let p = match (host, segments) {
                 (Some(host), Some(segments)) => self.editable_text(host, ids[0], p, segments),
@@ -3198,12 +3372,11 @@ impl Root {
                 }
                 _ => p.into_any_element(),
             };
-            // gpui's runs share one font size, the block's; a line that is one span of its own size
-            // (the 404 page's `text-[10rem]` digits) takes the span's.
-            // shortcut: a span of another size among other text still shows at the block's size.
+            // gpui's runs share one font size and family, the block's; a line that is one span of
+            // its own size (the 404 page's `text-[10rem]` digits) or family takes the span's.
             if let [only] = ids
                 && let Some(text) = self.styles.get(only).and_then(|c| c.base.text.clone())
-                && text.font_size.is_some()
+                && (text.font_size.is_some() || text.font_family.is_some())
             {
                 let mut line = div().child(p);
                 line.style().text = Some(text);
@@ -3238,6 +3411,7 @@ impl Root {
         let mut marks = self.edit.marks(host, &segments);
         marks.caret_color = std::iter::successors(Some(first), |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.color);
+        marks.selection = self.styles.get(&host).and_then(|c| c.selection);
         self.editables.borrow_mut().push(editing::Para { host, layout: layout.clone(), segments });
         let marks = canvas(|_, _, _, _| {}, move |_, _, window, _| editing::paint(&layout, &marks, window))
             .absolute()
@@ -3248,21 +3422,7 @@ impl Root {
     /// Whether `id` is in editable content: inside an element whose `contenteditable` is
     /// `true`, empty or `plaintext-only`, with no `false` in between.
     fn editable(&self, id: u64) -> bool {
-        if self.tree.editable.is_empty() {
-            return false;
-        }
-        for n in std::iter::successors(Some(id), |&n| self.tree.nodes.get(&n)?.parent) {
-            if !self.tree.editable.contains(&n) {
-                continue;
-            }
-            let value = self.tree.get(n).props.attrs.get("contenteditable").map(|v| v.to_ascii_lowercase());
-            match value.as_deref() {
-                Some("false") => return false,
-                Some("inherit") | None => {}
-                Some(v) => return matches!(v, "" | "true" | "plaintext-only"),
-            }
-        }
-        false
+        editable_at(&self.tree, id)
     }
 
     /// The outermost editable element around `id`: it takes focus and the caret.
@@ -3434,12 +3594,6 @@ impl Root {
         if node.tag == "br" {
             return p.line_break(Some(id));
         }
-        if let (Some(t), Some(parent)) = (&c.base.text, node.parent)
-            && t.font_family.is_some()
-            && self.font_of(id).1 != self.font_of(parent).1
-        {
-            warn_once("font-family on inline text inside a paragraph");
-        }
         let style = c
             .base
             .text
@@ -3471,12 +3625,14 @@ impl Root {
         Some((marker.label(value.unwrap_or(start + before))?, inside))
     }
 
-    /// Inline text in `id` that one gpui text can't draw: another font size, raised or lowered
-    /// (`sub`, `super`), or in a span with a box of its own (a background, padding or border).
+    /// Inline text in `id` that one gpui text can't draw: another font size or family, raised
+    /// or lowered (`sub`, `super`), or in a span with a box of its own (a background, padding
+    /// or border). Inside editable content a font difference alone never counts (see
+    /// `font_needs_words`): the runs path keeps the caret working, in the wrong font.
     fn needs_words(&self, id: u64) -> bool {
         use crate::css::props::VAlign;
         let node = self.tree.get(id);
-        let (Some(c), Some(parent)) = (self.styles.get(&id), node.parent) else {
+        let Some(c) = self.styles.get(&id) else {
             return false;
         };
         if node.is_text() || c.disp == Disp::None {
@@ -3484,8 +3640,7 @@ impl Root {
         }
         matches!(c.table.valign, Some(VAlign::Sub | VAlign::Super))
             || inline_box(&c.base)
-            || (c.base.text.as_ref().is_some_and(|t| t.font_size.is_some())
-                && self.font_of(id).0 != self.font_of(parent).0)
+            || font_needs_words(&self.styles, &self.tree, id)
             || self.kids(id).into_iter().any(|k| self.needs_words(k))
     }
 
@@ -3494,28 +3649,27 @@ impl Root {
     /// paints behind its words, its start and end edges on its first and last.
     fn word_boxes(&self, ids: &[u64]) -> AnyElement {
         use crate::css::props::VAlign;
-        struct Segment {
-            text: String,
-            style: TextStyleRefinement,
-            /// How far it is lowered, in px.
-            shift: f32,
-            /// The spans with boxes it is in, outermost first.
-            boxes: Vec<u64>,
-        }
-        fn walk(r: &Root, id: u64, parent: &Segment, out: &mut Vec<Segment>) {
+        fn walk(r: &Root, id: u64, parent: &WordSegment, out: &mut Vec<WordSegment>) {
             let node = r.tree.get(id);
-            let here = |text: String| Segment { text, style: parent.style.clone(), shift: parent.shift, boxes: parent.boxes.clone() };
+            let here = |text: String, ws: Ws, line_break: bool| WordSegment {
+                text,
+                style: parent.style.clone(),
+                shift: parent.shift,
+                boxes: parent.boxes.clone(),
+                ws,
+                line_break,
+            };
             if let Some(text) = &node.text {
-                return out.push(here(r.cased(id, text).into_owned()));
+                return out.push(here(r.cased(id, text).into_owned(), r.ws(id), false));
             }
             let Some(c) = r.styles.get(&id) else { return };
             if c.disp == Disp::None {
                 return;
             }
             if node.tag == "br" {
-                return out.push(here("\n".into()));
+                return out.push(here("\n".into(), Ws::Preserve, true));
             }
-            let mut seg = here(String::new());
+            let mut seg = here(String::new(), parent.ws, false);
             if let Some(t) = &c.base.text {
                 seg.style.refine(t);
             }
@@ -3533,34 +3687,19 @@ impl Root {
             }
         }
         let mut segments = Vec::new();
-        let root = Segment { text: String::new(), style: TextStyleRefinement::default(), shift: 0.0, boxes: Vec::new() };
+        let root = WordSegment {
+            text: String::new(),
+            style: TextStyleRefinement::default(),
+            shift: 0.0,
+            boxes: Vec::new(),
+            ws: Ws::Collapse,
+            line_break: false,
+        };
         for &id in ids {
             walk(self, id, &root, &mut segments);
         }
-        // Words with the space after them; `None` ends the row (`<br>`).
-        let mut words: Vec<Option<Segment>> = Vec::new();
-        for seg in segments {
-            if seg.text == "\n" {
-                words.push(None);
-                continue;
-            }
-            let after_word = matches!(words.last(), Some(Some(w)) if !w.text.ends_with(' '));
-            if seg.text.starts_with(char::is_whitespace) && after_word {
-                match words.last_mut() {
-                    // Within the same spans, the space ends the word before; past a span's end, it
-                    // is outside the span's box.
-                    Some(Some(w)) if w.boxes == seg.boxes => w.text.push(' '),
-                    _ => words.push(Some(Segment { text: " ".into(), style: seg.style.clone(), shift: 0.0, boxes: Vec::new() })),
-                }
-            }
-            let ends_spaced = seg.text.ends_with(char::is_whitespace);
-            let mut parts = seg.text.split_whitespace().peekable();
-            while let Some(word) = parts.next() {
-                let spaced = parts.peek().is_some() || ends_spaced;
-                let text = if spaced { format!("{word} ") } else { word.to_owned() };
-                words.push(Some(Segment { text, style: seg.style.clone(), shift: seg.shift, boxes: seg.boxes.clone() }));
-            }
-        }
+        // Words with the space after them; `None` ends the row (a hard newline or `<br>`).
+        let words = split_words(segments);
         let (mut first, mut last) = (HashMap::new(), HashMap::new());
         for (i, w) in words.iter().enumerate() {
             for &b in w.iter().flat_map(|w| &w.boxes) {
@@ -3621,11 +3760,189 @@ impl Root {
 
     /// The font size and family in effect at `id`: the nearest ones set at or above it.
     fn font_of(&self, id: u64) -> (Option<AbsoluteLength>, Option<SharedString>) {
-        let texts = std::iter::successors(Some(id), |&n| self.tree.get(n).parent)
-            .filter_map(|n| self.styles.get(&n)?.base.text.as_ref());
-        let size = texts.clone().find_map(|t| t.font_size);
-        (size, texts.into_iter().find_map(|t| t.font_family.clone()))
+        font_at(&self.styles, &self.tree, id)
     }
+}
+
+/// The font size and family in effect at `id`: the nearest ones set at or above it.
+fn font_at(
+    styles: &IdMap<Rc<Computed>>,
+    tree: &Tree,
+    id: u64,
+) -> (Option<AbsoluteLength>, Option<SharedString>) {
+    let texts = std::iter::successors(Some(id), |&n| tree.get(n).parent)
+        .filter_map(|n| styles.get(&n)?.base.text.as_ref());
+    let size = texts.clone().find_map(|t| t.font_size);
+    (size, texts.into_iter().find_map(|t| t.font_family.clone()))
+}
+
+/// Whether `id` is in editable content: inside an element whose `contenteditable` is
+/// `true`, empty or `plaintext-only`, with no `false` in between.
+fn editable_at(tree: &Tree, id: u64) -> bool {
+    if tree.editable.is_empty() {
+        return false;
+    }
+    for n in std::iter::successors(Some(id), |&n| tree.nodes.get(&n)?.parent) {
+        if !tree.editable.contains(&n) {
+            continue;
+        }
+        let value = tree.get(n).props.attrs.get("contenteditable").map(|v| v.to_ascii_lowercase());
+        match value.as_deref() {
+            Some("false") => return false,
+            Some("inherit") | None => {}
+            Some(v) => return matches!(v, "" | "true" | "plaintext-only"),
+        }
+    }
+    false
+}
+
+/// Whether `id`'s font size or family differing from its parent's sends its paragraph to
+/// word boxes (see `Root::needs_words`). Inside editable content it never does, for size
+/// any more than family: word boxes don't register text layout positions, so splitting for
+/// a font breaks caret placement and selection, while the runs path only draws the span in
+/// the paragraph's font. Editing capability wins over font fidelity there.
+fn font_needs_words(styles: &IdMap<Rc<Computed>>, tree: &Tree, id: u64) -> bool {
+    !editable_at(tree, id) && inline_font_differs(styles, tree, id)
+}
+
+/// Whether `id` sets a font size or family differing from its parent's (the in-effect ones,
+/// so redeclaring the same value does not count): inline text one gpui paragraph cannot draw
+/// in two fonts at once (see `Root::needs_words`).
+fn inline_font_differs(styles: &IdMap<Rc<Computed>>, tree: &Tree, id: u64) -> bool {
+    let Some(t) = styles.get(&id).and_then(|c| c.base.text.as_ref()) else {
+        return false;
+    };
+    if t.font_size.is_none() && t.font_family.is_none() {
+        return false;
+    }
+    let Some(parent) = tree.get(id).parent else {
+        return false;
+    };
+    let (size, family) = font_at(styles, tree, id);
+    let (parent_size, parent_family) = font_at(styles, tree, parent);
+    (t.font_size.is_some() && size != parent_size) || (t.font_family.is_some() && family != parent_family)
+}
+
+/// One run of phrasing content for `Root::word_boxes`: text with the style, sub/super shift
+/// and inline boxes (`boxes`, outermost first) it sits in, its element's `white-space`, and
+/// whether it is a `<br>` (a hard line break rather than text).
+struct WordSegment {
+    text: String,
+    style: TextStyleRefinement,
+    shift: f32,
+    boxes: Vec<u64>,
+    ws: Ws,
+    line_break: bool,
+}
+
+/// `segments` split into word boxes with the space after each word; `None` ends a line.
+/// Whitespace follows each segment's `white-space`: collapsed runs become one space (and a
+/// newline is just whitespace) under `Collapse`; newlines are hard breaks with other runs
+/// still collapsed under `Lines` (the space before a newline is trimmed, as paragraphs do);
+/// and under `Preserve` (`pre`/`pre-wrap`) newlines break too, while leading, trailing and
+/// consecutive spaces and tabs are kept verbatim — as indentation boxes at a line's start
+/// and appended to the word before them mid-line. A space past a span's end (different
+/// `boxes`) is its own box outside that span, whatever the mode. A `<br>` always breaks.
+fn split_words(segments: Vec<WordSegment>) -> Vec<Option<WordSegment>> {
+    let mut words: Vec<Option<WordSegment>> = Vec::new();
+    for seg in segments {
+        if seg.line_break {
+            words.push(None);
+            continue;
+        }
+        let mut rest = seg.text.as_str();
+        while !rest.is_empty() {
+            let c = rest.chars().next().unwrap();
+            if seg.ws != Ws::Collapse && (c == '\n' || c == '\r') {
+                if seg.ws == Ws::Lines
+                    && let Some(Some(last)) = words.last_mut()
+                {
+                    let len = last.text.trim_end_matches([' ', '\t']).len();
+                    last.text.truncate(len);
+                }
+                if seg.ws == Ws::Lines && matches!(words.last(), Some(Some(w)) if w.text.is_empty()) {
+                    words.pop();
+                }
+                words.push(None);
+                rest = &rest[c.len_utf8()..];
+                if c == '\r' && rest.starts_with('\n') {
+                    rest = &rest[1..];
+                }
+                continue;
+            }
+            if c.is_whitespace() {
+                // A run of whitespace, stopping at a hard newline in the keeping modes.
+                let end = rest
+                    .char_indices()
+                    .find(|&(_, ch)| {
+                        !ch.is_whitespace() || (seg.ws != Ws::Collapse && (ch == '\n' || ch == '\r'))
+                    })
+                    .map_or(rest.len(), |(i, _)| i);
+                let run = &rest[..end];
+                let at_line_start = matches!(words.last(), None | Some(None));
+                match seg.ws {
+                    Ws::Preserve if at_line_start => words.push(Some(WordSegment {
+                        text: run.to_owned(),
+                        style: seg.style.clone(),
+                        shift: seg.shift,
+                        boxes: seg.boxes.clone(),
+                        ws: seg.ws,
+                        line_break: false,
+                    })),
+                    // Within the same spans, the spaces end the word before; past a span's
+                    // end, they are outside the span's box.
+                    Ws::Preserve if matches!(words.last(), Some(Some(w)) if w.boxes == seg.boxes) => {
+                        if let Some(Some(w)) = words.last_mut() {
+                            w.text.push_str(run);
+                        }
+                    }
+                    Ws::Preserve => words.push(Some(WordSegment {
+                        text: run.to_owned(),
+                        style: seg.style.clone(),
+                        shift: 0.0,
+                        boxes: Vec::new(),
+                        ws: seg.ws,
+                        line_break: false,
+                    })),
+                    // Collapse and Lines: one space for the run, none at all at a line's
+                    // start or right after a collapsed space in the word before.
+                    _ if !at_line_start && matches!(words.last(), Some(Some(w)) if !w.text.ends_with(' ')) => {
+                        if matches!(words.last(), Some(Some(w)) if w.boxes == seg.boxes) {
+                            if let Some(Some(w)) = words.last_mut() {
+                                w.text.push(' ');
+                            }
+                        } else {
+                            words.push(Some(WordSegment {
+                                text: " ".into(),
+                                style: seg.style.clone(),
+                                shift: 0.0,
+                                boxes: Vec::new(),
+                                ws: seg.ws,
+                                line_break: false,
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+                rest = &rest[end..];
+                continue;
+            }
+            let end = rest
+                .char_indices()
+                .find(|&(_, ch)| ch.is_whitespace())
+                .map_or(rest.len(), |(i, _)| i);
+            words.push(Some(WordSegment {
+                text: rest[..end].to_owned(),
+                style: seg.style.clone(),
+                shift: seg.shift,
+                boxes: seg.boxes.clone(),
+                ws: seg.ws,
+                line_break: false,
+            }));
+            rest = &rest[end..];
+        }
+    }
+    words
 }
 
 /// Typing into editable content: the IME reads the caret's text node, and what it inserts goes to
@@ -3639,23 +3956,33 @@ impl gpui::EntityInputHandler for Root {
         _: &mut Context<Self>,
     ) -> Option<String> {
         let units: Vec<u16> = self.tree.nodes.get(&self.edit.caret?.0)?.text.as_ref()?.encode_utf16().collect();
-        let range = range.start.min(units.len())..range.end.min(units.len());
+        // Both ends inside the node's UTF-16 units, in order: a range made against older text
+        // must not slice past (or backwards through) the current one.
+        let (lo, hi) = (range.start.min(range.end), range.start.max(range.end));
+        let range = lo.min(units.len())..hi.min(units.len());
         adjusted.replace(range.clone());
         Some(String::from_utf16_lossy(&units[range]))
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<gpui::UTF16Selection> {
         let (node, offset) = self.edit.caret?;
+        // The caret node's UTF-16 length, so a selection sent against older text stays inside it.
+        let len = self.tree.nodes.get(&node).and_then(|n| n.text.as_ref()).map_or(0, |t| t.encode_utf16().count());
+        let clamp = |o: usize| o.min(len);
         // What is selected in the caret's node, when the selection is all in it.
         let range = match self.edit.ranges.as_slice() {
-            [(n, a, b)] if *n == node => *a..*b,
-            _ => offset..offset,
+            [(n, a, b)] if *n == node => clamp(*a).min(clamp(*b))..clamp(*a).max(clamp(*b)),
+            _ => clamp(offset)..clamp(offset),
         };
         Some(gpui::UTF16Selection { range, reversed: false })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked.clone()
+        let marked = self.marked.clone()?;
+        // Marked text lives in the caret's node: keep the range the platform sees inside it.
+        let len = self.edit.caret.and_then(|(n, _)| self.tree.get(n).text.as_ref()).map_or(0, |t| t.encode_utf16().count());
+        let (lo, hi) = (marked.start.min(marked.end).min(len), marked.start.max(marked.end).min(len));
+        Some(lo..hi)
     }
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
@@ -3751,6 +4078,11 @@ impl Render for Root {
         if self.env.map(|e| e.dark) != Some(env.dark) {
             self.bridge
                 .event(HTML, "appearance", json!({ "dark": env.dark }));
+        }
+        // `@media`-gated faces deferred until the window was known, and faces a resize now
+        // matches, register before this frame's restyle shapes text with them.
+        if self.env != Some(env) {
+            self.register_fonts(cx, Some(env));
         }
         if self.dirty || self.env != Some(env) {
             self.sync_inputs(window, cx);
@@ -4071,6 +4403,48 @@ impl Render for Root {
     }
 }
 
+/// The end of each row's group, in one linear pass: `ends[r]` is just past the run of rows
+/// sharing `groups[r]`. (Scanning forward from every row made a 10k-row group quadratic.)
+fn table_group_ends(groups: &[Option<u64>]) -> Vec<usize> {
+    let mut ends = vec![0; groups.len()];
+    for r in (0..groups.len()).rev() {
+        ends[r] = if r + 1 < groups.len() && groups[r + 1] == groups[r] { ends[r + 1] } else { r + 1 };
+    }
+    ends
+}
+
+/// Each cell's (cell, row node, row, column, colspan, rowspan), past the cells spanning down
+/// from rows above. `group_ends[r]` is the end of `r`'s row group: a `rowspan` of 0 spans to
+/// there, and any rowspan is clipped there, as browsers clip spans at the group boundary.
+fn place_table_cells(
+    rows: &[u64],
+    cells: &[Vec<(u64, u16, u16)>],
+    group_ends: &[usize],
+) -> Vec<(u64, u64, usize, usize, usize, usize)> {
+    let mut taken: Vec<Vec<bool>> = vec![Vec::new(); rows.len()];
+    let mut placed = Vec::new();
+    for (r, (&row, row_cells)) in rows.iter().zip(cells).enumerate() {
+        let end = group_ends[r].min(rows.len()).max(r + 1);
+        let mut col = 0;
+        for &(cell, colspan, rowspan) in row_cells {
+            while taken[r].get(col).copied().unwrap_or(false) {
+                col += 1;
+            }
+            let cs = (colspan as usize).max(1);
+            let rs = if rowspan == 0 { end - r } else { (rowspan as usize).min(end - r).max(1) };
+            for line in &mut taken[r..r + rs] {
+                if line.len() < col + cs {
+                    line.resize(col + cs, false);
+                }
+                line[col..col + cs].fill(true);
+            }
+            placed.push((cell, row, r, col, cs, rs));
+            col += cs;
+        }
+    }
+    placed
+}
+
 /// A replaced element's natural size for what CSS leaves auto: both, or the other side at its ratio.
 fn natural_size(style: &mut StyleRefinement, (width, height): (f32, f32)) {
     let auto = |l: &Option<Length>| matches!(l, None | Some(Length::Auto));
@@ -4229,7 +4603,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, layer_z, reported_padding, z_priority};
+    use super::{FontClaim, FontFace, Paragraph, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, place_table_cells, reported_padding, sfnt_bytes, split_words, table_group_ends, valid_sfnt, z_priority};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
 
@@ -4240,6 +4614,116 @@ mod tests {
         assert_eq!(reported_padding(Some(DefiniteLength::Calc(0.0, px(0.5))), 1.0), 0.5);
         assert_eq!(reported_padding(Some(DefiniteLength::Fraction(0.1)), 12.0), 12.0);
         assert_eq!(reported_padding(None, 3.0), 3.0);
+    }
+
+    #[test]
+    fn a_span_with_another_font_family_or_size_needs_its_own_word_boxes() {
+        use crate::protocol::{Op, Props};
+        use crate::tree::{BODY, Tree};
+        // Every family name is "installed" here, so Alpha/Beta/Gamma resolve as written.
+        let css = ".p { font-family: Alpha } .other { font-family: Beta } .again { font-family: Alpha }
+                   .deep { font-family: Gamma } .sized { font-size: 32px } .plain { color: red }";
+        let sheet = crate::css::Stylesheet::parse(css).unwrap();
+        let mut tree = Tree::default();
+        let mut el = |id, parent, class: &str| {
+            tree.apply(Op::El(id, "span".into(), Props { class: class.into(), ..Default::default() }));
+            tree.apply(Op::Append(parent, id));
+        };
+        el(2, BODY, "p");
+        el(3, 2, "other");
+        el(4, 2, "again");
+        el(5, 3, "deep");
+        el(6, 2, "sized");
+        el(7, 2, "plain");
+        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false };
+        let styles = crate::css::cascade::compute(&tree, &sheet, &env, &|_| Some(0.5));
+        let differs = |id| inline_font_differs(&styles, &tree, id);
+        assert!(differs(3), "Beta inside Alpha");
+        assert!(differs(5), "Gamma inside Beta");
+        assert!(differs(6), "another size");
+        assert!(!differs(4), "Alpha redeclared inside Alpha");
+        assert!(!differs(7), "no font change");
+    }
+
+    #[test]
+    fn editable_text_never_splits_for_a_font_difference() {
+        use crate::protocol::{Op, Props};
+        use crate::tree::{BODY, Tree};
+        let css = ".p { font-family: Alpha } .other { font-family: Beta } .sized { font-size: 32px }";
+        let sheet = crate::css::Stylesheet::parse(css).unwrap();
+        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false };
+        // A `contenteditable` host (3) holding a different-family span (4) and a
+        // different-size span (5); a `contenteditable=false` one (6) holding another (7).
+        let build = |editable_host: bool| {
+            let mut tree = Tree::default();
+            let el = |tree: &mut Tree, id, parent, class: &str, editable: Option<&str>| {
+                let attrs = editable
+                    .map(|v| [("contenteditable".to_string(), v.to_string())].into())
+                    .unwrap_or_default();
+                tree.apply(Op::El(id, "span".into(), Props { class: class.into(), attrs, ..Default::default() }));
+                tree.apply(Op::Append(parent, id));
+            };
+            el(&mut tree, 2, BODY, "p", None);
+            el(&mut tree, 3, 2, "", editable_host.then_some("true"));
+            el(&mut tree, 4, 3, "other", None);
+            el(&mut tree, 5, 3, "sized", None);
+            el(&mut tree, 6, 3, "", Some("false"));
+            el(&mut tree, 7, 6, "other", None);
+            let styles = crate::css::cascade::compute(&tree, &sheet, &env, &|_| Some(0.5));
+            (tree, styles)
+        };
+        let (tree, styles) = build(true);
+        assert!(editable_at(&tree, 4) && editable_at(&tree, 5), "inside the editable host");
+        assert!(!editable_at(&tree, 7), "a `false` in between ends it");
+        assert!(inline_font_differs(&styles, &tree, 4) && inline_font_differs(&styles, &tree, 5), "the fonts do differ");
+        assert!(!font_needs_words(&styles, &tree, 4), "editable: family diff stays on the runs path");
+        assert!(!font_needs_words(&styles, &tree, 5), "editable: size diff stays on the runs path");
+        assert!(font_needs_words(&styles, &tree, 7), "not editable: the span splits as words");
+        let (tree, styles) = build(false);
+        assert!(!editable_at(&tree, 4));
+        assert!(font_needs_words(&styles, &tree, 4) && font_needs_words(&styles, &tree, 5), "plain text splits for either");
+    }
+
+    #[test]
+    fn word_boxes_split_respects_white_space() {
+        let seg = |text: &str, ws: Ws, boxes: &[u64]| WordSegment {
+            text: text.into(),
+            style: Default::default(),
+            shift: 0.0,
+            boxes: boxes.to_vec(),
+            ws,
+            line_break: false,
+        };
+        let texts = |segs: Vec<WordSegment>| split_words(segs).into_iter().map(|w| w.map(|s| s.text)).collect::<Vec<_>>();
+        // pre: newlines break, leading/trailing/consecutive spaces and tabs survive.
+        assert_eq!(
+            texts(vec![seg("  a \n\tb  c\n", Ws::Preserve, &[])]),
+            [Some("  "), Some("a "), None, Some("\t"), Some("b  "), Some("c"), None].map(|o| o.map(str::to_owned))
+        );
+        // pre-line: newlines break and the space before one is trimmed; the rest collapses.
+        assert_eq!(
+            texts(vec![seg(" a \n b ", Ws::Lines, &[])]),
+            [Some("a"), None, Some("b ")].map(|o| o.map(str::to_owned))
+        );
+        // Normal: a newline is only whitespace, and a lone one is nothing at all.
+        assert_eq!(
+            texts(vec![seg(" a\n  b ", Ws::Collapse, &[])]),
+            [Some("a "), Some("b ")].map(|o| o.map(str::to_owned))
+        );
+        assert_eq!(texts(vec![seg("\n", Ws::Collapse, &[])]), Vec::<Option<String>>::new());
+        // A `<br>` breaks whatever the white-space.
+        let br = WordSegment { text: "\n".into(), style: Default::default(), shift: 0.0, boxes: Vec::new(), ws: Ws::Collapse, line_break: true };
+        assert_eq!(
+            texts(vec![seg("a", Ws::Collapse, &[]), br, seg("b", Ws::Collapse, &[])]),
+            [Some("a"), None, Some("b")].map(|o| o.map(str::to_owned))
+        );
+        // Mixed fonts under `pre`: the new span's leading spaces sit outside the old span's
+        // box, and the indentation after the newline sits inside the new span's.
+        let words = split_words(vec![seg("a", Ws::Preserve, &[1]), seg("  b\n c", Ws::Preserve, &[2])]);
+        let texts: Vec<Option<String>> = words.iter().map(|w| w.as_ref().map(|s| s.text.clone())).collect();
+        assert_eq!(texts, [Some("a"), Some("  "), Some("b"), None, Some(" "), Some("c")].map(|o| o.map(str::to_owned)));
+        assert_eq!(words[1].as_ref().unwrap().boxes, Vec::<u64>::new(), "the cross-span space is outside both boxes");
+        assert_eq!(words[4].as_ref().unwrap().boxes, vec![2], "the indent is inside the new span");
     }
 
     #[test]
@@ -4285,6 +4769,70 @@ mod tests {
         let mut empty = Paragraph::default();
         empty.line_break(None);
         assert!(empty.finish().is_some());
+    }
+
+    #[test]
+    fn recolor_splits_highlights_at_the_selected_range() {
+        let red = gpui::rgb(0xff0000).into();
+        let blue = gpui::rgb(0x0000ff).into();
+        let mut p = Paragraph::default();
+        p.push_node(Some(1), "hello", Ws::Collapse, HighlightStyle::color(red));
+        p.push_node(Some(2), " world", Ws::Collapse, HighlightStyle::default());
+        // The selection covers "lo wo": the red run splits around it, the plain text gains a run.
+        p.recolor(&[3..8], blue);
+        let colored = |r: &std::ops::Range<usize>| p.highlights.iter().find(|(h, _)| h == r).map(|(_, s)| s.color);
+        assert_eq!(colored(&(0..3)), Some(Some(red)));
+        assert_eq!(colored(&(3..5)), Some(Some(blue)));
+        assert_eq!(colored(&(5..8)), Some(Some(blue)));
+        assert_eq!(colored(&(8..11)), None);
+        // Highlights stay sequential and disjoint, as gpui's runs require.
+        assert!(p.highlights.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+    }
+
+    #[test]
+    fn trimmed_trailing_spaces_cap_segments_and_highlights_at_the_break() {
+        use crate::editing::Segment;
+        let red = gpui::rgb(0xff0000).into();
+        // Pre-wrap text ending in spaces before a `<br>`, multibyte text after it: the spaces are
+        // trimmed at the break, so nothing recorded for them may point into the next line.
+        let mut p = Paragraph { segments: Some(Vec::new()), ..Default::default() };
+        p.push_node(Some(1), "á   ", Ws::Preserve, HighlightStyle::color(red));
+        p.line_break(Some(9));
+        p.push_node(Some(2), "😀é", Ws::Preserve, HighlightStyle::default());
+        assert_eq!(p.text, "á\n😀é");
+        let segments = p.segments.clone().unwrap();
+        assert_eq!(segments[0], Segment { node: 1, bytes: vec![0, 2, 2, 2, 2] });
+        assert_eq!(segments[1], Segment { node: 9, bytes: vec![2] });
+        assert_eq!(segments[2], Segment { node: 2, bytes: vec![3, 3, 7, 9] });
+        assert_eq!(p.highlights, vec![(0..2, HighlightStyle::color(red))], "the highlight ends at the break");
+        for s in &segments {
+            assert!(s.bytes.windows(2).all(|w| w[0] <= w[1]), "segment bytes stay in order");
+            assert!(s.bytes.iter().all(|&b| p.text.is_char_boundary(b)), "every mapped byte is a boundary");
+        }
+        // The same trim on an embedded newline (`pre-line`): the node's own bytes cap at it too.
+        let mut p = Paragraph { segments: Some(Vec::new()), ..Default::default() };
+        p.push_node(Some(1), "á  \n😀", Ws::Lines, HighlightStyle::default());
+        assert_eq!(p.text, "á\n😀");
+        assert_eq!(p.segments.clone().unwrap(), vec![Segment { node: 1, bytes: vec![0, 2, 2, 2, 3, 3, 7] }]);
+    }
+
+    #[test]
+    fn recolor_tolerates_stale_and_mid_char_ranges() {
+        let blue = gpui::rgb(0x0000ff).into();
+        let colored = |p: &Paragraph, r: &std::ops::Range<usize>| p.highlights.iter().find(|(h, _)| h == r).map(|(_, s)| s.color);
+        // Offsets inside multibyte chars (or past the end) round outward to the chars they touch.
+        let mut p = Paragraph::default();
+        p.push_node(Some(1), "áé😀x", Ws::Preserve, HighlightStyle::default());
+        p.recolor(&[1..3, 99..200], blue);
+        assert_eq!(colored(&p, &(0..4)), Some(Some(blue)));
+        assert_eq!(colored(&p, &(4..9)), None);
+        let mut p = Paragraph::default();
+        p.push_node(Some(1), "áé😀", Ws::Preserve, HighlightStyle::default());
+        p.recolor(&[1..5], blue);
+        assert_eq!(colored(&p, &(0..8)), Some(Some(blue)));
+        for (r, _) in &p.highlights {
+            assert!(p.text.is_char_boundary(r.start) && p.text.is_char_boundary(r.end), "{r:?} splits mid-char");
+        }
     }
 
     #[test]
@@ -4404,6 +4952,310 @@ mod tests {
     fn file_urls_decode_to_local_paths() {
         assert_eq!(file_url_path("file:///tmp/a%20b.svg"), Some(std::path::PathBuf::from("/tmp/a b.svg")));
         assert_eq!(file_url_path("https://example.test/x.svg"), None);
+    }
+
+    /// A one-table sfnt `valid_sfnt` accepts, for the font-loading tests.
+    fn minimal_sfnt() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        bytes.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        bytes.resize(12, 0); // searchRange, entrySelector and rangeShift, which nothing reads
+        bytes.extend_from_slice(b"head");
+        bytes.extend_from_slice(&0u32.to_be_bytes()); // checksum
+        bytes.extend_from_slice(&28u32.to_be_bytes()); // offset: behind the one directory entry
+        bytes.extend_from_slice(&4u32.to_be_bytes()); // length
+        bytes.extend_from_slice(b"data");
+        bytes
+    }
+
+    #[test]
+    fn font_bytes_load_data_and_file_urls_only() {
+        let font = minimal_sfnt();
+        // A data: url's bytes, percent-encoded as a `data:,` url carries them.
+        let encoded = font.iter().map(|b| format!("%{b:02X}")).collect::<String>();
+        assert_eq!(font_bytes(&format!("data:font/ttf,{encoded}")).unwrap(), font);
+        assert!(font_bytes("data:font/ttf;base64,YWJj").is_none(), "abc is no font");
+        assert!(font_bytes("https://example.test/font.woff2").is_none(), "no http client");
+        // A file: url, as css_asset resolves plain paths too (see its own tests elsewhere);
+        // a file that reads fine but is no font falls through like a missing one.
+        let path = std::env::temp_dir().join(format!("gpuijs font {}.ttf", std::process::id()));
+        std::fs::write(&path, &font).unwrap();
+        let url = format!("file://{}", path.display().to_string().replace(' ', "%20"));
+        assert_eq!(font_bytes(&url).unwrap(), font);
+        std::fs::write(&path, b"font bytes").unwrap();
+        assert!(font_bytes(&url).is_none(), "bytes that are no font are rejected");
+        std::fs::remove_file(path).unwrap();
+        assert!(font_bytes("file:///gpuijs-no-such-font.ttf").is_none());
+    }
+
+    #[test]
+    fn sfnt_validation_accepts_fonts_and_rejects_garbage() {
+        assert!(valid_sfnt(&minimal_sfnt()), "a plain ttf");
+        for tag in [b"OTTO".as_slice(), b"true".as_slice(), b"typ1".as_slice()] {
+            let mut font = minimal_sfnt();
+            font[..4].copy_from_slice(tag);
+            assert!(valid_sfnt(&font), "{tag:?} is a font tag");
+        }
+        assert!(!valid_sfnt(b""), "empty");
+        assert!(!valid_sfnt(b"plain sfnt bytes"), "no font tag");
+        assert!(!valid_sfnt(b"\x00\x01\x00\x00"), "header truncated");
+        // numTables claims a second directory entry the bytes have no room for.
+        let mut font = minimal_sfnt();
+        font[4..6].copy_from_slice(&2u16.to_be_bytes());
+        assert!(!valid_sfnt(&font), "directory past the bytes");
+        let mut font = minimal_sfnt();
+        font[4..6].copy_from_slice(&0u16.to_be_bytes());
+        assert!(!valid_sfnt(&font), "no tables");
+        // The one table runs past the end of a truncated file.
+        let mut font = minimal_sfnt();
+        font.truncate(30);
+        assert!(!valid_sfnt(&font), "table past the bytes");
+        // A ttcf collection holding the minimal face behind its offset table.
+        let mut ttc = Vec::new();
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0002_0000u32.to_be_bytes()); // version
+        ttc.extend_from_slice(&1u32.to_be_bytes()); // numFonts
+        ttc.extend_from_slice(&16u32.to_be_bytes()); // the face, behind this header
+        ttc.extend_from_slice(&minimal_sfnt());
+        assert!(valid_sfnt(&ttc), "ttcf with a valid face");
+        let mut ttc = ttc.clone();
+        ttc[12..16].copy_from_slice(&9999u32.to_be_bytes());
+        assert!(!valid_sfnt(&ttc), "ttcf face offset past the bytes");
+    }
+
+    fn face(family: &str, srcs: &[&str]) -> FontFace {
+        FontFace {
+            family: family.to_string(),
+            srcs: srcs.iter().map(|s| s.to_string()).collect(),
+            weight: None,
+            style: None,
+            media: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_loaded_face_claims_no_fallback_on_the_next_pass() {
+        // The first src loads; the fallback was for that face only, so a later pass (a
+        // resize re-registers) must not register it beside the src that loaded. It is
+        // also never marked tried, which is what lets another face load it (next test).
+        let a = face("A", &["good.woff", "backup.ttf"]);
+        let (mut tried, mut loaded, mut done) = (
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        );
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            Some(FontClaim::Load("good.woff".to_string()))
+        );
+        loaded.insert("good.woff".to_string());
+        finish_font_face(&mut done, &a);
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            None,
+            "the fallback stays unregistered"
+        );
+        assert!(!tried.contains("backup.ttf"), "the fallback was never claimed");
+    }
+
+    #[test]
+    fn a_failed_src_falls_through_once_and_is_never_retried() {
+        let a = face("A", &["corrupt.ttf", "good.ttf"]);
+        let (mut tried, mut loaded, mut done) = (
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        );
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            Some(FontClaim::Load("corrupt.ttf".to_string()))
+        );
+        // The corrupt src failed, so the next candidate is claimed in the same pass.
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            Some(FontClaim::Load("good.ttf".to_string()))
+        );
+        loaded.insert("good.ttf".to_string());
+        finish_font_face(&mut done, &a);
+        assert_eq!(claim_font_src(&mut tried, &loaded, &done, &a), None);
+        // And no later face listing the corrupt src retries loading it (it never loaded,
+        // so there is nothing to reuse either).
+        let other = face("B", &["corrupt.ttf"]);
+        assert_eq!(claim_font_src(&mut tried, &loaded, &done, &other), None);
+    }
+
+    #[test]
+    fn a_src_shared_across_faces_loads_once_and_serves_each_face() {
+        // Face A loads `main.woff`; its fallback `shared.ttf` is that face's alone, so a
+        // different face listing `shared.ttf` (another family or weight sharing the file)
+        // still loads it — marking it tried when A finished (the old behavior) blocked B.
+        // A third face then reuses the registered bytes instead of registering them again.
+        let a = face("A", &["main.woff", "shared.ttf"]);
+        let b = face("B", &["shared.ttf"]);
+        let c = face("C", &["shared.ttf"]);
+        let (mut tried, mut loaded, mut done) = (
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        );
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &a),
+            Some(FontClaim::Load("main.woff".to_string()))
+        );
+        loaded.insert("main.woff".to_string());
+        finish_font_face(&mut done, &a);
+        assert!(!tried.contains("shared.ttf"), "A finishing did not claim its fallback");
+
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &b),
+            Some(FontClaim::Load("shared.ttf".to_string()))
+        );
+        loaded.insert("shared.ttf".to_string());
+        finish_font_face(&mut done, &b);
+
+        assert_eq!(
+            claim_font_src(&mut tried, &loaded, &done, &c),
+            Some(FontClaim::Reuse),
+            "already registered: serves C without registering again"
+        );
+        finish_font_face(&mut done, &c);
+
+        // Every finished face stays finished, and reuse claims nothing past the reused src.
+        for f in [&a, &b, &c] {
+            assert_eq!(claim_font_src(&mut tried, &loaded, &done, f), None);
+        }
+        let d = face("D", &["shared.ttf", "extra.ttf"]);
+        assert_eq!(claim_font_src(&mut tried, &loaded, &done, &d), Some(FontClaim::Reuse));
+        assert!(!tried.contains("extra.ttf"), "D's fallback was not claimed past the reuse");
+    }
+
+    #[test]
+    fn woff1_inflates_to_sfnt_and_woff2_is_rejected() {
+        use std::io::Write as _;
+        // Two tables: one stored literally, one zlib-compressed, in a minimal WOFF1 container.
+        let literal = b"head-table-bytes";
+        let repeated = [b'A'; 200];
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&repeated).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert_ne!(compressed.len(), repeated.len());
+        let flavor = 0x0001_0000u32;
+        let directory = 44;
+        let first_at = directory + 40;
+        let second_at = first_at + literal.len();
+        let mut woff = Vec::new();
+        let header = |v: &mut Vec<u8>, bytes: &[u8]| v.extend_from_slice(bytes);
+        header(&mut woff, b"wOFF");
+        header(&mut woff, &flavor.to_be_bytes());
+        header(&mut woff, &((second_at + compressed.len()) as u32).to_be_bytes());
+        header(&mut woff, &2u16.to_be_bytes());
+        header(&mut woff, &0u16.to_be_bytes());
+        header(&mut woff, &0u32.to_be_bytes()); // totalSfntSize: unused by the decoder
+        woff.resize(44, 0);
+        let record = |woff: &mut Vec<u8>, tag: &[u8; 4], at: u32, comp: u32, orig: u32, sum: u32| {
+            woff.extend_from_slice(tag);
+            woff.extend_from_slice(&at.to_be_bytes());
+            woff.extend_from_slice(&comp.to_be_bytes());
+            woff.extend_from_slice(&orig.to_be_bytes());
+            woff.extend_from_slice(&sum.to_be_bytes());
+        };
+        record(&mut woff, b"head", first_at as u32, literal.len() as u32, literal.len() as u32, 0x1111_1111);
+        record(&mut woff, b"name", second_at as u32, compressed.len() as u32, repeated.len() as u32, 0x2222_2222);
+        woff.extend_from_slice(literal);
+        woff.extend_from_slice(&compressed);
+
+        // Inflating fine is not enough: an unknown flavor inflates to bytes no font starts with.
+        let mut corrupt = woff.clone();
+        corrupt[4..8].copy_from_slice(b"XXXX");
+        assert_eq!(sfnt_bytes(corrupt), None, "inflated bytes with an unknown flavor are no font");
+
+        let sfnt = sfnt_bytes(woff).expect("woff1 inflates");
+        let u32be = |at: usize| u32::from_be_bytes(sfnt[at..at + 4].try_into().unwrap());
+        let u16be = |at: usize| u16::from_be_bytes(sfnt[at..at + 2].try_into().unwrap());
+        assert_eq!(u32be(0), flavor);
+        assert_eq!((u16be(4), u16be(6), u16be(8), u16be(10)), (2, 32, 1, 0));
+        assert_eq!(&sfnt[12..16], b"head");
+        assert_eq!(u32be(16), 0x1111_1111);
+        assert_eq!(&sfnt[28..32], b"name");
+        assert_eq!(u32be(32), 0x2222_2222);
+        let (first, second) = (u32be(20) as usize, u32be(36) as usize);
+        assert_eq!(&sfnt[first..first + literal.len()], literal);
+        assert_eq!(&sfnt[second..second + repeated.len()], &repeated[..]);
+        assert_eq!(u32be(24), literal.len() as u32);
+        assert_eq!(u32be(40), repeated.len() as u32);
+
+        assert_eq!(sfnt_bytes(b"wOF2garbage".to_vec()), None, "woff2 has no decoder");
+        assert_eq!(sfnt_bytes(minimal_sfnt()), Some(minimal_sfnt()), "a plain font passes through");
+        assert_eq!(sfnt_bytes(b"plain sfnt bytes".to_vec()), None, "bytes that are no font");
+        assert_eq!(sfnt_bytes(b"wOFFtruncated".to_vec()), None);
+    }
+
+
+    #[test]
+    fn table_cells_place_past_rowspans_from_above() {
+        // The css-lab fixture: a colspan-2 and a rowspan-2 in the first row, then plain cells
+        // that must skip the slot the rowspan holds in the second row.
+        let rows = [10, 11, 12];
+        let cells = vec![
+            vec![(1, 2, 1), (2, 1, 2)],
+            vec![(3, 1, 1), (4, 1, 1)],
+            vec![(5, 1, 1), (6, 2, 1)],
+        ];
+        assert_eq!(
+            place_table_cells(&rows, &cells, &[3, 3, 3]),
+            [
+                (1, 10, 0, 0, 2, 1),
+                (2, 10, 0, 2, 1, 2),
+                (3, 11, 1, 0, 1, 1),
+                (4, 11, 1, 1, 1, 1),
+                (5, 12, 2, 0, 1, 1),
+                (6, 12, 2, 1, 2, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn rowspan_zero_spans_to_its_row_group_end_and_spans_clip_there() {
+        // Two groups: the head's one row, then three body rows. The head cell's rowspan 5
+        // clips to its single row, so the body's first cell still starts in column 0.
+        let rows = [10, 11, 12, 13];
+        let cells = vec![
+            vec![(1, 1, 5)],
+            vec![(2, 1, 0), (3, 1, 1)],
+            vec![(4, 1, 1)],
+            vec![(5, 1, 1)],
+        ];
+        assert_eq!(
+            place_table_cells(&rows, &cells, &[1, 4, 4, 4]),
+            [
+                (1, 10, 0, 0, 1, 1),
+                (2, 11, 1, 0, 1, 3),
+                (3, 11, 1, 1, 1, 1),
+                (4, 12, 2, 1, 1, 1),
+                (5, 13, 3, 1, 1, 1),
+            ]
+        );
+        // A colspan of 0 is one column, as an unparseable span is.
+        let cells = vec![vec![(1, 0, 1), (2, 1, 1)]];
+        assert_eq!(
+            place_table_cells(&[10], &cells, &[1]),
+            [(1, 10, 0, 0, 1, 1), (2, 10, 0, 1, 1, 1)]
+        );
+    }
+
+    #[test]
+    fn table_group_ends_are_the_end_of_each_rows_group_run() {
+        assert_eq!(table_group_ends(&[]), Vec::<usize>::new());
+        assert_eq!(table_group_ends(&[None]), [1]);
+        // Runs share their end; a group that resumes after another is a new run.
+        assert_eq!(
+            table_group_ends(&[Some(1), Some(1), None, None, Some(2), Some(1)]),
+            [2, 2, 4, 4, 5, 6]
+        );
+        // One large group: every row ends at the same place (and this stays a single pass).
+        let groups = vec![Some(7); 10_000];
+        assert!(table_group_ends(&groups).iter().all(|&end| end == 10_000));
     }
 
     #[test]
@@ -4728,6 +5580,240 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A face's identity for "already loaded" purposes: its whole descriptor (family, srcs, weight,
+/// style, media), so a re-parsed stylesheet still recognizes it even if faces moved or one was
+/// removed, while the same file at another weight or behind another `@media` is its own face.
+fn font_face_key(face: &FontFace) -> String {
+    format!("{face:?}")
+}
+
+/// What a face's next src needs (see `claim_font_src`).
+#[derive(Debug, PartialEq)]
+enum FontClaim {
+    /// Register this src, claimed in `tried`: it is attempted once, whether it loads or not.
+    Load(String),
+    /// A src already registered (`loaded`) serves this face too: it counts as loaded for the
+    /// face without registering the same bytes again (fontdb does not dedupe).
+    Reuse,
+}
+
+/// The face's next action, in `src` order: `Reuse` at the first already-registered src, else
+/// the first src not tried yet, marked tried whether it loads or not (a failed src falls
+/// through to the next in the same pass and is never retried, by any face). `None` once the
+/// face already loaded (`done`, see `finish_font_face`) or every src was tried and failed —
+/// the face's remaining fallbacks are never claimed, but they stay untried for other faces
+/// that list them, unlike the one global `tried` set this used to also record them in.
+fn claim_font_src(
+    tried: &mut HashSet<String>,
+    loaded: &HashSet<String>,
+    done: &HashSet<String>,
+    face: &FontFace,
+) -> Option<FontClaim> {
+    if done.contains(&font_face_key(face)) {
+        return None;
+    }
+    for src in &face.srcs {
+        if loaded.contains(src) {
+            return Some(FontClaim::Reuse);
+        }
+        if tried.insert(src.clone()) {
+            return Some(FontClaim::Load(src.clone()));
+        }
+    }
+    None
+}
+
+/// Marks a face one of whose srcs loaded (registered, or reused): a later pass (a resize
+/// re-registers media-gated faces) must never register one of its fallbacks beside the src
+/// that loaded, merging a second font into the family. Per-face only — the fallbacks
+/// themselves are not marked tried, so a different face sharing one can still load it.
+fn finish_font_face(done: &mut HashSet<String>, face: &FontFace) {
+    done.insert(font_face_key(face));
+}
+
+/// A `@font-face` `src` url() as font bytes: a `data:` URL's, or a local file's (see `css_asset`:
+/// under public/, else as a path, relative ones against the host's working directory).
+// shortcut: http(s) fonts aren't fetched: gpui's client here is the null one, and no other
+// blocking client is in the dependency tree.
+fn font_bytes(src: &str) -> Option<Vec<u8>> {
+    if let Some(url) = src.strip_prefix("data:") {
+        let (head, body) = url.split_once(',')?;
+        let bytes = match head.strip_suffix(";base64") {
+            Some(_) => decode_base64(body),
+            None => Some(percent_decode(body)),
+        };
+        return bytes
+            .or_else(|| {
+                warn_once("@font-face data: url that cannot be decoded");
+                None
+            })
+            .and_then(sfnt_bytes);
+    }
+    if src.starts_with("http://") || src.starts_with("https://") {
+        warn_once("@font-face with an http(s) src (only local files and data: urls are loaded)");
+        return None;
+    }
+    let path = file_url_path(src).or_else(|| css_asset(src))?;
+    match std::fs::read(&path) {
+        Ok(bytes) => sfnt_bytes(bytes),
+        Err(e) => {
+            warn_once(&format!("@font-face could not be read: {}: {e}", path.display()));
+            None
+        }
+    }
+}
+
+/// Font bytes as raw sfnt, as fontdb parses only raw sfnt (`ttf_parser::RawFace::parse`):
+/// a WOFF1 container is inflated to sfnt, a WOFF2 container is rejected (no lightweight
+/// pure-Rust decoder with its glyf/loca transforms is in the tree), anything else passes
+/// through — unless it is no sfnt at all, which is rejected too (see `valid_sfnt`), so a
+/// corrupt file falls through to the face's next src like a missing one.
+fn sfnt_bytes(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let sfnt = match bytes.get(..4) {
+        Some(b"wOFF") => woff1_to_sfnt(&bytes).or_else(|| {
+            warn_once("@font-face woff file that cannot be decompressed");
+            None
+        }),
+        Some(b"wOF2") => {
+            warn_once("@font-face woff2 fonts are not supported (use woff, ttf or otf)");
+            None
+        }
+        _ => Some(bytes),
+    }?;
+    // On Linux fontdb skips unparseable faces without error, so `add_fonts` would report a
+    // corrupt src loaded and the face's fallback would never be tried: reject it here.
+    match valid_sfnt(&sfnt) {
+        true => Some(sfnt),
+        false => {
+            warn_once("@font-face file that is not a valid font");
+            None
+        }
+    }
+}
+
+/// Whether bytes start an sfnt font fontdb could parse a face from: a known version tag
+/// (`0x00010000`, `OTTO`, `true`, `typ1`, or a `ttcf` collection holding such a face) and a
+/// table directory that fits in the bytes, each table within them. fontdb is not a direct
+/// dependency, so this sniff stands in for parsing; it only has to tell a corrupt file
+/// from a font.
+fn valid_sfnt(bytes: &[u8]) -> bool {
+    let u32be = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    let u16be = |at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+    };
+    // One face at `at`: tag, table count, and a directory whose tables lie in the bytes.
+    let face_ok = |at: usize| -> bool {
+        if !matches!(
+            bytes.get(at..at + 4),
+            Some(b"\x00\x01\x00\x00" | b"OTTO" | b"true" | b"typ1")
+        ) {
+            return false;
+        }
+        let Some(num_tables) = u16be(at + 4).map(usize::from).filter(|n| *n > 0) else {
+            return false;
+        };
+        if at + 12 + 16 * num_tables > bytes.len() {
+            return false;
+        }
+        (0..num_tables).all(|i| {
+            let record = at + 12 + 16 * i;
+            let (Some(offset), Some(length)) = (u32be(record + 8), u32be(record + 12)) else {
+                return false;
+            };
+            (offset as usize)
+                .checked_add(length as usize)
+                .is_some_and(|end| end <= bytes.len())
+        })
+    };
+    if matches!(bytes.get(..4), Some(b"ttcf")) {
+        // A collection is usable when a face in it parses (fontdb registers each that does).
+        let Some(num_fonts) = u32be(8).map(|n| n as usize).filter(|n| *n > 0) else {
+            return false;
+        };
+        if 12 + 4 * num_fonts > bytes.len() {
+            return false;
+        }
+        (0..num_fonts).any(|i| u32be(12 + 4 * i).is_some_and(|at| face_ok(at as usize)))
+    } else {
+        face_ok(0)
+    }
+}
+
+/// A WOFF1 container as raw sfnt: tables are zlib-inflated unless stored literally
+/// (compressed length equal to original), then laid out behind an sfnt directory.
+fn woff1_to_sfnt(data: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let u32be = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+    };
+    let u16be = |at: usize| -> Option<u16> {
+        Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?))
+    };
+    if data.len() < 44 || &data[..4] != b"wOFF" {
+        return None;
+    }
+    let flavor = u32be(4)?;
+    let num_tables = u16be(12)? as usize;
+    if num_tables == 0 || data.len() < 44 + 20 * num_tables {
+        return None;
+    }
+    let mut tables = Vec::with_capacity(num_tables);
+    for i in 0..num_tables {
+        let at = 44 + 20 * i;
+        let tag: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+        let offset = u32be(at + 4)? as usize;
+        let comp_len = u32be(at + 8)? as usize;
+        let orig_len = u32be(at + 12)? as usize;
+        let checksum = u32be(at + 16)?;
+        let stored = data.get(offset..offset + comp_len)?;
+        let table = match comp_len == orig_len {
+            true => stored.to_vec(),
+            false => {
+                let mut table = Vec::with_capacity(orig_len);
+                flate2::read::ZlibDecoder::new(stored)
+                    .take(orig_len as u64 + 1)
+                    .read_to_end(&mut table)
+                    .ok()?;
+                if table.len() != orig_len {
+                    return None;
+                }
+                table
+            }
+        };
+        tables.push((tag, checksum, table));
+    }
+    // sfnt header search parameters for num_tables directory entries.
+    let entry_selector = usize::BITS - num_tables.leading_zeros() - 1;
+    let search_range = (1usize << entry_selector) * 16;
+    let mut out = Vec::new();
+    out.extend_from_slice(&flavor.to_be_bytes());
+    out.extend_from_slice(&(num_tables as u16).to_be_bytes());
+    out.extend_from_slice(&(search_range as u16).to_be_bytes());
+    out.extend_from_slice(&(entry_selector as u16).to_be_bytes());
+    out.extend_from_slice(&((num_tables * 16 - search_range) as u16).to_be_bytes());
+    // Table offsets, each aligned to 4 bytes after the header and directory.
+    let mut offsets = Vec::with_capacity(num_tables);
+    let mut at = 12 + 16 * num_tables;
+    for (_, _, table) in &tables {
+        at = at.div_ceil(4) * 4;
+        offsets.push(at);
+        at += table.len();
+    }
+    for ((tag, checksum, table), offset) in tables.iter().zip(&offsets) {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&checksum.to_be_bytes());
+        out.extend_from_slice(&(*offset as u32).to_be_bytes());
+        out.extend_from_slice(&(table.len() as u32).to_be_bytes());
+    }
+    for ((_, _, table), offset) in tables.iter().zip(&offsets) {
+        out.resize(*offset, 0);
+        out.extend_from_slice(table);
+    }
+    Some(out)
+}
+
 /// A CSS `url()` as a local file, as JS's `assetPath` resolves `<img src>`: root-relative URLs are
 /// under the app's public/ dir (beside the packaged app's executable once built).
 // shortcut: remote and `data:` URLs aren't loaded; JS downloads only `<img src>`.
@@ -4779,7 +5865,10 @@ impl Paragraph {
             };
             if keep || !c.is_whitespace() {
                 if c == '\n' && ws == Ws::Lines {
-                    self.text.truncate(self.text.trim_end_matches(' ').len());
+                    let len = self.trim_trailing_spaces();
+                    if map {
+                        bytes.iter_mut().for_each(|b| *b = (*b).min(len));
+                    }
                 }
                 self.text.push(c);
             } else if !self.text.is_empty() && !self.text.ends_with([' ', '\n']) {
@@ -4796,9 +5885,72 @@ impl Paragraph {
         }
     }
 
+    /// The trailing spaces before a line break go: what was recorded past them (segment bytes,
+    /// highlights) now points into the next line — mid-char, for multibyte text there. Cap it
+    /// all at the trim point, where the break itself lands. Returns the trimmed length.
+    fn trim_trailing_spaces(&mut self) -> usize {
+        let len = self.text.trim_end_matches(' ').len();
+        self.text.truncate(len);
+        if let Some(segments) = &mut self.segments {
+            for s in segments.iter_mut() {
+                for b in &mut s.bytes {
+                    *b = (*b).min(len);
+                }
+            }
+        }
+        for (r, _) in &mut self.highlights {
+            r.start = r.start.min(len);
+            r.end = r.end.min(len);
+        }
+        len
+    }
+
+    /// Gives the ranges their text `color`, splitting the highlights at their edges (gpui's
+    /// runs must be sequential and disjoint): `::selection` in editable content.
+    fn recolor(&mut self, ranges: &[Range<usize>], color: gpui::Hsla) {
+        if ranges.is_empty() {
+            return;
+        }
+        // Selection bytes can be stale against this text (made before it was trimmed or
+        // replaced): clamp them to it and its char boundaries before they split any run.
+        let ranges: Vec<Range<usize>> = ranges.iter().map(|r| editing::clamp_range_to_text(&self.text, r.clone())).collect();
+        let ranges = &ranges;
+        let len = self.text.len();
+        let mut cuts = vec![0, len];
+        for (r, _) in &self.highlights {
+            cuts.push(r.start.min(len));
+            cuts.push(r.end.min(len));
+        }
+        for r in ranges {
+            cuts.push(r.start.min(len));
+            cuts.push(r.end.min(len));
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut out = Vec::new();
+        for w in cuts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if a >= b {
+                continue;
+            }
+            let mut style = self
+                .highlights
+                .iter()
+                .find(|(r, _)| r.start <= a && a < r.end)
+                .map_or(HighlightStyle::default(), |(_, s)| *s);
+            if ranges.iter().any(|r| r.start <= a && a < r.end) {
+                style.color = Some(color);
+            }
+            if style != HighlightStyle::default() {
+                out.push((a..b, style));
+            }
+        }
+        self.highlights = out;
+    }
+
     /// `<br>`: the line ends here, whatever the white-space.
     fn line_break(&mut self, node: Option<u64>) {
-        self.text.truncate(self.text.trim_end_matches(' ').len());
+        self.trim_trailing_spaces();
         if let (Some(node), Some(segments)) = (node, &mut self.segments) {
             segments.push(Segment { node, bytes: vec![self.text.len()] });
         }
@@ -4825,7 +5977,8 @@ impl Paragraph {
             self.text.push('\u{200B}');
         }
         for (range, _) in &mut self.highlights {
-            range.end = range.end.min(len);
+            // The trim above can strand a highlight past (or inside) the text's new end.
+            *range = editing::clamp_range_to_text(&self.text[..len], range.clone());
         }
         self.highlights.retain(|(r, _)| !r.is_empty());
         Some(StyledText::new(SharedString::from(self.text)).with_highlights(self.highlights))

@@ -3,9 +3,9 @@
 
 use super::{BladeAtlas, BladeContext};
 use crate::{
-    Background, Bounds, ContentMask, Corners, DevicePixels, DrawOrder, GpuSpecs, Hsla,
-    MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene,
-    Shadow, Size, Underline,
+    Background, Bounds, ContentMask, Corners, DevicePixels, DrawOrder, GpuSpecs, GroupEffect,
+    Hsla, MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels,
+    Scene, Shadow, Size, Underline,
 };
 use blade_graphics as gpu;
 use blade_util::{BufferBelt, BufferBeltDescriptor};
@@ -97,6 +97,65 @@ struct ShaderPolySpritesData {
     t_sprite: gpu::TextureView,
     s_sprite: gpu::Sampler,
     b_poly_sprites: gpu::BufferPiece,
+}
+
+// gpuijs patch: `GroupSpriteParams` in shaders.wgsl. A group's compositing parameters: where
+// its offscreen pixels go, the CSS `filter` color matrix, and its opacity, all vec4-sized so
+// the uniform layout agrees.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GroupSpriteParams {
+    rotation_scale: [f32; 4],
+    translation_opacity: [f32; 4],
+    rows: [[f32; 4]; 4],
+    offset: [f32; 4],
+    // gpuijs patch: the clip active where the group was pushed, in the target's pixels:
+    // origin/size, then corner radii (top left, top right, bottom right, bottom left).
+    mask_origin_size: [f32; 4],
+    mask_radii: [f32; 4],
+}
+
+#[derive(blade_macros::ShaderData)]
+struct ShaderGroupSpritesData {
+    globals: GlobalParams,
+    group_locals: GroupSpriteParams,
+    t_sprite: gpu::TextureView,
+    s_sprite: gpu::Sampler,
+}
+
+// gpuijs patch: `BackdropPass` in shaders.wgsl. One pass of a backdrop blur: the rectangle of
+// the target it draws, the rectangle of the source it reads, and the blur or composite
+// parameters. Only vec2s and floats, so both layouts agree.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct BackdropPass {
+    dst_origin: [f32; 2],
+    dst_size: [f32; 2],
+    target_size: [f32; 2],
+    src_origin: [f32; 2],
+    src_size: [f32; 2],
+    src_texture_size: [f32; 2],
+    scale: [f32; 2],
+    direction: [f32; 2],
+    bounds_origin: [f32; 2],
+    bounds_size: [f32; 2],
+    radii_top: [f32; 2],
+    radii_bottom: [f32; 2],
+    mask_origin: [f32; 2],
+    mask_size: [f32; 2],
+    mask_radii_top: [f32; 2],
+    mask_radii_bottom: [f32; 2],
+    shadow_rg: [f32; 2],
+    shadow_ba: [f32; 2],
+    sigma_opacity: [f32; 2],
+}
+
+#[derive(blade_macros::ShaderData)]
+struct ShaderBackdropData {
+    globals: GlobalParams,
+    backdrop_locals: BackdropPass,
+    t_sprite: gpu::TextureView,
+    s_sprite: gpu::Sampler,
 }
 
 fn check_shader_struct_size<T>(shader: &gpu::Shader, name: &str) {
@@ -212,6 +271,10 @@ struct BladePipelines {
     mono_sprites: gpu::RenderPipeline,
     poly_sprites: gpu::RenderPipeline,
     surfaces: gpu::RenderPipeline,
+    groups: gpu::RenderPipeline,
+    backdrop_downsample: gpu::RenderPipeline,
+    backdrop_blur: gpu::RenderPipeline,
+    backdrop_composite: gpu::RenderPipeline,
 }
 
 impl BladePipelines {
@@ -238,6 +301,8 @@ impl BladePipelines {
         check_shader_struct_size::<Underline>(&shader, "Underline");
         check_shader_struct_size::<MonochromeSprite>(&shader, "MonochromeSprite");
         check_shader_struct_size::<BladePolychromeSprite>(&shader, "PolychromeSprite");
+        check_shader_struct_size::<GroupSpriteParams>(&shader, "GroupSpriteParams");
+        check_shader_struct_size::<BackdropPass>(&shader, "BackdropPass");
 
         // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
         let blend_mode = match surface_info.alpha {
@@ -385,6 +450,72 @@ impl BladePipelines {
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
             }),
+            groups: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "groups",
+                data_layouts: &[&ShaderGroupSpritesData::layout()],
+                vertex: shader.at("vs_group_sprite"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_group_sprite")),
+                color_targets,
+                multisample_state: gpu::MultisampleState::default(),
+            }),
+            // gpuijs patch: the scratch passes overwrite every texel they read, so no blending;
+            // the composite blends the blurred texels in, their alpha premultiplied in-shader.
+            backdrop_downsample: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "backdrop downsample",
+                data_layouts: &[&ShaderBackdropData::layout()],
+                vertex: shader.at("vs_backdrop"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_backdrop_downsample")),
+                color_targets: &[gpu::ColorTargetState {
+                    format: surface_info.format,
+                    blend: Some(gpu::BlendState::REPLACE),
+                    write_mask: gpu::ColorWrites::default(),
+                }],
+                multisample_state: gpu::MultisampleState::default(),
+            }),
+            backdrop_blur: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "backdrop blur",
+                data_layouts: &[&ShaderBackdropData::layout()],
+                vertex: shader.at("vs_backdrop"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_backdrop_blur")),
+                color_targets: &[gpu::ColorTargetState {
+                    format: surface_info.format,
+                    blend: Some(gpu::BlendState::REPLACE),
+                    write_mask: gpu::ColorWrites::default(),
+                }],
+                multisample_state: gpu::MultisampleState::default(),
+            }),
+            backdrop_composite: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "backdrop composite",
+                data_layouts: &[&ShaderBackdropData::layout()],
+                vertex: shader.at("vs_backdrop"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_backdrop_composite")),
+                color_targets,
+                multisample_state: gpu::MultisampleState::default(),
+            }),
         }
     }
 
@@ -397,6 +528,10 @@ impl BladePipelines {
         gpu.destroy_render_pipeline(&mut self.mono_sprites);
         gpu.destroy_render_pipeline(&mut self.poly_sprites);
         gpu.destroy_render_pipeline(&mut self.surfaces);
+        gpu.destroy_render_pipeline(&mut self.groups);
+        gpu.destroy_render_pipeline(&mut self.backdrop_downsample);
+        gpu.destroy_render_pipeline(&mut self.backdrop_blur);
+        gpu.destroy_render_pipeline(&mut self.backdrop_composite);
     }
 }
 
@@ -426,7 +561,14 @@ pub struct BladeRenderer {
     path_intermediate_msaa_texture: Option<gpu::Texture>,
     path_intermediate_msaa_texture_view: Option<gpu::TextureView>,
     rendering_parameters: RenderingParameters,
+    /// gpuijs patch: where groups draw before they are composited, one per nesting level.
+    group_textures: Vec<(gpu::Texture, gpu::TextureView)>,
+    /// gpuijs patch: the half-size pair a backdrop blur ping-pongs through.
+    backdrop_textures: [(gpu::Texture, gpu::TextureView); 2],
 }
+
+/// gpuijs patch: how deep groups may nest and still composite; deeper groups draw uncomposited.
+const MAX_GROUP_DEPTH: usize = 3;
 
 impl BladeRenderer {
     pub fn new<I: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle>(
@@ -436,7 +578,7 @@ impl BladeRenderer {
     ) -> anyhow::Result<Self> {
         let surface_config = gpu::SurfaceConfig {
             size: config.size,
-            usage: gpu::TextureUsage::TARGET,
+            usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::RESOURCE,
             display_sync: gpu::DisplaySync::Recent,
             color_space: gpu::ColorSpace::Srgb,
             allow_exclusive_full_screen: false,
@@ -495,6 +637,26 @@ impl BladeRenderer {
             .unwrap()
         };
 
+        let group_textures = (0..MAX_GROUP_DEPTH)
+            .map(|_| {
+                create_group_texture(
+                    &context.gpu,
+                    surface.info().format,
+                    config.size.width.max(1),
+                    config.size.height.max(1),
+                )
+            })
+            .collect();
+
+        let backdrop_textures: [(gpu::Texture, gpu::TextureView); 2] = [0, 1].map(|_| {
+            create_group_texture(
+                &context.gpu,
+                surface.info().format,
+                config.size.width.div_ceil(2).max(1),
+                config.size.height.div_ceil(2).max(1),
+            )
+        });
+
         Ok(Self {
             gpu: Arc::clone(&context.gpu),
             surface,
@@ -512,6 +674,8 @@ impl BladeRenderer {
             path_intermediate_msaa_texture,
             path_intermediate_msaa_texture_view,
             rendering_parameters,
+            group_textures,
+            backdrop_textures,
         })
     }
 
@@ -593,6 +757,32 @@ impl BladeRenderer {
                 .unzip();
             self.path_intermediate_msaa_texture = path_intermediate_msaa_texture;
             self.path_intermediate_msaa_texture_view = path_intermediate_msaa_texture_view;
+            for (texture, view) in std::mem::take(&mut self.group_textures) {
+                self.gpu.destroy_texture_view(view);
+                self.gpu.destroy_texture(texture);
+            }
+            self.group_textures = (0..MAX_GROUP_DEPTH)
+                .map(|_| {
+                    create_group_texture(
+                        &self.gpu,
+                        self.surface.info().format,
+                        gpu_size.width.max(1),
+                        gpu_size.height.max(1),
+                    )
+                })
+                .collect();
+            for (texture, view) in std::mem::take(&mut self.backdrop_textures) {
+                self.gpu.destroy_texture_view(view);
+                self.gpu.destroy_texture(texture);
+            }
+            self.backdrop_textures = [0, 1].map(|_| {
+                create_group_texture(
+                    &self.gpu,
+                    self.surface.info().format,
+                    gpu_size.width.div_ceil(2).max(1),
+                    gpu_size.height.div_ceil(2).max(1),
+                )
+            });
         }
     }
 
@@ -718,12 +908,302 @@ impl BladeRenderer {
         self.gpu.destroy_texture(self.path_intermediate_texture);
         self.gpu
             .destroy_texture_view(self.path_intermediate_texture_view);
+        for (texture, view) in std::mem::take(&mut self.group_textures) {
+            self.gpu.destroy_texture_view(view);
+            self.gpu.destroy_texture(texture);
+        }
+        for (texture, view) in std::mem::take(&mut self.backdrop_textures) {
+            self.gpu.destroy_texture_view(view);
+            self.gpu.destroy_texture(texture);
+        }
         if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
             self.gpu.destroy_texture(msaa_texture);
         }
         if let Some(msaa_view) = self.path_intermediate_msaa_texture_view {
             self.gpu.destroy_texture_view(msaa_view);
         }
+    }
+
+    /// gpuijs patch: the shared part of a blur: `src` of `source` halved into the scratch
+    /// textures until a few texels of blur remain, then blurred there in two 1-D passes.
+    /// Returns the scratch texture view holding the blurred texels, their rectangle in it, and
+    /// the downscaling factor.
+    fn blur_to_scratch(
+        &mut self,
+        source: gpu::TextureView,
+        src: [f32; 4],
+        src_texture_size: [f32; 2],
+        sigma: f32,
+        globals: GlobalParams,
+    ) -> (gpu::TextureView, [f32; 4], f32) {
+        let levels = backdrop_levels(sigma);
+        let scratch_size = [
+            self.surface_config.size.width.div_ceil(2).max(1) as f32,
+            self.surface_config.size.height.div_ceil(2).max(1) as f32,
+        ];
+        let pass = |dst: [f32; 4], target_size, src: [f32; 4], src_texture_size, scale| {
+            BackdropPass {
+                dst_origin: [dst[0], dst[1]],
+                dst_size: [dst[2], dst[3]],
+                target_size,
+                src_origin: [src[0], src[1]],
+                src_size: [src[2], src[3]],
+                src_texture_size,
+                scale: [scale, scale],
+                ..BackdropPass::default()
+            }
+        };
+        let scratch = [self.backdrop_textures[0].1, self.backdrop_textures[1].1];
+        let mut source = source;
+        let mut src = src;
+        let mut src_texture_size = src_texture_size;
+        for level in 0..levels {
+            let dest = scratch[level % 2];
+            let dst = [0., 0., (src[2] / 2.).ceil(), (src[3] / 2.).ceil()];
+            let p = pass(dst, scratch_size, src, src_texture_size, 2.);
+            run_backdrop_pass(
+                &mut self.command_encoder,
+                self.atlas_sampler,
+                &self.pipelines.backdrop_downsample,
+                &p,
+                source,
+                dest,
+                false,
+                globals,
+            );
+            source = dest;
+            src = dst;
+            src_texture_size = scratch_size;
+        }
+        // The rest of the blur, along x into the other texture and along y back.
+        let (low, other) = (scratch[(levels - 1) % 2], scratch[levels % 2]);
+        let mut p = pass(src, scratch_size, src, scratch_size, 1.);
+        p.sigma_opacity[0] = backdrop_sigma(sigma, levels);
+        p.direction = [1., 0.];
+        run_backdrop_pass(&mut self.command_encoder, self.atlas_sampler, &self.pipelines.backdrop_blur, &p, low, other, false, globals);
+        p.direction = [0., 1.];
+        run_backdrop_pass(&mut self.command_encoder, self.atlas_sampler, &self.pipelines.backdrop_blur, &p, other, low, false, globals);
+        (low, src, (1usize << levels) as f32)
+    }
+
+    /// gpuijs patch: CSS `backdrop-filter`/`filter: blur()`: replaces `backdrop`'s area of
+    /// `target` with itself blurred, mixed in at the backdrop's opacity. Its cost barely grows
+    /// with the radius: the area is halved until a few texels of blur remain (each halving one
+    /// bilinear tap per pixel), blurred there in two 1-D passes, and stretched back over the box.
+    fn draw_backdrop(
+        &mut self,
+        backdrop: &crate::scene::Backdrop,
+        target: gpu::TextureView,
+        width: f32,
+        height: f32,
+        globals: GlobalParams,
+    ) {
+        let area = backdrop.bounds.intersect(&backdrop.content_mask.bounds);
+        let (x0, y0) = (
+            area.origin.x.0.floor().max(0.),
+            area.origin.y.0.floor().max(0.),
+        );
+        let x1 = (area.origin.x.0 + area.size.width.0).ceil().min(width);
+        let y1 = (area.origin.y.0 + area.size.height.0).ceil().min(height);
+        let sigma = backdrop.sigma.0;
+        if x1 <= x0 || y1 <= y0 || sigma <= 0. {
+            return;
+        }
+        let (low, src, factor) =
+            self.blur_to_scratch(target, [x0, y0, x1 - x0, y1 - y0], [width, height], sigma, globals);
+
+        // Back over the box at full size, inside its corners: the area's top-left pixel corner
+        // is the first low texel's.
+        let scratch_size = [
+            self.surface_config.size.width.div_ceil(2).max(1) as f32,
+            self.surface_config.size.height.div_ceil(2).max(1) as f32,
+        ];
+        let mut p = BackdropPass {
+            dst_origin: [x0, y0],
+            dst_size: [x1 - x0, y1 - y0],
+            target_size: [width, height],
+            src_origin: [src[0], src[1]],
+            src_size: [src[2], src[3]],
+            src_texture_size: scratch_size,
+            scale: [1. / factor, 1. / factor],
+            bounds_origin: [backdrop.bounds.origin.x.0, backdrop.bounds.origin.y.0],
+            bounds_size: [backdrop.bounds.size.width.0, backdrop.bounds.size.height.0],
+            ..BackdropPass::default()
+        };
+        let r = &backdrop.corner_radii;
+        p.radii_top = [r.top_left.0, r.top_right.0];
+        p.radii_bottom = [r.bottom_right.0, r.bottom_left.0];
+        // The blur stays inside the nearest clipping ancestor too: a rounded `overflow: hidden`
+        // parent clips it at the corners, not just at the rectangle.
+        let m = &backdrop.content_mask;
+        p.mask_origin = [m.bounds.origin.x.0, m.bounds.origin.y.0];
+        p.mask_size = [m.bounds.size.width.0, m.bounds.size.height.0];
+        p.mask_radii_top = [m.corner_radii.top_left.0, m.corner_radii.top_right.0];
+        p.mask_radii_bottom = [m.corner_radii.bottom_right.0, m.corner_radii.bottom_left.0];
+        p.sigma_opacity[1] = backdrop.opacity;
+        run_backdrop_pass(
+            &mut self.command_encoder,
+            self.atlas_sampler,
+            &self.pipelines.backdrop_composite,
+            &p,
+            low,
+            target,
+            true,
+            globals,
+        );
+    }
+
+    /// gpuijs patch: composites a group's offscreen pixels into `target` with the group's
+    /// effect: the transform places them, the color matrix applies CSS `filter`, and the
+    /// opacity scales alpha. `source_depth` is the 1-based nesting level the group drew into.
+    fn composite_group(
+        &mut self,
+        effect: GroupEffect,
+        source_depth: usize,
+        target: gpu::TextureView,
+        globals: GlobalParams,
+    ) {
+        let (_, src_view) = self.group_textures[source_depth - 1];
+        let (filter, area) = effect.filter.unwrap_or((crate::Filter::IDENTITY, Bounds::default()));
+        // CSS `filter: blur()`: the group's pixels around the box blurred in place, as a
+        // backdrop under its box is.
+        if filter.blur > crate::Pixels::ZERO {
+            let size = self.surface_config.size;
+            let blur = crate::scene::Backdrop {
+                order: 0,
+                bounds: area,
+                content_mask: effect.content_mask.clone(),
+                corner_radii: Corners::default(),
+                sigma: ScaledPixels(filter.blur.0),
+                opacity: 1.,
+            };
+            let (width, height) = (size.width as f32, size.height as f32);
+            self.draw_backdrop(&blur, src_view, width, height, globals);
+        }
+        // CSS `filter: drop-shadow()`: the group's alpha silhouette in the shadow's color,
+        // blurred and offset, composited before the group itself.
+        if let Some(shadow) = filter.drop_shadow {
+            let size = self.surface_config.size;
+            let (width, height) = (size.width as f32, size.height as f32);
+            let area = area.intersect(&Bounds::new(
+                Point::default(),
+                crate::size(ScaledPixels(width), ScaledPixels(height)),
+            ));
+            let (x0, y0) = (area.origin.x.0.floor().max(0.), area.origin.y.0.floor().max(0.));
+            let x1 = (area.origin.x.0 + area.size.width.0).ceil().min(width);
+            let y1 = (area.origin.y.0 + area.size.height.0).ceil().min(height);
+            if x1 > x0 && y1 > y0 {
+                let rect = [x0, y0, x1 - x0, y1 - y0];
+                let scratch_size = [
+                    size.width.div_ceil(2).max(1) as f32,
+                    size.height.div_ceil(2).max(1) as f32,
+                ];
+                let (low, src_rect, factor, low_texture_size) = if shadow.blur.0 > 0. {
+                    let (low, src_rect, factor) =
+                        self.blur_to_scratch(src_view, rect, [width, height], shadow.blur.0, globals);
+                    (low, src_rect, factor, scratch_size)
+                } else {
+                    (src_view, rect, 1., [width, height])
+                };
+                let m = &effect.content_mask;
+                let mut p = BackdropPass {
+                    dst_origin: [x0 + shadow.offset[0], y0 + shadow.offset[1]],
+                    dst_size: [rect[2], rect[3]],
+                    target_size: [width, height],
+                    src_origin: [src_rect[0], src_rect[1]],
+                    src_size: [src_rect[2], src_rect[3]],
+                    src_texture_size: low_texture_size,
+                    scale: [1. / factor, 1. / factor],
+                    // The shadow reaches past the box: the discard rectangle is the viewport,
+                    // but the shadow stops at the clip active when the group was pushed.
+                    bounds_origin: [0., 0.],
+                    bounds_size: [width, height],
+                    mask_origin: [m.bounds.origin.x.0, m.bounds.origin.y.0],
+                    mask_size: [m.bounds.size.width.0, m.bounds.size.height.0],
+                    mask_radii_top: [m.corner_radii.top_left.0, m.corner_radii.top_right.0],
+                    mask_radii_bottom: [
+                        m.corner_radii.bottom_right.0,
+                        m.corner_radii.bottom_left.0,
+                    ],
+                    shadow_rg: {
+                        let rgb = shadow.color.to_rgb();
+                        [rgb.r, rgb.g]
+                    },
+                    shadow_ba: {
+                        let rgb = shadow.color.to_rgb();
+                        [rgb.b, rgb.a]
+                    },
+                    sigma_opacity: [1., 1.],
+                    ..BackdropPass::default()
+                };
+                run_backdrop_pass(
+                    &mut self.command_encoder,
+                    self.atlas_sampler,
+                    &self.pipelines.backdrop_composite,
+                    &p,
+                    low,
+                    target,
+                    true,
+                    globals,
+                );
+            }
+        }
+        let [r, g, b, a] = filter.matrix;
+        let group_locals = GroupSpriteParams {
+            rotation_scale: [
+                effect.transform.rotation_scale[0][0],
+                effect.transform.rotation_scale[0][1],
+                effect.transform.rotation_scale[1][0],
+                effect.transform.rotation_scale[1][1],
+            ],
+            translation_opacity: [
+                effect.transform.translation[0],
+                effect.transform.translation[1],
+                effect.opacity,
+                0.0,
+            ],
+            rows: [
+                [r[0], r[1], r[2], r[3]],
+                [g[0], g[1], g[2], g[3]],
+                [b[0], b[1], b[2], b[3]],
+                [a[0], a[1], a[2], a[3]],
+            ],
+            offset: [r[4], g[4], b[4], a[4]],
+            mask_origin_size: [
+                effect.content_mask.bounds.origin.x.0,
+                effect.content_mask.bounds.origin.y.0,
+                effect.content_mask.bounds.size.width.0,
+                effect.content_mask.bounds.size.height.0,
+            ],
+            mask_radii: [
+                effect.content_mask.corner_radii.top_left.0,
+                effect.content_mask.corner_radii.top_right.0,
+                effect.content_mask.corner_radii.bottom_right.0,
+                effect.content_mask.corner_radii.bottom_left.0,
+            ],
+        };
+        let mut pass = self.command_encoder.render(
+            "group composite",
+            gpu::RenderTargetSet {
+                colors: &[gpu::RenderTarget {
+                    view: target,
+                    init_op: gpu::InitOp::Load,
+                    finish_op: gpu::FinishOp::Store,
+                }],
+                depth_stencil: None,
+            },
+        );
+        let mut encoder = pass.with(&self.pipelines.groups);
+        encoder.bind(
+            0,
+            &ShaderGroupSpritesData {
+                globals,
+                group_locals,
+                t_sprite: src_view,
+                s_sprite: self.atlas_sampler,
+            },
+        );
+        encoder.draw(0, 4, 0, 1);
     }
 
     pub fn draw(&mut self, scene: &Scene) {
@@ -735,6 +1215,14 @@ impl BladeRenderer {
             self.surface.acquire_frame()
         };
         self.command_encoder.init_texture(frame.texture());
+        // gpuijs patch: offscreen group textures render from their first frame too; they are
+        // always cleared before use, so the per-frame transition discarding content is fine.
+        for (texture, _) in self.group_textures.iter().copied() {
+            self.command_encoder.init_texture(texture);
+        }
+        for (texture, _) in self.backdrop_textures.iter().copied() {
+            self.command_encoder.init_texture(texture);
+        }
 
         let globals = GlobalParams {
             viewport_size: [
@@ -748,11 +1236,12 @@ impl BladeRenderer {
             pad: 0,
         };
 
+        let frame_view = frame.texture_view();
         let mut pass = self.command_encoder.render(
             "main",
             gpu::RenderTargetSet {
                 colors: &[gpu::RenderTarget {
-                    view: frame.texture_view(),
+                    view: frame_view,
                     init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
                     finish_op: gpu::FinishOp::Store,
                 }],
@@ -760,8 +1249,113 @@ impl BladeRenderer {
             },
         );
 
+        // gpuijs patch: a group's batches draw into the offscreen texture of its nesting level,
+        // which is composited into the enclosing group's texture (or the surface) with the
+        // group's effect when the group's batches end. Groups nested deeper draw unaffected.
+        let mut groups: Vec<(usize, GroupEffect)> = Vec::new();
+        let mut current_target = frame_view;
+
         profiling::scope!("render pass");
-        for batch in scene.batches() {
+        // gpuijs patch: backdrops are drawn between batches, in draw order: each blurs what its
+        // group has drawn so far.
+        enum Step<'a> {
+            Backdrop(&'a crate::scene::Backdrop),
+            Batch(PrimitiveBatch<'a>),
+        }
+        let mut backdrops = scene.backdrops.iter().peekable();
+        let mut batches = scene.batches().peekable();
+        loop {
+            let step = match (backdrops.peek(), batches.peek()) {
+                (Some(backdrop), Some(batch)) if backdrop.order <= batch.order() => {
+                    Step::Backdrop(backdrops.next().unwrap_or_else(|| unreachable!()))
+                }
+                (_, Some(_)) => Step::Batch(batches.next().unwrap_or_else(|| unreachable!())),
+                (Some(_), None) => Step::Backdrop(backdrops.next().unwrap_or_else(|| unreachable!())),
+                (None, None) => break,
+            };
+            let order = match &step {
+                Step::Backdrop(backdrop) => backdrop.order,
+                Step::Batch(batch) => batch.order(),
+            };
+            // gpuijs patch: bring the open group stack to what this step draws under, closing
+            // (compositing) ended groups and opening (clearing) started ones.
+            let mut next: Vec<(usize, GroupEffect)> = scene.groups_at(order).collect();
+            next.truncate(MAX_GROUP_DEPTH);
+            if next.iter().map(|g| g.0).ne(groups.iter().map(|g| g.0)) {
+                drop(pass);
+                let common = groups
+                    .iter()
+                    .zip(&next)
+                    .take_while(|(a, b)| a.0 == b.0)
+                    .count();
+                while groups.len() > common {
+                    let (_, effect) = groups.pop().unwrap_or_else(|| unreachable!());
+                    let depth = groups.len();
+                    let target = match depth.checked_sub(1) {
+                        Some(d) => self.group_textures[d].1,
+                        None => frame_view,
+                    };
+                    self.composite_group(effect, depth + 1, target, globals);
+                }
+                // Every level opened here starts out empty.
+                let opened = next.len() > groups.len();
+                for depth in (groups.len() + 1)..next.len() {
+                    let view = self.group_textures[depth - 1].1;
+                    self.command_encoder.render(
+                        "group clear",
+                        gpu::RenderTargetSet {
+                            colors: &[gpu::RenderTarget {
+                                view,
+                                init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+                                finish_op: gpu::FinishOp::Store,
+                            }],
+                            depth_stencil: None,
+                        },
+                    );
+                }
+                groups = next;
+                current_target = match groups.len().checked_sub(1) {
+                    Some(d) => self.group_textures[d].1,
+                    None => frame_view,
+                };
+                pass = self.command_encoder.render(
+                    "main",
+                    gpu::RenderTargetSet {
+                        colors: &[gpu::RenderTarget {
+                            view: current_target,
+                            init_op: match opened {
+                                true => gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+                                false => gpu::InitOp::Load,
+                            },
+                            finish_op: gpu::FinishOp::Store,
+                        }],
+                        depth_stencil: None,
+                    },
+                );
+            }
+            let batch = match step {
+                Step::Batch(batch) => batch,
+                Step::Backdrop(backdrop) => {
+                    drop(pass);
+                    let (width, height) = (
+                        self.surface_config.size.width as f32,
+                        self.surface_config.size.height as f32,
+                    );
+                    self.draw_backdrop(backdrop, current_target, width, height, globals);
+                    pass = self.command_encoder.render(
+                        "main",
+                        gpu::RenderTargetSet {
+                            colors: &[gpu::RenderTarget {
+                                view: current_target,
+                                init_op: gpu::InitOp::Load,
+                                finish_op: gpu::FinishOp::Store,
+                            }],
+                            depth_stencil: None,
+                        },
+                    );
+                    continue;
+                }
+            };
             match batch {
                 PrimitiveBatch::Quads(quads) => {
                     let quads: Vec<_> = quads
@@ -808,7 +1402,7 @@ impl BladeRenderer {
                         "main",
                         gpu::RenderTargetSet {
                             colors: &[gpu::RenderTarget {
-                                view: frame.texture_view(),
+                                view: current_target,
                                 init_op: gpu::InitOp::Load,
                                 finish_op: gpu::FinishOp::Store,
                             }],
@@ -1003,6 +1597,16 @@ impl BladeRenderer {
         }
         drop(pass);
 
+        // gpuijs patch: groups still open at the last batch composite now.
+        while let Some((_, effect)) = groups.pop() {
+            let depth = groups.len();
+            let target = match depth.checked_sub(1) {
+                Some(d) => self.group_textures[d].1,
+                None => frame_view,
+            };
+            self.composite_group(effect, depth + 1, target, globals);
+        }
+
         self.command_encoder.present(frame);
         let sync_point = self.gpu.submit(&mut self.command_encoder);
 
@@ -1040,6 +1644,98 @@ fn create_path_intermediate_texture(
         texture,
         gpu::TextureViewDesc {
             name: "path intermediate view",
+            format,
+            dimension: gpu::ViewDimension::D2,
+            subresources: &Default::default(),
+        },
+    );
+    (texture, texture_view)
+}
+
+/// gpuijs patch: how many times a blur of standard deviation `sigma` (device pixels) halves
+/// its area first: until about 3 texels of blur are left, enough for a smooth Gaussian. At
+/// least once (the scratch textures are half size), at most 6 times.
+fn backdrop_levels(sigma: f32) -> usize {
+    (sigma / 3.).log2().floor().clamp(1., 6.) as usize
+}
+
+/// gpuijs patch: the blur left to do after `levels` halvings, in texels of that size. The 2x2
+/// averages together are a box `n = 2^levels` pixels wide, whose variance (n² - 1) / 12 comes
+/// off the total.
+fn backdrop_sigma(sigma: f32, levels: usize) -> f32 {
+    let n = (1usize << levels) as f32;
+    ((sigma * sigma - (n * n - 1.) / 12.).max(0.) / (n * n))
+        .sqrt()
+        .max(0.5)
+}
+
+/// gpuijs patch: one pass of a backdrop blur: a rectangle of `dest` sampled from `source`.
+/// A free function so the encoder and the pipelines borrow disjointly.
+fn run_backdrop_pass(
+    command_encoder: &mut gpu::CommandEncoder,
+    atlas_sampler: gpu::Sampler,
+    pipeline: &gpu::RenderPipeline,
+    pass: &BackdropPass,
+    source: gpu::TextureView,
+    dest: gpu::TextureView,
+    composite: bool,
+    globals: GlobalParams,
+) {
+    let mut render_pass = command_encoder.render(
+        "backdrop",
+        gpu::RenderTargetSet {
+            colors: &[gpu::RenderTarget {
+                view: dest,
+                init_op: match composite {
+                    true => gpu::InitOp::Load,
+                    // Passes read only the rectangles they wrote.
+                    false => gpu::InitOp::DontCare,
+                },
+                finish_op: gpu::FinishOp::Store,
+            }],
+            depth_stencil: None,
+        },
+    );
+    let mut sub = render_pass.with(pipeline);
+    sub.bind(
+        0,
+        &ShaderBackdropData {
+            globals,
+            backdrop_locals: *pass,
+            t_sprite: source,
+            s_sprite: atlas_sampler,
+        },
+    );
+    sub.draw(0, 4, 0, 1);
+}
+
+/// gpuijs patch: a viewport-sized texture a group paints into before compositing: renderable
+/// and sampleable.
+fn create_group_texture(
+    gpu: &gpu::Context,
+    format: gpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> (gpu::Texture, gpu::TextureView) {
+    let texture = gpu.create_texture(gpu::TextureDesc {
+        name: "group offscreen",
+        format,
+        size: gpu::Extent {
+            width,
+            height,
+            depth: 1,
+        },
+        array_layer_count: 1,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        usage: gpu::TextureUsage::COPY | gpu::TextureUsage::RESOURCE | gpu::TextureUsage::TARGET,
+        external: None,
+    });
+    let texture_view = gpu.create_texture_view(
+        texture,
+        gpu::TextureViewDesc {
+            name: "group offscreen view",
             format,
             dimension: gpu::ViewDimension::D2,
             subresources: &Default::default(),

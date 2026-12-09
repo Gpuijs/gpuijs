@@ -203,6 +203,8 @@ impl CosmicTextSystemState {
                 }
             }
         }
+        // gpuijs patch: families looked up before these fonts arrived are looked up again.
+        self.font_ids_by_family_cache.clear();
         Ok(())
     }
 
@@ -236,9 +238,18 @@ impl CosmicTextSystemState {
                 "Segoe Fluent Icons",
             ];
 
-            if font.as_swash().charmap().map('m') == 0
-                && !allowed_bad_font_names.contains(&postscript_name.as_str())
-            {
+            // gpuijs patch: fonts added in memory by `add_fonts` (@font-face, embedded) bypass
+            // the 'm' check: icon and subset fonts legitimately lack 'm'. fontdb marks those
+            // `Source::Binary` (`load_font_data`); system scans are `File`/`SharedFile`.
+            let in_memory = matches!(
+                self.font_system.db().face(font_id).map(|face| &face.source),
+                Some(cosmic_text::fontdb::Source::Binary(_))
+            );
+            if reject_missing_m(
+                font.as_swash().charmap().map('m') != 0,
+                in_memory,
+                allowed_bad_font_names.contains(&postscript_name.as_str()),
+            ) {
                 self.font_system.db_mut().remove_face(font.id());
                 continue;
             };
@@ -575,7 +586,25 @@ fn face_info_into_properties(
     }
 }
 
+/// gpuijs patch: a system face without 'm' is rejected, an in-memory one is not (see load_family).
+fn reject_missing_m(has_m: bool, in_memory: bool, allowed: bool) -> bool {
+    !has_m && !in_memory && !allowed
+}
+
 fn check_is_known_emoji_font(postscript_name: &str) -> bool {
     // TODO: Include other common emoji fonts
     postscript_name == "NotoColorEmoji"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reject_missing_m;
+
+    #[test]
+    fn missing_m_rejects_only_system_faces() {
+        assert!(reject_missing_m(false, false, false));
+        assert!(!reject_missing_m(false, true, false), "in-memory (@font-face) faces pass");
+        assert!(!reject_missing_m(false, false, true));
+        assert!(!reject_missing_m(true, false, false));
+    }
 }

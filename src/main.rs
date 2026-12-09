@@ -12,6 +12,7 @@ mod media;
 mod native;
 mod protocol;
 mod render;
+mod scrollbar;
 mod sticky;
 mod svg;
 mod transition;

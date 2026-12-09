@@ -948,6 +948,87 @@ fn an_item_spanning_rows_stretches_over_them() {
     assert_eq!(t.layout(tall).unwrap().size.height, 40.0);
 }
 
+/// A table cell as gpuijs builds it (`Root::table`/`table_cell` in src/render.rs): a flex-column
+/// wrapper placed at its grid area around the cell, itself a centered flex column (8px padding)
+/// around block content holding one box of `w`×`h`.
+fn table_cell(t: &mut TaffyTree<()>, row: i16, col: i16, colspan: u16, rowspan: u16, w: f32, h: f32) -> NodeId {
+    let leaf = t.new_leaf(Style { size: Size { width: length(w), height: length(h) }, ..Default::default() }).unwrap();
+    let content = t.new_with_children(
+        Style { display: Display::Block, size: Size { width: percent(1.0_f32), height: auto() }, ..Default::default() },
+        &[leaf],
+    ).unwrap();
+    let td = t.new_with_children(
+        Style {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            justify_content: Some(JustifyContent::Center),
+            flex_grow: 1.0,
+            padding: length(8.0_f32),
+            ..Default::default()
+        },
+        &[content],
+    ).unwrap();
+    t.new_with_children(
+        Style {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            grid_row: Line { start: line(row), end: span(rowspan) },
+            grid_column: Line { start: line(col), end: span(colspan) },
+            ..Default::default()
+        },
+        &[td],
+    ).unwrap()
+}
+
+/// The grid `Root::table` builds: one auto track per column, `grid_table_columns` set.
+fn table_grid(t: &mut TaffyTree<()>, cols: usize, width: Dimension, kids: &[NodeId]) -> NodeId {
+    let grid = Style {
+        display: Display::Grid,
+        grid_table_columns: true,
+        grid_template_columns: vec![auto(); cols],
+        size: Size { width, height: auto() },
+        ..Default::default()
+    };
+    t.new_with_children(grid, kids).unwrap()
+}
+
+/// A rowspan cell taller than the rows it spans grows them: the excess over the rows' own
+/// heights (36px each here: 20px content + padding) spreads evenly over the spanned rows, so
+/// the spanning cell is exactly as tall as its content and the next row starts below the first.
+#[test]
+fn a_tall_rowspan_cell_grows_the_rows_it_spans() {
+    let mut t: TaffyTree<()> = TaffyTree::new();
+    let a = table_cell(&mut t, 1, 1, 1, 1, 50.0, 20.0);
+    let tall = table_cell(&mut t, 1, 2, 1, 2, 50.0, 100.0);
+    let c = table_cell(&mut t, 2, 1, 1, 1, 50.0, 20.0);
+    let root = table_grid(&mut t, 2, length(200.0_f32), &[a, tall, c]);
+    t.compute_layout(root, Size::MAX_CONTENT).unwrap();
+    assert_eq!(t.layout(tall).unwrap().size.height, 116.0, "100px content + its padding");
+    assert_eq!(t.layout(a).unwrap().size.height, 58.0);
+    assert_eq!(t.layout(c).unwrap().location.y, 58.0);
+    assert_eq!(t.layout(c).unwrap().size.height, 58.0);
+    assert_eq!(t.layout(root).unwrap().size.height, 116.0);
+    // The spanning cell occupies only its own column, beside both rows.
+    assert_eq!(t.layout(tall).unwrap().location, Point { x: 100.0, y: 0.0 });
+}
+
+/// A colspan cell wider than the columns below it widens them evenly (in an auto-width table):
+/// 200px of content over two 50px columns makes two 100px columns (plus padding).
+#[test]
+fn a_wide_colspan_cell_widens_its_columns() {
+    let mut t: TaffyTree<()> = TaffyTree::new();
+    let wide = table_cell(&mut t, 1, 1, 2, 1, 200.0, 20.0);
+    let b = table_cell(&mut t, 2, 1, 1, 1, 50.0, 20.0);
+    let c = table_cell(&mut t, 2, 2, 1, 1, 50.0, 20.0);
+    let root = table_grid(&mut t, 2, auto(), &[wide, b, c]);
+    t.compute_layout(root, Size::MAX_CONTENT).unwrap();
+    assert_eq!(t.layout(wide).unwrap().size.width, 216.0, "200px content + padding");
+    assert_eq!(t.layout(b).unwrap().size.width, 108.0);
+    assert_eq!(t.layout(c).unwrap().location.x, 108.0);
+    assert_eq!(t.layout(c).unwrap().size.width, 108.0);
+    assert_eq!(t.layout(root).unwrap().size.width, 216.0);
+}
+
 /// A grid of auto columns laying out a table, at `width`, over cells of (min-, max-content)
 /// widths: the columns' widths.
 fn table_columns(width: f32, cells: &[(f32, f32)]) -> Vec<f32> {

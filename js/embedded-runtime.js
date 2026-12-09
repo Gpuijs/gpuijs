@@ -12418,16 +12418,19 @@ __export(exports_webgl, {
 
 // src/env.js
 import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync5, statSync } from "fs";
-import os from "os";
-import path4 from "path";
+import os2 from "os";
+import path5 from "path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "url";
 
 // src/index.js
+import { AsyncLocalStorage } from "async_hooks";
 import { readFileSync as readFileSync3 } from "fs";
 
 // src/head.js
 var noop = () => {};
+var notifications = new WeakMap;
+var notify = (style) => notifications.get(style.parentNode)?.();
 function createHead(send) {
   let styles = new Set;
   let queued = false;
@@ -12450,6 +12453,7 @@ function createHead(send) {
     nodeName: "HEAD",
     appendChild(el) {
       if (el?.tagName === "STYLE") {
+        el.parentNode?.removeChild(el);
         styles.delete(el);
         styles.add(el);
         el.parentNode = head;
@@ -12462,6 +12466,7 @@ function createHead(send) {
     },
     prepend(el) {
       if (el?.tagName === "STYLE") {
+        el.parentNode?.removeChild(el);
         styles = new Set([el, ...[...styles].filter((s) => s !== el)]);
         el.parentNode = head;
         changed();
@@ -12494,8 +12499,7 @@ function createHead(send) {
       },
       set textContent(value) {
         style.text = String(value ?? "");
-        if (style.parentNode)
-          changed();
+        notify(style);
       },
       get innerHTML() {
         return style.text;
@@ -12539,12 +12543,12 @@ function createHead(send) {
       },
       insertRule(rule, index = 0) {
         style.rules.splice(index, 0, rule);
-        changed();
+        notify(style);
         return index;
       },
       deleteRule(index) {
         style.rules.splice(index, 1);
-        changed();
+        notify(style);
       },
       removeRule(index = 0) {
         sheet.deleteRule(index);
@@ -12552,99 +12556,161 @@ function createHead(send) {
     };
     return style;
   }
+  notifications.set(head, changed);
   return { head, createStyle, flush };
 }
 
 // src/native.js
 import { EventEmitter } from "events";
+import os from "os";
+import path from "path";
 var host = null;
 function attachHost(h) {
   host = h;
 }
-var appName = () => process.env.GPUIJS_APP_NAME ?? "gpuijs";
-var current = null;
-var state = { focused: false, maximized: false, fullScreen: false, bounds: { x: 0, y: 0, width: 0, height: 0 } };
+var customAppName = null;
+var appName = () => customAppName ?? process.env.GPUIJS_APP_NAME ?? "gpuijs";
+var windows = new Map;
+var nextWindowId = 1;
+var initialState = () => ({
+  focused: false,
+  maximized: false,
+  fullScreen: false,
+  visible: true,
+  alwaysOnTop: false,
+  bounds: { x: 0, y: 0, width: 0, height: 0 }
+});
 
 class Window extends EventEmitter {
   constructor(options = {}) {
     super();
-    if (current)
-      throw new Error("gpuijs: an app has one Window for now");
-    if (host.started() && Object.keys(options).length) {
+    this.id = nextWindowId++;
+    this.title = options.title ?? appName();
+    this.state = initialState();
+    this.destroyed = false;
+    windows.set(this.id, this);
+    if (host.windowStarted?.(this.id) && Object.keys(options).length) {
+      windows.delete(this.id);
       throw new Error("gpuijs: create the Window before rendering or touching the document");
     }
-    current = this;
-    this.id = 1;
-    this.title = options.title ?? appName();
-    host.start(options);
+    host.start(options, this.id);
     refreshMenus();
   }
   static getAllWindows() {
-    return current ? [current] : [];
+    return [...windows.values()].filter((win) => !win.destroyed);
   }
   static getFocusedWindow() {
-    return current && state.focused ? current : null;
+    return Window.getAllWindows().find((win) => win.state.focused) ?? null;
   }
   static fromId(id) {
-    return id === 1 ? current : null;
+    const win = windows.get(Number(id));
+    return win && !win.destroyed ? win : null;
   }
   render(element) {
-    host.render(element);
+    if (!this.destroyed)
+      host.render(element, this);
   }
   setTitle(title) {
     this.title = String(title);
-    call("setTitle", this.title);
+    this.call("setTitle", this.title);
   }
   getTitle() {
     return this.title;
   }
   minimize() {
-    call("minimize");
+    this.call("minimize");
   }
   maximize() {
-    call("maximize");
+    this.call("maximize");
   }
   unmaximize() {
-    call("unmaximize");
+    this.call("unmaximize");
   }
   isMaximized() {
-    return state.maximized;
+    return this.state.maximized;
   }
   setFullScreen(flag) {
-    call("setFullScreen", !!flag);
+    this.call("setFullScreen", !!flag);
   }
   isFullScreen() {
-    return state.fullScreen;
+    return this.state.fullScreen;
   }
   close() {
-    call("close");
+    this.call("close");
+  }
+  destroy() {
+    this.close();
+  }
+  isDestroyed() {
+    return this.destroyed;
   }
   focus() {
-    call("focus");
+    this.call("focus");
   }
   isFocused() {
-    return state.focused;
+    return this.state.focused;
+  }
+  show() {
+    this.state.visible = true;
+    this.call("show");
+  }
+  hide() {
+    this.state.visible = false;
+    this.call("hide");
+  }
+  isVisible() {
+    return this.state.visible && !this.destroyed;
+  }
+  setAlwaysOnTop(flag) {
+    this.state.alwaysOnTop = !!flag;
+    this.call("setAlwaysOnTop", this.state.alwaysOnTop);
+  }
+  isAlwaysOnTop() {
+    return this.state.alwaysOnTop;
   }
   getBounds() {
-    return { ...state.bounds };
+    return { ...this.state.bounds };
+  }
+  setBounds(bounds = {}) {
+    this.state.bounds = { ...this.state.bounds, ...bounds };
+    this.call("setBounds", { ...bounds });
   }
   getSize() {
-    return [state.bounds.width, state.bounds.height];
+    return [this.state.bounds.width, this.state.bounds.height];
   }
   setSize(width, height) {
-    call("setSize", [width, height]);
+    this.state.bounds = { ...this.state.bounds, width, height };
+    this.call("setSize", [width, height]);
+  }
+  getPosition() {
+    return [this.state.bounds.x, this.state.bounds.y];
+  }
+  setPosition(x, y) {
+    this.state.bounds = { ...this.state.bounds, x, y };
+    this.call("setPosition", [x, y]);
+  }
+  call(op, arg = null) {
+    if (!this.destroyed)
+      host.send({ t: "win", op, arg, window: this.id });
   }
 }
-var call = (op, arg = null) => host.send({ t: "win", op, arg });
-function windowEvent({ t, id, type, name, ...next }) {
-  const prev = state;
-  state = next;
-  if (!current)
+function windowEvent({ t, id, type, window: windowId, name, ...next }) {
+  const current = windows.get(windowId ?? 1);
+  if (!current || current.destroyed)
     return;
+  const prev = current.state;
+  current.state = { ...prev, ...next };
   if (name === "close") {
     current.emit("close", { preventDefault() {} });
+    current.destroyed = true;
+    windows.delete(current.id);
     current.emit("closed");
     return;
+  }
+  if (name === "focus") {
+    for (const other of windows.values())
+      if (other !== current)
+        other.state.focused = false;
   }
   current.emit(name);
   if (next.maximized !== prev.maximized)
@@ -12772,8 +12838,9 @@ class Menu extends EventEmitter {
   }
   popup(options = {}) {
     const items = wire(this, popupItems);
+    const target = options.window instanceof Window ? options.window.id : Window.getFocusedWindow()?.id ?? Window.getAllWindows()[0]?.id ?? 0;
     this.emit("menu-will-show", {});
-    request({ t: "popup", items }).then(() => {
+    request({ t: "popup", items, x: options.x ?? null, y: options.y ?? null, window: target }).then(() => {
       popupItems.clear();
       this.emit("menu-will-close", {});
       options.callback?.();
@@ -12833,28 +12900,73 @@ function clicked(id) {
     for (let i = start;i <= end; i++)
       siblings[i].checked = siblings[i] === item;
   }
-  item.click(item, current, { triggeredByAccelerator: false });
+  item.click(item, Window.getFocusedWindow() ?? Window.getAllWindows()[0] ?? null, { triggeredByAccelerator: false });
 }
+var dockBadge = "";
+var nextBounceId = 1;
+var sendApp = (op, arg = null) => host.send({ t: "app", op, arg, window: 0 });
 var app = Object.assign(new EventEmitter, {
   get name() {
     return appName();
   },
   getName: appName,
+  setName(name) {
+    customAppName = String(name);
+    sendApp("setName", customAppName);
+  },
   isReady: () => true,
   whenReady: () => Promise.resolve(),
-  quit: () => host.send({ t: "app", op: "quit" }),
-  hide: () => host.send({ t: "app", op: "hide" }),
-  show: () => host.send({ t: "app", op: "show" }),
-  focus: () => host.send({ t: "app", op: "focus" }),
+  quit: () => sendApp("quit"),
+  hide: () => sendApp("hide"),
+  show: () => sendApp("show"),
+  focus: () => sendApp("focus"),
+  getPath(name) {
+    const home = os.homedir();
+    const library = path.join(home, "Library");
+    const id = process.env.GPUIJS_BUNDLE_ID ?? "gpuijs";
+    const paths = {
+      home,
+      temp: os.tmpdir(),
+      appData: path.join(library, "Application Support"),
+      userData: process.env.GPUIJS_DATA_DIR ?? path.join(library, "Application Support", id),
+      cache: process.env.GPUIJS_CACHE_DIR ?? path.join(library, "Caches", id),
+      logs: path.join(library, "Logs", appName()),
+      documents: path.join(home, "Documents"),
+      downloads: path.join(home, "Downloads"),
+      desktop: path.join(home, "Desktop"),
+      music: path.join(home, "Music"),
+      pictures: path.join(home, "Pictures"),
+      videos: path.join(home, "Videos")
+    };
+    if (!paths[name])
+      throw new Error(`gpuijs: unknown app path ${name}`);
+    return paths[name];
+  },
   dock: {
     setMenu(menu) {
       dockMenu = menu;
       refreshMenus();
     },
-    getMenu: () => dockMenu
+    getMenu: () => dockMenu,
+    setBadge(text) {
+      dockBadge = String(text ?? "");
+      sendApp("setDockBadge", dockBadge);
+    },
+    getBadge: () => dockBadge,
+    bounce(type = "informational") {
+      const id = nextBounceId++;
+      sendApp("dockBounce", { id, type });
+      return id;
+    },
+    cancelBounce(id) {
+      sendApp("cancelDockBounce", id);
+    }
   }
 });
-var dialogCall = (kind) => (win, options) => request({ t: "dialog", kind, options: (win instanceof Window || win == null ? options : win) ?? {} });
+var dialogCall = (kind) => (win, options) => {
+  const owner = win instanceof Window ? win : null;
+  return request({ t: "dialog", kind, options: (owner || win == null ? options : win) ?? {}, window: owner?.id ?? 0 });
+};
 var dialog = {
   showOpenDialog: dialogCall("open"),
   showSaveDialog: dialogCall("save"),
@@ -12886,6 +12998,8 @@ function hostEvent(msg) {
       return true;
     case "app":
       app.emit(msg.name, {}, false);
+      if (msg.name === "window-all-closed" && app.listenerCount("window-all-closed") === 0)
+        sendApp("quit");
       return true;
   }
   return false;
@@ -12898,7 +13012,7 @@ import { createHash } from "crypto";
 import { existsSync, mkdirSync, readFileSync as readFileSync2, renameSync, writeFileSync } from "fs";
 import { readFile } from "fs/promises";
 import { tmpdir } from "os";
-import path2 from "path";
+import path3 from "path";
 
 // src/markup.js
 var TOKEN = /<!--[\s\S]*?-->|<[?!][^>]*>|<\/([^\s>]+)\s*>|<([^\s/>]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|([^<]+)/g;
@@ -14289,7 +14403,8 @@ function createEditing(primitives) {
       const { key, metaKey: meta, altKey: alt, shiftKey: shift, ctrlKey: ctrl } = msg;
       const command = meta || ctrl;
       const go = (forward, granularity) => {
-        let to = msg.caretTo ? domPoint(dom.instance(msg.caretTo[0]) ?? selection.focusNode, msg.caretTo[1]) : null;
+        const caretNode = msg.caretTo ? dom.instance(msg.caretTo[0]) ?? selection.focusNode : null;
+        let to = caretNode ? domPoint(caretNode, Math.min(msg.caretTo[1], nodeLength(caretNode))) : null;
         if (!to && !shift && !selection.isCollapsed && granularity === "character") {
           const r = selection.live;
           to = forward ? [r.endContainer, r.endOffset] : [r.startContainer, r.startOffset];
@@ -14476,7 +14591,7 @@ function imageSize(b) {
 
 // src/media.js
 import { readdirSync } from "fs";
-import path from "path";
+import path2 from "path";
 
 // src/webgl.js
 import { CString, FFIType, dlopen, ptr } from "bun:ffi";
@@ -14583,12 +14698,12 @@ function gl() {
   lib = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", symbols).symbols;
   return lib;
 }
-var current2 = 0;
+var current = 0;
 function use(ctx) {
-  if (current2 === ctx._cgl)
+  if (current === ctx._cgl)
     return;
   gl().CGLSetCurrentContext(ctx._cgl);
-  current2 = ctx._cgl;
+  current = ctx._cgl;
 }
 function createCGL() {
   const g = gl();
@@ -16109,10 +16224,10 @@ var CanvasNode = {
   }
 };
 function skia() {
-  const dir = path.dirname(process.execPath);
+  const dir = path2.dirname(process.execPath);
   const addon = readdirSync(dir).find((f) => /^skia\..*\.node$/.test(f));
   if (addon)
-    process.env.NAPI_RS_NATIVE_LIBRARY_PATH ??= path.join(dir, addon);
+    process.env.NAPI_RS_NATIVE_LIBRARY_PATH ??= path2.join(dir, addon);
   return __require("@napi-rs/canvas");
 }
 function context2d(node) {
@@ -16467,14 +16582,20 @@ function connect(onMessage) {
   });
   const out = openSync(process.env.GPUIJS_IN, "w");
   return (msg) => {
-    const bytes = msg.t === "commit" ? encodeCommit(msg.ops, HEAD) : msg.t === "pixels" ? pixels(msg) : json(msg);
-    bytes[0] = msg.t === "commit" ? 1 : msg.t === "pixels" ? 2 : 0;
-    new DataView(bytes.buffer, bytes.byteOffset).setUint32(1, bytes.length - HEAD, true);
+    const bytes = frame(msg);
     for (let at = 0;at < bytes.length; )
       at += writeSync(out, bytes, at);
   };
 }
-var HEAD = 5;
+function frame(msg) {
+  const bytes = msg.t === "commit" ? encodeCommit(msg.ops, HEAD) : msg.t === "pixels" ? pixels(msg) : json(msg);
+  bytes[0] = msg.t === "commit" ? 1 : msg.t === "pixels" ? 2 : 0;
+  const head = new DataView(bytes.buffer, bytes.byteOffset);
+  head.setUint32(1, bytes.length - HEAD, true);
+  head.setUint32(5, msg.window ?? 1, true);
+  return bytes;
+}
+var HEAD = 9;
 function json(msg) {
   const body = Buffer.from(JSON.stringify(msg));
   const frame = Buffer.allocUnsafe(HEAD + body.length);
@@ -16521,7 +16642,9 @@ var EVENTS2 = {
   onWheel: "wheel",
   onScroll: "scroll",
   onChange: "change",
-  onInput: "change"
+  onInput: "change",
+  onAnimationEnd: "animationend",
+  onTransitionEnd: "transitionend"
 };
 var NON_BUBBLING_TYPES = ["mouseenter", "mouseleave", "scroll"];
 var HOST_COMPONENT = 5;
@@ -16536,6 +16659,7 @@ EVENTS2.onKeyUp = EVENTS2.onKeyUpCapture = "keydown";
 HANDLERS.keyup = ["onKeyUp"];
 var EVENT_ENTRIES = Object.entries(EVENTS2);
 HANDLERS.submit = ["onSubmit"];
+HANDLERS.invalid = ["onInvalid"];
 HANDLERS.input = ["onInput"];
 var DOM_EVENTS = {
   mousedown: [["pointerdown", true], ["mousedown", true]],
@@ -16553,12 +16677,33 @@ for (const [wire, types] of Object.entries(DOM_EVENTS))
     WIRE_FOR_DOM[type] = wire;
 WIRE_FOR_DOM.keyup = "keydown";
 Object.assign(DOM_EVENTS, {
+  animationend: [["animationend", true]],
+  transitionend: [["transitionend", true]],
   scroll: [["scroll", false]],
   keydown: [["keydown", true], ["keyup", true]],
   change: [["input", true]],
   focus: [["focus", false], ["focusin", true]],
   blur: [["blur", false], ["focusout", true]]
 });
+var EVENT_CONSTRUCTORS = [
+  [/^pointer/, "PointerEvent"],
+  [/^wheel$/, "WheelEvent"],
+  [/^(mouse|click$|dblclick$|auxclick$|contextmenu$)/, "MouseEvent"],
+  [/^(drag|drop$)/, "DragEvent"],
+  [/^key/, "KeyboardEvent"],
+  [/^(focus|blur)/, "FocusEvent"],
+  [/^(input|beforeinput)$/, "InputEvent"],
+  [/^animation/, "AnimationEvent"],
+  [/^transition/, "TransitionEvent"],
+  [/^(copy|cut|paste)$/, "ClipboardEvent"],
+  [/^composition/, "CompositionEvent"],
+  [/^touch/, "TouchEvent"]
+];
+function makeDomEvent(type, options, fields) {
+  const name = EVENT_CONSTRUCTORS.find(([match]) => match.test(type))?.[1];
+  const Ctor = name && globalThis[name];
+  return typeof Ctor === "function" && Ctor.prototype instanceof Event ? new Ctor(type, { ...options, ...fields }) : Object.assign(new Event(type, options), fields);
+}
 for (const prop of "onDurationChange onLoadedMetadata onLoadedData onCanPlay onCanPlayThrough onPlay onPlaying onPause onTimeUpdate onSeeked onEnded onError onVolumeChange onRateChange".split(" ")) {
   const type = prop.slice(2).toLowerCase();
   HANDLERS[type] = [prop];
@@ -16570,7 +16715,27 @@ for (const type of ["toggle", "cancel", "close", "load"]) {
 }
 HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
-var ATTRS2 = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+var ATTRS2 = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
+var PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor" };
+var PROP_SPELLINGS = {};
+for (const [alias, canonical] of Object.entries(PROP_ALIASES))
+  (PROP_SPELLINGS[canonical] ??= []).push(alias);
+function canonicalProps(props) {
+  if (!props)
+    return props;
+  let out = props;
+  for (const [alias, canonical] of Object.entries(PROP_ALIASES)) {
+    if (!Object.hasOwn(props, alias))
+      continue;
+    if (out === props)
+      out = { ...props };
+    if (!Object.hasOwn(props, canonical))
+      out[canonical] = props[alias];
+    delete out[alias];
+  }
+  return out;
+}
 var noop2 = () => {};
 var SVG_TAGS = new Set("svg g path circle ellipse line polyline polygon rect text tspan defs linearGradient radialGradient stop clipPath mask use symbol pattern title desc foreignObject".split(" "));
 var SVG_SKIP = new Set(["children", "className", "style", "key", "ref", "dangerouslySetInnerHTML", "suppressHydrationWarning"]);
@@ -16635,8 +16800,8 @@ function settleKids(n) {
     n._kids.push(c);
 }
 var isRemote = (src) => /^https?:\/\//i.test(src);
-var remoteDir = process.env.GPUIJS_CACHE_DIR ?? path2.join(tmpdir(), "gpuijs-assets");
-var cached = (url) => path2.join(remoteDir, createHash("sha1").update(url).digest("hex"));
+var remoteDir = process.env.GPUIJS_CACHE_DIR ?? path3.join(tmpdir(), "gpuijs-assets");
+var cached = (url) => path3.join(remoteDir, createHash("sha1").update(url).digest("hex"));
 var downloads = new Map;
 function fetchAsset(url) {
   const file = cached(url);
@@ -16663,7 +16828,7 @@ function assetPath(src) {
     return existsSync(file) ? file : src;
   }
   const url = new URL(src, globalThis.location?.href ?? "http://localhost/");
-  const pub = process.env.GPUIJS_PUBLIC && path2.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
+  const pub = process.env.GPUIJS_PUBLIC && path3.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
   return pub && url.protocol.startsWith("http") && existsSync(pub) ? pub : src;
 }
 var isCapture = (options) => options === true || options?.capture === true;
@@ -16794,6 +16959,19 @@ var HostNode = {
   },
   get value() {
     const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
+    if (this.tag === "select") {
+      const options = [];
+      const walk = (n) => {
+        for (const k of n.kids ?? [])
+          k.tag === "option" ? options.push(k) : walk(k);
+      };
+      walk(this);
+      const optionValue = (o) => String(o.props?.value ?? o.getAttribute?.("value") ?? o._value ?? (o.kids ?? []).map((k) => k.text ?? "").join(""));
+      if (this._value == null)
+        return options.length ? optionValue(options[0]) : "";
+      const current = String(this._value);
+      return options.some((o) => optionValue(o) === current) ? current : "";
+    }
     return this._value ?? (field ? "" : undefined);
   },
   set value(v) {
@@ -16865,8 +17043,10 @@ var HostNode = {
     propagate(event, this);
     return !event.defaultPrevented;
   },
-  focus() {
+  focus(options) {
     this.setFocus(this);
+    if (!options?.preventScroll)
+      this.scrollIntoView({ block: "nearest" });
   },
   blur() {
     if (this.isFocused())
@@ -16981,7 +17161,19 @@ var HostNode = {
   },
   get tabIndex() {
     const v = parseInt(this.getAttribute("tabindex"));
-    return Number.isNaN(v) ? INTERACTIVE.has(this.tag) ? 0 : -1 : v;
+    if (!Number.isNaN(v))
+      return v;
+    if (INTERACTIVE.has(this.tag))
+      return 0;
+    const editable = this.props.contentEditable ?? this.props.contenteditable ?? this.getAttribute?.("contenteditable");
+    if (editable != null && editable !== false && String(editable) !== "false")
+      return 0;
+    if (this.tag === "summary" && this.parent?.tag === "details") {
+      const first = (this.parent.kids ?? []).find((k) => k.tag === "summary");
+      if (first === this)
+        return 0;
+    }
+    return -1;
   },
   set tabIndex(v) {
     this.setAttribute("tabindex", v);
@@ -17182,8 +17374,15 @@ var HostNode = {
     return out;
   },
   getAttribute(name) {
-    const prop = { class: "className", for: "htmlFor", colspan: "colSpan", tabindex: "tabIndex" }[name] ?? name;
-    const v = this.props?.[prop];
+    const prop = ATTR_PROPS[name] ?? name;
+    let v = this.props?.[prop];
+    if (v === undefined) {
+      for (const alias of PROP_SPELLINGS[prop] ?? [])
+        if (this.props?.[alias] !== undefined) {
+          v = this.props[alias];
+          break;
+        }
+    }
     const absent = v === false && !/^(data|aria)-/.test(prop);
     return v == null || absent || typeof v === "object" || typeof v === "function" ? null : String(v);
   },
@@ -17212,9 +17411,19 @@ var HostNode = {
     if (name === "style")
       this.style.cssText = value;
     else {
-      const prop = { class: "className", for: "htmlFor" }[name] ?? name;
-      const old = this.props[prop];
-      this.props = { ...this.props, [prop]: String(value) };
+      const prop = ATTR_PROPS[name] ?? name;
+      let old = this.props?.[prop];
+      if (old === undefined) {
+        for (const alias of PROP_SPELLINGS[prop] ?? [])
+          if (this.props?.[alias] !== undefined) {
+            old = this.props[alias];
+            break;
+          }
+      }
+      const props = { ...this.props, [prop]: String(value) };
+      for (const alias of PROP_SPELLINGS[prop] ?? [])
+        delete props[alias];
+      this.props = props;
       this.dom.attributeChanged(this, name, old);
       if (!this.imperative)
         (this.attrWrites ??= new Set).add(prop);
@@ -17227,8 +17436,16 @@ var HostNode = {
   removeAttribute(name) {
     if (name === "style")
       this.style.cssText = "";
-    const { [{ class: "className", for: "htmlFor" }[name] ?? name]: old, ...rest } = this.props;
-    this.props = rest;
+    const prop = ATTR_PROPS[name] ?? name;
+    const props = { ...this.props };
+    let old = props[prop];
+    delete props[prop];
+    for (const alias of PROP_SPELLINGS[prop] ?? []) {
+      if (old === undefined)
+        old = props[alias];
+      delete props[alias];
+    }
+    this.props = props;
     if (old !== undefined)
       this.dom.attributeChanged(this, name, old);
     this.dom.touch(this);
@@ -17279,10 +17496,12 @@ var HostNode = {
     return this.parent ?? null;
   },
   get clientLeft() {
-    return this.laidOut().border?.[3] ?? 0;
+    const r = this.laidOut();
+    return (r.layoutBorder ?? r.border)?.[3] ?? 0;
   },
   get clientTop() {
-    return this.laidOut().border?.[0] ?? 0;
+    const r = this.laidOut();
+    return (r.layoutBorder ?? r.border)?.[0] ?? 0;
   },
   get offsetTop() {
     return (this.laidOut().y ?? 0) - (this.parent?.rect?.y ?? 0);
@@ -17291,12 +17510,14 @@ var HostNode = {
     return (this.laidOut().x ?? 0) - (this.parent?.rect?.x ?? 0);
   },
   get clientWidth() {
-    const { width = 0, border: [, r = 0, , l = 0] = [] } = this.laidOut();
-    return width - l - r;
+    const { width = 0, border, layoutBorder } = this.laidOut();
+    const [, r = 0, , l = 0] = layoutBorder ?? border ?? [];
+    return Math.max(0, width - l - r);
   },
   get clientHeight() {
-    const { height = 0, border: [t = 0, , b = 0] = [] } = this.laidOut();
-    return height - t - b;
+    const { height = 0, border, layoutBorder } = this.laidOut();
+    const [t = 0, , b = 0] = layoutBorder ?? border ?? [];
+    return Math.max(0, height - t - b);
   },
   get scrollWidth() {
     const r = this.laidOut();
@@ -17365,7 +17586,9 @@ var HostNode = {
         return pos + start + size / 2 - (viewStart + viewSize / 2);
       return start < viewStart ? pos + start - viewStart : end > viewEnd ? pos + Math.min(end - viewEnd, start - viewStart) : pos;
     };
-    box.scrollTo(place(box.scrollLeft, r.left, r.width, b.left, b.width, inline), place(box.scrollTop, r.top, r.height, b.top, b.height, block));
+    const to = [place(box.scrollLeft, r.left, r.width, b.left, b.width, inline), place(box.scrollTop, r.top, r.height, b.top, b.height, block)];
+    if (to[0] !== box.scrollLeft || to[1] !== box.scrollTop)
+      box.scrollTo(...to);
   }
 };
 for (const type of "click dblclick auxclick contextmenu mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel keydown keyup keypress input change submit reset focus blur focusin focusout wheel scroll load error toggle durationchange loadedmetadata loadeddata canplay canplaythrough play playing pause timeupdate seeked ended volumechange ratechange".split(" ")) {
@@ -17523,8 +17746,22 @@ function outermostSvg(n) {
       svg = e;
   return svg;
 }
-var REFLECTED = ["type", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
+var REFLECTED = ["type", "placeholder", "title", "name", "href", "src", "checked", "disabled", "colSpan", "rowSpan"];
 var BOOLEAN = new Set(["checked", "disabled"]);
+var SPAN_LIMITS = { colSpan: 1000, rowSpan: 65534 };
+function reflectedSpan(n, prop) {
+  const v = Number.parseInt(n.getAttribute(prop.toLowerCase()), 10);
+  if (Number.isNaN(v) || v < 0)
+    return 1;
+  if (v === 0)
+    return prop === "rowSpan" ? 0 : 1;
+  return Math.min(v, SPAN_LIMITS[prop]);
+}
+function setReflectedSpan(n, prop, v) {
+  const u = v >>> 0;
+  const value = u > 2147483647 ? 1 : u === 0 ? prop === "colSpan" ? 1 : 0 : Math.min(u, SPAN_LIMITS[prop]);
+  n.setAttribute(prop.toLowerCase(), value);
+}
 var on = (v) => v === "" || Boolean(v);
 var TextNode = {
   nodeType: 3,
@@ -17667,6 +17904,8 @@ function sameEntries(a, b) {
   return keys === 0;
 }
 function domRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
+  if (typeof globalThis.DOMRect === "function")
+    return new globalThis.DOMRect(x, y, width, height);
   return { x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON: () => ({ x, y, width, height }) };
 }
 function dataBytes(url) {
@@ -17703,6 +17942,7 @@ function createRenderer(send, sheets) {
   let nextId = 2;
   let ops = [];
   let priority = import_constants.NoEventPriority;
+  let hostClosed = false;
   let focused = null;
   let buttons = 0;
   let captured = null;
@@ -17715,6 +17955,200 @@ function createRenderer(send, sheets) {
       if (n.tag === "form")
         return n;
     return null;
+  };
+  const VALIDATABLE = new Set(["input", "select", "textarea"]);
+  const LISTED = new Set(["input", "select", "textarea", "button"]);
+  const NONVALIDATING = new Set(["hidden", "submit", "button", "reset"]);
+  const controlType = (inst) => inst.tag === "input" ? String(inst.props?.type ?? "text").toLowerCase() : inst.tag;
+  const propOrAttr = (inst, prop, attr = prop.toLowerCase()) => inst.props?.[prop] ?? (inst.hasAttribute(attr) ? inst.getAttribute(attr) : undefined);
+  const controlValid = (inst) => {
+    const flags = {
+      valueMissing: false,
+      typeMismatch: false,
+      patternMismatch: false,
+      tooLong: false,
+      tooShort: false,
+      rangeUnderflow: false,
+      rangeOverflow: false,
+      stepMismatch: false,
+      badInput: false,
+      customError: Boolean(inst.customValidationMessage),
+      valid: true
+    };
+    const type = controlType(inst);
+    const value = String(inst.value ?? "");
+    const empty = value === "";
+    const checkbox = type === "checkbox" || type === "radio";
+    const required = propOrAttr(inst, "required") != null && propOrAttr(inst, "required") !== false;
+    if (required && checkbox && type === "checkbox" && !inst.checked)
+      flags.valueMissing = true;
+    if (type === "radio") {
+      const name = propOrAttr(inst, "name");
+      const form = ownerForm(inst);
+      const group = name == null ? [inst] : [...instances.values()].filter((n) => n.tag === "input" && controlType(n) === "radio" && propOrAttr(n, "name") === name && ownerForm(n) === form);
+      const groupRequired = group.some((n) => propOrAttr(n, "required") != null && propOrAttr(n, "required") !== false);
+      if (groupRequired && !group.some((n) => n.checked))
+        flags.valueMissing = true;
+    }
+    if (required && !checkbox && empty)
+      flags.valueMissing = true;
+    if (!empty) {
+      if (type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
+        flags.typeMismatch = true;
+      if (type === "url") {
+        try {
+          new URL(value);
+        } catch {
+          flags.typeMismatch = true;
+        }
+      }
+      const pattern = propOrAttr(inst, "pattern");
+      if (inst.tag === "input" && pattern != null) {
+        try {
+          if (!new RegExp(`^(?:${pattern})$`, "u").test(value))
+            flags.patternMismatch = true;
+        } catch {}
+      }
+      const minLength = Number(propOrAttr(inst, "minLength") ?? propOrAttr(inst, "minlength"));
+      if (Number.isFinite(minLength) && propOrAttr(inst, "minLength") != null && value.length < minLength)
+        flags.tooShort = true;
+      const maxLength = Number(propOrAttr(inst, "maxLength") ?? propOrAttr(inst, "maxlength"));
+      if (Number.isFinite(maxLength) && maxLength >= 0 && propOrAttr(inst, "maxLength") != null && value.length > maxLength)
+        flags.tooLong = true;
+      if (type === "number" || type === "range") {
+        const num = Number(value);
+        if (Number.isNaN(num))
+          flags.badInput = true;
+        else {
+          const min = Number(propOrAttr(inst, "min"));
+          const max = Number(propOrAttr(inst, "max"));
+          if (propOrAttr(inst, "min") != null && Number.isFinite(min) && num < min)
+            flags.rangeUnderflow = true;
+          if (propOrAttr(inst, "max") != null && Number.isFinite(max) && num > max)
+            flags.rangeOverflow = true;
+        }
+      }
+    }
+    flags.valid = !Object.entries(flags).some(([k, v]) => k !== "valid" && v);
+    return flags;
+  };
+  const validationMessageFor = (inst) => {
+    if (!inst.willValidate)
+      return "";
+    if (inst.customValidationMessage)
+      return inst.customValidationMessage;
+    const v = controlValid(inst);
+    const type = controlType(inst);
+    if (v.valueMissing)
+      return type === "checkbox" || type === "radio" ? "Please check this box if you want to proceed." : inst.tag === "select" ? "Please select an item in the list." : "Please fill out this field.";
+    if (v.typeMismatch)
+      return type === "email" ? "Please enter an email address." : "Please enter a URL.";
+    if (v.patternMismatch)
+      return "Please match the requested format.";
+    if (v.tooLong)
+      return "Please shorten this text.";
+    if (v.tooShort)
+      return "Please lengthen this text.";
+    if (v.rangeUnderflow)
+      return `Value must be greater than or equal to ${propOrAttr(inst, "min")}.`;
+    if (v.rangeOverflow)
+      return `Value must be less than or equal to ${propOrAttr(inst, "max")}.`;
+    if (v.badInput)
+      return "Please enter a number.";
+    return "";
+  };
+  const fireInvalid = (control) => {
+    const evt = domEvent("invalid", control, {}, false);
+    fire(control, "invalid", {}, evt.defaultPrevented);
+  };
+  const formControls = (form) => {
+    const inside = new Set(subtree(form).slice(1).filter((n) => LISTED.has(n.tag)));
+    const outside = [...instances.values()].filter((n) => LISTED.has(n.tag) && !inside.has(n) && n.isConnected && ownerForm(n) === form);
+    return [...inside, ...outside];
+  };
+  const validatable = (inst) => {
+    if (!VALIDATABLE.has(inst.tag) || NONVALIDATING.has(controlType(inst)))
+      return false;
+    return !(inst.props?.disabled || inst.hasAttribute("disabled"));
+  };
+  const addControlApi = (inst) => {
+    Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true, configurable: true });
+    if (!VALIDATABLE.has(inst.tag))
+      return;
+    Object.defineProperties(inst, {
+      willValidate: { get: () => validatable(inst), enumerable: true },
+      validity: { get: () => controlValid(inst), enumerable: true },
+      validationMessage: { get: () => validationMessageFor(inst), enumerable: true }
+    });
+    inst.setCustomValidity = (message) => {
+      inst.customValidationMessage = String(message ?? "");
+    };
+    inst.checkValidity = () => {
+      if (!validatable(inst) || controlValid(inst).valid)
+        return true;
+      fireInvalid(inst);
+      return false;
+    };
+    inst.reportValidity = () => {
+      const ok = inst.checkValidity();
+      if (!ok)
+        inst.focus();
+      return ok;
+    };
+  };
+  const addFormApi = (inst) => {
+    Object.defineProperty(inst, "elements", {
+      get: () => {
+        const list = formControls(inst);
+        const namedItem = (name) => list.find((c) => c.props?.name === name || c.getAttribute("name") === name || c.props?.id === name || c.getAttribute("id") === name) ?? null;
+        return new Proxy(list, {
+          get: (target, key) => {
+            if (key === "namedItem")
+              return namedItem;
+            if (Reflect.has(target, key))
+              return Reflect.get(target, key);
+            return typeof key === "string" ? namedItem(key) ?? undefined : undefined;
+          }
+        });
+      },
+      enumerable: true
+    });
+    inst.checkValidity = () => {
+      let ok = true;
+      for (const c of formControls(inst))
+        if (validatable(c) && !controlValid(c).valid) {
+          fireInvalid(c);
+          ok = false;
+        }
+      return ok;
+    };
+    inst.reportValidity = () => {
+      let first = null;
+      for (const c of formControls(inst))
+        if (validatable(c) && !controlValid(c).valid) {
+          fireInvalid(c);
+          first ??= c;
+        }
+      first?.focus();
+      return !first;
+    };
+    inst.requestSubmit = () => {
+      if (!validateForm(inst))
+        return;
+      const domSubmitted = domEvent("submit", inst, {}, true);
+      fire(inst, "submit", {}, domSubmitted.defaultPrevented);
+    };
+  };
+  const validateForm = (form) => {
+    let first = null;
+    for (const c of formControls(form)) {
+      if (!validatable(c) || controlValid(c).valid)
+        continue;
+      fireInvalid(c);
+      first ??= c;
+    }
+    first?.focus();
+    return !first;
   };
   const restyled = new Set;
   const painted = new Set;
@@ -17821,6 +18255,7 @@ function createRenderer(send, sheets) {
       }
     },
     insert(parent, child, before) {
+      child = dom.adopt(child);
       before?.parent === parent ? insert(parent, child, before) : append(parent, child);
       if (child.tag === "svg" && !outermostSvg(parent)) {
         child.measured = true;
@@ -17864,14 +18299,16 @@ function createRenderer(send, sheets) {
       const inst = node({ hid: nextId++, tag: type, props: {}, fiber: null, parent: null, seq: 0, imperative: true, svg });
       for (const prop of REFLECTED) {
         Object.defineProperty(inst, prop, {
-          get: () => prop === "type" ? inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined) : BOOLEAN.has(prop) ? inst.hasAttribute(prop) : inst.props[prop],
-          set: (v) => typeof v === "boolean" ? v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop) : inst.setAttribute(prop, v)
+          get: () => prop === "type" ? inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined) : BOOLEAN.has(prop) ? inst.hasAttribute(prop) : SPAN_LIMITS[prop] ? reflectedSpan(inst, prop) : inst.props[prop],
+          set: (v) => SPAN_LIMITS[prop] ? setReflectedSpan(inst, prop, v) : typeof v === "boolean" ? v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop) : inst.setAttribute(prop, v)
         });
       }
       if (["button", "input", "select", "textarea"].includes(type))
-        Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
-      if (type === "form")
+        addControlApi(inst);
+      if (type === "form") {
         inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        addFormApi(inst);
+      }
       instances.set(inst.hid, inst);
       inst.wired = wire(inst);
       ops.push({ el: [inst.hid, type, inst.wired] });
@@ -17890,6 +18327,13 @@ function createRenderer(send, sheets) {
     },
     createFragment() {
       return Object.assign(Object.create(HostNode), { dom, nodeType: 11, type: "#document-fragment", props: {}, kids: [], parent: null, imperative: true });
+    },
+    adopt(child) {
+      return adoptNode(child);
+    },
+    release(n) {
+      unfocusIfInside(n);
+      instances.delete(n.hid);
     },
     attributeChanged: (n, name, old) => editing.attributeChanged(n, name, old)
   };
@@ -17975,6 +18419,47 @@ function createRenderer(send, sheets) {
   for (const [type, api] of Object.entries(kinds))
     kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
   const node = (fields) => Object.assign(Object.create(kinds[fields.tag] ?? Shared), fields);
+  function adoptNode(root) {
+    if (!root?.dom || root.dom === dom || !root.imperative || root.isConnected)
+      return root;
+    const migrate = (n) => {
+      if (n.dom === dom && instances.has(n.hid))
+        return;
+      n.dom?.release?.(n);
+      if (n.nodeType === 8) {
+        n.dom = dom;
+        return;
+      }
+      if (n.nodeType === 11) {
+        n.dom = dom;
+        for (const k of n.kids ?? [])
+          migrate(k);
+        return;
+      }
+      if (n.nodeType === 3) {
+        n.dom = dom;
+        n.hid = nextId++;
+        instances.set(n.hid, n);
+        ops.push({ txt: [n.hid, n.text] });
+        return;
+      }
+      if (n.nodeType !== 1)
+        return;
+      Object.setPrototypeOf(n, kinds[n.tag] ?? Shared);
+      n.dom = dom;
+      n.hid = nextId++;
+      instances.set(n.hid, n);
+      n.wired = wire(n);
+      ops.push({ el: [n.hid, n.tag, n.wired] });
+      for (const k of n.kids ?? []) {
+        migrate(k);
+        if (k.hid)
+          ops.push({ append: [n.hid, k.hid] });
+      }
+    };
+    migrate(root);
+    return root;
+  }
   function writableClassList(n) {
     const edits = n.classEdits = new Map;
     const has = (c) => edits.get(c) ?? String(n.props?.className ?? "").split(/\s+/).includes(c);
@@ -18054,7 +18539,7 @@ function createRenderer(send, sheets) {
     flush();
   }
   function syncLayout() {
-    if (!process.env.GPUIJS_SYNC)
+    if (hostClosed || !process.env.GPUIJS_SYNC)
       return;
     sheets?.flush();
     flushStyleWrites();
@@ -18224,12 +18709,17 @@ function createRenderer(send, sheets) {
     if (!owned(parent) || !live(parent) || !live(child))
       return;
     ops.push({ remove: [parent.hid, child.hid] });
+    unfocusIfInside(child);
     forget(child);
   }
   function forget(n) {
     instances.delete(n.hid);
     for (const k of n.kids ?? [])
       forget(k);
+  }
+  function unfocusIfInside(n) {
+    if (focused && (focused === n || subtree(n).includes(focused)))
+      setFocus(null);
   }
   function sendPixels() {
     flush();
@@ -18268,13 +18758,18 @@ function createRenderer(send, sheets) {
     resetAfterCommit: flush,
     preparePortalMount() {},
     createInstance(type, props, _root, _context, fiber) {
-      const inst = node({ hid: nextId++, tag: type, props, fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
+      const inst = node({ hid: nextId++, tag: type, props: canonicalProps(props), fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
       if (TYPED.has(type))
         Object.defineProperty(inst, "type", { get: () => inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined), set() {}, enumerable: true });
+      if (type === "td" || type === "th")
+        for (const prop of ["colSpan", "rowSpan"])
+          Object.defineProperty(inst, prop, { get: () => reflectedSpan(inst, prop), set: (v) => setReflectedSpan(inst, prop, v) });
       if (["button", "input", "select", "textarea"].includes(type))
-        Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
-      if (type === "form")
+        addControlApi(inst);
+      if (type === "form") {
         inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        addFormApi(inst);
+      }
       instances.set(inst.hid, inst);
       inst.wired = wire(inst);
       ops.push({ el: [inst.hid, type, inst.wired] });
@@ -18299,19 +18794,24 @@ function createRenderer(send, sheets) {
     commitUpdate(inst, type, oldProps, newProps) {
       if (oldProps.className !== newProps.className)
         inst.classEdits?.clear();
-      if (oldProps.value !== newProps.value)
+      if (oldProps.value !== newProps.value) {
         inst.written = undefined;
+        if (newProps.value != null)
+          inst._value = String(newProps.value);
+      }
       if (inst.attrWrites) {
         const kept = {};
+        const seen = canonicalProps(oldProps);
+        const incoming = canonicalProps(newProps);
         for (const k of inst.attrWrites) {
-          if (oldProps[k] === newProps[k])
+          if (seen[k] === incoming[k])
             kept[k] = inst.props[k];
           else
             inst.attrWrites.delete(k);
         }
         newProps = { ...newProps, ...kept };
       }
-      inst.props = newProps;
+      inst.props = canonicalProps(newProps);
       if (!INPUTS.has(type) && sameProps(oldProps, newProps))
         return syncStyle(inst);
       emitProps(inst);
@@ -18341,9 +18841,8 @@ function createRenderer(send, sheets) {
     detachDeletedInstance(inst) {
       if (inst.sheet)
         sheets.head.removeChild(inst.sheet);
+      unfocusIfInside(inst);
       instances.delete(inst.hid);
-      if (focused === inst)
-        focused = null;
     },
     getInstanceFromNode: () => null,
     beforeActiveInstanceBlur() {},
@@ -18406,8 +18905,21 @@ function createRenderer(send, sheets) {
     }
     notify(target) {
       const rect = domRect(target.rect);
-      const box = [{ inlineSize: rect.width, blockSize: rect.height }];
-      this.#callback([{ target, contentRect: rect, borderBoxSize: box, contentBoxSize: box }], this);
+      const borderBox = [{ inlineSize: rect.width, blockSize: rect.height }];
+      const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = target.rect?.padding ?? [];
+      const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = target.rect?.border ?? [];
+      const contentWidth = Math.max(0, rect.width - padLeft - padRight - borderLeft - borderRight);
+      const contentHeight = Math.max(0, rect.height - padTop - padBottom - borderTop - borderBottom);
+      const contentBox = [{ inlineSize: contentWidth, blockSize: contentHeight }];
+      const [layoutPadTop = 0, layoutPadRight = 0, layoutPadBottom = 0, layoutPadLeft = 0] = target.rect?.layoutPadding ?? target.rect?.padding ?? [];
+      const [layoutBorderTop = 0, layoutBorderRight = 0, layoutBorderBottom = 0, layoutBorderLeft = 0] = target.rect?.layoutBorder ?? target.rect?.border ?? [];
+      const layoutWidth = Math.max(0, rect.width - layoutPadLeft - layoutPadRight - layoutBorderLeft - layoutBorderRight);
+      const layoutHeight = Math.max(0, rect.height - layoutPadTop - layoutPadBottom - layoutBorderTop - layoutBorderBottom);
+      const dpr = target.rect?.scale ?? globalThis.devicePixelRatio ?? 1;
+      const deviceWidth = target.rect?.deviceContentWidth ?? Math.round(layoutWidth * dpr);
+      const deviceHeight = target.rect?.deviceContentHeight ?? Math.round(layoutHeight * dpr);
+      const deviceBox = [{ inlineSize: deviceWidth, blockSize: deviceHeight }];
+      this.#callback([{ target, contentRect: rect, borderBoxSize: borderBox, contentBoxSize: contentBox, devicePixelContentBoxSize: deviceBox }], this);
     }
   }
   function setFocus(node) {
@@ -18555,10 +19067,18 @@ function createRenderer(send, sheets) {
         target = inner;
     }
     if (msg.type === "scroll") {
+      const before = [...target.scrolled ?? [msg.scrollLeft, msg.scrollTop]];
       const at = [msg.scrollLeft, msg.scrollTop];
       target.scrolled ? target.scrolled.splice(0, 2, ...at) : target.scrolled = at;
       if (msg.init)
         return;
+      const [dx, dy] = [at[0] - before[0], at[1] - before[1]];
+      if (dx || dy) {
+        for (const n of subtree(target).slice(1)) {
+          if (n.rect)
+            n.rect = { ...n.rect, x: n.rect.x - dx, y: n.rect.y - dy };
+        }
+      }
       if (target === html)
         return void globalThis.document?.dispatchEvent?.(new Event("scroll", { bubbles: true }));
     }
@@ -18598,7 +19118,7 @@ function createRenderer(send, sheets) {
       }
       if (target === html) {
         const { t, id, type, ...init } = msg;
-        const dom = Object.assign(new Event(type, { bubbles: true, cancelable: true }), init);
+        const dom = makeDomEvent(type, { bubbles: true, cancelable: true }, init);
         const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.tag) ? focused : null;
         if (!el) {
           propagate(dom, body);
@@ -18611,7 +19131,7 @@ function createRenderer(send, sheets) {
         if (!event.isPropagationStopped())
           bubbleDomEvent(dom, el);
         if (type === "keydown") {
-          const up = Object.assign(new Event("keyup", { bubbles: true, cancelable: true }), init);
+          const up = makeDomEvent("keyup", { bubbles: true, cancelable: true }, init);
           captureOutside(up);
           if (!fire(el, "keyup", msg).isPropagationStopped())
             bubbleDomEvent(up, el);
@@ -18629,8 +19149,12 @@ function createRenderer(send, sheets) {
         bubbleDomEvent(e, target);
       if (!event.defaultPrevented)
         submitFrom(target, msg);
-      if (msg.type === "keydown")
-        keyDefault(msg, event.defaultPrevented || dom.some((e) => e.defaultPrevented));
+      if (msg.type === "keydown") {
+        const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
+        if (preventedHere)
+          suppressedKeys.set(msg.key + (msg.shiftKey ? "+shift" : ""), performance.now());
+        keyDefault(msg, preventedHere, "input");
+      }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
         activate(target);
     } finally {
@@ -18700,8 +19224,10 @@ function createRenderer(send, sheets) {
       body.measure();
     const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey };
-    const event = Object.assign(new Event(type, { bubbles, cancelable: true }), init);
+    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
+    const { animationName, elapsedTime, propertyName } = msg;
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
+    const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     const path = [];
     for (let n = target;n; n = n.parent)
@@ -18727,6 +19253,7 @@ function createRenderer(send, sheets) {
   function fire(target, type, msg = {}, prevented = false) {
     let stopped = false;
     const { key, clientX = 0, clientY = 0 } = msg;
+    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const event = {
       type,
       key,
@@ -18734,6 +19261,10 @@ function createRenderer(send, sheets) {
       clientY,
       pageX: clientX,
       pageY: clientY,
+      deltaX,
+      deltaY,
+      deltaZ,
+      deltaMode,
       target,
       currentTarget: target,
       button: 0,
@@ -18742,6 +19273,10 @@ function createRenderer(send, sheets) {
       metaKey: msg.metaKey ?? false,
       shiftKey: msg.shiftKey ?? false,
       altKey: msg.altKey ?? false,
+      animationName: msg.animationName,
+      propertyName: msg.propertyName,
+      elapsedTime: msg.elapsedTime,
+      pseudoElement: msg.pseudoElement,
       defaultPrevented: prevented,
       preventDefault() {
         event.defaultPrevented = true;
@@ -18813,10 +19348,70 @@ function createRenderer(send, sheets) {
     emitProps(input);
     flush();
   }
-  function keyDefault(msg, prevented) {
-    if (prevented || editing.keydown(msg) || msg.key !== "Escape")
+  const suppressedKeys = new Map;
+  function keyDefault(msg, prevented, copy = "window") {
+    if (copy !== "window" || prevented || editing.keydown(msg))
       return;
-    [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
+    const sig0 = msg.key + (msg.shiftKey ? "+shift" : "");
+    if (performance.now() - (suppressedKeys.get(sig0) ?? -1000) < 100)
+      return;
+    if ((msg.key === "Enter" || msg.key === " ") && focused && instances.has(focused.hid)) {
+      const pressed = focused;
+      const activatable = pressed.tag === "summary" || pressed.tag === "button" || msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href"));
+      if (activatable && !on(pressed.props.disabled)) {
+        const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, pressed, msg, bubbles));
+        for (const e of dom)
+          captureOutside(e);
+        const event = fire(pressed, "click", {}, dom.some((e) => e.defaultPrevented));
+        for (const e of dom)
+          bubbleDomEvent(e, pressed);
+        if (!event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) {
+          submitFrom(pressed, { type: "click" });
+          activate(pressed);
+        }
+      }
+      return;
+    }
+    if (msg.key !== "Escape" && msg.key !== "Tab")
+      return;
+    if (msg.key === "Escape") {
+      [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
+    } else {
+      tabNavigate(msg.shiftKey);
+    }
+  }
+  function tabNavigate(backward) {
+    const hidden = (n) => {
+      for (let e = n;e?.tag; e = e.parent) {
+        if (e !== n && e.tag === "details" && !e.open) {
+          let inside = false;
+          for (let a = n;a && a !== e; a = a.parent)
+            if (a.tag === "summary" && a.parent === e)
+              inside = true;
+          if (!inside && !(n.tag === "summary" && n.parent === e))
+            return true;
+        }
+        if (e.tag === "dialog" && !e.open)
+          return true;
+        if (on(e.props.hidden) || e.hasAttribute?.("hidden"))
+          return true;
+        if ((e.props.style?.display ?? e.style?.display) === "none")
+          return true;
+      }
+      return false;
+    };
+    const focusable = (n) => n.isConnected && !hidden(n) && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag) && on(n.props.disabled));
+    const modal = [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal);
+    const order = subtree(modal ?? body).filter((n) => n !== body && focusable(n));
+    order.sort((a, b) => {
+      const [ta, tb] = [a.tabIndex, b.tabIndex].map((t) => t > 0 ? t : Number.MAX_SAFE_INTEGER);
+      return ta - tb;
+    });
+    if (!order.length)
+      return;
+    const at = order.indexOf(focused);
+    const next = backward ? order[(at <= 0 ? order.length : at) - 1] : order[(at + 1) % order.length];
+    next?.focus();
   }
   function submitFrom(target, msg) {
     let source = null;
@@ -18841,6 +19436,9 @@ function createRenderer(send, sheets) {
           form = n;
     if (!form)
       return;
+    const noValidate = form.props?.noValidate || form.hasAttribute("novalidate") || source.props?.formNoValidate || source.hasAttribute?.("formnovalidate");
+    if (!noValidate && !validateForm(form))
+      return;
     const domSubmitted = domEvent("submit", form, {}, true);
     const submitted = fire(form, "submit", {}, domSubmitted.defaultPrevented);
     if (submitted.defaultPrevented || String(form.props.method ?? "").toLowerCase() !== "dialog")
@@ -18856,6 +19454,11 @@ function createRenderer(send, sheets) {
     },
     body,
     ResizeObserver,
+    owns: (node) => node?.dom === dom,
+    close() {
+      hostClosed = true;
+      frameCallbacks.clear();
+    },
     activeElement: () => focused ?? body,
     setRootClass(className) {
       html.props = { ...html.props, className };
@@ -18885,108 +19488,183 @@ function createRenderer(send, sheets) {
   };
 }
 // src/index.js
-var renderer;
-var styles;
+var windows2 = new Map;
+var opened = new Set;
+var closed = new Set;
 var send;
 var ready = false;
-var pending2 = null;
-function open(windowOptions = {}) {
+function instance(id = 1) {
+  if (!windows2.has(id)) {
+    const forward = (msg) => {
+      if (!closed.has(id) && windows2.has(id))
+        toHost({ ...msg, window: id });
+    };
+    const styles = createHead(forward);
+    windows2.set(id, { renderer: createRenderer(forward, styles), styles, pending: null });
+  }
+  return windows2.get(id);
+}
+function connectOnce() {
   if (send)
     return;
-  instance();
   send = connect((msg) => {
-    if (msg.t === "event" && !hostEvent(msg))
-      renderer.dispatch(msg);
+    if (msg.t === "event") {
+      const id = msg.window ?? 1;
+      const target = windows2.get(id);
+      const closing = msg.type === "window" && msg.name === "close";
+      if (closing) {
+        closed.add(id);
+        target?.renderer.close();
+        windows2.delete(id);
+        opened.delete(id);
+      }
+      const shell = hostEvent(msg);
+      if (!shell && target)
+        withWindow({ id }, () => target.renderer.dispatch(msg));
+    }
     if (msg.t === "metrics") {
       setMetrics(msg);
       ready = true;
-      if (pending2)
-        renderer.render(pending2);
-      pending2 = null;
+      for (const [id, win] of windows2) {
+        if (win.pending)
+          withWindow({ id }, () => win.renderer.render(win.pending));
+        win.pending = null;
+      }
     }
   });
-  send({ t: "window", options: windowOptions });
+}
+function open(windowOptions = {}, id = 1) {
+  if (closed.has(id))
+    return;
+  connectOnce();
+  instance(id);
+  if (opened.has(id))
+    return;
+  opened.add(id);
+  send({ t: "window", options: windowOptions, window: id });
   if (process.env.GPUIJS_CSS)
-    send({ t: "css", text: readFileSync3(process.env.GPUIJS_CSS, "utf8") });
+    send({ t: "css", text: readFileSync3(process.env.GPUIJS_CSS, "utf8"), window: id });
 }
+var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog"]);
 function toHost(msg) {
-  open();
+  connectOnce();
+  if (!SHELL_MESSAGES.has(msg.t))
+    open({}, msg.window || 1);
   send(msg);
-}
-function instance() {
-  if (renderer)
-    return renderer;
-  styles = createHead(toHost);
-  renderer = createRenderer(toHost, styles);
-  return renderer;
 }
 attachHost({
   start: open,
   started: () => !!send,
+  windowStarted: (id) => opened.has(id),
   send: toHost,
-  render(element) {
-    const r = instance();
-    open();
+  render(element, win) {
+    const id = win?.id ?? 1;
+    const target = instance(id);
+    open({}, id);
     if (ready)
-      r.render(element);
+      withWindow({ id }, () => target.renderer.render(element));
     else
-      pending2 = element;
+      target.pending = element;
   }
 });
+var renderer = (id = currentWindow()) => instance(id).renderer;
+var windowContext = new AsyncLocalStorage;
+var documentWindow = 1;
+var currentWindow = () => windowContext.getStore() ?? documentWindow;
+function withWindow(win, callback) {
+  const id = win?.id ?? 1;
+  const previous = documentWindow;
+  documentWindow = id;
+  try {
+    return windowContext.run(id, callback);
+  } finally {
+    documentWindow = previous;
+  }
+}
 function body() {
-  return instance().body;
+  return renderer().body;
+}
+function bodyForWindow(win) {
+  return renderer(win?.id ?? 1).body;
 }
 function activeElement() {
-  return instance().activeElement();
+  return renderer().activeElement();
 }
 
 class ResizeObserver {
+  #callback;
+  #inners = new Map;
+  #targets = new Map;
   constructor(callback) {
-    return new (instance()).ResizeObserver(callback);
+    this.#callback = callback;
+  }
+  #owner(target) {
+    for (const win of windows2.values())
+      if (win.renderer.owns?.(target))
+        return win.renderer;
+    return renderer();
+  }
+  #inner(owner) {
+    if (!this.#inners.has(owner)) {
+      this.#inners.set(owner, new owner.ResizeObserver((entries) => this.#callback(entries, this)));
+    }
+    return this.#inners.get(owner);
+  }
+  observe(target) {
+    const inner = this.#inner(this.#owner(target));
+    this.#targets.set(target, inner);
+    inner.observe(target);
+  }
+  unobserve(target) {
+    const inner = this.#targets.get(target);
+    this.#targets.delete(target);
+    inner?.unobserve(target);
+  }
+  disconnect() {
+    for (const target of [...this.#targets.keys()])
+      this.unobserve(target);
   }
 }
 function requestAnimationFrame(callback) {
-  return instance().requestAnimationFrame(callback);
+  return renderer().requestAnimationFrame(callback);
 }
 function cancelAnimationFrame(id) {
-  instance().cancelAnimationFrame(id);
+  renderer().cancelAnimationFrame(id);
 }
 function visibilityState() {
-  return instance().visibilityState();
+  return renderer().visibilityState();
 }
 function setRootClass(className) {
-  instance().setRootClass(className);
+  renderer().setRootClass(className);
 }
 function setRootAttribute(name, value) {
-  instance().setRootAttribute(name, value);
+  renderer().setRootAttribute(name, value);
 }
 function prefersDark() {
-  return instance().prefersDark();
+  return renderer().prefersDark();
 }
 function head() {
-  instance();
-  return styles.head;
+  return instance(currentWindow()).styles.head;
 }
 function createStyleElement() {
-  instance();
-  return styles.createStyle();
+  return instance(currentWindow()).styles.createStyle();
 }
 function createElement(tag, svg = false) {
-  return instance().createElement(tag, svg);
+  return renderer().createElement(tag, svg);
 }
 function createTextNode(text) {
-  return instance().createTextNode(text);
+  return renderer().createTextNode(text);
 }
 function createComment(data) {
-  return instance().createComment(data);
+  return renderer().createComment(data);
 }
 function createDocumentFragment() {
-  return instance().createDocumentFragment();
+  return renderer().createDocumentFragment();
 }
 
 // src/storage.js
 import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync4, renameSync as renameSync2, writeFileSync as writeFileSync2 } from "fs";
-import path3 from "path";
+import path4 from "path";
 function createStorage(file) {
   let store = new Map;
   try {
@@ -18998,7 +19676,7 @@ function createStorage(file) {
   const save = () => {
     if (!file)
       return;
-    mkdirSync2(path3.dirname(file), { recursive: true });
+    mkdirSync2(path4.dirname(file), { recursive: true });
     const part = `${file}.${process.pid}.part`;
     writeFileSync2(part, JSON.stringify(Object.fromEntries(store)));
     renameSync2(part, file);
@@ -23661,31 +24339,139 @@ for (const [name, tag] of Object.entries(TAG_CLASSES)) {
     static [Symbol.hasInstance] = (v) => tagIs(v, tag);
   };
 }
-var eventClass = (types) => class extends Event {
+var KEYCODES = {
+  Backspace: 8,
+  Tab: 9,
+  Enter: 13,
+  Shift: 16,
+  Control: 17,
+  Alt: 18,
+  Pause: 19,
+  CapsLock: 20,
+  Escape: 27,
+  " ": 32,
+  PageUp: 33,
+  PageDown: 34,
+  End: 35,
+  Home: 36,
+  ArrowLeft: 37,
+  ArrowUp: 38,
+  ArrowRight: 39,
+  ArrowDown: 40,
+  Insert: 45,
+  Delete: 46,
+  Meta: 91,
+  ContextMenu: 93
+};
+var PUNCTUATION_CODES = {
+  "-": "Minus",
+  "=": "Equal",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+  "\\": "Backslash",
+  ";": "Semicolon",
+  "'": "Quote",
+  "`": "Backquote",
+  ",": "Comma",
+  ".": "Period",
+  "/": "Slash"
+};
+var keyCodeOf = (key) => {
+  if (!key)
+    return 0;
+  if (/^F(?:[1-9]|1[0-2])$/.test(key))
+    return 111 + Number(key.slice(1));
+  if (key.length === 1 && /^[A-Za-z0-9]$/.test(key))
+    return key.toUpperCase().charCodeAt(0);
+  return KEYCODES[key] ?? 0;
+};
+var codeOf = (key) => {
+  if (!key)
+    return "";
+  if (key === " ")
+    return "Space";
+  if (/^[a-z]$/i.test(key))
+    return `Key${key.toUpperCase()}`;
+  if (/^[0-9]$/.test(key))
+    return `Digit${key}`;
+  return PUNCTUATION_CODES[key] ?? key;
+};
+var modifierKeys = { Alt: "altKey", Control: "ctrlKey", Meta: "metaKey", Shift: "shiftKey" };
+var eventClass = (types, defaults = {}) => class extends Event {
   constructor(type, init = {}) {
     super(type, init);
     const { bubbles: _, cancelable: __, composed: ___, ...fields } = init;
     Object.assign(this, fields);
+    for (const [name, fallback] of Object.entries(defaults)) {
+      if (this[name] === undefined)
+        this[name] = typeof fallback === "function" ? fallback(this) : fallback;
+    }
+  }
+  getModifierState(modifier) {
+    if (modifier === "AltGraph")
+      return Boolean(this.altGraphKey ?? this.altGraph);
+    return Boolean(this[modifierKeys[modifier]]);
   }
   static [Symbol.hasInstance](v) {
     return Function.prototype[Symbol.hasInstance].call(this, v) || v instanceof Event && types.test(v.type);
   }
 };
+var mouseDefaults = {
+  altKey: false,
+  ctrlKey: false,
+  metaKey: false,
+  shiftKey: false,
+  button: 0,
+  buttons: 0,
+  clientX: 0,
+  clientY: 0,
+  screenX: (e) => e.clientX,
+  screenY: (e) => e.clientY,
+  movementX: 0,
+  movementY: 0,
+  detail: (e) => e.type === "click" ? 1 : e.type === "dblclick" ? 2 : 0,
+  relatedTarget: null
+};
+var pointerDefaults = {
+  ...mouseDefaults,
+  pointerId: 1,
+  width: 1,
+  height: 1,
+  pressure: (e) => e.buttons ? 0.5 : 0,
+  tangentialPressure: 0,
+  tiltX: 0,
+  tiltY: 0,
+  twist: 0,
+  pointerType: "mouse",
+  isPrimary: true
+};
+var keyboardDefaults = {
+  altKey: false,
+  ctrlKey: false,
+  metaKey: false,
+  shiftKey: false,
+  code: (e) => codeOf(e.key),
+  keyCode: (e) => keyCodeOf(e.key),
+  which: (e) => keyCodeOf(e.key),
+  location: 0,
+  repeat: false,
+  isComposing: false
+};
 var pointerTypes = /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
-for (const [name, types] of [
-  ["UIEvent", /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/],
-  ["MouseEvent", pointerTypes],
-  ["PointerEvent", /^pointer/],
-  ["WheelEvent", /^wheel$/],
-  ["DragEvent", /^(drag|drop$)/],
-  ["KeyboardEvent", /^key/],
-  ["FocusEvent", /^(focus|blur$)/],
-  ["InputEvent", /^(input|beforeinput)$/],
-  ["ClipboardEvent", /^(copy|cut|paste)$/],
-  ["CompositionEvent", /^composition/],
-  ["TouchEvent", /^touch/]
+for (const [name, types, defaults] of [
+  ["UIEvent", /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
+  ["MouseEvent", pointerTypes, mouseDefaults],
+  ["PointerEvent", /^pointer/, pointerDefaults],
+  ["WheelEvent", /^wheel$/, { ...mouseDefaults, deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 }],
+  ["DragEvent", /^(drag|drop$)/, { ...mouseDefaults, dataTransfer: null }],
+  ["KeyboardEvent", /^key/, keyboardDefaults],
+  ["FocusEvent", /^(focus|blur$)/, { relatedTarget: null }],
+  ["InputEvent", /^(input|beforeinput)$/, { data: null, inputType: "insertText", isComposing: false }],
+  ["ClipboardEvent", /^(copy|cut|paste)$/, { clipboardData: null }],
+  ["CompositionEvent", /^composition/, { data: "" }],
+  ["TouchEvent", /^touch/, { touches: [], targetTouches: [], changedTouches: [], altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }]
 ]) {
-  g[name] ??= eventClass(types);
+  g[name] ??= eventClass(types, defaults);
 }
 g.InputEvent.prototype.getTargetRanges ??= () => [];
 g.DOMParser = class DOMParser {
@@ -23787,16 +24573,6 @@ function createTreeWalker(root, _show, filter) {
 }
 var queryAll = (selector) => [html(), body()].filter((n) => n.matches(selector)).concat(body().querySelectorAll(selector));
 var createRange = () => new Range;
-var appDataName = (process.env.GPUIJS_APP_NAME ?? "gpuijs").replace(/[^A-Za-z0-9._-]+/g, "-");
-var dataDir = process.env.GPUIJS_DATA_DIR ?? path4.join(os.homedir(), ".gpuijs", appDataName);
-mkdirSync3(dataDir, { recursive: true });
-var indexedDBFile = process.env.GPUIJS_INDEXEDDB ?? path4.join(dataDir, "indexeddb.sqlite");
-await installPersistentIndexedDB({
-  sqlite: nodeSqlite(new DatabaseSync(indexedDBFile)),
-  sliceMs: false,
-  onCommitError: (error) => console.error("[gpuijs] IndexedDB commit failed", error),
-  onLoadError: (name, error) => console.error(`[gpuijs] IndexedDB load failed for ${name}`, error)
-});
 var readyState = "loading";
 var title = "";
 var cookies = new Map;
@@ -23930,14 +24706,6 @@ for (const type of "input change click keydown keyup focus blur submit selection
     return !e.defaultPrevented;
   };
 }
-setTimeout(() => {
-  readyState = "interactive";
-  g.document.dispatchEvent(new Event("readystatechange"));
-  g.document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
-  readyState = "complete";
-  g.document.dispatchEvent(new Event("readystatechange"));
-  g.dispatchEvent(new Event("load"));
-});
 {
   const nativeFetch = g.fetch?.bind(g);
   const NativeRequest = g.Request;
@@ -23960,7 +24728,7 @@ setTimeout(() => {
     const url = new URL(resolve(raw), g.location.href);
     if (url.origin !== g.location.origin)
       return null;
-    const file = path4.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
+    const file = path5.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
     return existsSync3(file) && statSync(file).isFile() ? file : null;
   };
   if (nativeFetch) {
@@ -23981,7 +24749,7 @@ setTimeout(() => {
     };
   }
 }
-g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path4.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
+g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path5.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
 g.navigator ??= {};
 g.navigator.language ??= "en-US";
 var entries = [{ state: null, url: process.env.ROUTE ?? "/" }];
@@ -24011,6 +24779,24 @@ g.history = {
   back: () => g.history.go(-1),
   forward: () => g.history.go(1)
 };
+var appDataName = (process.env.GPUIJS_APP_NAME ?? "gpuijs").replace(/[^A-Za-z0-9._-]+/g, "-");
+var dataDir = process.env.GPUIJS_DATA_DIR ?? path5.join(os2.homedir(), ".gpuijs", appDataName);
+mkdirSync3(dataDir, { recursive: true });
+var indexedDBFile = process.env.GPUIJS_INDEXEDDB ?? path5.join(dataDir, "indexeddb.sqlite");
+await installPersistentIndexedDB({
+  sqlite: nodeSqlite(new DatabaseSync(indexedDBFile)),
+  sliceMs: false,
+  onCommitError: (error) => console.error("[gpuijs] IndexedDB commit failed", error),
+  onLoadError: (name, error) => console.error(`[gpuijs] IndexedDB load failed for ${name}`, error)
+});
+setTimeout(() => {
+  readyState = "interactive";
+  g.document.dispatchEvent(new Event("readystatechange"));
+  g.document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
+  readyState = "complete";
+  g.document.dispatchEvent(new Event("readystatechange"));
+  g.dispatchEvent(new Event("load"));
+});
 export {
   Menu,
   MenuItem,
@@ -24020,6 +24806,7 @@ export {
   app,
   assetPath,
   body,
+  bodyForWindow,
   cancelAnimationFrame,
   createComment,
   createDocumentFragment,
@@ -24035,5 +24822,6 @@ export {
   setRootAttribute,
   setRootClass,
   trackStops,
-  visibilityState
+  visibilityState,
+  withWindow
 };

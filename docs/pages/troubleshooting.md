@@ -8,7 +8,7 @@ In a gpuijs checkout, the native host hasn't been built: run `cargo build` at th
 
 ### `gpuijs: @gpuijs/darwin-arm64 isn't installed`
 
-The prebuilt host package didn't install alongside `@gpuijs/core`. Reinstall with `bun install` (or `npm install`), and don't pass `--no-optional` or `--omit=optional`. On Linux or Windows this message is expected: gpuijs runs on macOS only for now.
+The prebuilt host package didn't install alongside `@gpuijs/core`. Reinstall with `bun install` (or `npm install`), and don't pass `--no-optional` or `--omit=optional`. On Linux there is no prebuilt host yet: build it from source (`cargo build`) or set `GPUIJS_HOST`. On Windows this message is expected.
 
 ### `gpuijs: no src/main.{tsx,jsx,ts,js} in <dir>`
 
@@ -54,11 +54,11 @@ Inline text can't change `font-size` or `font-family` inside a paragraph yet (lo
 
 ### Web fonts don't load
 
-`@font-face` isn't supported yet. Install the font on the system, or use the system font stack.
+A `@font-face` with an `http(s)` `src` isn't fetched (local files and `data:` URLs are). Host the font locally, bundle it under `public/`, or install the font on the system. The `@font-face` family name must also match the name inside the font file.
 
 ### An element with `position: sticky` scrolls away
 
-`sticky` behaves like `relative` for now.
+`sticky` only sticks with a length `top` (px, rem, em, … — not a percentage), inside its nearest scroll container. A percentage `top`, or only `bottom`/`left`/`right`, doesn't stick. It also isn't held inside its containing block, so a sticky section title rides along past its section instead of stopping at its end — and if content scrolling under a stuck header paints over it, give the header a `z-index`.
 
 ### A virtualized list only shows its first rows
 

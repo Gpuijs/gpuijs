@@ -226,7 +226,7 @@ These selectors run in JavaScript over host nodes, not against the stylesheet. T
 
 | Member | Notes |
 | --- | --- |
-| `getAttribute(name)`, `hasAttribute(name)` | Read from the node's props, which are kept under React's names: `class`, `for`, `colspan` and `tabindex` map to `className`, `htmlFor` and so on. |
+| `getAttribute(name)`, `hasAttribute(name)` | Read from the node's props, which are kept under React's names: `class`, `for`, `colspan`, `rowspan` and `tabindex` map to `className`, `htmlFor`, `colSpan` and so on. |
 | `setAttribute(name, value)`, `setAttributeNS` | On a React node, the value stays until React renders a new one for that prop |
 | `removeAttribute(name)` | |
 | `dataset` | Live: `el.dataset.state = "open"` sets `data-state` |

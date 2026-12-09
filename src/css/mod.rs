@@ -16,6 +16,12 @@ use lightningcss::media_query::{
     MediaType, Operator, Qualifier, QueryFeature,
 };
 use lightningcss::properties::Property;
+use lightningcss::properties::font::{
+    AbsoluteFontWeight, FontFamily as CssFontFamily, FontWeight as CssFontWeight,
+};
+use lightningcss::rules::font_face::{
+    FontFaceProperty, FontFaceRule, FontFormat, FontStyle as CssFaceStyle, Source,
+};
 use lightningcss::rules::keyframes::{KeyframeSelector, KeyframesName};
 use lightningcss::rules::supports::SupportsCondition;
 use lightningcss::rules::{CssRule, CssRuleList};
@@ -79,12 +85,30 @@ pub enum Pseudo {
     Placeholder,
     /// What a modal `<dialog>` covers the page with.
     Backdrop,
+    /// Not a box: only its `color`/`background-color` are used, for selected text.
+    Selection,
 }
 
 #[derive(Clone)]
 pub struct Registered {
     pub inherits: bool,
     pub initial: Option<String>,
+}
+
+/// One `@font-face` face named by a stylesheet: the family CSS asks for, its loadable `url()`s
+/// in `src` order (`local()` and eot/svg formats are skipped), its weight/style descriptors,
+/// and the `@media` lists enclosing it. Registering matches on the font file's own
+/// family/weight/style, so a family that differs from the file's internal name cannot be
+/// matched (see `render::register_fonts`).
+#[derive(Clone, PartialEq, Debug)]
+pub struct FontFace {
+    pub family: String,
+    pub srcs: Vec<String>,
+    /// The descriptor's weight (the low end of a range); the file's own weight is what matches.
+    pub weight: Option<f32>,
+    pub style: Option<gpui::FontStyle>,
+    /// All must match for the face to register (nested `@media` blocks).
+    pub media: Vec<MediaList<'static>>,
 }
 
 /// What `@media` queries are evaluated against.
@@ -111,6 +135,8 @@ pub struct Stylesheet {
     pub reads_siblings: bool,
     /// `@keyframes` by name: (offset in 0..=1, declarations), sorted by offset.
     pub keyframes: HashMap<String, Vec<(f32, DeclarationBlock<'static>)>>,
+    /// `@font-face` faces, in source order, without duplicates.
+    pub fonts: Vec<FontFace>,
 }
 
 const UA_CSS: &str = include_str!("../ua.css");
@@ -256,7 +282,13 @@ impl Stylesheet {
                     // The last definition of a name wins, as in CSS.
                     self.keyframes.insert(name, frames);
                 }
-                CssRule::FontFace(_) => warn_once("@font-face"),
+                CssRule::FontFace(rule) => {
+                    if let Some(face) = font_face(rule, media)
+                        && !self.fonts.contains(&face)
+                    {
+                        self.fonts.push(face);
+                    }
+                }
                 _ => {}
             }
         }
@@ -272,7 +304,8 @@ impl Stylesheet {
             Some(PseudoElement::After) => Some(Pseudo::After),
             Some(PseudoElement::Placeholder(_)) => Some(Pseudo::Placeholder),
             Some(PseudoElement::Backdrop(_)) => Some(Pseudo::Backdrop),
-            Some(_) => return, // ::selection, ::marker... have no box to style here.
+            Some(PseudoElement::Selection(_)) => Some(Pseudo::Selection),
+            Some(_) => return, // ::marker, ::-webkit-scrollbar... have no box to style here.
         };
         // :has() keeps the specificity of the full selector, as in CSS.
         let specificity = selector.specificity();
@@ -354,6 +387,77 @@ impl Stylesheet {
             .chain(std::iter::once(&self.universal))
             .flatten()
             .map(|&i| &self.entries[i])
+    }
+}
+
+/// The face a `@font-face` rule names, or none when it has no family or no loadable `url()`.
+fn font_face(rule: &FontFaceRule, media: &[MediaList<'static>]) -> Option<FontFace> {
+    let (mut family, mut srcs, mut weight, mut style) = (None, Vec::new(), None, None);
+    for property in &rule.properties {
+        match property {
+            FontFaceProperty::FontFamily(CssFontFamily::FamilyName(name)) => {
+                family = Some(css_text(name).trim_matches(['"', '\'']).to_owned());
+            }
+            FontFaceProperty::Source(sources) => {
+                // `src` is a fallback list: keep every loadable url() in order.
+                for source in sources {
+                    if let Source::Url(url) = source
+                        && supported_format(&url.format)
+                    {
+                        let src = url.url.url.to_string();
+                        if !srcs.contains(&src) {
+                            srcs.push(src);
+                        }
+                    }
+                }
+            }
+            FontFaceProperty::FontWeight(w) => {
+                // A range (`100 900`) registers the one file it names; keep its low end.
+                weight = match &w.0 {
+                    CssFontWeight::Absolute(AbsoluteFontWeight::Weight(v)) => Some(*v),
+                    CssFontWeight::Absolute(AbsoluteFontWeight::Normal) => Some(400.0),
+                    CssFontWeight::Absolute(AbsoluteFontWeight::Bold) => Some(700.0),
+                    _ => weight,
+                };
+            }
+            FontFaceProperty::FontStyle(s) => {
+                style = Some(match s {
+                    CssFaceStyle::Normal => gpui::FontStyle::Normal,
+                    CssFaceStyle::Italic => gpui::FontStyle::Italic,
+                    CssFaceStyle::Oblique(_) => gpui::FontStyle::Oblique,
+                });
+            }
+            _ => {}
+        }
+    }
+    let family = family?;
+    if srcs.is_empty() {
+        return None;
+    }
+    Some(FontFace {
+        family,
+        srcs,
+        weight,
+        style,
+        media: media.to_vec(),
+    })
+}
+
+fn supported_format(format: &Option<FontFormat>) -> bool {
+    // WOFF2 stays a candidate: the loader rejects it and the next src is tried.
+    match format {
+        None
+        | Some(
+            FontFormat::WOFF
+            | FontFormat::WOFF2
+            | FontFormat::TrueType
+            | FontFormat::OpenType
+            | FontFormat::Collection,
+        ) => true,
+        Some(FontFormat::String(s)) => {
+            !s.eq_ignore_ascii_case("embedded-opentype") && !s.eq_ignore_ascii_case("svg")
+        }
+        Some(_) => false,
     }
 }
 

@@ -10,7 +10,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `!important` | Yes, including against inline styles |
 | Inline styles (`style` prop, `el.style`) | Yes |
 | Cascade layers (`@layer`, statements and blocks, nested) | Yes. Unlayered rules beat every layer, and the UA stylesheet sits in the lowest. |
-| Inheritance | Yes: `color`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events` and custom properties inherit |
+| Inheritance | Yes: `color`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events`, custom properties and `::selection`'s colors inherit |
 | `inherit`, `initial`, `unset`, `revert` | Yes |
 | Custom properties and `var()` with fallbacks | Yes, including nested fallbacks. Cycles resolve to the fallback. |
 | `@property` | Yes: `inherits` and `initial-value` are honoured |
@@ -27,7 +27,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `@layer` | Yes |
 | `@keyframes` | Yes. The last definition of a name wins. |
 | `@property` | Yes |
-| `@font-face` | Not yet (skipped with a warning). Fonts come from the system. |
+| `@font-face` | Yes, for local fonts. The `url()`s in `src` are tried in order until one loads, and registered with the text system before the next restyle: a file path or `file:` URL (resolved as for CSS `url()` images: under `public/`, else as a path), or a `data:` URL. `woff` (1.0) fonts are decompressed to sfnt first; `woff2` fonts are not supported, so the next `src` is tried. `local()` sources and `embedded-opentype`/`svg` formats are skipped; `http(s)` fonts aren't fetched. The `font-family` name must match the font file's own family name — a renamed face can't be aliased — and weight/style come from the file, matched within the family as usual. A face inside `@media` registers only when the window matches at registration (resizing to match registers it later; registered faces aren't unregistered). Faces in `<svg>` markup don't apply. |
 | `@page`, `@counter-style`, `@namespace` | No |
 
 ## Selectors
@@ -50,13 +50,15 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `:dir()` | Always `ltr` for now |
 | `:visited`, `:target`, `:invalid`, `:required` and other states | Never match |
 | `::before`, `::after` | Yes, with string `content` |
-| Other pseudo-elements (`::placeholder`, `::selection`, `::marker`, `::-webkit-scrollbar`, `::backdrop`) | Skipped |
+| `::placeholder` | Yes: its `color`, for an empty text field's placeholder text |
+| `::selection` | Yes: its `color` and `background-color`, for selected text in text fields and `contenteditable` content. Inherited like `color`, so a rule on an ancestor styles selected text below it. Other properties (such as `text-shadow`) aren't applied |
+| Other pseudo-elements (`::marker`, `::-webkit-scrollbar`) | Skipped. `::backdrop` styles a modal dialog's backdrop; see [Elements](elements.html#dialog) |
 
 Selectors that the matcher can't evaluate are skipped whole, not misapplied: `:nth-col()`, `:nth-child(… of …)` and `&` outside a nested rule.
 
 ### Attributes in selectors
 
-The host sees these attributes: `id`, `class`, `role`, `type`, `name`, `href`, `title`, `for`, `colspan`, `disabled`, `hidden`, `checked`, and every attribute whose name contains a hyphen (`data-*`, `aria-*`, and custom ones like cmdk's `cmdk-item`). Inside SVG, every attribute is passed through.
+The host sees these attributes: `id`, `class`, `role`, `type`, `name`, `href`, `title`, `for`, `colspan`, `rowspan`, `disabled`, `hidden`, `checked`, and every attribute whose name contains a hyphen (`data-*`, `aria-*`, and custom ones like cmdk's `cmdk-item`). Inside SVG, every attribute is passed through.
 
 Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attribute selectors.
 
@@ -82,7 +84,9 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `border-*-radius` (and logical forms) | Yes |
 | `box-sizing` | Always `border-box` |
 | `aspect-ratio` | Yes |
-| `overflow`, `overflow-x`, `overflow-y` | `visible`, `hidden`, `clip`, `scroll`, `auto`. Clipping one axis clips both. |
+| `overflow`, `overflow-x`, `overflow-y` | `visible`, `hidden`, `clip`, `scroll`, `auto`. Clipping one axis clips both. A box that overflows on a `scroll`/`auto` axis paints an overlay scrollbar thumb on that axis; see [Scrolling](layout.html#scrolling). |
+| `scrollbar-width` | `auto` (a 10px overlay thumb), `thin` (6px), `none` (no thumb painted; scrolling still works). Inherited. |
+| `scrollbar-color` | `auto`, or `<thumb-color> <track-color>`: the thumb takes the first color, and a track in the second is painted behind it (overlay scrollbars normally have none). Inherited. |
 | `visibility` | `visible`, and `hidden` (`collapse` acts as `hidden`) |
 
 ### Layout
@@ -90,7 +94,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | Property | Notes |
 | --- | --- |
 | `display` | `block`, `inline`, `inline-block`, `flex`, `inline-flex`, `grid`, `inline-grid`, `flow-root`, `none`, `contents`, table values, `-webkit-box`. See [Layout](layout.html#layout-modes). |
-| `position` | `static`, `relative`, `absolute`, `fixed`. `sticky` acts as `relative`. |
+| `position` | `static`, `relative`, `absolute`, `fixed`, `sticky`. Sticky with a length `top` (px, rem, em, … — not a percentage) sticks at that offset inside its scroll container while scrolling; `bottom`, `left` and `right` don't stick, and the box isn't held inside its containing block. |
 | `top`, `right`, `bottom`, `left`, `inset` (and logical forms) | Yes |
 | `z-index` | Yes |
 | `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `flex`, `flex-flow` | Yes |
@@ -107,7 +111,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | Property | Notes |
 | --- | --- |
 | `color` | Yes |
-| `font-family` | Installed fonts. `system-ui`, `-apple-system` and `BlinkMacSystemFont` map to the system UI font. |
+| `font-family` | Installed fonts, including on an inline span inside a paragraph (it lays out as its own inline boxes, as a span of another size does). `system-ui`, `-apple-system` and `BlinkMacSystemFont` map to the system UI font. |
 | `font-size`, `font-weight`, `font-style` | Yes |
 | `line-height` | Numbers, lengths and percentages |
 | `text-align` | `left`, `right`, `center`, `start`, `end`. `justify` aligns left. |
@@ -127,21 +131,21 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | Property | Notes |
 | --- | --- |
 | `background-color` | Yes |
-| `background-image` | `url()` of a local file, `linear-gradient()` with up to four stops (any angle or corner direction), and `radial-gradient()` drawn from the center at `farthest-corner` size |
+| `background-image` | `url()` of a local file, `linear-gradient()` (any angle or corner direction; up to sixteen stops, more resampled to sixteen keeping the first, the last and hard stops), `radial-gradient()`, `conic-gradient()`, and repeating gradients. Interpolation hints between stops are approximated with extra stops. Radial gradients draw from the center at `farthest-corner` size; other positions or sizes draw at the center |
 | `background-size` | `cover`, `contain`, `100% 100%`, `auto` |
 | `background-position` | Keywords, lengths, percentages |
 | `box-shadow` | Multiple shadows, `inset` shadows, spread, blur. Animatable. |
 | `outline`, `outline-width`, `outline-style`, `outline-color`, `outline-offset` | Drawn as a ring outside the border |
 
-Conic and repeating gradients aren't drawn. Radial gradients at other positions or sizes draw at the center, at farthest-corner size. `background-repeat`, `background-clip`, `background-origin` and `background-attachment` are accepted and ignored.
+Radial gradients at other positions or sizes draw at the center, at farthest-corner size. `background-repeat`, `background-clip`, `background-origin` and `background-attachment` are accepted and ignored.
 
 ### Effects
 
 | Property | Notes |
 | --- | --- |
 | `opacity` | Group opacity. A translucent box with children is composited once, as in a browser. |
-| `filter` | `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`, composed into one color matrix. `drop-shadow()` and `url()` aren't supported. macOS only. |
-| `backdrop-filter` | `blur()`: what's behind the box is blurred under its background. Other functions are skipped. macOS only. |
+| `filter` | `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`, composed into one color matrix. `drop-shadow()` (the first one: offset, blur, color) renders on both backends. `url()` isn't supported. |
+| `backdrop-filter` | `blur()`: what's behind the box is blurred under its background. Other functions are skipped. |
 | `clip-path` | `inset(50%)` or more hides the box (Tailwind's `sr-only`). Other shapes aren't applied. |
 | `mix-blend-mode`, `mask` | No |
 
@@ -149,7 +153,7 @@ Conic and repeating gradients aren't drawn. Radial gradients at other positions 
 
 | Property | Notes |
 | --- | --- |
-| `transform` | `translate*()`, `rotate()`/`rotateZ()`, `scale*()`, `skew*()` and invertible 2D `matrix()`, including lists of them. Translations in `px`, `%` or mixed `calc()`. `translate3d()` and `scale3d()` keep their 2D part, and `translateZ()`/`perspective()` are ignored. `rotateX()`/`rotateY()` and real 3D matrices aren't supported. |
+| `transform` | `translate*()`, `rotate()`/`rotateZ()`, `scale*()`, `skew*()` and invertible 2D `matrix()`, including lists of them. Translations in `px`, `%` or mixed `calc()`. `translate3d()` and `scale3d()` keep their 2D part, and `translateZ()`/`perspective()` are ignored. `rotateX()`/`rotateY()` and real 3D matrices aren't supported. Hit-testing follows transforms, so hover and clicks land where the box is painted. |
 | `translate`, `rotate`, `scale` | Yes, composed with `transform` as CSS composes them |
 | `transform-origin` | Keywords, lengths and percentages |
 
@@ -192,12 +196,6 @@ These parse without a warning but change nothing. Most have no effect in gpuijs,
 
 The main things missing, in rough order of how often apps hit them:
 
-1. `@font-face` web fonts.
-2. `position: sticky`.
-3. Changing font size or family within a paragraph's inline text.
-4. Multi-line `<textarea>`.
-5. `rowspan` in tables.
-6. Real 3D transforms and singular `matrix()` transforms.
-7. Conic and repeating gradients, and gradients with more than four stops.
-8. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
-9. `::placeholder`, `::selection` and scrollbar styling.
+1. Real 3D transforms and singular `matrix()` transforms.
+2. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
+3. `::-webkit-scrollbar` styling (the host paints overlay thumbs for scroll containers, and `scrollbar-width`/`scrollbar-color` style them, but the webkit pseudo-element tree still has nothing to style).

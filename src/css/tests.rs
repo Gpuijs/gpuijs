@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, TextOverflow, px};
 
 use super::cascade::{Changes, Computed, StyleCache, compute, restyle};
-use super::props::{AppRegion, Disp, Float, Paint};
-use super::{Env, Stylesheet};
+use super::props::{AppRegion, Disp, Float, Paint, ScrollbarWidth};
+use super::{Env, Stylesheet, media_matches};
 use crate::protocol::{Op, Props};
 use crate::transition::Look;
 use crate::tree::{BODY, IdMap, Tree};
@@ -218,6 +218,59 @@ fn accent_color_inherits_and_resolves_current_color() {
     let s = styles(css, "outer", "c", None, WIDE);
     assert_eq!(s[&2].accent, rgb(1.0, 0.0, 0.0));
     assert_eq!(s[&3].accent, rgb(0.0, 0.0, 1.0));
+}
+
+#[test]
+fn scrollbar_width_and_color_inherit() {
+    let css = ".outer { scrollbar-width: thin; scrollbar-color: #f00 rgb(0 0 255 / 50%) } \
+               .c { color: #00f; scrollbar-width: none; scrollbar-color: currentColor #0f0 }";
+    let s = styles(css, "outer", "c", None, WIDE);
+    let track = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 128.0 / 255.0 };
+    assert_eq!(s[&2].scrollbar_width, ScrollbarWidth::Thin);
+    assert_eq!(
+        s[&2].scrollbar_color,
+        Some((rgb(1.0, 0.0, 0.0).unwrap(), track.into()))
+    );
+    assert_eq!(s[&3].scrollbar_width, ScrollbarWidth::None);
+    assert_eq!(
+        s[&3].scrollbar_color,
+        Some((rgb(0.0, 0.0, 1.0).unwrap(), rgb(0.0, 1.0, 0.0).unwrap()))
+    );
+    // Unset: the initial values, not a parent's.
+    let s = styles(".outer { scrollbar-width: thin; scrollbar-color: red blue } .c { scrollbar-color: auto }", "outer", "c", None, WIDE);
+    assert_eq!(s[&3].scrollbar_width, ScrollbarWidth::Thin, "width inherits");
+    assert_eq!(s[&3].scrollbar_color, None, "`auto` resets the color");
+    let c = inner(".x { scrollbar-width: bogus; scrollbar-color: red }", "x");
+    assert_eq!(c.scrollbar_width, ScrollbarWidth::Auto);
+    assert_eq!(c.scrollbar_color, None, "one color alone is invalid");
+}
+
+#[test]
+fn scrollbar_width_and_color_resolve_var() {
+    // The shadcn dashboard pattern: the thumb color is a custom property defined elsewhere
+    // (`:root` here, a theme there), the track a plain keyword; both inherit down to `.c`.
+    let css = ":root { --border: #123456; --w: thin; --track: rgb(0 0 255 / 50%) } \
+               .c { scrollbar-width: var(--w); scrollbar-color: var(--border) var(--track) }";
+    let c = inner(css, "c");
+    assert_eq!(c.scrollbar_width, ScrollbarWidth::Thin);
+    let track = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 128.0 / 255.0 };
+    assert_eq!(
+        c.scrollbar_color,
+        Some((rgb(0x12 as f32 / 255.0, 0x34 as f32 / 255.0, 0x56 as f32 / 255.0).unwrap(), track.into()))
+    );
+    // A fallback resolves too, and a transparent track is a real track color.
+    let c = inner(".c { scrollbar-color: var(--missing, #0f0) transparent }", "c");
+    assert_eq!(
+        c.scrollbar_color,
+        Some((
+            rgb(0.0, 1.0, 0.0).unwrap(),
+            Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into()
+        ))
+    );
+    // An unresolvable `var()` drops the declaration, leaving the inherited initial values.
+    let c = inner(".c { scrollbar-width: var(--missing); scrollbar-color: var(--missing) red }", "c");
+    assert_eq!(c.scrollbar_width, ScrollbarWidth::Auto);
+    assert_eq!(c.scrollbar_color, None);
 }
 
 #[test]
@@ -1812,6 +1865,29 @@ fn before_and_after_boxes_cascade_from_their_element() {
 }
 
 #[test]
+fn selection_colors_cascade_and_inherit() {
+    let blue = rgb(0.0, 0.0, 1.0).unwrap();
+    let red = rgb(1.0, 0.0, 0.0).unwrap();
+    let green = rgb(0.0, 128.0 / 255.0, 0.0).unwrap();
+    // A rule on the outer element: its own blue-on-red, inherited by a rule-less inner one.
+    let css = ".t::selection { color: blue; background-color: rgb(255, 0, 0) }";
+    let out = styles(css, "t", "", None, WIDE);
+    assert_eq!(out[&2].selection, Some((Some(blue), Some(red))));
+    assert_eq!(out[&3].selection, Some((Some(blue), Some(red))), "inherited");
+    // No rule anywhere: the platform highlight.
+    let out = styles("", "t", "u", None, WIDE);
+    assert_eq!(out[&3].selection, None);
+    // A background-only rule on the inner element: its background wins, and its text color
+    // is its own (black here), not the ancestor rule's.
+    let css = ".t::selection { color: blue; background-color: rgb(255, 0, 0) } .u::selection { background-color: rgb(0, 128, 0) }";
+    let out = styles(css, "t", "u", None, WIDE);
+    assert_eq!(out[&3].selection, Some((Some(gpui::black()), Some(green))));
+    // An app-wide rule reaches every element.
+    let out = styles("::selection { background-color: rgb(255, 0, 0) }", "", "", None, WIDE);
+    assert_eq!(out[&3].selection, Some((Some(gpui::black()), Some(red))));
+}
+
+#[test]
 fn hidden_border_sides_keep_the_drawn_sides_color() {
     // FullCalendar: gray borders, with the sides it hides reset by a shorthand (to currentColor).
     let css = ".c { color: #000; border: 1px solid #ddd } .h { border-left: 0 !important; border-right: 0 !important }";
@@ -2115,6 +2191,164 @@ fn three_stop_and_radial_gradients_are_drawn() {
 }
 
 #[test]
+fn a_gradient_hint_expands_to_stops_with_the_midpoint_at_the_hint() {
+    use super::props::{Lp, RawGradientItem, expand_hints};
+    let red: Hsla = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }.into();
+    let blue: Hsla = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }.into();
+    let stops = expand_hints(vec![
+        RawGradientItem::Color(red, None),
+        RawGradientItem::Hint(Some(Lp::Fraction(0.25))),
+        RawGradientItem::Color(blue, None),
+    ]);
+    // Three sampled stops to the hint, three past it, plus the two written stops.
+    assert_eq!(stops.len(), 7);
+    assert_eq!(stops[0], (red, Some(Lp::Fraction(0.0))));
+    assert_eq!(stops[6], (blue, Some(Lp::Fraction(1.0))));
+    let at = |want: f32| {
+        stops
+            .iter()
+            .find(|s| matches!(s.1, Some(Lp::Fraction(f)) if (f - want).abs() < 1e-6))
+            .map(|s| Rgba::from(s.0))
+    };
+    let mid = at(0.25).expect("a stop at the hint");
+    assert!((mid.r - 0.5).abs() < 1e-4 && (mid.g).abs() < 1e-4 && (mid.b - 0.5).abs() < 1e-4 && (mid.a - 1.0).abs() < 1e-4, "{mid:?}");
+    // The curve reaches the midpoint early: by the hint the mix is half, before it less.
+    assert!(at(0.25 / 3.0).unwrap().r > 0.5, "still reddish early");
+    let mut last = f32::MIN;
+    for s in &stops {
+        let Some(Lp::Fraction(f)) = s.1 else { panic!("fraction stop") };
+        assert!(f >= last, "stops stay in order");
+        last = f;
+    }
+}
+
+#[test]
+fn a_px_stop_elsewhere_does_not_drop_a_percent_hint() {
+    use super::props::{Lp, RawGradientItem, expand_hints};
+    let red: Hsla = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }.into();
+    let blue: Hsla = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }.into();
+    let lime: Hsla = Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }.into();
+    // The hint sits between two percent stops; the px stops after them must not drop it.
+    // (Off the segment's midpoint, where the curve needs no sampled stops.)
+    let stops = expand_hints(vec![
+        RawGradientItem::Color(red, Some(Lp::Fraction(0.0))),
+        RawGradientItem::Hint(Some(Lp::Fraction(0.125))),
+        RawGradientItem::Color(blue, Some(Lp::Fraction(0.5))),
+        RawGradientItem::Color(lime, Some(Lp::Px(100.0))),
+        RawGradientItem::Color(red, Some(Lp::Px(200.0))),
+    ]);
+    // Five stops sampled into the hinted segment, plus the written stops around it.
+    assert_eq!(stops.len(), 4 + 5, "{stops:?}");
+    assert!(
+        stops.iter().any(|s| s.1 == Some(Lp::Fraction(0.125))),
+        "the midpoint lands at the hint: {stops:?}"
+    );
+    assert_eq!(stops[7].1, Some(Lp::Px(100.0)), "px stops keep their unit");
+    assert_eq!(stops[8].1, Some(Lp::Px(200.0)));
+    // And the mirror: a px hint between px stops survives a percent stop elsewhere.
+    let stops = expand_hints(vec![
+        RawGradientItem::Color(red, Some(Lp::Fraction(0.0))),
+        RawGradientItem::Color(blue, Some(Lp::Px(0.0))),
+        RawGradientItem::Hint(Some(Lp::Px(25.0))),
+        RawGradientItem::Color(lime, Some(Lp::Px(100.0))),
+    ]);
+    assert_eq!(stops.len(), 3 + 5, "{stops:?}");
+    assert!(stops.iter().any(|s| s.1 == Some(Lp::Px(25.0))), "the midpoint lands at the hint: {stops:?}");
+}
+
+#[test]
+fn a_hint_between_stops_of_different_units_is_dropped() {
+    use super::props::{Lp, RawGradientItem, expand_hints};
+    let red: Hsla = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }.into();
+    let blue: Hsla = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }.into();
+    // The hint's midpoint needs the line's length to place between a percent and a px stop.
+    let stops = expand_hints(vec![
+        RawGradientItem::Color(red, Some(Lp::Fraction(0.0))),
+        RawGradientItem::Hint(Some(Lp::Fraction(0.25))),
+        RawGradientItem::Color(blue, Some(Lp::Px(100.0))),
+    ]);
+    assert_eq!(stops, vec![(red, Some(Lp::Fraction(0.0))), (blue, Some(Lp::Px(100.0)))]);
+}
+
+#[test]
+fn hinted_and_ten_stop_gradients_are_drawn() {
+    use super::props::Lp;
+    // Layers a `Fill` cannot draw (`conic`, repeating) keep theirs in `bg_layers`, expanded.
+    let midpoint_at_hint = |c: &Computed| {
+        c.bg_layers.first().is_some_and(|l| {
+            l.stops.iter().any(|(color, at)| {
+                *at == Some(Lp::Fraction(0.25)) && (Rgba::from(*color).r - 0.5).abs() < 0.01
+            })
+        })
+    };
+    let c = inner(".c { background-image: conic-gradient(red, 25%, blue) }", "c");
+    assert!(midpoint_at_hint(&c), "conic hint: {:?}", c.bg_layers.first().map(|l| &l.stops));
+    let c = inner(".c { background-image: repeating-linear-gradient(red, 25%, blue) }", "c");
+    assert!(midpoint_at_hint(&c), "repeating hint: {:?}", c.bg_layers.first().map(|l| &l.stops));
+    // A plain hinted linear gradient is one `Fill` (its expanded stops fit the sixteen).
+    let c = inner(".c { background-image: linear-gradient(red, 25%, blue) }", "c");
+    assert!(c.bg_layers.is_empty());
+    let Some(gpui::Fill::Color(bg)) = c.base.background else { panic!("no gradient") };
+    let [from, to] = bg.gradient_stops().unwrap();
+    assert_eq!((from.percentage, to.percentage), (0.0, 1.0));
+    // Ten stops are one `Fill` too, where eight was the limit.
+    let c = inner(
+        ".c { background-image: linear-gradient(90deg, red, orange, yellow, green, blue, purple, pink, brown, cyan, magenta) }",
+        "c",
+    );
+    assert!(c.bg_layers.is_empty());
+    assert!(matches!(c.base.background, Some(gpui::Fill::Color(_))));
+}
+
+#[test]
+fn a_single_fill_gradient_composites_over_the_elements_own_background_color() {
+    // Ten semi-transparent blue stops over the element's red: flattened over the red (what
+    // `background-image` paints over), not over the parent backdrop (white here).
+    let gradient = "linear-gradient(90deg, rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5))";
+    for css in [
+        format!(".c {{ background-color: red; background-image: {gradient} }}"),
+        format!(".c {{ background-image: {gradient}; background-color: red }}"),
+    ] {
+        let c = inner(&css, "c");
+        assert!(c.bg_layers.is_empty(), "one Fill: {css}");
+        let Some(gpui::Fill::Color(bg)) = c.base.background else { panic!("no gradient: {css}") };
+        let stops = bg.gradient_stop_list().expect("gradient stops");
+        assert_eq!(stops.len(), 10, "{css}");
+        assert!(
+            stops.iter().all(|s| close(Some(s.color), Rgba { r: 0.5, g: 0.0, b: 0.5, a: 1.0 }.into())),
+            "half-transparent blue over red, in both declaration orders: {stops:?}"
+        );
+    }
+}
+
+#[test]
+fn more_than_sixteen_gradient_stops_resample_keeping_ends_and_hard_stops() {
+    use gpui::{LinearColorStop, linear_color_stop, linear_gradient_stops};
+    // The struct sizes the WGSL and Metal `Background`s must match (see color.rs in gpui).
+    assert_eq!(std::mem::size_of::<LinearColorStop>(), 20);
+    assert_eq!(std::mem::size_of::<gpui::Background>(), 356);
+    let gray = |i: u32| {
+        let v = i * 255 / 18;
+        linear_color_stop(
+            Rgba { r: v as f32 / 255.0, g: v as f32 / 255.0, b: v as f32 / 255.0, a: 1.0 },
+            i as f32 / 18.0,
+        )
+    };
+    let (red, blue) = (linear_color_stop(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, 0.5), linear_color_stop(Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }, 0.5));
+    let mut stops: Vec<_> = (0..=18).map(gray).collect();
+    stops.insert(10, blue);
+    stops.insert(10, red);
+    // Ten stops are kept exactly; twenty-one are resampled to sixteen.
+    assert_eq!(linear_gradient_stops(90.0, &stops[..10]).gradient_stop_list(), Some(&stops[..10]));
+    let background = linear_gradient_stops(90.0, &stops);
+    let kept = background.gradient_stop_list().unwrap();
+    assert_eq!(kept.len(), gpui::MAX_GRADIENT_STOPS);
+    assert_eq!(kept[0], stops[0]);
+    assert_eq!(kept[kept.len() - 1], stops[stops.len() - 1]);
+    assert!(kept.contains(&red) && kept.contains(&blue), "hard stop survives: {kept:?}");
+}
+
+#[test]
 fn filters_compose_into_one_color_matrix() {
     use super::props::compose;
     let f = |css: &str| inner(css, "c").base.filter.unwrap();
@@ -2278,4 +2512,106 @@ fn modal_dialogs_match_modal_and_carry_their_backdrop() {
     assert_eq!((out[&2].order, out[&3].order), (2, 2));
     let backdrop = out[&2].backdrop_box.as_ref().expect("::backdrop");
     assert_eq!(fill_color(&backdrop.base.background), rgb(0.0, 0.0, 1.0));
+}
+
+#[test]
+fn font_face_extracts_family_src_weight_and_style() {
+    let sheet = Stylesheet::parse(
+        r#"@font-face { font-family: "My Font"; src: url(fonts/my.woff2) format("woff2"); font-weight: 700; font-style: italic }"#,
+    )
+    .unwrap();
+    assert_eq!(sheet.fonts.len(), 1);
+    let face = &sheet.fonts[0];
+    assert_eq!(face.family, "My Font");
+    assert_eq!(face.srcs, ["fonts/my.woff2"]);
+    assert_eq!(face.weight, Some(700.0));
+    assert_eq!(face.style, Some(gpui::FontStyle::Italic));
+}
+
+#[test]
+fn font_face_keeps_every_weight_and_skips_faces_without_a_loadable_url() {
+    let sheet = Stylesheet::parse(
+        r#"
+        @font-face { font-family: InterX; src: url(inter-400.woff2) format("woff2"); font-weight: 400 }
+        @font-face { font-family: InterX; src: url(inter-700.woff2) format("woff2"); font-weight: bold }
+        @font-face { font-family: Ranged; src: url(ranged.ttf); font-weight: 100 900 }
+        @font-face { font-family: NoSrc; font-weight: 400 }
+        @font-face { font-family: LocalOnly; src: local("Inter") }
+        @font-face { font-family: EotFirst; src: url(a.eot) format("embedded-opentype"), url(a.woff2) format("woff2") }
+        "#,
+    )
+    .unwrap();
+    let faces: Vec<(&str, Vec<String>, Option<f32>)> = sheet
+        .fonts
+        .iter()
+        .map(|f| (f.family.as_str(), f.srcs.clone(), f.weight))
+        .collect();
+    assert_eq!(
+        faces,
+        [
+            ("InterX", vec!["inter-400.woff2".to_string()], Some(400.0)),
+            ("InterX", vec!["inter-700.woff2".to_string()], Some(700.0)),
+            (
+                "Ranged",
+                vec!["ranged.ttf".to_string()],
+                Some(100.0)
+            ),
+            ("EotFirst", vec!["a.woff2".to_string()], None),
+        ]
+    );
+}
+
+#[test]
+fn font_face_keeps_src_fallbacks_in_order() {
+    let sheet = Stylesheet::parse(
+        r#"@font-face { font-family: F; src: local("F"), url(f.eot) format("embedded-opentype"), url(f.woff2) format("woff2"), url(f.woff) format("woff"), url(f.ttf) format("truetype") }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        sheet.fonts[0].srcs,
+        ["f.woff2", "f.woff", "f.ttf"],
+        "local/eot skipped, the rest kept in order for fallback at load time"
+    );
+}
+
+#[test]
+fn font_face_in_media_registers_only_when_the_window_matches() {
+    let sheet = Stylesheet::parse(
+        r#"
+        @media print { @font-face { font-family: Printed; src: url(printed.ttf) } }
+        @media (min-width: 600px) { @font-face { font-family: Wide; src: url(wide.ttf) } }
+        @font-face { font-family: Always; src: url(always.ttf) }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(sheet.fonts.len(), 3);
+    let matches = |family: &str, env: &Env| {
+        let face = sheet.fonts.iter().find(|f| f.family == family).unwrap();
+        media_matches(&face.media, env)
+    };
+    assert!(!matches("Printed", &WIDE), "print never matches the screen env");
+    assert!(matches("Wide", &WIDE));
+    assert!(
+        !matches(
+            "Wide",
+            &Env {
+                width: 500.0,
+                ..WIDE
+            }
+        )
+    );
+    assert!(matches("Always", &WIDE));
+}
+
+#[test]
+fn font_face_survives_injection_without_duplicating() {
+    let css = r#"@font-face { font-family: Injected; src: url(injected.woff2) format("woff2") }"#;
+    let app = Stylesheet::parse(css).unwrap();
+    // Re-parsing the same text (injected sheets restyle from the app sheet) names the face once.
+    assert_eq!(app.with_injected(css).unwrap().fonts.len(), 1);
+    let more = app
+        .with_injected(r#"@font-face { font-family: Other; src: url(other.ttf) }"#)
+        .unwrap();
+    assert_eq!(more.fonts.len(), 2);
+    assert_eq!(more.fonts[1].family, "Other");
 }

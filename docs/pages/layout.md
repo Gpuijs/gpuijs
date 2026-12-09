@@ -25,7 +25,7 @@ Other values (`ruby`, `list-item` markers) fall back to `block`, with a warning.
 | `relative` | Normal flow, offset by insets |
 | `absolute` | Out of flow, placed against the containing block |
 | `fixed` | Placed against the window, in a layer above the scrolling page. It doesn't scroll with the page. |
-| `sticky` | Treated as `relative`. It doesn't stick yet. |
+| `sticky` | In flow like `relative`; with a length `top` (not a percentage) it sticks at that offset from the top of its scroll container as the container scrolls. `bottom`, `left` and `right` don't stick, and the box isn't held inside its containing block. |
 
 `z-index` orders positioned boxes as CSS does. A box with `z-index` inside a fixed layer stacks within that layer.
 
@@ -43,7 +43,9 @@ Boxes are always sized as `box-sizing: border-box` (what Tailwind's preflight se
 
 `overflow: auto` and `overflow: scroll` make a box scroll natively, with the trackpad and momentum, and its content clipped. `overflow: hidden` and `clip` clip without scrolling. Clipping one axis clips both.
 
-`<html>` is the viewport and scrolls the page, so a page taller than the window scrolls. `position: fixed` boxes stay put.
+A scroll container that overflows paints an overlay scrollbar thumb at its end edge (right for vertical, bottom for horizontal): a thin, rounded, translucent bar over the content, sized and positioned by how much of the content is visible and how far it has scrolled. No gutter is reserved for it, the thumb isn't draggable, and it stays visible while the content overflows rather than fading — wheel and programmatic scrolling move it. `scrollbar-width` picks its thickness (`auto`: 10px, `thin`: 6px, `none`: no thumb) and `scrollbar-color: <thumb> <track>` its colors; a track is painted only when `scrollbar-color` sets one. `::-webkit-scrollbar` rules have no effect.
+
+`<html>` is the viewport and scrolls the page, so a page taller than the window scrolls. `position: fixed` boxes stay put. `position: sticky` with a length `top` sticks at that offset inside its scroll container (the viewport included).
 
 Native scroll containers report their offsets to JavaScript: `scrollTop`/`scrollLeft` read the current offset, `onScroll` fires when the host scrolls, and `scrollTo()`/`scrollBy()` update it. `scrollIntoView()` scrolls the nearest reported container so the element is visible. Long lists usually still don't need virtualizing, though (see the next section).
 

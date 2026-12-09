@@ -118,7 +118,7 @@ struct Background {
     color_space: u32,
     solid: Hsla,
     gradient_angle_or_pattern_height: f32,
-    colors: array<LinearColorStop, 8>,
+    colors: array<LinearColorStop, 16>,
     stop_count: u32,
     repeat: f32,
 }
@@ -316,6 +316,24 @@ fn blur_along_x(x: f32, y: f32, sigma: f32, corner: f32, half_size: vec2<f32>) -
 }
 
 // Selects corner radius based on quadrant.
+// gpuijs patch: the content mask's coverage at a fragment — 1 inside, fading over its rounded
+// corners, as metal's `mask_alpha`. Clipping to the rectangle itself happens in the vertex
+// shader's clip distances; this adds the corners.
+fn mask_alpha(position: vec2<f32>, mask: ContentMask) -> f32 {
+    if (mask.corner_radii.top_left == 0.0 && mask.corner_radii.top_right == 0.0 &&
+        mask.corner_radii.bottom_right == 0.0 && mask.corner_radii.bottom_left == 0.0) {
+        return 1.0;
+    }
+    return saturate(0.5 - quad_sdf(position, mask.bounds, mask.corner_radii));
+}
+
+// Coverage applied to a fragment's color: the alpha always, the rgb only when the blend is
+// premultiplied — under straight alpha the blender applies the alpha again, darkening twice.
+fn mask_color(color: vec4<f32>, coverage: f32) -> vec4<f32> {
+    let rgb_scale = select(1.0, coverage, globals.premultiplied_alpha != 0u);
+    return vec4<f32>(color.rgb * rgb_scale, color.a * coverage);
+}
+
 fn pick_corner_radius(center_to_point: vec2<f32>, radii: Corners) -> f32 {
     if (center_to_point.x < 0.0) {
         if (center_to_point.y < 0.0) {
@@ -406,6 +424,31 @@ fn prepare_gradient_color(tag: u32, color_space: u32,
     return result;
 }
 
+// gpuijs patch: the color at `t` (0 at the start of the gradient line, 1 at its end) between the
+// gradient's stops, interpolated in its color space. Mirrors `gradient_color_at` in the metal shader.
+fn gradient_color_at(background: Background, t0: f32) -> vec4<f32> {
+    var t = t0;
+    let n = clamp(background.stop_count, 2u, 16u);
+    if (background.repeat > 0.0) {
+        t = fract(t / background.repeat);
+    }
+    var i = 0u;
+    while (i + 2u < n && t > background.colors[i + 1u].percentage) {
+        i++;
+    }
+    let a = background.colors[i];
+    let b = background.colors[i + 1u];
+    let s = clamp((t - a.percentage) / max(b.percentage - a.percentage, 1e-6), 0.0, 1.0);
+    let color_a = hsla_to_rgba(a.color);
+    let color_b = hsla_to_rgba(b.color);
+    if (background.color_space == 1u) {
+        return oklab_to_linear_srgb(mix(linear_srgb_to_oklab(color_a), linear_srgb_to_oklab(color_b), s));
+    }
+    // Mixed in gamma sRGB, as CSS interpolates, and returned unconverted: solid fills reach the
+    // blend the same way, and converting only gradients painted them darker.
+    return mix(color_a, color_b, s);
+}
+
 fn gradient_color(background: Background, position: vec2<f32>, bounds: Bounds,
     solid_color: vec4<f32>, color0: vec4<f32>, color1: vec4<f32>) -> vec4<f32> {
     var background_color = vec4<f32>(0.0);
@@ -415,46 +458,38 @@ fn gradient_color(background: Background, position: vec2<f32>, bounds: Bounds,
             return solid_color;
         }
         case 1u: {
-            // Linear gradient background.
-            // -90 degrees to match the CSS gradient angle.
+            // gpuijs patch: the CSS gradient line, through the center at the angle (clockwise from
+            // the top), as long as the box's projection onto it, so its ends touch the corners.
             let angle = background.gradient_angle_or_pattern_height;
-            let radians = (angle % 360.0 - 90.0) * M_PI_F / 180.0;
-            var direction = vec2<f32>(cos(radians), sin(radians));
-            let stop0_percentage = background.colors[0].percentage;
-            let stop1_percentage = background.colors[1].percentage;
-
-            // Expand the short side to be the same as the long side
-            if (bounds.size.x > bounds.size.y) {
-                direction.y *= bounds.size.y / bounds.size.x;
-            } else {
-                direction.x *= bounds.size.x / bounds.size.y;
-            }
-
-            // Get the t value for the linear gradient with the color stop percentages.
+            let radians = angle * M_PI_F / 180.0;
+            let direction = vec2<f32>(sin(radians), -cos(radians));
             let half_size = bounds.size / 2.0;
             let center = bounds.origin + half_size;
-            let center_to_point = position - center;
-            var t = dot(center_to_point, direction) / length(direction);
-            // Check the direct to determine the use x or y
-            if (abs(direction.x) > abs(direction.y)) {
-                t = (t + half_size.x) / bounds.size.x;
+            let line = abs(bounds.size.x * direction.x) + abs(bounds.size.y * direction.y);
+            let t = dot(position - center, direction) / max(line, 1e-6) + 0.5;
+            background_color = gradient_color_at(background, t);
+        }
+        // gpuijs patch: a radial gradient about the center, reaching the farthest corner as a circle
+        // or as an ellipse with the box's proportions.
+        case 3u: {
+            let half_size = bounds.size / 2.0;
+            let center = bounds.origin + half_size;
+            let d = position - center;
+            var t: f32;
+            if (background.gradient_angle_or_pattern_height > 0.5) {
+                t = length(d) / length(half_size);
             } else {
-                t = (t + half_size.y) / bounds.size.y;
+                t = length(d / half_size) / 1.41421356;
             }
-
-            // Adjust t based on the stop percentages
-            t = (t - stop0_percentage) / (stop1_percentage - stop0_percentage);
-            t = clamp(t, 0.0, 1.0);
-
-            switch (background.color_space) {
-                default: {
-                    background_color = srgba_to_linear(mix(color0, color1, t));
-                }
-                case 1u: {
-                    let oklab_color = mix(color0, color1, t);
-                    background_color = oklab_to_linear_srgb(oklab_color);
-                }
-            }
+            background_color = gradient_color_at(background, t);
+        }
+        // gpuijs patch: a conic gradient about the center.
+        case 4u: {
+            let center = bounds.origin + bounds.size / 2.0;
+            let d = position - center;
+            let turn = atan2(d.x, -d.y) / (2.0 * M_PI_F);
+            let t = fract(turn - background.gradient_angle_or_pattern_height / 360.0);
+            background_color = gradient_color_at(background, t);
         }
         case 2u: {
             let gradient_angle_or_pattern_height = background.gradient_angle_or_pattern_height;
@@ -529,6 +564,11 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
 
 @fragment
 fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
+    let color = fs_quad_impl(input);
+    return mask_color(color, mask_alpha(input.position.xy, b_quads[input.quad_id].content_mask));
+}
+
+fn fs_quad_impl(input: QuadVarying) -> vec4<f32> {
     // Alpha clip first, since we don't have `clip_distance`.
     if (any(input.clip_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
@@ -940,10 +980,16 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
     var shadow = b_shadows[instance_id];
 
     let margin = 3.0 * shadow.blur_radius;
-    // Set the bounds of the shadow and adjust its size based on the shadow's
-    // spread radius to achieve the spreading effect
-    shadow.bounds.origin -= vec2<f32>(margin);
-    shadow.bounds.size += 2.0 * vec2<f32>(margin);
+    if (shadow.inset != 0u) {
+        // An inset shadow shades the clip box around the blurred hole: the primitive must cover
+        // the clip box, not the hole (with blur 0 the hole is all of it, and nothing would draw).
+        shadow.bounds = shadow.clip_bounds;
+    } else {
+        // Set the bounds of the shadow and adjust its size based on the shadow's
+        // spread radius to achieve the spreading effect
+        shadow.bounds.origin -= vec2<f32>(margin);
+        shadow.bounds.size += 2.0 * vec2<f32>(margin);
+    }
 
     var out = ShadowVarying();
     out.position = to_device_position(unit_vertex, shadow.bounds);
@@ -955,6 +1001,11 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
 
 @fragment
 fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
+    let color = fs_shadow_impl(input);
+    return mask_color(color, mask_alpha(input.position.xy, b_shadows[input.shadow_id].content_mask));
+}
+
+fn fs_shadow_impl(input: ShadowVarying) -> vec4<f32> {
     // Alpha clip first, since we don't have `clip_distance`.
     if (any(input.clip_distances < vec4<f32>(0.0))) {
         return vec4<f32>(0.0);
@@ -967,21 +1018,35 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
 
     let corner_radius = pick_corner_radius(center_to_point, shadow.corner_radii);
 
-    // The signal is only non-zero in a limited range, so don't waste samples
-    let low = center_to_point.y - half_size.y;
-    let high = center_to_point.y + half_size.y;
-    let start = clamp(-3.0 * shadow.blur_radius, low, high);
-    let end = clamp(3.0 * shadow.blur_radius, low, high);
+    var alpha: f32;
+    if (shadow.blur_radius == 0.0) {
+        // gpuijs patch: an unblurred shadow is a crisp copy of the box (the gaussian loop is
+        // degenerate at sigma 0).
+        let distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
+        alpha = saturate(0.5 - distance);
+    } else {
+        // The signal is only non-zero in a limited range, so don't waste samples
+        let low = center_to_point.y - half_size.y;
+        let high = center_to_point.y + half_size.y;
+        let start = clamp(-3.0 * shadow.blur_radius, low, high);
+        let end = clamp(3.0 * shadow.blur_radius, low, high);
 
-    // Accumulate samples (we can get away with surprisingly few samples)
-    let step = (end - start) / 4.0;
-    var y = start + step * 0.5;
-    var alpha = 0.0;
-    for (var i = 0; i < 4; i += 1) {
-        let blur = blur_along_x(center_to_point.x, center_to_point.y - y,
-            shadow.blur_radius, corner_radius, half_size);
-        alpha +=  blur * gaussian(y, shadow.blur_radius) * step;
-        y += step;
+        // Accumulate samples (we can get away with surprisingly few samples)
+        let step = (end - start) / 4.0;
+        var y = start + step * 0.5;
+        alpha = 0.0;
+        for (var i = 0; i < 4; i += 1) {
+            let blur = blur_along_x(center_to_point.x, center_to_point.y - y,
+                shadow.blur_radius, corner_radius, half_size);
+            alpha +=  blur * gaussian(y, shadow.blur_radius) * step;
+            y += step;
+        }
+    }
+
+    // gpuijs patch: inset, the padding box is shaded wherever the blurred hole doesn't cover.
+    if (shadow.inset != 0u) {
+        let clip_distance = quad_sdf(input.position.xy, shadow.clip_bounds, shadow.clip_radii);
+        alpha = saturate(0.5 - clip_distance) * (1.0 - alpha);
     }
 
     return blend_color(input.color, alpha);
@@ -1122,6 +1187,11 @@ fn vs_underline(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) 
 
 @fragment
 fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
+    let color = fs_underline_impl(input);
+    return mask_color(color, mask_alpha(input.position.xy, b_underlines[input.underline_id].content_mask));
+}
+
+fn fs_underline_impl(input: UnderlineVarying) -> vec4<f32> {
     const WAVE_FREQUENCY: f32 = 2.0;
     const WAVE_HEIGHT_RATIO: f32 = 0.8;
 
@@ -1169,6 +1239,7 @@ struct MonoSpriteVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) sprite_id: u32,
     @location(3) clip_distances: vec4<f32>,
 }
 
@@ -1182,12 +1253,18 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
     out.color = hsla_to_rgba(sprite.color);
+    out.sprite_id = instance_id;
     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask.bounds, sprite.transformation);
     return out;
 }
 
 @fragment
 fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
+    let color = fs_mono_sprite_impl(input);
+    return mask_color(color, mask_alpha(input.position.xy, b_mono_sprites[input.sprite_id].content_mask));
+}
+
+fn fs_mono_sprite_impl(input: MonoSpriteVarying) -> vec4<f32> {
     let sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
     let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
 
@@ -1236,6 +1313,11 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
 @fragment
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
+    let color = fs_poly_sprite_impl(input);
+    return mask_color(color, mask_alpha(input.position.xy, b_poly_sprites[input.sprite_id].content_mask));
+}
+
+fn fs_poly_sprite_impl(input: PolySpriteVarying) -> vec4<f32> {
     let sample = textureSample(t_sprite, s_sprite, input.tile_position);
     // Alpha clip after using the derivatives.
     if (any(input.clip_distances < vec4<f32>(0.0))) {
@@ -1302,4 +1384,216 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
         1.0);
 
     return ycbcr_to_RGB * y_cb_cr;
+}
+
+// --- group compositing (gpuijs patch) --- //
+
+// A group's pixels, drawn offscreen, are composited once with the group's effect: the
+// transform places them, the color matrix applies CSS `filter`, and the opacity scales alpha.
+// All fields vec4-sized so the Rust and uniform layouts agree.
+struct GroupSpriteParams {
+    // rotation_scale row-major: (m00, m01, m10, m11)
+    rotation_scale: vec4<f32>,
+    // translation x, y, then the group's opacity in z
+    translation_opacity: vec4<f32>,
+    // the filter color matrix, a row each
+    rows: array<vec4<f32>, 4>,
+    offset: vec4<f32>,
+    // the clip active where the group was pushed, in the target's pixels: origin/size,
+    // then corner radii (top left, top right, bottom right, bottom left)
+    mask_origin_size: vec4<f32>,
+    mask_radii: vec4<f32>,
+}
+var<uniform> group_locals: GroupSpriteParams;
+
+struct GroupSpriteVarying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) texture_coords: vec2<f32>,
+}
+
+@vertex
+fn vs_group_sprite(@builtin(vertex_index) vertex_id: u32) -> GroupSpriteVarying {
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+    var viewport: Bounds;
+    viewport.origin = vec2<f32>(0.0, 0.0);
+    viewport.size = globals.viewport_size;
+    let rs = group_locals.rotation_scale;
+    let transform = TransformationMatrix(
+        mat2x2<f32>(vec2<f32>(rs.x, rs.y), vec2<f32>(rs.z, rs.w)),
+        group_locals.translation_opacity.xy,
+    );
+    var out = GroupSpriteVarying();
+    out.position = to_device_position_transformed(unit_vertex, viewport, transform);
+    out.texture_coords = unit_vertex;
+    return out;
+}
+
+// The group's premultiplied pixels, recolored by CSS `filter`'s color matrix (which works on
+// unpremultiplied color) and scaled by the group's opacity.
+@fragment
+fn fs_group_sprite(input: GroupSpriteVarying) -> @location(0) vec4<f32> {
+    // Transformed pixels stop at the clip active when the group was pushed.
+    var mask: Bounds;
+    mask.origin = group_locals.mask_origin_size.xy;
+    mask.size = group_locals.mask_origin_size.zw;
+    var mask_radii: Corners;
+    mask_radii.top_left = group_locals.mask_radii.x;
+    mask_radii.top_right = group_locals.mask_radii.y;
+    mask_radii.bottom_right = group_locals.mask_radii.z;
+    mask_radii.bottom_left = group_locals.mask_radii.w;
+    if (quad_sdf(input.position.xy, mask, mask_radii) > 0.0) {
+        discard;
+    }
+    let pixel = textureSample(t_sprite, s_sprite, input.texture_coords);
+    var color = vec4<f32>(0.0);
+    if (pixel.a > 0.0) {
+        color = vec4<f32>(pixel.rgb / pixel.a, pixel.a);
+    }
+    let recolored = vec4<f32>(
+        dot(group_locals.rows[0], color),
+        dot(group_locals.rows[1], color),
+        dot(group_locals.rows[2], color),
+        dot(group_locals.rows[3], color),
+    ) + group_locals.offset;
+    let clamped = saturate(recolored);
+    // The blend multiplies rgb by alpha itself unless the surface is premultiplied, as
+    // `mask_color` does: scaling here too would apply the alpha twice.
+    let alpha = clamped.a * group_locals.translation_opacity.z;
+    let rgb_scale = select(1.0, alpha, globals.premultiplied_alpha != 0u);
+    return vec4<f32>(clamped.rgb * rgb_scale, alpha);
+}
+
+// --- backdrop blur (gpuijs patch) --- //
+
+// CSS `backdrop-filter`/`filter: blur()`. Each pass draws the rectangle `dst_*` of its target
+// from the rectangle `src_*` of a source texture, reading only inside it (edge texels repeat
+// beyond it), so scratch textures need no clearing. Mirrors `BackdropPass` in
+// blade_renderer.rs: only vec2s and floats, so both layouts agree.
+struct BackdropPass {
+    dst_origin: vec2<f32>,
+    dst_size: vec2<f32>,
+    target_size: vec2<f32>,
+    src_origin: vec2<f32>,
+    src_size: vec2<f32>,
+    src_texture_size: vec2<f32>,
+    // Source texels per target pixel.
+    scale: vec2<f32>,
+    // Blur: one texel along the axis blurred.
+    direction: vec2<f32>,
+    // Composite: the box, its corner radii (top left, top right) and (bottom right, bottom left).
+    bounds_origin: vec2<f32>,
+    bounds_size: vec2<f32>,
+    radii_top: vec2<f32>,
+    radii_bottom: vec2<f32>,
+    // Composite: the clip mask — the nearest clipping ancestor — its corner radii packed like
+    // the box's, so the blur stays inside a rounded `overflow: hidden` parent too.
+    mask_origin: vec2<f32>,
+    mask_size: vec2<f32>,
+    mask_radii_top: vec2<f32>,
+    mask_radii_bottom: vec2<f32>,
+    // Composite in shadow mode (sigma_opacity.x > 0.5): the drop shadow's color, channels
+    // packed two a field.
+    shadow_rg: vec2<f32>,
+    shadow_ba: vec2<f32>,
+    // Blur: the standard deviation in x, in source texels.
+    // Composite: shadow mode in x (0 plain, 1 drop shadow), the box's opacity in y.
+    sigma_opacity: vec2<f32>,
+}
+var<uniform> backdrop_locals: BackdropPass;
+
+struct BackdropVarying {
+    @builtin(position) position: vec4<f32>,
+}
+
+@vertex
+fn vs_backdrop(@builtin(vertex_index) vertex_id: u32) -> BackdropVarying {
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+    let position = backdrop_locals.dst_origin + unit_vertex * backdrop_locals.dst_size;
+    let clip = position / backdrop_locals.target_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    var out = BackdropVarying();
+    out.position = vec4<f32>(clip, 0.0, 1.0);
+    return out;
+}
+
+// A point in source texels, kept inside the source rectangle, as texture coordinates.
+fn backdrop_coords(texel: vec2<f32>) -> vec2<f32> {
+    let low = backdrop_locals.src_origin + vec2<f32>(0.5, 0.5);
+    let high = max(low, backdrop_locals.src_origin + backdrop_locals.src_size - vec2<f32>(0.5, 0.5));
+    return clamp(texel, low, high) / backdrop_locals.src_texture_size;
+}
+
+// Half the size: one bilinear tap between four texels averages them.
+@fragment
+fn fs_backdrop_downsample(input: BackdropVarying) -> @location(0) vec4<f32> {
+    let texel = backdrop_locals.src_origin + (input.position.xy - backdrop_locals.dst_origin) * backdrop_locals.scale;
+    return textureSample(t_sprite, s_sprite, backdrop_coords(texel));
+}
+
+// One axis of a Gaussian out to 3 sigma. Each tap pair is read with one bilinear sample at
+// their weighted midpoint, halving the reads.
+@fragment
+fn fs_backdrop_blur(input: BackdropVarying) -> @location(0) vec4<f32> {
+    let center = backdrop_locals.src_origin + (input.position.xy - backdrop_locals.dst_origin);
+    let sigma = backdrop_locals.sigma_opacity.x;
+    let k = -0.5 / (sigma * sigma);
+    let radius = i32(ceil(sigma * 3.0));
+    var sum = textureSample(t_sprite, s_sprite, backdrop_coords(center));
+    var total = 1.0;
+    for (var i = 1; i <= radius; i += 2) {
+        let w1 = exp(k * f32(i * i));
+        var w2 = 0.0;
+        if (i < radius) {
+            w2 = exp(k * f32((i + 1) * (i + 1)));
+        }
+        let w = w1 + w2;
+        let offset = backdrop_locals.direction * ((f32(i) * w1 + f32(i + 1) * w2) / w);
+        sum += (textureSample(t_sprite, s_sprite, backdrop_coords(center + offset)) +
+                textureSample(t_sprite, s_sprite, backdrop_coords(center - offset))) * w;
+        total += 2.0 * w;
+    }
+    return sum / total;
+}
+
+// The blurred texels stretched back over the box, inside its rounded corners, scaled by the
+// box's opacity for the premultiplied blend.
+@fragment
+fn fs_backdrop_composite(input: BackdropVarying) -> @location(0) vec4<f32> {
+    var bounds: Bounds;
+    bounds.origin = backdrop_locals.bounds_origin;
+    bounds.size = backdrop_locals.bounds_size;
+    var radii: Corners;
+    radii.top_left = backdrop_locals.radii_top.x;
+    radii.top_right = backdrop_locals.radii_top.y;
+    radii.bottom_right = backdrop_locals.radii_bottom.x;
+    radii.bottom_left = backdrop_locals.radii_bottom.y;
+    if (quad_sdf(input.position.xy, bounds, radii) > 0.0) {
+        discard;
+    }
+    var mask: Bounds;
+    mask.origin = backdrop_locals.mask_origin;
+    mask.size = backdrop_locals.mask_size;
+    var mask_radii: Corners;
+    mask_radii.top_left = backdrop_locals.mask_radii_top.x;
+    mask_radii.top_right = backdrop_locals.mask_radii_top.y;
+    mask_radii.bottom_right = backdrop_locals.mask_radii_bottom.x;
+    mask_radii.bottom_left = backdrop_locals.mask_radii_bottom.y;
+    if (quad_sdf(input.position.xy, mask, mask_radii) > 0.0) {
+        discard;
+    }
+    let texel = backdrop_locals.src_origin + (input.position.xy - backdrop_locals.dst_origin) * backdrop_locals.scale;
+    let sample = textureSample(t_sprite, s_sprite, backdrop_coords(texel));
+    let opacity = backdrop_locals.sigma_opacity.y;
+    let premultiplied = globals.premultiplied_alpha != 0u;
+    // The blend multiplies rgb by alpha itself unless the surface is premultiplied, as the
+    // group composite does: scaling here too would apply the alpha twice.
+    if (backdrop_locals.sigma_opacity.x > 0.5) {
+        // `filter: drop-shadow()`: the source's alpha silhouette in the shadow's color.
+        let alpha = sample.a * backdrop_locals.shadow_ba.y * opacity;
+        let rgb_scale = select(1.0, alpha, premultiplied);
+        return vec4<f32>(vec3<f32>(backdrop_locals.shadow_rg.x, backdrop_locals.shadow_rg.y, backdrop_locals.shadow_ba.x) * rgb_scale, alpha);
+    }
+    let alpha = sample.a * opacity;
+    let unpremultiplied = sample.rgb / max(sample.a, 0.0001);
+    let rgb = select(unpremultiplied, sample.rgb * opacity, premultiplied);
+    return vec4<f32>(rgb, alpha);
 }

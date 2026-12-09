@@ -126,6 +126,21 @@ test("Range: text across nodes, deleting, comparing, and the selection kept live
   expect(selection.focusOffset).toBe(2);
 });
 
+test("selection offsets mirror in UTF-16 units, and a stale host caret target clamps", async () => {
+  const { sent, event, key, text } = await editor("á😀b");
+  const node = text(0);
+  // Host offsets are UTF-16 units within the node (á: 1, 😀: 2, b: 1): the caret before "b" is 3,
+  // and the mirrored range is those units, never UTF-8 bytes (which would end mid-😀 at 3 or 6).
+  event("caret", { node: node.hid, offset: 3 });
+  event("caret", { node: node.hid, offset: 1, extend: true });
+  await tick();
+  expect(sent.filter((m) => m.t === "selection").at(-1)).toMatchObject({ caret: [node.hid, 1], ranges: [[node.hid, 1, 3]] });
+  expect(selection.toString()).toBe("😀");
+  // A host caret target past the node's end (its text shortened since layout) clamps to the end.
+  key("ArrowRight", { caretTo: [node.hid, 99] });
+  expect([selection.focusNode, selection.focusOffset]).toEqual([node, node.text.length]);
+});
+
 test("the host gets the caret and selected text of the focused editing host", async () => {
   const { sent, root, event, text } = await editor("hello");
   event("caret", { node: text(0).hid, offset: 1 });

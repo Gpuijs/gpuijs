@@ -5,7 +5,7 @@ use gpui::{
     DefiniteLength, Display, Fill, Filter as GpuiFilter, FlexDirection, FontFeatures, GridAutoFlow, FlexWrap, FontStyle, FontWeight, GridLocation,
     GridPlacement, GridTrack, Hsla, JustifyContent, Length, ObjectFit, Overflow, Point, Position, Rgba,
     SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
-    LinearColorStop, TextStyleRefinement, UnderlineStyle, Visibility, WhiteSpace, WordBreak,
+    LinearColorStop, MAX_GRADIENT_STOPS, TextStyleRefinement, UnderlineStyle, Visibility, WhiteSpace, WordBreak,
     linear_color_stop, linear_gradient_stops, point, px, radial_gradient,
 };
 use lightningcss::properties::Property;
@@ -52,6 +52,7 @@ use lightningcss::properties::transform::{Rotate, Scale, Transform, Translate};
 use lightningcss::properties::ui::{ColorOrAuto, CursorKeyword};
 use lightningcss::stylesheet::PrinterOptions;
 use lightningcss::traits::{Parse, ToCss};
+use lightningcss::values::angle::Angle;
 use lightningcss::values::calc::{Calc, MathFunction};
 use lightningcss::values::color::CssColor;
 use lightningcss::values::easing::EasingFunction;
@@ -123,6 +124,10 @@ pub struct Ctx {
     pub parent_color: Hsla,
     /// Inherited `accent-color`; `None` is `auto`.
     pub accent: Option<Hsla>,
+    /// Inherited `scrollbar-width`.
+    pub scrollbar_width: ScrollbarWidth,
+    /// Inherited `scrollbar-color` as (thumb, track); `None` is `auto`.
+    pub scrollbar_color: Option<(Hsla, Hsla)>,
     /// Inherited inline base direction.
     pub rtl: bool,
     pub vw: f32,
@@ -138,6 +143,15 @@ pub struct Ctx {
 pub enum AppRegion {
     Drag,
     NoDrag,
+}
+
+/// CSS `scrollbar-width` (unknown to lightningcss, read as a custom property).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScrollbarWidth {
+    #[default]
+    Auto,
+    Thin,
+    None,
 }
 
 /// `text-transform`, applied to text as the renderer lays it out.
@@ -321,6 +335,33 @@ fn clip_polygon(text: &str) -> Option<Vec<(f32, f32)>> {
         .collect()
 }
 
+/// Whitespace-separated words, keeping parenthesized runs (a color function's spaces) together.
+fn top_level_words(text: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut depth = 0i32;
+    let mut start = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            c if c.is_whitespace() && depth <= 0 => {
+                if let Some(s) = start.take() {
+                    words.push(&text[s..i]);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        words.push(&text[s..]);
+    }
+    words
+}
+
 /// Where an image sits in its box: how it is fitted, and its position as fractions of the room
 /// left around it (`object-fit`/`-position`, or `background-size`/`-position`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -501,7 +542,8 @@ impl CalcTree {
 pub struct BgLayer {
     pub shape: BgShape,
     /// Colors (straight alpha) at fractions of the gradient line or px along it (`None`: spread
-    /// between their neighbors).
+    /// between their neighbors). Interpolation hints are already expanded into stops here
+    /// (see `expand_hints`).
     pub stops: Vec<(Hsla, Option<Lp>)>,
     pub repeating: bool,
     /// `background-size` (`None`: auto, the box), `-position` (of the room left), `-repeat`.
@@ -529,6 +571,14 @@ pub enum RadialSize {
     FarthestCorner,
     /// Radii along x and y (a circle's both the first).
     Radii([Lp; 2]),
+}
+
+/// A gradient color stop or interpolation hint as written, before `expand_hints` turns hints
+/// into computed stops (`None` position: the hint's could not be resolved).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum RawGradientItem {
+    Color(Hsla, Option<Lp>),
+    Hint(Option<Lp>),
 }
 
 /// `display: list-item` and the list properties set on the element (`None`: inherited).
@@ -1406,7 +1456,22 @@ impl<'f> Builder<'f> {
                 for f in filters {
                     match f {
                         Filter::Blur(l) => out.blur += px(self.length(l).unwrap_or(0.0).max(0.0)),
-                        Filter::DropShadow(_) | Filter::Url(_) => warn_once("filter: drop-shadow() or url()"),
+                        Filter::DropShadow(shadow) => {
+                            if out.drop_shadow.is_none() {
+                                let color = self
+                                    .color(&shadow.color)
+                                    .unwrap_or_else(|| gpui::black().into());
+                                out.drop_shadow = Some(gpui::DropShadowSpec {
+                                    offset: [
+                                        self.length(&shadow.x_offset).unwrap_or(0.0),
+                                        self.length(&shadow.y_offset).unwrap_or(0.0),
+                                    ],
+                                    blur: px(self.length(&shadow.blur).unwrap_or(0.0).max(0.0)),
+                                    color,
+                                });
+                            }
+                        }
+                        Filter::Url(_) => warn_once("filter: url()"),
                         f => out.matrix = compose(&color_matrix(f), &out.matrix),
                     }
                 }
@@ -1520,6 +1585,38 @@ impl<'f> Builder<'f> {
                     "no-drag" => Some(AppRegion::NoDrag),
                     _ => None,
                 };
+            }
+            // `scrollbar-width` and `scrollbar-color` are unknown to lightningcss; both inherit,
+            // so the context is seeded with the parent's and only a recognized keyword replaces it.
+            P::Custom(c) if c.name.as_ref() == "scrollbar-width" => {
+                match super::value_text(p).trim().to_ascii_lowercase().as_str() {
+                    "thin" => self.ctx.scrollbar_width = ScrollbarWidth::Thin,
+                    "none" => self.ctx.scrollbar_width = ScrollbarWidth::None,
+                    "auto" | "initial" | "revert" | "revert-layer" => {
+                        self.ctx.scrollbar_width = ScrollbarWidth::Auto
+                    }
+                    _ => {}
+                }
+            }
+            P::Custom(c) if c.name.as_ref() == "scrollbar-color" => {
+                let text = super::value_text(p);
+                match text.trim().to_ascii_lowercase().as_str() {
+                    "auto" | "initial" | "revert" | "revert-layer" => self.ctx.scrollbar_color = None,
+                    "inherit" | "unset" => {}
+                    _ => {
+                        let words = top_level_words(text.trim());
+                        let color = |w: &str| {
+                            CssColor::parse_string(w)
+                                .ok()
+                                .and_then(|c| self.color(&c))
+                        };
+                        if words.len() == 2
+                            && let (Some(thumb), Some(track)) = (color(words[0]), color(words[1]))
+                        {
+                            self.ctx.scrollbar_color = Some((thumb, track));
+                        }
+                    }
+                }
             }
             P::Custom(c) if c.name.as_ref() == super::cascade::OKLAB_GRADIENT => self.bg_oklab = true,
             // A control without its native look keeps none of the UA sheet's drawing of it (the
@@ -2405,15 +2502,18 @@ impl<'f> Builder<'f> {
             ]
         };
         let lp_stops = |items: &[GradientItem<LengthPercentage>]| {
-            items
-                .iter()
-                .filter_map(|item| match item {
-                    GradientItem::ColorStop(s) => {
-                        Some((self.color(&s.color)?, s.position.as_ref().and_then(|p| self.lp(p))))
-                    }
-                    GradientItem::Hint(_) => None,
-                })
-                .collect::<Vec<_>>()
+            expand_hints(
+                items
+                    .iter()
+                    .filter_map(|item| match item {
+                        GradientItem::ColorStop(s) => Some(RawGradientItem::Color(
+                            self.color(&s.color)?,
+                            s.position.as_ref().and_then(|p| self.lp(p)),
+                        )),
+                        GradientItem::Hint(h) => Some(RawGradientItem::Hint(self.lp(h))),
+                    })
+                    .collect(),
+            )
         };
         let (shape, stops, repeating) = match g {
             Gradient::Linear(lg) | Gradient::RepeatingLinear(lg) => (
@@ -2446,21 +2546,23 @@ impl<'f> Builder<'f> {
                 )
             }
             Gradient::Conic(cg) | Gradient::RepeatingConic(cg) => {
-                let stops = cg
-                    .items
-                    .iter()
-                    .filter_map(|item| match item {
-                        GradientItem::ColorStop(s) => Some((
-                            self.color(&s.color)?,
-                            s.position.as_ref().and_then(|p| match p {
-                                DimensionPercentage::Dimension(a) => Some(Lp::Fraction(a.to_degrees() / 360.0)),
-                                DimensionPercentage::Percentage(p) => Some(Lp::Fraction(p.0)),
-                                DimensionPercentage::Calc(_) => None,
-                            }),
-                        )),
-                        GradientItem::Hint(_) => None,
-                    })
-                    .collect();
+                let at = |p: &DimensionPercentage<Angle>| match p {
+                    DimensionPercentage::Dimension(a) => Some(Lp::Fraction(a.to_degrees() / 360.0)),
+                    DimensionPercentage::Percentage(p) => Some(Lp::Fraction(p.0)),
+                    DimensionPercentage::Calc(_) => None,
+                };
+                let stops = expand_hints(
+                    cg.items
+                        .iter()
+                        .filter_map(|item| match item {
+                            GradientItem::ColorStop(s) => Some(RawGradientItem::Color(
+                                self.color(&s.color)?,
+                                s.position.as_ref().and_then(at),
+                            )),
+                            GradientItem::Hint(h) => Some(RawGradientItem::Hint(at(h))),
+                        })
+                        .collect(),
+                );
                 (
                     BgShape::Conic { from: cg.angle.to_degrees(), center: center(&cg.position) },
                     stops,
@@ -2486,8 +2588,12 @@ impl<'f> Builder<'f> {
     /// A gradient's stops for one gpui `Fill`, at the positions CSS gives them. gpui interpolates
     /// straight alpha, so a faint stop (`from-primary/5`) would gray the middle; browsers
     /// premultiply. Composited over what is behind, the stops are opaque and both agree.
+    /// What is behind the gradient is the element's own `background-color` (background images
+    /// paint over it) over the backdrop — compositing over the backdrop alone would lose the
+    /// color showing through transparent stops to the parent's.
     // shortcut: assumes the backdrop is one color; see-through to an image differs.
     fn flat_stops(&self, stops: &[(Hsla, Option<Lp>)]) -> Vec<LinearColorStop> {
+        let under = self.bg.map_or(self.ctx.backdrop, |bg| over(bg, self.ctx.backdrop));
         let mut stops: Vec<(Hsla, Option<f32>)> = stops
             .iter()
             .map(|&(c, at)| {
@@ -2496,7 +2602,7 @@ impl<'f> Builder<'f> {
                     // px positions need the gradient line's length: `bg_layers` paints those.
                     _ => None,
                 };
-                (over(c, self.ctx.backdrop), at)
+                (over(c, under), at)
             })
             .collect();
         if let [only] = stops[..] {
@@ -2556,7 +2662,7 @@ impl<'f> Builder<'f> {
         let one_fill = |l: &BgLayer| {
             !l.repeating
                 && l.size.into_iter().all(whole)
-                && l.stops.len() <= 8
+                && l.stops.len() <= MAX_GRADIENT_STOPS
                 && l.stops.iter().all(|s| !matches!(s.1, Some(Lp::Px(_))))
                 && match l.shape {
                     BgShape::Linear(_) => true,
@@ -2567,7 +2673,25 @@ impl<'f> Builder<'f> {
                 }
         };
         let images = self.bg_url.is_some() as usize + layers.len();
-        if layers.is_empty() || (images == 1 && one_fill(&layers[0])) {
+        if layers.is_empty() {
+            return Vec::new();
+        }
+        if images == 1 && one_fill(&layers[0]) {
+            // Rebuild the one `Fill` here, once every declaration is in: `background_image`'s
+            // eager fill flattened the stops over the backdrop before a `background-color`
+            // written after `background-image` was seen (and that color's handler would have
+            // overwritten the fill outright). Flattening now, over the element's own color,
+            // keeps transparent stops showing it instead of the parent's backdrop.
+            let layer = &layers[0];
+            let stops = self.flat_stops(&layer.stops);
+            if let (Some(first), Some(last)) = (stops.first(), stops.last()) {
+                self.gradient_mid = Some(midpoint(first.color, last.color));
+            }
+            self.s.background = match layer.shape {
+                BgShape::Linear(angle) => Some(linear_gradient_stops(angle, &stops).color_space(layer.space).into()),
+                BgShape::Radial { circle, .. } => Some(radial_gradient(circle, &stops).color_space(layer.space).into()),
+                BgShape::Conic { .. } => self.s.background.take(),
+            };
             return Vec::new();
         }
         self.s.background = self.bg.map(Fill::from);
@@ -2588,10 +2712,12 @@ impl<'f> Builder<'f> {
             };
             // Transparent `0 0 #0000` placeholders (Tailwind stacks five) are kept so lists line up for
             // transitions; the renderer drops them before painting.
+            // A CSS blur radius is the length the edge fades over: twice the gaussian sigma the
+            // shader convolves with (per spec, the standard deviation is half the blur radius).
             let shadow = BoxShadow {
                 color,
                 offset: point(px(x), px(y)),
-                blur_radius: px(blur),
+                blur_radius: px(blur / 2.0),
                 spread_radius: px(spread),
             };
             if s.inset { &mut inset } else { &mut out }.push(shadow);
@@ -3133,6 +3259,211 @@ pub(crate) fn fill_positions(at: &mut [Option<f32>]) {
             known = i;
         }
     }
+}
+
+/// Each stop's position in one unit (`pick` extracts it), resolved as CSS fixes positions up
+/// within each run of stops that are that unit or missing: the first stop of the gradient
+/// defaults to 0 (and, for fractions, the last to 1), none comes before an earlier one, and
+/// missing ones spread between their neighbors. A stop in the other unit bounds a run: a
+/// missing position next to it cannot be resolved in this unit (that needs the gradient
+/// line's length), so it — and any run bound it leaves open — stays `None`. Resolving per
+/// run, rather than per gradient, keeps a hint expandable between two percent stops even
+/// when a px stop sits elsewhere in the same gradient.
+fn resolved_positions(
+    stops: &[(Hsla, Option<Lp>)],
+    pick: fn(Lp) -> Option<f32>,
+    fraction: bool,
+) -> Vec<Option<f32>> {
+    let n = stops.len();
+    // Per stop: outer `None` is the other unit (a barrier), `Some(None)` a missing position,
+    // `Some(Some(v))` an explicit one in this unit.
+    let raw: Vec<Option<Option<f32>>> = stops
+        .iter()
+        .map(|&(_, p)| match p {
+            None => Some(None),
+            Some(lp) => pick(lp).map(Some),
+        })
+        .collect();
+    let mut out = vec![None; n];
+    let mut run_start = 0;
+    while run_start < n {
+        if raw[run_start].is_none() {
+            run_start += 1;
+            continue;
+        }
+        let mut run_end = run_start;
+        while run_end + 1 < n && raw[run_end + 1].is_some() {
+            run_end += 1;
+        }
+        // Anchors: explicit positions (clamped to never go backwards, and past the 0 a
+        // leading missing first stop defaults to), plus that default at the gradient's
+        // start and, for fractions, the 1 its last stop defaults to.
+        let mut anchors: Vec<(usize, f32)> = Vec::new();
+        let starts_default = run_start == 0 && !matches!(raw[0], Some(Some(_)));
+        if starts_default {
+            anchors.push((0, 0.0));
+        }
+        let mut max = if starts_default { 0.0 } else { f32::MIN };
+        for k in run_start..=run_end {
+            if let Some(Some(v)) = raw[k] {
+                max = max.max(v);
+                anchors.push((k, max));
+            }
+        }
+        if fraction && run_end == n - 1 && anchors.last().is_none_or(|&(k, _)| k < run_end) {
+            // The default 1, clamped like every position to never go backwards.
+            let at_one = anchors.last().map_or(1.0, |&(_, v)| v.max(1.0));
+            anchors.push((run_end, at_one));
+        }
+        for w in anchors.windows(2) {
+            let (a, va) = w[0];
+            let (b, vb) = w[1];
+            for k in a..=b {
+                out[k] = Some(va + (vb - va) * (k - a) as f32 / (b - a).max(1) as f32);
+            }
+        }
+        if let Some(&(k, v)) = anchors.first().filter(|&&(k, _)| k == run_start) {
+            out[k] = Some(v);
+        }
+        run_start = run_end + 1;
+    }
+    out
+}
+
+/// Premultiplied sRGB mix of two colors (as CSS interpolates), `t` from `a` to `b`.
+fn mix_premultiplied(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    let alpha = a.a + (b.a - a.a) * t;
+    if alpha <= 1e-6 {
+        return Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 };
+    }
+    let channel = |x: f32, y: f32| (x * a.a + (y * b.a - x * a.a) * t) / alpha;
+    Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: alpha }.into()
+}
+
+/// A gradient's stops with its interpolation hints expanded into stops. A hint between stops
+/// A and B puts the 50% mix at the hint H: CSS Images defines the interpolation between them
+/// by the exponent `ln(1/2) / ln(h)` (`h` = H's fraction from A to B), so at fraction `t` the
+/// mix is `t^exp`. gpui interpolates straight between the stops it is given, so sample that
+/// curve — three steps to the hint, three past it, exact at H — and insert stops. Hints at a
+/// hard stop, outside their segment, or between stops whose units differ (their midpoint
+/// needs the line's length, which only the painter knows) are dropped. The mix is
+/// premultiplied sRGB whatever the gradient's interpolation space, which the inserted stops
+/// then approximate in that space.
+pub(crate) fn expand_hints(items: Vec<RawGradientItem>) -> Vec<(Hsla, Option<Lp>)> {
+    struct Segment {
+        from: f32,
+        to: f32,
+        hint: f32,
+        fraction: bool,
+    }
+    let mut stops: Vec<(Hsla, Option<Lp>)> = Vec::new();
+    // The first hint after each stop: `hints[i]` is the segment from stop `i` to stop `i + 1`.
+    let mut hints: Vec<Option<Option<Lp>>> = Vec::new();
+    for item in items {
+        match item {
+            RawGradientItem::Color(color, at) => {
+                stops.push((color, at));
+                hints.push(None);
+            }
+            RawGradientItem::Hint(at) => {
+                if let Some(hint) = hints.last_mut().filter(|h| h.is_none()) {
+                    *hint = Some(at);
+                }
+            }
+        }
+    }
+    if stops.len() < 2 || hints.iter().all(Option::is_none) {
+        return stops;
+    }
+    // Each segment resolves in its hint's unit when both bounding stops resolve there
+    // (`resolved_positions`): a px stop elsewhere no longer drops a percent hint, and a
+    // hint between stops of different units still drops (its midpoint in px needs the
+    // gradient line's length, which only the painter knows).
+    let fraction_at = resolved_positions(
+        &stops,
+        |lp| match lp {
+            Lp::Fraction(f) => Some(f),
+            Lp::Px(_) => None,
+        },
+        true,
+    );
+    let px_at = resolved_positions(
+        &stops,
+        |lp| match lp {
+            Lp::Px(p) => Some(p),
+            Lp::Fraction(_) => None,
+        },
+        false,
+    );
+    let mut segments: Vec<Option<Segment>> = Vec::new();
+    segments.resize_with(stops.len(), || None);
+    let (mut use_fraction, mut use_px) = (false, false);
+    for i in 0..stops.len() - 1 {
+        let Some(Some(hint)) = hints[i] else { continue };
+        match hint {
+            Lp::Fraction(h) => {
+                if let (Some(from), Some(to)) = (fraction_at[i], fraction_at[i + 1])
+                    && to > from
+                {
+                    segments[i] = Some(Segment { from, to, hint: h, fraction: true });
+                    use_fraction = true;
+                }
+            }
+            Lp::Px(h) => {
+                if let (Some(from), Some(to)) = (px_at[i], px_at[i + 1])
+                    && to > from
+                {
+                    segments[i] = Some(Segment { from, to, hint: h, fraction: false });
+                    use_px = true;
+                }
+            }
+        }
+    }
+    if !use_fraction && !use_px {
+        return stops;
+    }
+    // Materialize the resolved positions of the stops themselves: `fill_positions` counts
+    // stops, so a missing position left missing would be respread among the inserted ones.
+    // Only stops resolved in a used unit are materialized; the rest keep theirs as written.
+    if use_fraction {
+        for (stop, at) in stops.iter_mut().zip(&fraction_at) {
+            if let Some(at) = at {
+                stop.1 = Some(Lp::Fraction(*at));
+            }
+        }
+    }
+    if use_px {
+        for (stop, at) in stops.iter_mut().zip(&px_at) {
+            if let Some(at) = at {
+                stop.1 = Some(Lp::Px(*at));
+            }
+        }
+    }
+    let mut out: Vec<(Hsla, Option<Lp>)> = Vec::new();
+    for i in 0..stops.len() {
+        out.push(stops[i]);
+        let Some(seg) = &segments[i] else { continue };
+        let width = seg.to - seg.from;
+        let h = (seg.hint - seg.from) / width;
+        // At the midpoint the curve is the straight line gpui already draws.
+        if !(0.0..1.0).contains(&h) || (h - 0.5).abs() < 1e-6 {
+            continue;
+        }
+        let exp = (0.5f64).ln() / f64::from(h.ln());
+        let mut ts: Vec<f32> = (1..3).map(|k| h * k as f32 / 3.0).collect();
+        ts.push(h);
+        ts.extend((1..3).map(|k| h + (1.0 - h) * k as f32 / 3.0));
+        for t in ts {
+            let mix = (f64::from(t).powf(exp) as f32).clamp(0.0, 1.0);
+            let at = seg.from + t * width;
+            out.push((
+                mix_premultiplied(stops[i].0, stops[i + 1].0, mix),
+                Some(if seg.fraction { Lp::Fraction(at) } else { Lp::Px(at) }),
+            ));
+        }
+    }
+    out
 }
 
 /// A linear gradient's direction as an angle, clockwise from "to top".

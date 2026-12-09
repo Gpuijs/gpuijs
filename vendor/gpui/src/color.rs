@@ -690,6 +690,13 @@ impl Display for ColorSpace {
     }
 }
 
+/// gpuijs patch: most gradient stops a [`Background`] holds (CSS gradients have any number;
+/// `with_stops` resamples more than this down to it). The WGSL `Background` in
+/// `platform/blade/shaders.wgsl` and the Metal one cbindgen generates from this struct must
+/// match this count exactly: `LinearColorStop` is 20 bytes, so with 16 stops `colors` sits at
+/// offset 28, `stop_count` at 348 and `repeat` at 352, in a 356-byte struct.
+pub const MAX_GRADIENT_STOPS: usize = 16;
+
 /// A background color, which can be either a solid color or a linear gradient.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[repr(C)]
@@ -698,9 +705,9 @@ pub struct Background {
     pub(crate) color_space: ColorSpace,
     pub(crate) solid: Hsla,
     pub(crate) gradient_angle_or_pattern_height: f32,
-    /// gpuijs patch: up to eight stops, `stop_count` of them used (CSS gradients have any number;
-    /// Tailwind's `from-`/`via-`/`to-` give three).
-    pub(crate) colors: [LinearColorStop; 8],
+    /// gpuijs patch: up to `MAX_GRADIENT_STOPS` stops, `stop_count` of them used (CSS gradients
+    /// have any number; Tailwind's `from-`/`via-`/`to-` give three).
+    pub(crate) colors: [LinearColorStop; MAX_GRADIENT_STOPS],
     pub(crate) stop_count: u32,
     /// gpuijs patch: a repeating gradient's period as a fraction of the gradient line (0: none);
     /// the stops are then fractions of the period.
@@ -739,7 +746,7 @@ impl Default for Background {
             solid: Hsla::default(),
             color_space: ColorSpace::default(),
             gradient_angle_or_pattern_height: 0.0,
-            colors: [LinearColorStop::default(); 8],
+            colors: [LinearColorStop::default(); MAX_GRADIENT_STOPS],
             stop_count: 0,
             repeat: 0.0,
         }
@@ -783,7 +790,8 @@ pub fn linear_gradient(
     linear_gradient_stops(angle, &[from.into(), to.into()])
 }
 
-/// gpuijs patch: a linear gradient through two to eight stops (more are dropped from the middle).
+/// gpuijs patch: a linear gradient through two to `MAX_GRADIENT_STOPS` stops (more are
+/// resampled down to that many, keeping the first and last).
 pub fn linear_gradient_stops(angle: f32, stops: &[LinearColorStop]) -> Background {
     Background {
         tag: BackgroundTag::LinearGradient,
@@ -793,8 +801,8 @@ pub fn linear_gradient_stops(angle: f32, stops: &[LinearColorStop]) -> Backgroun
     .with_stops(stops)
 }
 
-/// gpuijs patch: a radial gradient about the center through two to eight stops, as a circle or an
-/// ellipse reaching the farthest corner (CSS's default size).
+/// gpuijs patch: a radial gradient about the center through two to `MAX_GRADIENT_STOPS` stops,
+/// as a circle or an ellipse reaching the farthest corner (CSS's default size).
 pub fn radial_gradient(circle: bool, stops: &[LinearColorStop]) -> Background {
     Background {
         tag: BackgroundTag::RadialGradient,
@@ -804,8 +812,8 @@ pub fn radial_gradient(circle: bool, stops: &[LinearColorStop]) -> Background {
     .with_stops(stops)
 }
 
-/// gpuijs patch: a conic gradient about the center through two to eight stops, starting `from`
-/// degrees clockwise from the top.
+/// gpuijs patch: a conic gradient about the center through two to `MAX_GRADIENT_STOPS` stops,
+/// starting `from` degrees clockwise from the top.
 pub fn conic_gradient(from: f32, stops: &[LinearColorStop]) -> Background {
     Background {
         tag: BackgroundTag::ConicGradient,
@@ -847,6 +855,55 @@ impl LinearColorStop {
     }
 }
 
+/// gpuijs patch: `stops` fitted to `MAX_GRADIENT_STOPS` by repeatedly removing the interior
+/// stop whose removal changes the gradient least (the color at its position, interpolated
+/// between its neighbors, is nearest its own). The first and last stops stay exact. A hard
+/// (double-position) stop — two stops at the same position — is always kept while any other
+/// stop can go instead, whatever its colors: removing either side changes the color there
+/// by the whole jump, which is small exactly when the jump's colors are close, and the hard
+/// edge is then lost for a ramp however small the color error reads. Only when every
+/// interior stop is part of a hard stop (more hard edges than the budget holds) does the
+/// least-error removal fall back to them. Approximate: a removed stop's segment is straight
+/// between its neighbors from then on, in the shaders' sRGB mixing.
+fn resampled_stops(stops: &[LinearColorStop]) -> Vec<LinearColorStop> {
+    if stops.len() <= MAX_GRADIENT_STOPS {
+        return stops.to_vec();
+    }
+    let mut kept = stops.to_vec();
+    while kept.len() > MAX_GRADIENT_STOPS {
+        let mut remove = 1;
+        let mut least = f32::INFINITY;
+        let mut least_hard = f32::INFINITY;
+        let mut remove_hard = 1;
+        for i in 1..kept.len() - 1 {
+            let (prev, stop, next) = (kept[i - 1], kept[i], kept[i + 1]);
+            let span = next.percentage - prev.percentage;
+            let t = if span > 1e-6 {
+                ((stop.percentage - prev.percentage) / span).clamp(0.0, 1.0)
+            } else if stop.percentage >= next.percentage {
+                1.0
+            } else {
+                0.0
+            };
+            let (a, b, c) = (Rgba::from(prev.color), Rgba::from(stop.color), Rgba::from(next.color));
+            let error = |x: f32, y: f32, z: f32| (x + (y - x) * t - z).powi(2);
+            let err = error(a.r, b.r, c.r) + error(a.g, b.g, c.g) + error(a.b, b.b, c.b) + error(a.a, b.a, c.a);
+            let hard = stop.percentage == prev.percentage || stop.percentage == next.percentage;
+            if hard {
+                if err < least_hard {
+                    least_hard = err;
+                    remove_hard = i;
+                }
+            } else if err < least {
+                least = err;
+                remove = i;
+            }
+        }
+        kept.remove(if least.is_finite() { remove } else { remove_hard });
+    }
+    kept
+}
+
 impl Background {
     /// The color of a solid background; `None` for gradients and patterns (gpuijs patch).
     pub fn solid_color(&self) -> Option<Hsla> {
@@ -863,9 +920,18 @@ impl Background {
         .then(|| [stops[0], stops[stops.len() - 1]])
     }
 
+    /// gpuijs patch: all of a gradient's stops in use; `None` for solid backgrounds and patterns.
+    pub fn gradient_stop_list(&self) -> Option<&[LinearColorStop]> {
+        matches!(
+            self.tag,
+            BackgroundTag::LinearGradient | BackgroundTag::RadialGradient | BackgroundTag::ConicGradient
+        )
+        .then(|| self.stops())
+    }
+
     /// gpuijs patch: the stops in use.
     fn stops(&self) -> &[LinearColorStop] {
-        &self.colors[..(self.stop_count as usize).clamp(2, 8)]
+        &self.colors[..(self.stop_count as usize).clamp(2, MAX_GRADIENT_STOPS)]
     }
 
     /// gpuijs patch: repeats the gradient every `period` of its line (a fraction of it), the stops
@@ -875,14 +941,13 @@ impl Background {
         self
     }
 
-    /// gpuijs patch: up to eight of `stops`, keeping the first and the last.
+    /// gpuijs patch: up to `MAX_GRADIENT_STOPS` of `stops`, more resampled to that many.
     fn with_stops(mut self, stops: &[LinearColorStop]) -> Self {
-        let n = stops.len().min(8);
-        for (i, slot) in self.colors.iter_mut().enumerate().take(n) {
-            // The last slot used takes the last stop; the ones before keep their order.
-            *slot = if i == n - 1 { stops[stops.len() - 1] } else { stops[i] };
+        let stops = resampled_stops(stops);
+        for (slot, stop) in self.colors.iter_mut().zip(&stops) {
+            *slot = *stop;
         }
-        self.stop_count = n as u32;
+        self.stop_count = stops.len() as u32;
         self
     }
 
@@ -1007,5 +1072,98 @@ mod tests {
         assert_eq!(background.opacity(0.5).colors[1], to.opacity(0.5));
         assert!(!background.is_transparent());
         assert!(background.opacity(0.0).is_transparent());
+    }
+
+    #[test]
+    fn gradient_layout_matches_the_shader_structs() {
+        // WGSL `Background` (array<LinearColorStop, 16>) and the cbindgen-generated Metal one
+        // lay this struct out the same way; a mismatch would read stops from wrong offsets.
+        assert_eq!(std::mem::size_of::<LinearColorStop>(), 20);
+        assert_eq!(std::mem::offset_of!(Background, colors), 28);
+        assert_eq!(std::mem::offset_of!(Background, stop_count), 348);
+        assert_eq!(std::mem::offset_of!(Background, repeat), 352);
+        assert_eq!(std::mem::size_of::<Background>(), 356);
+    }
+
+    #[test]
+    fn ten_stop_gradient_is_kept_exactly() {
+        let stops: Vec<_> = (0..10)
+            .map(|i| linear_color_stop(rgba(0x202020ff + (i as u32) * 0x01010100), i as f32 / 9.0))
+            .collect();
+        let background = linear_gradient_stops(90.0, &stops);
+        assert_eq!(background.stop_count, 10);
+        assert_eq!(background.stops(), stops.as_slice());
+    }
+
+    #[test]
+    fn more_than_sixteen_stops_are_resampled_keeping_ends_and_hard_stops() {
+        let gray = |i: u32| {
+            let v = i * 255 / 18;
+            linear_color_stop(rgba((v << 24) | (v << 16) | (v << 8) | 0xff), i as f32 / 18.0)
+        };
+        let mut stops: Vec<_> = (0..=18).map(gray).collect();
+        // A hard stop at 0.5 (the gray there is at index 9): red drops straight to blue.
+        let (red, blue) = (
+            linear_color_stop(rgba(0xff0000ff), 0.5),
+            linear_color_stop(rgba(0x0000ffff), 0.5),
+        );
+        stops.insert(10, blue);
+        stops.insert(10, red);
+        assert_eq!(stops.len(), 21);
+        let background = linear_gradient_stops(90.0, &stops);
+        let kept = background.stops();
+        assert_eq!(background.stop_count, MAX_GRADIENT_STOPS as u32);
+        assert_eq!(kept.len(), MAX_GRADIENT_STOPS);
+        assert_eq!(kept[0], stops[0], "the first stop stays exact");
+        assert_eq!(kept[kept.len() - 1], stops[stops.len() - 1], "and so does the last");
+        assert!(kept.contains(&red), "the hard stop's near side survives");
+        assert!(kept.contains(&blue), "and its far side");
+        assert!(kept.windows(2).all(|w| w[0].percentage <= w[1].percentage));
+    }
+
+    #[test]
+    fn resampling_keeps_a_hard_stop_whose_colors_are_close() {
+        // Every other stop is a black/white zigzag (removing one costs the whole jump), so
+        // least-error resampling alone would drop this hard pair first — its colors are
+        // close — turning the hard edge into a ramp.
+        let zigzag = |i: u32| {
+            linear_color_stop(
+                if i % 2 == 0 { rgba(0x000000ff) } else { rgba(0xffffffff) },
+                i as f32 / 18.0,
+            )
+        };
+        let gray = |v: u32| linear_color_stop(rgba((v << 24) | (v << 16) | (v << 8) | 0xff), 0.5);
+        let (near, far) = (gray(128), gray(140));
+        let mut stops: Vec<_> = (0..=18).map(zigzag).collect();
+        stops.insert(10, far);
+        stops.insert(10, near);
+        assert_eq!(stops.len(), 21);
+        let background = linear_gradient_stops(90.0, &stops);
+        let kept = background.stops();
+        assert_eq!(kept.len(), MAX_GRADIENT_STOPS);
+        assert_eq!(kept[0], stops[0], "the first stop stays exact");
+        assert_eq!(kept[kept.len() - 1], stops[stops.len() - 1], "and so does the last");
+        assert!(
+            kept.windows(2).any(|w| w[0] == near && w[1] == far),
+            "both sides of the hard stop survive, adjacent: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn resampling_falls_back_when_only_hard_stops_can_go() {
+        // Eighteen stops in nine hard pairs: every interior stop is part of a hard stop, so
+        // fitting sixteen must still drop two (the least-error ones) rather than stall.
+        let mut stops = Vec::new();
+        for pair in 0..9u32 {
+            let at = pair as f32 / 8.0;
+            let v = pair * 28;
+            stops.push(linear_color_stop(rgba((v << 24) | (v << 16) | (v << 8) | 0xff), at));
+            stops.push(linear_color_stop(rgba(((v + 14) << 24) | ((v + 14) << 16) | ((v + 14) << 8) | 0xff), at));
+        }
+        let background = linear_gradient_stops(90.0, &stops);
+        let kept = background.stops();
+        assert_eq!(kept.len(), MAX_GRADIENT_STOPS);
+        assert_eq!(kept[0], stops[0]);
+        assert_eq!(kept[kept.len() - 1], stops[stops.len() - 1]);
     }
 }

@@ -37,6 +37,48 @@ impl Segment {
     }
 }
 
+/// A byte range against `text`, clamped to its length and rounded outward to char boundaries:
+/// the start down, the end up, so a partly covered char counts as covered. A range made against
+/// older, longer (or differently encoded) text collapses to the end instead of slicing the new
+/// text mid-char; a reversed range names the same span as its swap. Everything that splits or
+/// paints by a stored range goes through here.
+///
+/// A collapsed range (a caret) alone is the exception: rounding it outward would invent a
+/// selection over the char it lands in (and the next edit would replace text nobody selected),
+/// so it stays collapsed, snapped down to a char boundary like `clamp_offset_to_text`.
+pub fn clamp_range_to_text(text: &str, range: Range<usize>) -> Range<usize> {
+    if range.start == range.end {
+        let at = clamp_offset_to_text(text, range.start);
+        return at..at;
+    }
+    let len = text.len();
+    let (a, b) = (range.start.min(len), range.end.min(len));
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    floor_char_boundary(text, lo)..ceil_char_boundary(text, hi)
+}
+
+/// One offset against `text`: clamped to its length and rounded down to a char boundary (a
+/// caret inside a char sits before it).
+pub fn clamp_offset_to_text(text: &str, offset: usize) -> usize {
+    floor_char_boundary(text, offset)
+}
+
+fn floor_char_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+fn ceil_char_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset += 1;
+    }
+    offset
+}
+
 /// A paragraph inside an editing host, as laid out in the last frame.
 pub struct Para {
     pub host: u64,
@@ -66,6 +108,9 @@ pub struct Marks {
     pub caret: Option<usize>,
     pub ranges: Vec<Range<usize>>,
     pub caret_color: Option<Hsla>,
+    /// The host's `::selection` (text color, background); the background is painted here,
+    /// the text color is applied to the paragraph's runs by the renderer.
+    pub selection: Option<(Option<Hsla>, Option<Hsla>)>,
 }
 
 impl Selection {
@@ -83,7 +128,7 @@ impl Selection {
             })
             .collect();
         let caret = self.caret.and_then(|(node, offset)| byte_at(segments, node, offset));
-        Marks { caret, ranges, caret_color: None }
+        Marks { caret, ranges, caret_color: None, selection: None }
     }
 }
 
@@ -99,6 +144,7 @@ pub fn paint(layout: &TextLayout, marks: &Marks, window: &mut Window) {
     let bounds = layout.bounds();
     let line = layout.line_height();
     let len = layout.len();
+    let highlight: Hsla = marks.selection.and_then(|s| s.1).unwrap_or_else(|| rgb(SELECTION).into());
     for r in &marks.ranges {
         let (Some(a), Some(b)) = (
             layout.position_for_index(r.start.min(len)),
@@ -109,10 +155,10 @@ pub fn paint(layout: &TextLayout, marks: &Marks, window: &mut Window) {
         // One band per line, to the right edge on all but the last.
         let (mut x, mut y) = (a.x, a.y);
         while y + px(0.5) < b.y {
-            window.paint_quad(fill(Bounds::from_corners(point(x, y), point(bounds.right(), y + line)), rgb(SELECTION)));
+            window.paint_quad(fill(Bounds::from_corners(point(x, y), point(bounds.right(), y + line)), highlight));
             (x, y) = (bounds.left(), y + line);
         }
-        window.paint_quad(fill(Bounds::from_corners(point(x, y), point(b.x, y + line)), rgb(SELECTION)));
+        window.paint_quad(fill(Bounds::from_corners(point(x, y), point(b.x, y + line)), highlight));
     }
     if let Some(at) = marks.caret.and_then(|i| layout.position_for_index(i.min(len))) {
         let color = marks.caret_color.unwrap_or(gpui::black());
@@ -226,6 +272,39 @@ mod tests {
         assert_eq!(point_at(&segments, 3), Some((2, 1)));
         assert_eq!(point_at(&segments, 6), Some((4, 1)));
         assert_eq!(point_at(&segments, 99), Some((4, 1)));
+    }
+
+    #[test]
+    fn ranges_clamp_to_the_text_and_its_char_boundaries() {
+        // á: bytes 0..2, é: 2..4, 😀: 4..8.
+        let text = "áé😀";
+        assert_eq!(clamp_range_to_text(text, 1..3), 0..4);
+        assert_eq!(clamp_range_to_text(text, 3..5), 2..8);
+        assert_eq!(clamp_range_to_text(text, 5..99), 4..8);
+        assert_eq!(clamp_range_to_text(text, 99..99), 8..8);
+        assert_eq!(clamp_range_to_text(text, 5..2), 2..8, "reversed names the same span");
+        assert_eq!(clamp_range_to_text("", 3..5), 0..0);
+        assert_eq!(clamp_offset_to_text(text, 3), 2);
+        assert_eq!(clamp_offset_to_text(text, 99), 8);
+        // A collapsed caret inside a char snaps down to its start and stays collapsed; only
+        // offsets the old text made mid-char in the new one are affected.
+        assert_eq!(clamp_range_to_text(text, 1..1), 0..0);
+        assert_eq!(clamp_range_to_text(text, 3..3), 2..2);
+        assert_eq!(clamp_range_to_text(text, 6..6), 4..4);
+        assert_eq!(clamp_range_to_text(text, 2..2), 2..2, "a caret on a boundary is untouched");
+        assert_eq!(clamp_range_to_text(text, 99..99), 8..8, "a caret past the end is the end");
+        // Every stale offset pair yields a range the text can actually be sliced by.
+        for a in 0..12 {
+            for b in 0..12 {
+                let r = clamp_range_to_text(text, a..b);
+                assert!(
+                    r.start <= r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end),
+                    "{a}..{b} -> {r:?}"
+                );
+                assert!(a != b || r.is_empty(), "a caret stays a caret: {a}..{b} -> {r:?}");
+                let _ = &text[r];
+            }
+        }
     }
 
     #[test]

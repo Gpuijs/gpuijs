@@ -7,6 +7,7 @@ license = "MIT"
 [dependencies]
 anyhow = "1.0.104"
 futures = "0.3.34"
+flate2 = "1.1"
 gpui = "=0.2.2"
 image = { version = "0.25", default-features = false }
 lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["into_owned"] }
@@ -32,6 +33,8 @@ opt-level = 1
 
 [dev-dependencies]
 taffy = "=0.9.0"
+# tests/scroll_limit.rs drives a real Div through gpui's test window.
+gpui = { version = "=0.2.2", features = ["test-support"] }
 
 # Vendored copies with small fixes, each marked "gpuijs patch" in the source:
 # - taffy: clamp a flex item's definite cross size by min/max before measuring it, and keep gaps
@@ -50,7 +53,13 @@ taffy = "=0.9.0"
 #   opacity and transforms, painting a translucent or transformed element with children offscreen
 #   and compositing it once, nested up to three deep, on macOS (scene.rs, window.rs, elements/div.rs,
 #   platform/mac/metal_renderer.rs, shaders.metal); scroll containers reach content their
-#   children overflow visibly, such as a table's columns (elements/div.rs, window.rs, taffy.rs);
+#   children overflow visibly, such as a table's columns, and measure content from the
+#   content-box origin so host overlay canvases at the padding corner don't inflate the
+#   scrollable size by the padding, sharing those Taffy-resolved padding/border widths
+#   with the scroll limit so percent padding and borders don't leave the end of the
+#   content unreachable, and deciding scrollability from the unrounded layout extents
+#   so device-pixel rounding of the snapped widths at a fractional scale doesn't give
+#   an exactly-fitting panel a phantom scroll limit (elements/div.rs, window.rs, taffy.rs);
 #   CSS `backdrop-filter: blur()` on macOS: what is behind a box is downsampled, blurred and drawn
 #   back under its background (style.rs, scene.rs, window.rs, elements/div.rs,
 #   platform/mac/metal_renderer.rs, shaders.metal); window visibility (`is_window_visible`,

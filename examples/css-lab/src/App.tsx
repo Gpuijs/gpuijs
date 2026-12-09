@@ -1,7 +1,7 @@
 // One page per area of CSS, opened by path (/box, /text...; ROUTE=/text in gpuijs). Each cell names
 // the feature it shows, so a difference against the browser points straight at a property.
 import type { CSSProperties, ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import './lab.css';
 
@@ -97,6 +97,24 @@ function TransitionCase() {
   return <div className={`transition-dot ${moved ? 'moved' : ''}`} />;
 }
 
+function PrescrolledStickyCase() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (ref.current) ref.current.scrollTop = 40;
+    }, 100);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div ref={ref} style={{ background: '#e5e7eb', width: '100%', height: 64, overflow: 'auto' }}>
+      <div style={{ position: 'sticky', top: 0, zIndex: 1, background: '#111827', color: '#fff', fontSize: 11 }}>sticky header</div>
+      <div style={{ height: 120, background: 'linear-gradient(#fde68a,#f87171)' }}>
+        <div style={{ marginTop: 32, fontSize: 11 }}>scrolled-under content</div>
+      </div>
+    </div>
+  );
+}
+
 const lorem = 'The quick brown fox jumps over the lazy dog near the riverbank at dawn.';
 const items = (n: number, s?: (i: number) => CSSProperties) =>
   Array.from({ length: n }, (_, i) => (
@@ -109,6 +127,24 @@ const box = (s: CSSProperties, children?: ReactNode) => (
 );
 
 const pages: Record<string, ReactNode> = {
+  probe: (
+    <>
+      <Cell name="rgba .5 over white">{box({ background: '#fff' }, <div style={{ height: '100%', background: 'rgba(37,99,235,.5)' }} />)}</Cell>
+      <Cell name="rgba .5 over black">{box({ background: '#000' }, <div style={{ height: '100%', background: 'rgba(255,255,255,.5)' }} />)}</Cell>
+      <Cell name="opaque over black">{box({ background: '#000' }, <div style={{ height: '100%', background: '#2563eb' }} />)}</Cell>
+      <Cell name="rgba over linear">{box({ background: 'linear-gradient(90deg,#111,#fff)' }, <div style={{ height: '100%', background: 'rgba(37,99,235,.5)' }} />)}</Cell>
+      <Cell name="repeating-linear only" s={{ background: 'repeating-linear-gradient(90deg,#111 0 8px,#fff 8px 16px)' }} />
+      <Cell name="box-shadow simple" s={{ boxShadow: '0 4px 10px rgba(0,0,0,.35)' }} />
+      <Cell name="shadow blur 30 opaque" s={{ boxShadow: '0 0 30px #000' }} />
+      <Cell name="shadow blur 10 down" s={{ boxShadow: '0 20px 10px #000' }} />
+      <Cell name="box-shadow offset color" s={{ boxShadow: '8px 8px 0 #ef4444' }} />
+      <Cell name="shadow spread only" s={{ boxShadow: '0 0 0 6px #f97316' }} />
+      <Cell name="outline solid" s={{ outline: '3px solid #ef4444', outlineOffset: 2 }} />
+      <Cell name="outline dashed offset" s={{ outline: '3px dashed #dc2626', outlineOffset: 4 }} />
+      <Cell name="conic gradient" s={{ background: 'conic-gradient(#ef4444, #3b82f6, #22c55e, #ef4444)' }} />
+      <Cell name="opacity .5 child solid">{box({ background: '#000' }, <div style={{ height: '100%', background: '#2563eb', opacity: 0.5 }} />)}</Cell>
+    </>
+  ),
   box: (
     <>
       <Cell name="border solid 4px" s={{ border: '4px solid #2563eb' }} />
@@ -170,6 +206,7 @@ const pages: Record<string, ReactNode> = {
       <Cell name="sub / sup">H<sub>2</sub>O and x<sup>2</sup></Cell>
       <Cell name="inline bg + padding"><div className="lorem">a <span style={{ background: '#fde68a', padding: '2px 6px', borderRadius: 4 }}>highlighted span</span> in text that wraps along</div></Cell>
       <Cell name="mixed sizes inline"><div>small <span style={{ fontSize: 22 }}>BIG</span> small</div></Cell>
+      <Cell name="inline font-family"><div>plain <span style={{ fontFamily: 'ui-monospace, monospace' }}>mono</span> plain</div><div><span style={{ fontFamily: 'Georgia, serif' }}>serif only</span></div></Cell>
       <Cell name="inline bold/color/link"><div className="lorem">plain <b>bold</b> <span style={{ color: '#dc2626' }}>red</span> <a href="#x">a link</a></div></Cell>
       <Cell name="word-break: break-all"><div style={{ wordBreak: 'break-all', fontSize: 12 }}>Supercalifragilisticexpialidocious</div></Cell>
       <Cell name="overflow-wrap: anywhere"><div style={{ overflowWrap: 'anywhere', fontSize: 12, width: 90 }}>https://example.com/a/very/long/path</div></Cell>
@@ -252,6 +289,8 @@ const pages: Record<string, ReactNode> = {
       <Cell name="rounded-full avatar"><div style={{ width: 64, height: 64, borderRadius: 9999, overflow: "hidden", display: "flex" }}><img src="/photo.png" style={{ width: "100%", height: "100%", objectFit: "cover" }} /></div></Cell>
       <Cell name="overflow hidden + radius">{box({ overflow: 'hidden', borderRadius: 20 }, <div style={{ width: 200, height: 100, background: 'linear-gradient(45deg,#ef4444,#3b82f6)' }} />)}</Cell>
       <Cell name="overflow scroll">{box({ overflow: 'auto' }, <div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div>)}</Cell>
+      <Cell name="scrollbar thin + colors">{box({ overflow: 'auto', scrollbarWidth: 'thin', scrollbarColor: '#111827 #e5e7eb' }, <div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div>)}</Cell>
+      <Cell name="scrollbar-width none">{box({ overflow: 'auto', scrollbarWidth: 'none' }, <div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div>)}</Cell>
       <Cell name="overflow-x hidden">{box({ overflowX: 'hidden', whiteSpace: 'nowrap' }, lorem)}</Cell>
       <Cell name="overflow clip">{box({ overflow: 'clip' }, <div className="swatch" style={{ marginTop: 50 }} />)}</Cell>
       <Cell name="rotate 15deg">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'rotate(15deg)', width: 40 }} />)}</Cell>
@@ -264,6 +303,7 @@ const pages: Record<string, ReactNode> = {
       <Cell name="matrix rotate + translate">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'matrix(0.866, 0.5, -0.5, 0.866, 10, 4)', width: 44 }} />)}</Cell>
       <Cell name="matrix scale + skew">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'matrix(1.2, 0.2, 0.35, 0.9, 0, 0)', width: 44 }} />)}</Cell>
       <Cell name="sticky in scroll box">{box({ overflow: 'auto' }, <><div style={{ position: 'sticky', top: 0, background: '#111827', color: '#fff', fontSize: 11 }}>sticky header</div><div style={{ height: 120 }}>content</div></>)}</Cell>
+      <Cell name="sticky in pre-scrolled box"><PrescrolledStickyCase /></Cell>
       <Cell name="badge ::after absolute"><div className="badge demo" style={{ width: 40, height: 28 }} /></Cell>
       <Cell name="individual translate/scale" s={{ translate: '20px 6px', scale: '0.8', width: 60 }} />
       <Cell name="inset shorthand %">{box({ position: 'relative' }, <div style={{ position: 'absolute', inset: '10% 40% 10% 10%', background: '#0ea5e9' }} />)}</Cell>
@@ -278,6 +318,8 @@ const pages: Record<string, ReactNode> = {
       <Cell name="linear to right" s={{ background: 'linear-gradient(to right, #ef4444, #3b82f6)' }} />
       <Cell name="linear 45deg" s={{ background: 'linear-gradient(45deg, #f59e0b, #10b981)' }} />
       <Cell name="linear 5 stops" s={{ background: 'linear-gradient(90deg, red, orange, yellow, green, blue)' }} />
+      <Cell name="linear 10 stops" s={{ background: 'linear-gradient(90deg, #ef4444, #f97316, #f59e0b, #84cc16, #22c55e, #14b8a6, #06b6d4, #3b82f6, #8b5cf6, #ec4899)' }} />
+      <Cell name="gradient hint 25%" s={{ background: 'linear-gradient(90deg, #ef4444, 25%, #2563eb)' }} />
       <Cell name="hard stops" s={{ background: 'linear-gradient(90deg, #111 0 33%, #fff 33% 66%, #dc2626 66%)' }} />
       <Cell name="to bottom right" s={{ background: 'linear-gradient(to bottom right, #a855f7, #ec4899)' }} />
       <Cell name="transparent fade" s={{ background: 'linear-gradient(to right, #2563eb, transparent)' }} />
@@ -385,6 +427,14 @@ const pages: Record<string, ReactNode> = {
             <tr><td colSpan={2}>colspan 2</td><td rowSpan={2}>rowspan 2</td></tr>
             <tr><td>a</td><td>b</td></tr>
             <tr><td>c</td><td colSpan={2}>colspan 2</td></tr>
+          </tbody>
+        </table>
+      </Cell>
+      <Cell name="rowspan tall cell" wide>
+        <table className="t">
+          <tbody>
+            <tr><td rowSpan={2}>tall<br />cell<br />needs<br />more<br />height</td><td>short</td></tr>
+            <tr><td>short</td></tr>
           </tbody>
         </table>
       </Cell>

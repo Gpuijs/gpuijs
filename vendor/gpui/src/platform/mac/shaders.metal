@@ -1254,7 +1254,7 @@ float2x2 rotate2d(float angle) {
 // gpuijs patch: the color at `t` (0 at the start of the gradient line, 1 at its end) between the
 // gradient's stops, interpolated in its color space.
 float4 gradient_color_at(Background background, float t) {
-  uint n = clamp(background.stop_count, 2u, 8u);
+  uint n = clamp(background.stop_count, 2u, 16u);
   if (background.repeat > 0.0) {
     t = fract(t / background.repeat);
   }

@@ -114,7 +114,7 @@ Other properties jump to their end value. All of `animation-*` is supported, inc
 Unsupported CSS doesn't break anything. The declaration or rule is skipped, and the host prints a warning the first time it sees each feature:
 
 ```text
-[gpuijs] unsupported css: @font-face
+[gpuijs] unsupported css: @font-face with an http(s) src (only local files and data: urls are loaded)
 [gpuijs] unsupported css: display: Ruby
 ```
 

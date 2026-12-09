@@ -1,6 +1,6 @@
 # gpuijs
 
-React, Vue and Solid apps rendered natively by [GPUI](https://gpui.rs). The app runs under Bun on gpuijs's host nodes; a Rust host lays it out with the app's CSS (Tailwind included) and draws it on the GPU. macOS only for now.
+React, Vue and Solid apps rendered natively by [GPUI](https://gpui.rs). The app runs under Bun on gpuijs's host nodes; a Rust host lays it out with the app's CSS (Tailwind included) and draws it on the GPU. macOS and Linux.
 
 ## Install
 

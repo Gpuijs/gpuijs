@@ -13,7 +13,7 @@ use lightningcss::stylesheet::{ParserOptions, StyleAttribute};
 use lightningcss::values::color::{CssColor, RGBA};
 use static_self::IntoOwned;
 
-use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, Float, GridAreas, ListStyle, Paint, Placement, REM, TableStyle, TextCase, Ws};
+use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, Float, GridAreas, ListStyle, Paint, Placement, REM, ScrollbarWidth, TableStyle, TextCase, Ws};
 use super::{
     ACTIVE, ContainerQuery, Entry, Env, FOCUS, FOCUS_VISIBLE, HOVER, Pseudo, States, Stylesheet, media_matches,
     select, value_text,
@@ -29,6 +29,10 @@ pub struct Computed {
     pub color: Hsla,
     /// Inherited `accent-color`; `None` is `auto`.
     pub accent: Option<Hsla>,
+    /// Inherited `scrollbar-width`.
+    pub scrollbar_width: ScrollbarWidth,
+    /// Inherited `scrollbar-color` as (thumb, track); `None` is `auto`.
+    pub scrollbar_color: Option<(Hsla, Hsla)>,
     /// Inherited inline base direction.
     pub rtl: bool,
     /// `text-transform` for the text directly inside it.
@@ -102,6 +106,11 @@ pub struct Computed {
     pub order: i32,
     /// A text field's `::placeholder` color.
     pub placeholder: Option<Hsla>,
+    /// `::selection`'s (text color, background) for selected text in this subtree, inherited
+    /// like `color`; `None` is the platform highlight. When a rule matched, the text color is
+    /// `Some` (the rule's, or the element's when it sets none) and the background is the rule's
+    /// or an ancestor rule's, when any sets one.
+    pub selection: Option<(Option<Hsla>, Option<Hsla>)>,
     /// A dialog's `::backdrop` box, which a modal one covers the page with.
     pub backdrop_box: Option<Rc<Computed>>,
 }
@@ -174,6 +183,10 @@ struct Inherited {
     containers: Rc<Vec<(u64, Vec<String>)>>,
     color: Hsla,
     accent: Option<Hsla>,
+    scrollbar_width: ScrollbarWidth,
+    scrollbar_color: Option<(Hsla, Hsla)>,
+    /// `::selection` colors in scope; see `Computed::selection`.
+    selection: Option<(Option<Hsla>, Option<Hsla>)>,
     rtl: bool,
     case: TextCase,
     ws: Ws,
@@ -235,6 +248,9 @@ impl Inherited {
             && self.containers == other.containers
             && self.color == other.color
             && self.accent == other.accent
+            && self.scrollbar_width == other.scrollbar_width
+            && self.scrollbar_color == other.scrollbar_color
+            && self.selection == other.selection
             && self.rtl == other.rtl
             && self.case == other.case
             && self.ws == other.ws
@@ -259,6 +275,10 @@ struct MemoKey {
     vars: usize,
     color: [u32; 4],
     accent: Option<[u32; 4]>,
+    scrollbar_width: ScrollbarWidth,
+    scrollbar_color: Option<([u32; 4], [u32; 4])>,
+    /// The inherited `::selection` colors: a cascade passes them down, so they key it.
+    selection: Option<(Option<[u32; 4]>, Option<[u32; 4]>)>,
     rtl: bool,
     case: TextCase,
     ws: Ws,
@@ -388,6 +408,9 @@ pub fn restyle_in_place(
         containers: Rc::default(),
         color: black(),
         accent: None,
+        scrollbar_width: ScrollbarWidth::Auto,
+        scrollbar_color: None,
+        selection: None,
         rtl: false,
         case: TextCase::None,
         ws: Ws::Collapse,
@@ -665,7 +688,7 @@ impl Walk<'_> {
         let node = self.tree.get(id);
         let mut base = Vec::new();
         let mut stateful = Vec::new();
-        let mut pseudo: [Vec<&Entry>; 4] = Default::default();
+        let mut pseudo: [Vec<&Entry>; 5] = Default::default();
         for e in self
             .sheet
             .candidates(&node.tag, node.props.id.as_deref(), &node.classes)
@@ -801,6 +824,8 @@ impl Walk<'_> {
         let computed = Computed {
             color: inherited.color,
             accent: inherited.accent,
+            scrollbar_width: inherited.scrollbar_width,
+            scrollbar_color: inherited.scrollbar_color,
             rtl: inherited.rtl,
             case: inherited.case,
             ws: inherited.ws,
@@ -842,6 +867,7 @@ impl Walk<'_> {
             bg_layers,
             order,
             placeholder: None,
+            selection: inherited.selection,
             backdrop_box: None,
         };
         let mut computed = computed;
@@ -860,6 +886,24 @@ impl Walk<'_> {
         let backdrop = &pseudo[Pseudo::Backdrop as usize];
         computed.backdrop_box = (node.tag == "dialog" && !backdrop.is_empty())
             .then(|| Rc::new(generated(self.memo_cascade(backdrop, &None, &inherited))));
+        // `::selection` inherits into the subtree, as a browser's does: a rule on an ancestor
+        // styles selected text below it. Its color defaults to this element's (the cascade's
+        // inherited color when the rule sets none); its background keeps an ancestor rule's
+        // when this rule sets none. shortcut: the two properties don't merge per-property —
+        // a nested rule that sets only a background resets the text color to the element's.
+        let selection = &pseudo[Pseudo::Selection as usize];
+        if !selection.is_empty() {
+            let c = self.memo_cascade(selection, &None, &inherited);
+            let bg = c
+                .style
+                .background
+                .as_ref()
+                .and_then(|f| f.color())
+                .and_then(|b| b.solid_color())
+                .or_else(|| inherited.selection.and_then(|s| s.1));
+            inherited.selection = Some((Some(c.inherited.color), bg));
+            computed.selection = inherited.selection;
+        }
         out.insert(id, Rc::new(computed));
         // Generated boxes inherit from the element, so they cascade after it.
         for (kind, entries) in [Pseudo::Before, Pseudo::After].into_iter().zip(&pseudo) {
@@ -913,6 +957,11 @@ impl Walk<'_> {
             vars: Rc::as_ptr(&parent.vars) as usize,
             color: hsla_bits(parent.color),
             accent: parent.accent.map(hsla_bits),
+            scrollbar_width: parent.scrollbar_width,
+            scrollbar_color: parent.scrollbar_color.map(|(t, b)| (hsla_bits(t), hsla_bits(b))),
+            selection: parent
+                .selection
+                .map(|(fg, bg)| (fg.map(hsla_bits), bg.map(hsla_bits))),
             rtl: parent.rtl,
             case: parent.case,
             ws: parent.ws,
@@ -1015,6 +1064,8 @@ impl Walk<'_> {
             color: parent.color,
             parent_color: parent.color,
             accent: parent.accent,
+            scrollbar_width: parent.scrollbar_width,
+            scrollbar_color: parent.scrollbar_color,
             rtl: parent.rtl,
             vw: self.env.width,
             vh: self.env.height,
@@ -1031,6 +1082,9 @@ impl Walk<'_> {
         let field_grows = b.field_grows;
         let transition = b.transition();
         let animation = b.animation();
+        // Before the tuple below reads `gradient_mid`: finalizing the layers can refresh it
+        // (a `background-color` written after `background-image` still composites under it).
+        let bg_layers = b.bg_layers().into();
         let (bg, gradient_mid, fit, float, clip_polygon, fixed, sticky, app_region) = (
             b.bg,
             b.gradient_mid,
@@ -1048,7 +1102,6 @@ impl Walk<'_> {
         let presentation = std::mem::take(&mut b.presentation);
         let grid_areas = b.grid_areas.take();
         let (image, order, list, table, text_shadow) = (b.image, b.order, b.list.clone(), b.table, b.text_shadow);
-        let bg_layers = b.bg_layers().into();
         let border_sides = b.border_sides();
         let mask_image = b
             .mask_url
@@ -1127,6 +1180,9 @@ impl Walk<'_> {
                 containers: Rc::default(),
                 color: ctx.color,
                 accent: ctx.accent,
+                scrollbar_width: ctx.scrollbar_width,
+                scrollbar_color: ctx.scrollbar_color,
+                selection: parent.selection,
                 rtl: ctx.rtl,
                 case: ctx.case,
                 ws: ctx.ws,
@@ -1164,6 +1220,8 @@ fn generated(c: Cascaded) -> Computed {
     Computed {
         color: c.inherited.color,
         accent: c.inherited.accent,
+        scrollbar_width: c.inherited.scrollbar_width,
+        scrollbar_color: c.inherited.scrollbar_color,
         rtl: c.inherited.rtl,
         case: c.inherited.case,
         ws: c.inherited.ws,
@@ -1205,6 +1263,7 @@ fn generated(c: Cascaded) -> Computed {
         bg_layers: c.bg_layers,
         order: c.order,
         placeholder: None,
+        selection: c.inherited.selection,
         backdrop_box: None,
     }
 }
@@ -1280,10 +1339,14 @@ fn resolve<'a>(
             }
             // Unknown to lightningcss, so not an unparsed `var()` either: Tailwind's `before:` and
             // `after:` give `content: var(--tw-content)`, and `tabular-nums` a list of `var()`s.
+            // `scrollbar-width`/`scrollbar-color` (`scrollbar-color: var(--border) transparent`)
+            // get their `var()`s substituted here too, as every other property's are.
             Property::Custom(c)
                 if matches!(
                     c.name.as_ref(),
-                    "content"
+                    "scrollbar-width"
+                        | "scrollbar-color"
+                        | "content"
                         | "font-variant-numeric"
                         | "font-feature-settings"
                         | "object-fit"

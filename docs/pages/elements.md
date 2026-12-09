@@ -21,14 +21,14 @@ Text children are drawn by GPUI's text system, with system fonts.
 
 **Paragraphs.** A run of text and plain inline elements (`span`, `strong`, `em`, `a`, `code` and so on) becomes one wrapped paragraph. Inline elements inside it can change `color`, `font-weight`, `font-style` and `text-decoration` (underline, line-through), and those changes become styled runs within the paragraph.
 
-> [!WARNING]
-> Changing `font-size` or `font-family` on inline text **inside** a paragraph isn't supported yet. The run keeps the paragraph's font, and gpuijs logs a warning once. Put differently sized text in its own block, or use flex: `<p className="flex items-baseline gap-1">`.
+> [!NOTE]
+> An inline element with its own `font-size` or `font-family` is laid out as its own inline boxes, at that size and font, rather than as runs of the paragraph. Inside `contenteditable` content it keeps the paragraph's font instead, so the caret and selection stay accurate.
 
 **Inline boxes.** An inline element that's more than styled text (it has a click handler, a background or `:hover` styles, or contains an input or image) makes its line a wrapping row of boxes. Inline boxes don't break across lines.
 
 **White space** collapses as in CSS. `white-space: pre`, `pre-wrap`, `pre-line`, `nowrap` and `break-spaces` are honoured, along with `text-overflow: ellipsis`, `-webkit-line-clamp`, `overflow-wrap`, `word-break`, `letter-spacing`, `text-transform` and `text-align`.
 
-**Fonts** come from the system. `font-family` lists are matched against installed font names. `-apple-system`, `BlinkMacSystemFont` and `system-ui` map to the system UI font (San Francisco). `@font-face` isn't supported yet: the rule is skipped and a warning is logged.
+**Fonts** come from the system and from `@font-face`. `font-family` lists are matched against installed font names. `-apple-system`, `BlinkMacSystemFont` and `system-ui` map to the system UI font (San Francisco). An `@font-face` registers its font file (a local path, a `file:` URL or a `data:` URL; `http(s)` fonts aren't fetched) before the next restyle, under the family name inside the file — so the `@font-face` name and the file's own name must agree, and a face that fails to load is logged once and skipped. `woff` (1.0) fonts are decompressed first; `woff2` is not supported, and the next `src` is tried.
 
 ## Images
 
@@ -68,7 +68,7 @@ A video is letterboxed in its box (`object-fit: contain`) and is 300×150 until 
 | --- | --- |
 | `<input>` (text-like types) | A native single-line text field. Typing is handled natively and reported with `onChange`. |
 | `<input type="checkbox">`, `<input type="radio">` | A styleable box. A click toggles it and fires `onChange`, as in a browser. `:checked` matches. |
-| `<textarea>` | The same native field as `<input>`, so it's single-line for now. |
+| `<textarea>` | A native multiline text field. Lines wrap, Enter inserts a newline, and `rows`/`cols` size it. |
 | `<select>` + `<option>` / `<optgroup>` | Shows the chosen option. A click opens an option list over the window, and picking one fires `onChange`. |
 | `<button>` | A box. Submit buttons submit their form. |
 | `<label>` | Clicking it toggles its checkbox or radio, or focuses its text field. |
@@ -94,7 +94,7 @@ An element with `contentEditable` (or `contenteditable="true"`/`"plaintext-only"
 
 Typing, Backspace, Delete (with Option for a word, ⌘ for the line), Enter (a new block; Shift+Enter a `<br>`), the arrow keys, Home/End, ⌘A, and copy, cut and paste each fire a `beforeinput` with the browser's `inputType`. If no listener cancels it, the edit is made, then `input` fires (React's `onInput`). ⌘Z, ⌘B, ⌘I and ⌘U only fire `beforeinput` (`historyUndo`, `formatBold`...), as editors handle those themselves. Input methods (Japanese, Chinese, accents) fire composition events.
 
-The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are real, and work for nodes a library made as well as React's. The window draws the caret and the selected text.
+The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are real, and work for nodes a library made as well as React's. The window draws the caret and the selected text, in the colors `::selection` sets.
 
 - The clipboard is the system's for plain text. HTML copied in the app is pasted back as HTML, but text pasted from elsewhere arrives as `text/plain` only, and the default paste inserts plain text.
 - `range.getBoundingClientRect()` returns the box of the element containing the range's start, not the text's own lines. A toolbar that floats over the selected words sits over its block instead.
@@ -102,11 +102,11 @@ The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are rea
 
 ## Tables
 
-`<table>`, `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<th>`, `<td>` and `<caption>` lay out like a browser table. The table becomes a grid with one track per column, and columns size to their content. `colspan` works. `rowspan` isn't supported, and row-level `:hover` styles don't apply.
+`<table>`, `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<th>`, `<td>` and `<caption>` lay out like a browser table. The table becomes a grid with one track per column, and columns size to their content. `colspan` and `rowspan` work: a spanning cell covers its rows or columns, growing them when its content needs more room (`rowspan="0"` spans to the end of its row group, and spans are clipped at the group boundary). Row-level `:hover` styles don't apply.
 
 ## Generated content
 
-`::before` and `::after` with a string `content` generate a box, styled from the element's rules. Counters, `attr()` and image content generate nothing. Other pseudo-elements (`::placeholder`, `::selection`, `::marker`, `::-webkit-scrollbar`) have no box to style and are skipped.
+`::before` and `::after` with a string `content` generate a box, styled from the element's rules. Counters, `attr()` and image content generate nothing. `::placeholder` takes its `color` on an empty text field, and `::selection` colors selected text in fields and editable content. Other pseudo-elements (`::marker`, `::-webkit-scrollbar`) have no box to style and are skipped.
 
 ## Links
 
