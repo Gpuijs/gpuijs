@@ -16,6 +16,12 @@ use lightningcss::media_query::{
     MediaType, Operator, Qualifier, QueryFeature,
 };
 use lightningcss::properties::Property;
+use lightningcss::properties::font::{
+    AbsoluteFontWeight, FontFamily as CssFontFamily, FontWeight as CssFontWeight,
+};
+use lightningcss::rules::font_face::{
+    FontFaceProperty, FontFaceRule, FontFormat, FontStyle as CssFaceStyle, Source,
+};
 use lightningcss::rules::keyframes::{KeyframeSelector, KeyframesName};
 use lightningcss::rules::supports::SupportsCondition;
 use lightningcss::rules::{CssRule, CssRuleList};
@@ -87,6 +93,19 @@ pub struct Registered {
     pub initial: Option<String>,
 }
 
+/// One `@font-face` face named by a stylesheet: the family CSS asks for, the first loadable
+/// `url()` in its `src` (`local()` and eot/svg formats are skipped), and its weight/style
+/// descriptors. Registering matches on the font file's own family/weight/style, so a family
+/// that differs from the file's internal name cannot be matched (see `render::register_fonts`).
+#[derive(Clone, PartialEq, Debug)]
+pub struct FontFace {
+    pub family: String,
+    pub src: String,
+    /// The descriptor's weight (the low end of a range); the file's own weight is what matches.
+    pub weight: Option<f32>,
+    pub style: Option<gpui::FontStyle>,
+}
+
 /// What `@media` queries are evaluated against.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Env {
@@ -111,6 +130,8 @@ pub struct Stylesheet {
     pub reads_siblings: bool,
     /// `@keyframes` by name: (offset in 0..=1, declarations), sorted by offset.
     pub keyframes: HashMap<String, Vec<(f32, DeclarationBlock<'static>)>>,
+    /// `@font-face` faces, in source order, without duplicates.
+    pub fonts: Vec<FontFace>,
 }
 
 const UA_CSS: &str = include_str!("../ua.css");
@@ -256,7 +277,13 @@ impl Stylesheet {
                     // The last definition of a name wins, as in CSS.
                     self.keyframes.insert(name, frames);
                 }
-                CssRule::FontFace(_) => warn_once("@font-face"),
+                CssRule::FontFace(rule) => {
+                    if let Some(face) = font_face(rule)
+                        && !self.fonts.contains(&face)
+                    {
+                        self.fonts.push(face);
+                    }
+                }
                 _ => {}
             }
         }
@@ -354,6 +381,69 @@ impl Stylesheet {
             .chain(std::iter::once(&self.universal))
             .flatten()
             .map(|&i| &self.entries[i])
+    }
+}
+
+/// The face a `@font-face` rule names, or none when it has no family or no loadable `url()`.
+fn font_face(rule: &FontFaceRule) -> Option<FontFace> {
+    let (mut family, mut src, mut weight, mut style) = (None, None, None, None);
+    for property in &rule.properties {
+        match property {
+            FontFaceProperty::FontFamily(CssFontFamily::FamilyName(name)) => {
+                family = Some(css_text(name).trim_matches(['"', '\'']).to_owned());
+            }
+            FontFaceProperty::Source(sources) => {
+                if src.is_none() {
+                    // Embedded OpenType and SVG fonts are the ones gpui cannot load.
+                    src = sources.iter().find_map(|source| match source {
+                        Source::Url(url) if supported_format(&url.format) => {
+                            Some(url.url.url.to_string())
+                        }
+                        _ => None,
+                    });
+                }
+            }
+            FontFaceProperty::FontWeight(w) => {
+                // A range (`100 900`) registers the one file it names; keep its low end.
+                weight = match &w.0 {
+                    CssFontWeight::Absolute(AbsoluteFontWeight::Weight(v)) => Some(*v),
+                    CssFontWeight::Absolute(AbsoluteFontWeight::Normal) => Some(400.0),
+                    CssFontWeight::Absolute(AbsoluteFontWeight::Bold) => Some(700.0),
+                    _ => weight,
+                };
+            }
+            FontFaceProperty::FontStyle(s) => {
+                style = Some(match s {
+                    CssFaceStyle::Normal => gpui::FontStyle::Normal,
+                    CssFaceStyle::Italic => gpui::FontStyle::Italic,
+                    CssFaceStyle::Oblique(_) => gpui::FontStyle::Oblique,
+                });
+            }
+            _ => {}
+        }
+    }
+    Some(FontFace {
+        family: family?,
+        src: src?,
+        weight,
+        style,
+    })
+}
+
+fn supported_format(format: &Option<FontFormat>) -> bool {
+    match format {
+        None
+        | Some(
+            FontFormat::WOFF
+            | FontFormat::WOFF2
+            | FontFormat::TrueType
+            | FontFormat::OpenType
+            | FontFormat::Collection,
+        ) => true,
+        Some(FontFormat::String(s)) => {
+            !s.eq_ignore_ascii_case("embedded-opentype") && !s.eq_ignore_ascii_case("svg")
+        }
+        Some(_) => false,
     }
 }
 

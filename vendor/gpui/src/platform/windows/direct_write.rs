@@ -317,6 +317,8 @@ impl DirectWriteState {
                 .CreateFontCollectionFromFontSet(&set)?
         };
         self.custom_font_collection = collection;
+        // gpuijs patch: families looked up before these fonts arrived are looked up again.
+        self.font_selections.clear();
 
         Ok(())
     }

@@ -1,7 +1,7 @@
 //! Tree + computed styles -> gpui elements, rebuilt on every render.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::ops::Range;
 use std::os::unix::net::UnixStream;
@@ -317,6 +317,9 @@ pub struct Root {
     bridge: Bridge,
     /// Fonts' `1ch` as a fraction of their size (`None`: not installed), looked up as the cascade asks.
     font_ch: RefCell<HashMap<String, Option<f32>>>,
+    /// `@font-face` srcs this window already tried to register, so a re-parsed stylesheet
+    /// (injected `<style>`s restyle from the app sheet) never loads or adds the same font twice.
+    fonts_loaded: HashSet<String>,
     inputs: IdMap<Input>,
     /// `<canvas>` pixels, as JS last sent them.
     canvases: IdMap<Arc<RenderImage>>,
@@ -448,7 +451,7 @@ impl Root {
                         .detach();
                     }
                     // Between frames: `*` keeps it out of the next frame's total.
-                    gpui::profile::time("apply*", || root.handle(msg));
+                    gpui::profile::time("apply*", || root.handle(msg, cx));
                     if sync {
                         cx.notify();
                     }
@@ -551,6 +554,7 @@ impl Root {
             env: None,
             bridge,
             font_ch: RefCell::default(),
+            fonts_loaded: HashSet::default(),
             inputs: IdMap::default(),
             canvases: IdMap::default(),
             stale_images: Vec::new(),
@@ -699,12 +703,45 @@ impl Root {
         self.changes.all = true;
     }
 
-    fn handle(&mut self, msg: Msg) {
+    /// Registers the sheet's `@font-face` faces not loaded yet, before the next restyle shapes
+    /// text with them. gpui matches a family on the font file's internal name, its weight and
+    /// its style within the family, so registration is just feeding it the bytes: a `@font-face`
+    /// family that differs from the file's own name (allowed in CSS) cannot be aliased here.
+    fn register_fonts(&mut self, cx: &gpui::App) {
+        let faces = self.sheet.fonts.clone();
+        let text = cx.text_system();
+        for face in faces {
+            if !self.fonts_loaded.insert(face.src.clone()) {
+                continue;
+            }
+            let Some(bytes) = font_bytes(&face.src) else {
+                continue;
+            };
+            if let Err(e) = text.add_fonts(vec![std::borrow::Cow::Owned(bytes)]) {
+                warn_once(&format!(
+                    "@font-face {} could not be loaded: {e}",
+                    face.family
+                ));
+                continue;
+            }
+            // A family asked about before this face arrived was cached as missing.
+            self.font_ch.borrow_mut().remove(&face.family);
+            if !text.all_font_names().iter().any(|n| n == &face.family) {
+                warn_once(&format!(
+                    "@font-face family `{}` differs from the font file's own name, so `font-family: {}` cannot match it",
+                    face.family, face.family
+                ));
+            }
+        }
+    }
+
+    fn handle(&mut self, msg: Msg, cx: &mut gpui::App) {
         match msg {
             Msg::Css { text } => match Stylesheet::parse(&text) {
                 Ok(sheet) => {
                     self.app_sheet = sheet;
                     self.restyle_sheets();
+                    self.register_fonts(cx);
                 }
                 Err(e) => eprintln!("[gpuijs] stylesheet rejected: {e:#}"),
             },
@@ -721,6 +758,7 @@ impl Root {
                     }
                     _ => self.restyle_sheets(),
                 }
+                self.register_fonts(cx);
             }
             Msg::Sync => {}
             Msg::Settled => self.bridge.settled(),
@@ -4193,7 +4231,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, layer_z, reported_padding, z_priority};
+    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, font_bytes, layer_z, reported_padding, z_priority};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
 
@@ -4368,6 +4406,20 @@ mod tests {
     fn file_urls_decode_to_local_paths() {
         assert_eq!(file_url_path("file:///tmp/a%20b.svg"), Some(std::path::PathBuf::from("/tmp/a b.svg")));
         assert_eq!(file_url_path("https://example.test/x.svg"), None);
+    }
+
+    #[test]
+    fn font_bytes_load_data_and_file_urls_only() {
+        assert_eq!(font_bytes("data:font/ttf;base64,YWJj").unwrap(), b"abc");
+        assert_eq!(font_bytes("data:,a%20b").unwrap(), b"a b");
+        assert!(font_bytes("https://example.test/font.woff2").is_none(), "no http client");
+        // A file: url, as css_asset resolves plain paths too (see its own tests elsewhere).
+        let path = std::env::temp_dir().join(format!("gpuijs font {}.ttf", std::process::id()));
+        std::fs::write(&path, b"font bytes").unwrap();
+        let url = format!("file://{}", path.display().to_string().replace(' ', "%20"));
+        assert_eq!(font_bytes(&url).unwrap(), b"font bytes");
+        std::fs::remove_file(path).unwrap();
+        assert!(font_bytes("file:///gpuijs-no-such-font.ttf").is_none());
     }
 
     #[test]
@@ -4690,6 +4742,36 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
         out.extend_from_slice(&n.to_be_bytes()[1..chunk.len()]);
     }
     Some(out)
+}
+
+/// A `@font-face` `src` url() as font bytes: a `data:` URL's, or a local file's (see `css_asset`:
+/// under public/, else as a path, relative ones against the host's working directory).
+// shortcut: http(s) fonts aren't fetched: gpui's client here is the null one, and no other
+// blocking client is in the dependency tree.
+fn font_bytes(src: &str) -> Option<Vec<u8>> {
+    if let Some(url) = src.strip_prefix("data:") {
+        let (head, body) = url.split_once(',')?;
+        let bytes = match head.strip_suffix(";base64") {
+            Some(_) => decode_base64(body),
+            None => Some(percent_decode(body)),
+        };
+        return bytes.or_else(|| {
+            warn_once("@font-face data: url that cannot be decoded");
+            None
+        });
+    }
+    if src.starts_with("http://") || src.starts_with("https://") {
+        warn_once("@font-face with an http(s) src (only local files and data: urls are loaded)");
+        return None;
+    }
+    let path = file_url_path(src).or_else(|| css_asset(src))?;
+    match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            warn_once(&format!("@font-face could not be read: {}: {e}", path.display()));
+            None
+        }
+    }
 }
 
 /// A CSS `url()` as a local file, as JS's `assetPath` resolves `<img src>`: root-relative URLs are

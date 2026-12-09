@@ -54,7 +54,7 @@ Inline text can't change `font-size` or `font-family` inside a paragraph yet (lo
 
 ### Web fonts don't load
 
-`@font-face` isn't supported yet. Install the font on the system, or use the system font stack.
+A `@font-face` with an `http(s)` `src` isn't fetched (local files and `data:` URLs are). Host the font locally, bundle it under `public/`, or install the font on the system. The `@font-face` family name must also match the name inside the font file.
 
 ### An element with `position: sticky` scrolls away
 

@@ -209,6 +209,9 @@ impl MacTextSystemState {
             })
             .collect::<Result<Vec<_>>>()?;
         self.memory_source.add_fonts(fonts.into_iter())?;
+        // gpuijs patch: families looked up before these fonts arrived are looked up again.
+        self.font_ids_by_font_key.clear();
+        self.font_selections.clear();
         Ok(())
     }
 

@@ -203,6 +203,8 @@ impl CosmicTextSystemState {
                 }
             }
         }
+        // gpuijs patch: families looked up before these fonts arrived are looked up again.
+        self.font_ids_by_family_cache.clear();
         Ok(())
     }
 

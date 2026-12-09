@@ -28,7 +28,7 @@ Text children are drawn by GPUI's text system, with system fonts.
 
 **White space** collapses as in CSS. `white-space: pre`, `pre-wrap`, `pre-line`, `nowrap` and `break-spaces` are honoured, along with `text-overflow: ellipsis`, `-webkit-line-clamp`, `overflow-wrap`, `word-break`, `letter-spacing`, `text-transform` and `text-align`.
 
-**Fonts** come from the system. `font-family` lists are matched against installed font names. `-apple-system`, `BlinkMacSystemFont` and `system-ui` map to the system UI font (San Francisco). `@font-face` isn't supported yet: the rule is skipped and a warning is logged.
+**Fonts** come from the system and from `@font-face`. `font-family` lists are matched against installed font names. `-apple-system`, `BlinkMacSystemFont` and `system-ui` map to the system UI font (San Francisco). An `@font-face` registers its font file (a local path, a `file:` URL or a `data:` URL; `http(s)` fonts aren't fetched) before the next restyle, under the family name inside the file — so the `@font-face` name and the file's own name must agree, and a face that fails to load is logged once and skipped.
 
 ## Images
 

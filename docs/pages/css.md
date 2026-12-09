@@ -27,7 +27,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `@layer` | Yes |
 | `@keyframes` | Yes. The last definition of a name wins. |
 | `@property` | Yes |
-| `@font-face` | Not yet (skipped with a warning). Fonts come from the system. |
+| `@font-face` | Yes, for local fonts. The first loadable `url()` in `src` is registered with the text system before the next restyle: a file path or `file:` URL (resolved as for CSS `url()` images: under `public/`, else as a path), or a `data:` URL. `local()` sources and `embedded-opentype`/`svg` formats are skipped; `http(s)` fonts aren't fetched. The `font-family` name must match the font file's own family name — a renamed face can't be aliased — and weight/style come from the file, matched within the family as usual. Faces in `<svg>` markup don't apply. |
 | `@page`, `@counter-style`, `@namespace` | No |
 
 ## Selectors
@@ -192,11 +192,10 @@ These parse without a warning but change nothing. Most have no effect in gpuijs,
 
 The main things missing, in rough order of how often apps hit them:
 
-1. `@font-face` web fonts.
-2. `position: sticky`.
-3. Changing font size or family within a paragraph's inline text.
-4. `rowspan` in tables.
-5. Real 3D transforms and singular `matrix()` transforms.
-6. Gradients with more than eight stops, and color interpolation hints.
-7. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
-8. `::placeholder`, `::selection` and scrollbar styling.
+1. `position: sticky`.
+2. Changing font size or family within a paragraph's inline text.
+3. `rowspan` in tables.
+4. Real 3D transforms and singular `matrix()` transforms.
+5. Gradients with more than eight stops, and color interpolation hints.
+6. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
+7. `::placeholder`, `::selection` and scrollbar styling.

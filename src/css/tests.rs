@@ -2279,3 +2279,59 @@ fn modal_dialogs_match_modal_and_carry_their_backdrop() {
     let backdrop = out[&2].backdrop_box.as_ref().expect("::backdrop");
     assert_eq!(fill_color(&backdrop.base.background), rgb(0.0, 0.0, 1.0));
 }
+
+#[test]
+fn font_face_extracts_family_src_weight_and_style() {
+    let sheet = Stylesheet::parse(
+        r#"@font-face { font-family: "My Font"; src: url(fonts/my.woff2) format("woff2"); font-weight: 700; font-style: italic }"#,
+    )
+    .unwrap();
+    assert_eq!(sheet.fonts.len(), 1);
+    let face = &sheet.fonts[0];
+    assert_eq!(face.family, "My Font");
+    assert_eq!(face.src, "fonts/my.woff2");
+    assert_eq!(face.weight, Some(700.0));
+    assert_eq!(face.style, Some(gpui::FontStyle::Italic));
+}
+
+#[test]
+fn font_face_keeps_every_weight_and_skips_faces_without_a_loadable_url() {
+    let sheet = Stylesheet::parse(
+        r#"
+        @font-face { font-family: InterX; src: url(inter-400.woff2) format("woff2"); font-weight: 400 }
+        @font-face { font-family: InterX; src: url(inter-700.woff2) format("woff2"); font-weight: bold }
+        @font-face { font-family: Ranged; src: url(ranged.ttf); font-weight: 100 900 }
+        @font-face { font-family: NoSrc; font-weight: 400 }
+        @font-face { font-family: LocalOnly; src: local("Inter") }
+        @font-face { font-family: EotFirst; src: url(a.eot) format("embedded-opentype"), url(a.woff2) format("woff2") }
+        "#,
+    )
+    .unwrap();
+    let faces: Vec<(&str, &str, Option<f32>)> = sheet
+        .fonts
+        .iter()
+        .map(|f| (f.family.as_str(), f.src.as_str(), f.weight))
+        .collect();
+    assert_eq!(
+        faces,
+        [
+            ("InterX", "inter-400.woff2", Some(400.0)),
+            ("InterX", "inter-700.woff2", Some(700.0)),
+            ("Ranged", "ranged.ttf", Some(100.0)),
+            ("EotFirst", "a.woff2", None),
+        ]
+    );
+}
+
+#[test]
+fn font_face_survives_injection_without_duplicating() {
+    let css = r#"@font-face { font-family: Injected; src: url(injected.woff2) format("woff2") }"#;
+    let app = Stylesheet::parse(css).unwrap();
+    // Re-parsing the same text (injected sheets restyle from the app sheet) names the face once.
+    assert_eq!(app.with_injected(css).unwrap().fonts.len(), 1);
+    let more = app
+        .with_injected(r#"@font-face { font-family: Other; src: url(other.ttf) }"#)
+        .unwrap();
+    assert_eq!(more.fonts.len(), 2);
+    assert_eq!(more.fonts[1].family, "Other");
+}
