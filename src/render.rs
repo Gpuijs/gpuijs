@@ -2392,6 +2392,15 @@ impl Root {
     /// it. Sizes and ranges come from the `ScrollHandle` gpui updates in the container's own
     /// prepaint, which runs before its children's. No hitbox: wheel scrolling over the thumb
     /// scrolls the container as before.
+    ///
+    /// The canvas is laid out 0x0 at the padding-box corner, not full-size: gpui measures a
+    /// scroll container's content from its direct children's layout bounds and adds the
+    /// padding on top, so a full-size overlay canvas made a panel whose content exactly fits
+    /// scrollable by the padding (capturing wheel events that should scroll the page). A 0x0
+    /// box at the corner contributes only that corner point (clamped to the content-box
+    /// origin by the vendored div), and the frame comes from the `ScrollHandle` bounds minus
+    /// the border instead. Painting is unaffected: the canvas's overflow is visible, so its
+    /// own bounds don't mask the quads (the container's padding-box mask still does).
     fn scrollbar(&self, mut el: Stateful<Div>, id: u64, c: &Computed) -> Stateful<Div> {
         if c.scrollbar_width == ScrollbarWidth::None
             || el.style().visibility == Some(gpui::Visibility::Hidden)
@@ -2419,15 +2428,22 @@ impl Root {
         };
         let thickness = scrollbar::thickness(c.scrollbar_width);
         let paint = canvas(
-            move |bounds, _, _, _| {
+            move |bounds, layout, window, _| {
                 let offset = handle.offset();
                 let origin = (
                     f32::from(bounds.origin.x - offset.x),
                     f32::from(bounds.origin.y - offset.y),
                 );
-                let frame = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                // The canvas is 0x0 (see above), so the frame is the container's padding box:
+                // its border-box size from the handle (updated in the container's prepaint,
+                // before this child's) less the resolved border widths.
                 let view = handle.bounds().size;
-                let view = match (f32::from(view.width), f32::from(view.height)) {
+                let view = (f32::from(view.width), f32::from(view.height));
+                let frame = match window.layout_parent_edges(layout) {
+                    Some((_, border)) => scrollbar::frame_size(view, border),
+                    None => view,
+                };
+                let view = match view {
                     (0.0, _) | (_, 0.0) => frame,
                     size => size,
                 };
@@ -2446,7 +2462,7 @@ impl Root {
             },
             |_, bars, window, _| scrollbar::paint(&bars, window),
         );
-        el.child(paint.absolute().top_0().left_0().size_full())
+        el.child(paint.absolute().top_0().left_0().size_0())
     }
 
     /// A div carrying the node's own box: styles, state styles and events.

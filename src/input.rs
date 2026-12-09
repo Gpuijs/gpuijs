@@ -138,7 +138,8 @@ impl TextInput {
         if accepts_value(&self.props, &props, self.seq, &self.content) {
             self.content = props.value.clone().unwrap_or_default().into();
             // The selection was made against the old text: clamp it to the new text's length
-            // and char boundaries, or painting it could slice a multibyte char mid-way.
+            // and char boundaries, or painting it could slice a multibyte char mid-way. A
+            // collapsed caret stays collapsed (see `clamp_range_to_text`).
             self.selected_range = clamp_range_to_text(&self.content, self.selected_range.clone());
             self.marked_range = None;
             self.undo_stack.clear();
@@ -952,12 +953,18 @@ mod tests {
         assert_eq!(kept("áé😀", 1..3), 0..4, "offsets inside multibyte chars round outward");
         assert_eq!(kept("", 2..4), 0..0);
         assert_eq!(kept("áé😀", 8..8), 8..8, "a caret at the end stays a caret");
-        assert_eq!(kept("áé😀", 3..3), 2..4, "a collapsed range inside a char covers it");
+        // A collapsed caret the new text puts mid-char snaps to a boundary and stays
+        // collapsed: the next keystroke must not replace a char nobody selected.
+        assert_eq!(kept("áé😀", 1..1), 0..0);
+        assert_eq!(kept("áé😀", 3..3), 2..2);
+        assert_eq!(kept("áé😀", 6..6), 4..4);
+        assert_eq!(kept("áé😀", 99..99), 8..8);
         for new in ["", "á", "áé😀x"] {
             for a in 0..10 {
                 for b in 0..10 {
                     let r = kept(new, a..b);
                     assert!(r.start <= r.end && new.is_char_boundary(r.start) && new.is_char_boundary(r.end), "{new:?} {a}..{b} -> {r:?}");
+                    assert!(a != b || r.is_empty(), "a caret stays a caret: {new:?} {a}..{b} -> {r:?}");
                     let _ = &new[r];
                 }
             }

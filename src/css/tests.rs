@@ -246,6 +246,34 @@ fn scrollbar_width_and_color_inherit() {
 }
 
 #[test]
+fn scrollbar_width_and_color_resolve_var() {
+    // The shadcn dashboard pattern: the thumb color is a custom property defined elsewhere
+    // (`:root` here, a theme there), the track a plain keyword; both inherit down to `.c`.
+    let css = ":root { --border: #123456; --w: thin; --track: rgb(0 0 255 / 50%) } \
+               .c { scrollbar-width: var(--w); scrollbar-color: var(--border) var(--track) }";
+    let c = inner(css, "c");
+    assert_eq!(c.scrollbar_width, ScrollbarWidth::Thin);
+    let track = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 128.0 / 255.0 };
+    assert_eq!(
+        c.scrollbar_color,
+        Some((rgb(0x12 as f32 / 255.0, 0x34 as f32 / 255.0, 0x56 as f32 / 255.0).unwrap(), track.into()))
+    );
+    // A fallback resolves too, and a transparent track is a real track color.
+    let c = inner(".c { scrollbar-color: var(--missing, #0f0) transparent }", "c");
+    assert_eq!(
+        c.scrollbar_color,
+        Some((
+            rgb(0.0, 1.0, 0.0).unwrap(),
+            Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into()
+        ))
+    );
+    // An unresolvable `var()` drops the declaration, leaving the inherited initial values.
+    let c = inner(".c { scrollbar-width: var(--missing); scrollbar-color: var(--missing) red }", "c");
+    assert_eq!(c.scrollbar_width, ScrollbarWidth::Auto);
+    assert_eq!(c.scrollbar_color, None);
+}
+
+#[test]
 fn rtl_direction_makes_ellipsis_truncate_from_the_start() {
     let css = ".outer { direction: rtl } .c { text-overflow: ellipsis }";
     let s = styles(css, "outer", "c", None, WIDE);

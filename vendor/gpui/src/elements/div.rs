@@ -1398,6 +1398,21 @@ impl Element for Div {
 
         let mut child_min = point(Pixels::MAX, Pixels::MAX);
         let mut child_max = Point::default();
+        // gpuijs patch: measure the content from the content-box origin, not the border box:
+        // the scroll-max formula adds the padding back on, so a direct child sitting in the
+        // padding strip (a host overlay/probe canvas at the padding-box corner, measuring
+        // spans) would otherwise count that padding as scrollable content. Resolved through
+        // the first child's parent edges, as `layout_parent_edges` already provides.
+        let content_origin = match request_layout
+            .child_layout_ids
+            .first()
+            .and_then(|id| window.layout_parent_edges(*id))
+        {
+            Some((padding, border)) => {
+                bounds.origin + point(px(border[3] + padding[3]), px(border[0] + padding[0]))
+            }
+            None => bounds.origin,
+        };
         if let Some(handle) = self.interactivity.scroll_anchor.as_ref() {
             *handle.last_origin.borrow_mut() = bounds.origin - window.element_offset();
         }
@@ -1408,9 +1423,10 @@ impl Element for Div {
             state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
             for child_layout_id in &request_layout.child_layout_ids {
                 let child_bounds = window.layout_bounds(*child_layout_id);
-                // gpuijs patch: content before the start edge can't be scrolled to, as in CSS
-                // (Recharts' text-measuring span at `top: -20000px` gave the page 20000px more).
-                child_min = child_min.min(&child_bounds.origin.max(&bounds.origin));
+                // gpuijs patch: content before the content-box start can't be scrolled to, as
+                // in CSS (Recharts' text-measuring span at `top: -20000px` gave the page
+                // 20000px more; host canvases at the padding corner gave it the padding).
+                child_min = child_min.min(&child_bounds.origin.max(&content_origin));
                 child_max = child_max.max(&child_bounds.bottom_right());
                 // gpuijs patch: content overflowing a child visibly is scrollable too.
                 let overflow = window.layout_overflow_size(*child_layout_id);
@@ -1424,9 +1440,10 @@ impl Element for Div {
         } else {
             for child_layout_id in &request_layout.child_layout_ids {
                 let child_bounds = window.layout_bounds(*child_layout_id);
-                // gpuijs patch: content before the start edge can't be scrolled to, as in CSS
-                // (Recharts' text-measuring span at `top: -20000px` gave the page 20000px more).
-                child_min = child_min.min(&child_bounds.origin.max(&bounds.origin));
+                // gpuijs patch: content before the content-box start can't be scrolled to, as
+                // in CSS (Recharts' text-measuring span at `top: -20000px` gave the page
+                // 20000px more; host canvases at the padding corner gave it the padding).
+                child_min = child_min.min(&child_bounds.origin.max(&content_origin));
                 child_max = child_max.max(&child_bounds.bottom_right());
                 // gpuijs patch: content overflowing a child visibly is scrollable too.
                 let overflow = window.layout_overflow_size(*child_layout_id);

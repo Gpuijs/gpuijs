@@ -42,7 +42,15 @@ impl Segment {
 /// older, longer (or differently encoded) text collapses to the end instead of slicing the new
 /// text mid-char; a reversed range names the same span as its swap. Everything that splits or
 /// paints by a stored range goes through here.
+///
+/// A collapsed range (a caret) alone is the exception: rounding it outward would invent a
+/// selection over the char it lands in (and the next edit would replace text nobody selected),
+/// so it stays collapsed, snapped down to a char boundary like `clamp_offset_to_text`.
 pub fn clamp_range_to_text(text: &str, range: Range<usize>) -> Range<usize> {
+    if range.start == range.end {
+        let at = clamp_offset_to_text(text, range.start);
+        return at..at;
+    }
     let len = text.len();
     let (a, b) = (range.start.min(len), range.end.min(len));
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
@@ -274,11 +282,17 @@ mod tests {
         assert_eq!(clamp_range_to_text(text, 3..5), 2..8);
         assert_eq!(clamp_range_to_text(text, 5..99), 4..8);
         assert_eq!(clamp_range_to_text(text, 99..99), 8..8);
-        assert_eq!(clamp_range_to_text(text, 1..1), 0..2, "a collapsed range inside a char covers it");
         assert_eq!(clamp_range_to_text(text, 5..2), 2..8, "reversed names the same span");
         assert_eq!(clamp_range_to_text("", 3..5), 0..0);
         assert_eq!(clamp_offset_to_text(text, 3), 2);
         assert_eq!(clamp_offset_to_text(text, 99), 8);
+        // A collapsed caret inside a char snaps down to its start and stays collapsed; only
+        // offsets the old text made mid-char in the new one are affected.
+        assert_eq!(clamp_range_to_text(text, 1..1), 0..0);
+        assert_eq!(clamp_range_to_text(text, 3..3), 2..2);
+        assert_eq!(clamp_range_to_text(text, 6..6), 4..4);
+        assert_eq!(clamp_range_to_text(text, 2..2), 2..2, "a caret on a boundary is untouched");
+        assert_eq!(clamp_range_to_text(text, 99..99), 8..8, "a caret past the end is the end");
         // Every stale offset pair yields a range the text can actually be sliced by.
         for a in 0..12 {
             for b in 0..12 {
@@ -287,6 +301,7 @@ mod tests {
                     r.start <= r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end),
                     "{a}..{b} -> {r:?}"
                 );
+                assert!(a != b || r.is_empty(), "a caret stays a caret: {a}..{b} -> {r:?}");
                 let _ = &text[r];
             }
         }

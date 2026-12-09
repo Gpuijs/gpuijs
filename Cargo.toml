@@ -51,7 +51,9 @@ taffy = "=0.9.0"
 #   opacity and transforms, painting a translucent or transformed element with children offscreen
 #   and compositing it once, nested up to three deep, on macOS (scene.rs, window.rs, elements/div.rs,
 #   platform/mac/metal_renderer.rs, shaders.metal); scroll containers reach content their
-#   children overflow visibly, such as a table's columns (elements/div.rs, window.rs, taffy.rs);
+#   children overflow visibly, such as a table's columns, and measure content from the
+#   content-box origin so host overlay canvases at the padding corner don't inflate the
+#   scrollable size by the padding (elements/div.rs, window.rs, taffy.rs);
 #   CSS `backdrop-filter: blur()` on macOS: what is behind a box is downsampled, blurred and drawn
 #   back under its background (style.rs, scene.rs, window.rs, elements/div.rs,
 #   platform/mac/metal_renderer.rs, shaders.metal); window visibility (`is_window_visible`,

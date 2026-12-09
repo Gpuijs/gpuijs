@@ -1333,18 +1333,20 @@ fn resolve<'a>(
                         | "field-sizing"
                         | "float"
                         | "zoom"
-                        | "scrollbar-width"
-                        | "scrollbar-color"
                 ) =>
             {
                 resolved.push(d.clone())
             }
             // Unknown to lightningcss, so not an unparsed `var()` either: Tailwind's `before:` and
             // `after:` give `content: var(--tw-content)`, and `tabular-nums` a list of `var()`s.
+            // `scrollbar-width`/`scrollbar-color` (`scrollbar-color: var(--border) transparent`)
+            // get their `var()`s substituted here too, as every other property's are.
             Property::Custom(c)
                 if matches!(
                     c.name.as_ref(),
-                    "content"
+                    "scrollbar-width"
+                        | "scrollbar-color"
+                        | "content"
                         | "font-variant-numeric"
                         | "font-feature-settings"
                         | "object-fit"

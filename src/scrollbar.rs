@@ -10,6 +10,11 @@
 //! the content. Painting is purely visual: the canvas has no hitbox, so presses and wheel
 //! scrolling behave exactly as before, and `scrollbar-width: none` only skips the canvas.
 //!
+//! The canvas is laid out 0x0 at the container's padding-box corner (see `Root::scrollbar`):
+//! a full-size canvas would be counted by gpui as scrollable content plus the padding, so a
+//! panel whose content exactly fits would overflow by the padding. Its own bounds carry no
+//! frame then; the caller takes the frame from the container's `ScrollHandle` bounds.
+//!
 //! Chrome fades overlay scrollbars out after about a second idle. That needs a clock, and the
 //! host's only frame clock is the `animating` request-animation-frame loop, which rebuilds the
 //! whole tree every frame it runs. Keeping that loop alive after every scroll pause (and
@@ -66,6 +71,13 @@ pub fn thumb(track: f32, visible: f32, max_offset: f32, offset: f32) -> Option<(
 /// One painted piece: its bounds, color, and corner radius in px.
 pub type Bar = (Bounds<Pixels>, Hsla, f32);
 
+/// The padding-box size inside a border box of `size`, `border` being its resolved widths
+/// (top, right, bottom, left): the frame the bars are painted in (see the module doc on why
+/// the canvas's own 0x0 bounds can't supply it).
+pub fn frame_size(size: (f32, f32), border: [f32; 4]) -> (f32, f32) {
+    ((size.0 - border[3] - border[1]).max(0.0), (size.1 - border[0] - border[2]).max(0.0))
+}
+
 /// The bars to paint for a container whose padding box, in its own (unscrolled) frame, starts
 /// at `origin` with `frame` size. `view` is the border-box size the scroll range is measured
 /// against, `scroll` which axes overflow-scroll, and `offset` the scroll position per axis
@@ -84,7 +96,12 @@ pub fn bars(
     track_color: Option<Hsla>,
 ) -> Vec<Bar> {
     let (w, h) = frame;
-    let t = thickness.min(w).min(h).max(0.0);
+    // The thumb also sits `EDGE_INSET` in from the end edge, so it never exceeds the frame on
+    // the cross axis either; on a frame smaller than the inset there is no thumb at all.
+    let t = thickness
+        .min((w - EDGE_INSET).max(0.0))
+        .min((h - EDGE_INSET).max(0.0))
+        .max(0.0);
     let vertical = scroll.1 && thumb(h, view.1, max_offset.1, offset.1).is_some();
     let horizontal = scroll.0 && thumb(w, view.0, max_offset.0, offset.0).is_some();
     let corner = if vertical && horizontal { t + EDGE_INSET } else { 0.0 };
@@ -98,16 +115,16 @@ pub fn bars(
             ));
         }
     };
-    if vertical {
-        let (pos, len) = thumb(h - corner, view.1, max_offset.1, offset.1).unwrap();
+    // Reserving the corner can leave a track with nothing in it (a panel barely taller than
+    // the corner): that axis simply paints nothing, it must not unwrap a `None` thumb.
+    if vertical && let Some((pos, len)) = thumb(h - corner, view.1, max_offset.1, offset.1) {
         let x = w - EDGE_INSET - t;
         if let Some(track) = track_color {
             bar(x, 0.0, t, h - corner, track, 0.0, &mut painted);
         }
         bar(x, pos, t, len, thumb_color, t / 2.0, &mut painted);
     }
-    if horizontal {
-        let (pos, len) = thumb(w - corner, view.0, max_offset.0, offset.0).unwrap();
+    if horizontal && let Some((pos, len)) = thumb(w - corner, view.0, max_offset.0, offset.0) {
         let y = h - EDGE_INSET - t;
         if let Some(track) = track_color {
             bar(0.0, y, w - corner, t, track, 0.0, &mut painted);
@@ -213,6 +230,50 @@ mod tests {
         // No track color: thumbs only.
         let list = bars((0.0, 0.0), (200.0, 200.0), (200.0, 200.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
         assert_eq!(rects(&list).len(), 2);
+    }
+
+    #[test]
+    fn narrow_panels_with_both_axes_never_panic_and_stay_in_frame() {
+        // Zero-size, and panels too small for a thumb plus its inset on an axis: nothing.
+        for frame in [(0.0, 0.0), (0.0, 100.0), (100.0, 0.0), (6.0, 6.0), (2.0, 2.0), (10.0, 10.0)] {
+            let list = bars((0.0, 0.0), frame, frame, (200.0, 200.0), (0.0, 0.0), (true, true), 10.0, DEFAULT_THUMB, Some(DEFAULT_THUMB));
+            assert!(list.is_empty(), "{frame:?} -> {:?}", rects(&list));
+        }
+        // A track exactly eaten by the corner reservation paints only the other axis:
+        // 4px wide at 6px thickness leaves a 2px thumb, corner 4px, no horizontal track.
+        let list = bars((0.0, 0.0), (4.0, 100.0), (4.0, 100.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        assert_eq!(rects(&list), vec![(0.0, 0.0, 2.0, 32.0, 1.0)]);
+        // Symmetrically for height.
+        let list = bars((0.0, 0.0), (100.0, 4.0), (100.0, 4.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        assert_eq!(rects(&list), vec![(0.0, 0.0, 32.0, 2.0, 1.0)]);
+        // 20px square, 6px thumbs: the shortened 12px tracks are all thumb (under the minimum).
+        let list = bars((0.0, 0.0), (20.0, 20.0), (20.0, 20.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        assert_eq!(rects(&list), vec![(12.0, 0.0, 6.0, 12.0, 3.0), (0.0, 12.0, 12.0, 6.0, 3.0)]);
+        // Every small frame in both axes: bars, if any, lie inside the frame.
+        for w in [0.0, 1.0, 2.0, 4.0, 7.0, 8.0, 20.0, 200.0] {
+            for h in [0.0, 1.0, 2.0, 4.0, 7.0, 8.0, 20.0, 200.0] {
+                let list = bars((3.0, 5.0), (w, h), (w, h), (200.0, 200.0), (50.0, 50.0), (true, true), 6.0, DEFAULT_THUMB, Some(DEFAULT_THUMB));
+                for &(x, y, bw, bh, _) in &rects(&list) {
+                    assert!(
+                        x >= 3.0 && y >= 5.0 && x + bw <= 3.0 + w && y + bh <= 5.0 + h,
+                        "{w}x{h}: x={x} y={y} w={bw} h={bh}"
+                    );
+                }
+            }
+        }
+        // Degenerate sizes from a 0x0 canvas frame or a shrunk window: no bars, no panic.
+        for frame in [(f32::NAN, 100.0), (100.0, f32::NAN), (-10.0, 100.0)] {
+            assert!(bars((0.0, 0.0), frame, (100.0, 100.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None).is_empty(), "{frame:?}");
+        }
+    }
+
+    #[test]
+    fn frame_size_is_the_padding_box_inside_the_border_box() {
+        // (top, right, bottom, left) borders: 100 - 4 - 2 wide, 50 - 1 - 3 tall.
+        assert_eq!(frame_size((100.0, 50.0), [1.0, 2.0, 3.0, 4.0]), (94.0, 46.0));
+        assert_eq!(frame_size((100.0, 50.0), [0.0; 4]), (100.0, 50.0));
+        // Borders wider than the box clamp to an empty frame, never negative.
+        assert_eq!(frame_size((5.0, 5.0), [4.0, 4.0, 4.0, 4.0]), (0.0, 0.0));
     }
 
     #[test]
