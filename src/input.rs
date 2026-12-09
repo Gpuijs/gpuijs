@@ -228,7 +228,14 @@ impl TextInput {
             _ => return,
         };
         // Always reported: JS bubbles it, and an ancestor may listen (cmdk's list navigation).
-        self.bridge.event(self.id, "keydown", json!({ "key": key }));
+        // With the modifiers, as the window observer reports them, so both reports of the same
+        // press carry the same signature.
+        let m = &event.keystroke.modifiers;
+        self.bridge.event(
+            self.id,
+            "keydown",
+            json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
+        );
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {

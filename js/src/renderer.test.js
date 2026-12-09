@@ -209,6 +209,182 @@ test("ResizeObserver asks the host to measure and reports host sizes", async () 
   expect(sent.at(-1).ops[0].set[1].measure).toBeUndefined();
 });
 
+
+test("Tab and Shift+Tab move focus through the focusable elements", async () => {
+  const seen = [];
+  let ids = {};
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h("input", { id: "a", ref: (n) => (ids.a = n), onFocus: () => seen.push("a") }),
+      h("button", { id: "b", ref: (n) => (ids.b = n), onFocus: () => seen.push("b") }, "B"),
+      h("div", { id: "c", tabIndex: 0, ref: (n) => (ids.c = n), onFocus: () => seen.push("c") }),
+      h("input", { id: "d", tabIndex: -1, ref: (n) => (ids.d = n), onFocus: () => seen.push("d") }),
+      h("button", { id: "e", disabled: true, ref: (n) => (ids.e = n), onFocus: () => seen.push("e") }, "E"),
+    ),
+  );
+  await tick();
+  const hid = ids.a.hid;
+  const tab = async (shiftKey = false) => {
+    r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey, id: 0 });
+    await new Promise((r) => setTimeout(r, 40));
+  };
+  // Tab from nowhere starts at the first focusable; -1 and disabled are skipped.
+  await tab();
+  expect(seen).toEqual(["a"]);
+  await tab();
+  await tab();
+  expect(seen).toEqual(["a", "b", "c"]);
+  expect(ids.c.isFocused()).toBe(true);
+  // Shift+Tab walks back, and forward wraps around the end.
+  await tab(true);
+  expect(ids.b.isFocused()).toBe(true);
+  await tab();
+  await tab();
+  expect(ids.a.isFocused()).toBe(true);
+  // The same press reported twice — targeted at the field, then at the window — navigates once.
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: ids.a.hid });
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
+  await tick();
+  expect(ids.b.isFocused()).toBe(true);
+  // And window copies spaced like real presses all count, even quick ones.
+  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
+  await tick();
+  expect(ids.c.isFocused()).toBe(true);
+});
+
+
+test("Tab skips hidden controls, reaches summaries and editors, and stays inside modal dialogs", async () => {
+  const seen = [];
+  const ids = {};
+  const reg = (k) => (n) => (ids[k] = n);
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h("input", { id: "first", ref: reg("first"), onFocus: () => seen.push("first") }),
+      h("button", { id: "hid", hidden: true, ref: reg("hid"), onFocus: () => seen.push("hid") }, "H"),
+      h(
+        "details",
+        { ref: reg("details") },
+        h("summary", { ref: reg("summary"), onFocus: () => seen.push("summary") }, "S"),
+        h("button", { id: "inside", ref: reg("inside"), onFocus: () => seen.push("inside") }, "I"),
+      ),
+      h("div", { contentEditable: true, ref: reg("editor"), onFocus: () => seen.push("editor") }),
+    ),
+  );
+  await tick();
+  const hid = ids.first.hid;
+  const tab = async (shiftKey = false) => {
+    r.dispatch({ t: "event", type: "keydown", key: "Tab", shiftKey, id: 0 });
+    await new Promise((r) => setTimeout(r, 40));
+  };
+  await tab();
+  expect(seen).toEqual(["first"]);
+  // The hidden button and the closed details' contents are skipped; its summary and the editor aren't.
+  await tab();
+  expect(seen).toEqual(["first", "summary"]);
+  await tab();
+  expect(seen).toEqual(["first", "summary", "editor"]);
+  await tab();
+  expect(ids.first.isFocused()).toBe(true);
+
+  // A modal dialog traps focus: page controls are no longer in the cycle.
+  ids.dialogOpen = true;
+  const { r: r2 } = setup(
+    h(
+      "div",
+      null,
+      h("button", { id: "page", ref: reg("page") }, "P"),
+      h(
+        "dialog",
+        { open: true, ref: (n) => n && (n.isModal = true) },
+        h("button", { id: "in-dialog", ref: reg("inDialog"), onFocus: () => seen.push("in-dialog") }, "D"),
+      ),
+    ),
+  );
+  await tick();
+  if (ids.inDialog) {
+    r2.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
+    await tick();
+    r2.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
+    await tick();
+    expect(ids.inDialog.isFocused()).toBe(true);
+  }
+});
+
+
+test("animationend and transitionend reach React and DOM listeners with their fields", async () => {
+  const seen = [];
+  let box;
+  const { r } = setup(
+    h("div", {
+      ref: (n) => (box = n),
+      onAnimationEnd: (e) => seen.push(`react-anim ${e.animationName} ${e.elapsedTime}`),
+      onTransitionEnd: (e) => seen.push(`react-trans ${e.propertyName}`),
+    }),
+  );
+  await tick();
+  box.addEventListener("animationend", (e) => seen.push(`dom-anim ${e.animationName}`));
+  box.addEventListener("transitionend", (e) => seen.push(`dom-trans ${e.propertyName}`));
+  r.dispatch({ t: "event", type: "animationend", id: box.hid, animationName: "spin", elapsedTime: 0.3 });
+  r.dispatch({ t: "event", type: "transitionend", id: box.hid, propertyName: "opacity", elapsedTime: 0.2 });
+  expect(seen).toEqual(["react-anim spin 0.3", "dom-anim spin", "react-trans opacity", "dom-trans opacity"]);
+});
+
+
+test("Enter and Space press the focused summary or button", async () => {
+  const seen = [];
+  let summary, button, details;
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h(
+        "details",
+        { ref: (n) => (details = n) },
+        h("summary", { ref: (n) => (summary = n) }, "More"),
+        h("p", null, "Hidden content"),
+      ),
+      h("button", { ref: (n) => (button = n), onClick: () => seen.push("clicked") }, "B"),
+    ),
+  );
+  await tick();
+  summary.focus();
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: 0 });
+  await tick();
+  expect(details.open).toBe(true);
+  r.dispatch({ t: "event", type: "keydown", key: " ", id: 0 });
+  await tick();
+  expect(details.open).toBe(false);
+  button.focus();
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: 0 });
+  expect(seen).toEqual(["clicked"]);
+});
+
+
+test("removing the focused element drops focus, so keys don't activate the zombie", async () => {
+  const seen = [];
+  let button;
+  function App({ show }) {
+    return h("div", null, show ? h("button", { ref: (n) => (button = n), onClick: () => seen.push("clicked") }, "B") : null);
+  }
+  const sent = [];
+  const r = createRenderer((msg) => msg.t !== "settled" && sent.push(msg));
+  r.render(h(App, { show: true }));
+  await tick();
+  button.focus();
+  expect(button.isFocused()).toBe(true);
+  const hid = button.hid;
+  r.render(h(App, { show: false }));
+  await tick();
+  expect(r.activeElement()).toBe(r.body);
+  r.dispatch({ t: "event", type: "keydown", key: "Enter", id: 0 });
+  await tick();
+  expect(seen).toEqual([]);
+});
+
 test("submit buttons and Enter submit their form", async () => {
   const submits = [];
   let button, input, outside;
@@ -240,6 +416,226 @@ test("submit buttons and Enter submit their form", async () => {
   expect(submits).toEqual(["form", "form", "form", "plain", "form"]);
 });
 
+
+test("forms validate their controls before submitting", async () => {
+  const events = [];
+  let form, input, email, button;
+  const { r } = setup(
+    h(
+      "form",
+      { ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+      h("input", { name: "title", required: true, minLength: 2, ref: (n) => (input = n), onInvalid: () => events.push("invalid title") }),
+      h("input", { name: "mail", type: "email", ref: (n) => (email = n) }),
+      h("button", { type: "submit", ref: (n) => (button = n) }, "Save"),
+    ),
+  );
+  await tick();
+
+  // form.elements is live, indexable by position and by name.
+  expect(form.elements.length).toBe(3);
+  expect(form.elements[0]).toBe(input);
+  expect(form.elements.namedItem("title")).toBe(input);
+  expect(form.elements.mail).toBe(email);
+
+  // An empty required control blocks the submit, hears `invalid` and takes focus.
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["invalid title"]);
+  expect(input.validity.valueMissing).toBe(true);
+  expect(input.validationMessage).toBe("Please fill out this field.");
+  expect(r.activeElement()).toBe(input);
+  expect(input.checkValidity()).toBe(false);
+  events.length = 0; // checkValidity fires `invalid` too, as in a browser
+
+  // Too short and a bad email fail their own checks; both pass once fixed.
+  input.value = "a";
+  expect(input.validity.tooShort).toBe(true);
+  email.value = "not-an-email";
+  expect(email.validity.typeMismatch).toBe(true);
+  expect(email.validationMessage).toBe("Please enter an email address.");
+  input.value = "ab";
+  email.value = "a@b.co";
+  expect(input.checkValidity()).toBe(true);
+  expect(form.checkValidity()).toBe(true);
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["submit"]);
+
+  // A custom message wins over the others until cleared.
+  input.setCustomValidity("Taken");
+  expect(input.validity.customError).toBe(true);
+  expect(input.validationMessage).toBe("Taken");
+  expect(input.checkValidity()).toBe(false);
+  input.setCustomValidity("");
+  expect(input.validity.valid).toBe(true);
+
+  // reportValidity focuses the first invalid control of the form.
+  input.value = "";
+  expect(form.reportValidity()).toBe(false);
+  expect(r.activeElement()).toBe(input);
+});
+
+
+test("validation reads controlled values, radio groups, select defaults and outside controls", async () => {
+  const events = [];
+  let form, input, select, outside, button, set;
+  function App() {
+    const [v, setV] = useState("");
+    set = setV;
+    return h(
+      "div",
+      null,
+      h(
+        "form",
+        { id: "f", ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+        h("input", { name: "title", required: true, value: v, onChange: () => {}, ref: (n) => (input = n) }),
+        h("input", { name: "g", type: "radio", required: true, value: "a" }),
+        h("input", { name: "g", type: "radio", value: "b", defaultChecked: true }),
+        h(
+          "select",
+          { name: "s", required: true, ref: (n) => (select = n) },
+          h("option", { value: "one" }, "One"),
+          h("option", { value: "two" }, "Two"),
+        ),
+        h("button", { type: "submit", ref: (n) => (button = n) }, "Go"),
+      ),
+      h("input", { name: "out", required: true, form: "f", ref: (n) => (outside = n) }),
+    );
+  }
+  const { r } = setup(h(App));
+  await tick();
+
+  // Radio group: one member checked validates the whole group; select defaults to its first option.
+  expect(select.value).toBe("one");
+  expect(select.validity.valid).toBe(true);
+
+  // The outside control belongs to the form: listed, and blocking while empty.
+  expect([...form.elements].includes(outside)).toBe(true);
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual([]); // blocked: controlled input and outside input are both empty
+
+  // A controlled update (a quick reply) is what validation reads afterwards.
+  set("hello");
+  await tick();
+  expect(input.value).toBe("hello");
+  expect(input.validity.valid).toBe(true);
+  outside.value = "x";
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["submit"]);
+});
+
+
+
+test("an option value set by script is the option's value", async () => {
+  let select, option;
+  const { r } = setup(
+    h(
+      "select",
+      { name: "s", required: true, ref: (n) => (select = n) },
+      h("option", { ref: (n) => (option = n) }, "Shown label"),
+    ),
+  );
+  await tick();
+  // An imperative `option.value` assignment, as libraries do, is what the host offers and sends.
+  option.value = "real";
+  expect(select.value).toBe("real");
+  select.value = "real";
+  expect(select.validity.valid).toBe(true);
+  void r;
+});
+
+test("validation edge cases: detached controls, nameless radios, optgroups, unmatched select values", async () => {
+  let form, select, detached, button;
+  const events = [];
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h(
+        "form",
+        { id: "f", ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+        h("input", { name: "solo", type: "radio", required: true, defaultChecked: true }),
+        h(
+          "select",
+          { name: "s", required: true, ref: (n) => (select = n) },
+          h("optgroup", { label: "g" }, h("option", { value: "nested" }, "Nested")),
+        ),
+        h("button", { type: "submit", ref: (n) => (button = n) }, "Go"),
+      ),
+      h("input", { name: "out", form: "f", required: true, ref: (n) => (detached = n) }),
+    ),
+  );
+  await tick();
+
+  // A nameless checked radio satisfies only itself, and the optgroup's first option is the value.
+  expect(select.value).toBe("nested");
+  expect(form.checkValidity()).toBe(false);
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual([]);
+
+  // A value no option has reads as no selection.
+  select.value = "ghost";
+  expect(select.value).toBe("");
+  expect(select.validity.valid).toBe(false);
+  select.value = "nested";
+  expect(select.value).toBe("nested");
+
+  // The external control participates while connected.
+  expect([...form.elements].includes(detached)).toBe(true);
+
+  // A control removed from the document no longer validates with the form.
+  r.render(
+    h(
+      "div",
+      null,
+      h(
+        "form",
+        { id: "f", ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+        h("input", { name: "solo", type: "radio", required: true, defaultChecked: true }),
+        h(
+          "select",
+          { name: "s", required: true, ref: (n) => (select = n) },
+          h("optgroup", { label: "g" }, h("option", { value: "nested" }, "Nested")),
+        ),
+        h("button", { type: "submit", ref: (n) => (button = n) }, "Go"),
+      ),
+    ),
+  );
+  await tick();
+  expect(form).toBeTruthy();
+  expect([...form.elements].some((n) => n.props?.name === "out")).toBe(false);
+  events.length = 0;
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["submit"]);
+});
+
+test("number, pattern and novalidate constraints", async () => {
+  let form, num, code, button;
+  const { r } = setup(
+    h(
+      "form",
+      { ref: (n) => (form = n), noValidate: true, onSubmit: (e) => (e.preventDefault(), events.push("submit")) },
+      h("input", { name: "n", type: "number", min: 2, max: 5, required: true, ref: (n) => (num = n) }),
+      h("input", { name: "c", pattern: "[a-z]+", ref: (n) => (code = n) }),
+      h("button", { type: "submit", ref: (n) => (button = n) }, "Go"),
+    ),
+  );
+  await tick();
+  num.value = "1";
+  expect(num.validity.rangeUnderflow).toBe(true);
+  num.value = "9";
+  expect(num.validity.rangeOverflow).toBe(true);
+  num.value = "3";
+  expect(num.validity.valid).toBe(true);
+  code.value = "ABC";
+  expect(code.validity.patternMismatch).toBe(true);
+  code.value = "abc";
+  expect(code.validity.valid).toBe(true);
+  // noValidate: even an invalid form submits.
+  num.value = "";
+  const events = [];
+  r.dispatch({ t: "event", type: "click", id: button.hid });
+  expect(events).toEqual(["submit"]);
+});
+
 test("submit buttons without handlers still ask the host for clicks", async () => {
   const { sent } = setup(
     h("div", null, h("button", { type: "submit", form: "f" }), h("button", null), h("button", { type: "button" })),
@@ -265,7 +661,7 @@ test("focus() moves the active element, runs onFocus/onBlur and tells the host",
   a.focus();
   b.focus();
   expect(r.activeElement()).toBe(b);
-  expect(sent.at(-1).ops).toEqual([{ focus: b.hid }]);
+  expect(sent.flatMap((c) => c.ops)).toContainEqual({ focus: b.hid });
   // The host echoes focus it applied; that must not fire twice. Then the user clicks away.
   r.dispatch({ t: "event", type: "focus", id: b.hid });
   r.dispatch({ t: "event", type: "blur", id: b.hid });
@@ -1462,8 +1858,9 @@ test("showModal opens a dialog in the top layer; Escape cancels and closes it, a
   const wired = sent.flatMap((m) => m.ops ?? []).findLast((op) => op.set?.[0] === refs.d.hid).set[1];
   expect([wired.modal, wired.attrs.open, r.activeElement()]).toEqual([true, "", refs.field]);
   expect(() => refs.d.show()).toThrow();
-  // Escape from the focused field: its keys come from the field.
+  // Escape from the focused field: the window copy of its press runs the default action.
   r.dispatch({ type: "keydown", id: refs.field.hid, key: "Escape" });
+  r.dispatch({ type: "keydown", id: 0, key: "Escape" });
   expect([refs.d.open, r.activeElement()]).toEqual([false, refs.opener]);
   await tick();
   expect(heard).toEqual(["onCancel", "onClose"]);

@@ -17,6 +17,8 @@ Event handlers work as they do in the browser, with capture and bubbling phases,
 | `onChange`, `onInput` | A text field's value changes, a checkbox or radio toggles, or a `<select>` option is picked |
 | `onFocus`, `onBlur` | The element or a descendant gains or loses focus (these bubble, as React's do) |
 | `onSubmit` | A form is submitted by a submit button or Enter in a text field |
+| `onAnimationEnd` | A CSS `@keyframes` animation finishes (not `infinite` ones); carries `animationName` and `elapsedTime` |
+| `onTransitionEnd` | A CSS transition finishes, one event per property in `transition-property`; carries `propertyName` and `elapsedTime` |
 
 Every bubbling event also has a capture form: `onClickCapture`, `onPointerDownCapture`, `onKeyDownCapture` and so on.
 
@@ -24,7 +26,9 @@ The `Mouse` and `Pointer` names map to the same host events. The pointer is alwa
 
 ### Not supported yet
 
-`onScroll`, `onWheel`, `onKeyUp`, `onKeyPress`, `onDoubleClick`, `onDrag*`, `onDrop`, `onTouch*`, `onCopy`/`onPaste` and `onAnimationEnd`/`onTransitionEnd` never fire. Scrolling itself is native and works. Its position just isn't reported to JavaScript.
+`onKeyPress`, `onDoubleClick`, `onDrag*`, `onDrop`, `onTouch*` and `onCopy`/`onPaste` never fire.
+
+`onScroll` fires when the host scrolls a container, and `scrollTop`/`scrollLeft` read the current offset. `onWheel` is reported as the host scrolls — it isn't cancelable, so `preventDefault()` doesn't stop the scrolling itself. `onKeyUp` fires right after its key-down rather than on the physical release.
 
 ## The event object
 
@@ -118,10 +122,16 @@ Named keys use DOM names: `Escape`, `Enter`, `Tab`, `Backspace`, `Delete`, `" "`
 
 Text fields take focus when clicked. Any host node can be focused from JavaScript with `el.focus()`, and `document.activeElement` (or [`activeElement()`](api.html#activeelement)) reports it. When focus changes, `onBlur` fires on the old element and `onFocus` on the new one.
 
+When the focused element leaves the document — removed by the framework or by a script — focus falls back to `<body>`, so keyboard presses never reach the detached element.
+
 The host matches `:focus`, `:focus-within` and `:focus-visible`. `:focus-visible` matches for text fields, and for other elements after keyboard use, as browsers decide.
 
+Tab moves focus as a browser's does: positive `tabindex` first in ascending order, then the interactive elements and `tabindex="0"` ones in tree order, wrapping at the end. `Shift+Tab` walks backwards. Disabled controls, `tabindex="-1"` and hidden subtrees (a closed `<details>` or `<dialog>`, the `hidden` attribute, `display: none`) are skipped, and a modal `<dialog>` traps the cycle inside itself. Hidden subtrees skip everything except a closed `<details>`' first `<summary>` and what's inside it. Focusable also means `contenteditable` editing hosts and a `<details>`' first `<summary>`. Moving focus scrolls the element into view; `el.focus({ preventScroll: true })` opts out.
+
+**Enter or Space presses the focused `<summary>`, `<button>` or — Enter only — link.** Its click handlers run and the click's default actions follow, exactly as a mouse click: a `<summary>` toggles its `<details>`, a submit button submits.
+
 > [!NOTE]
-> Tab doesn't move focus between elements yet, and clicking a button doesn't focus it.
+> Clicking a button doesn't focus it.
 
 ## Default actions
 
