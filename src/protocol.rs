@@ -52,6 +52,15 @@ pub enum Msg {
     },
     /// The caret and selected text in the focused editing host, which the host draws (see `editing`).
     Selection(crate::editing::Selection),
+    /// JS set a text field's selection (`setSelectionRange`/`select()`): UTF-16 offsets into
+    /// the field's value, with the active end at the start when `backward`.
+    SetSelection {
+        id: u64,
+        start: usize,
+        end: usize,
+        #[serde(default)]
+        backward: bool,
+    },
     /// A `<canvas>`'s pixels, after JS drew on it.
     #[serde(skip)]
     Pixels {
@@ -273,6 +282,15 @@ mod tests {
         assert!(matches!(msg, Msg::Wheel { seq: 7, prevented: true }));
         let msg: Msg = serde_json::from_str(r#"{"t":"wheel","seq":8}"#).unwrap();
         assert!(matches!(msg, Msg::Wheel { seq: 8, prevented: false }));
+    }
+
+    #[test]
+    fn parses_a_set_selection_message() {
+        let msg: Msg = serde_json::from_str(r#"{"t":"setselection","id":3,"start":1,"end":4,"backward":true}"#).unwrap();
+        assert!(matches!(msg, Msg::SetSelection { id: 3, start: 1, end: 4, backward: true }));
+        // A forward selection (`select()`) sends no `backward` field at all.
+        let msg: Msg = serde_json::from_str(r#"{"t":"setselection","id":3,"start":0,"end":4}"#).unwrap();
+        assert!(matches!(msg, Msg::SetSelection { backward: false, .. }));
     }
 
     #[test]
