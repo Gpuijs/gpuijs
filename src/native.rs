@@ -536,12 +536,31 @@ fn dialog_save_target(options: &Value, home: &Path) -> (PathBuf, Option<PathBuf>
     }
 }
 
+/// A selected path that is not valid UTF-8 cannot be represented in the JSON reply (a JSON
+/// string), as in Electron, whose paths are UTF-8 strings too. It must never be answered with a
+/// lossy conversion: that silently names a different path than the one picked, and a caller opening
+/// or overwriting it would act on a file the user did not select.
+const NON_UTF8_PATH_ERROR: &str =
+    "selected path is not valid UTF-8 and cannot be represented in the dialog result";
+
 fn dialog_open_result(result: Result<Option<Vec<PathBuf>>, String>) -> Value {
     match result {
-        Ok(Some(paths)) => json!({
-            "canceled": false,
-            "filePaths": paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
-        }),
+        Ok(Some(paths)) => {
+            let mut file_paths = Vec::with_capacity(paths.len());
+            for path in &paths {
+                match path.to_str() {
+                    Some(path) => file_paths.push(path.to_owned()),
+                    None => {
+                        return json!({
+                            "canceled": true,
+                            "filePaths": [],
+                            "error": NON_UTF8_PATH_ERROR,
+                        });
+                    }
+                }
+            }
+            json!({ "canceled": false, "filePaths": file_paths })
+        }
         Ok(None) => json!({ "canceled": true, "filePaths": [] }),
         Err(error) => json!({ "canceled": true, "filePaths": [], "error": error }),
     }
@@ -549,7 +568,10 @@ fn dialog_open_result(result: Result<Option<Vec<PathBuf>>, String>) -> Value {
 
 fn dialog_save_result(result: Result<Option<PathBuf>, String>) -> Value {
     match result {
-        Ok(Some(path)) => json!({ "canceled": false, "filePath": path.to_string_lossy() }),
+        Ok(Some(path)) => match path.to_str() {
+            Some(path) => json!({ "canceled": false, "filePath": path }),
+            None => json!({ "canceled": true, "filePath": "", "error": NON_UTF8_PATH_ERROR }),
+        },
         Ok(None) => json!({ "canceled": true, "filePath": "" }),
         Err(error) => json!({ "canceled": true, "filePath": "", "error": error }),
     }
@@ -605,6 +627,14 @@ fn dialog_cancel_index(options: &Value, labels: &[String]) -> Option<usize> {
 /// `labels` as gpui prompt buttons: `defaultId`'s is the Ok (default) button and `cancelId`'s
 /// the Cancel one, so a platform wires Enter/Esc to them (the fallback renderer does too).
 /// Labels stay verbatim — `PromptButton`'s `&str` conversion would rewrite "OK" to "Ok".
+///
+/// When `defaultId` and the cancel button name the SAME button, it stays the default (Ok):
+/// an explicit `defaultId` says Enter activates that button, and dropping to Cancel would leave
+/// the fallback prompt's Enter (Ok, else button zero) confirming a different button than the
+/// caller chose as default. The cancel role is about Escape; `dialog_cancel_index` answers that
+/// same index when no prompt can be shown, and the fallback renderer treats a lone or
+/// Cancel-labelled Ok as Escape-able too (the native-alert patches in vendored gpui keep it the
+/// Enter default there).
 fn dialog_prompt_buttons(options: &Value, labels: &[String]) -> Vec<PromptButton> {
     let default = dialog_index(&options["defaultId"], labels.len());
     let cancel = dialog_cancel_button(options, labels);
@@ -612,10 +642,10 @@ fn dialog_prompt_buttons(options: &Value, labels: &[String]) -> Vec<PromptButton
         .iter()
         .enumerate()
         .map(|(ix, label)| {
-            if Some(ix) == cancel {
-                PromptButton::cancel(label.clone())
-            } else if Some(ix) == default {
+            if Some(ix) == default {
                 PromptButton::ok(label.clone())
+            } else if Some(ix) == cancel {
+                PromptButton::cancel(label.clone())
             } else {
                 PromptButton::new(label.clone())
             }
@@ -637,6 +667,118 @@ fn dialog_file_types(options: &Value) -> Vec<String> {
     types.sort();
     types.dedup();
     types
+}
+
+/// The `showErrorBox` reply's `error` when nothing could be displayed for it: distinct from a
+/// displayed error box, whose reply carries no `error` (JS rejects on this field). The error text
+/// itself has been written to stderr by then (see `error_box_not_shown_stderr`).
+const ERROR_BOX_NOT_SHOWN_ERROR: &str = "showErrorBox could not be displayed: no open window, and \
+    no zenity or kdialog found to show it on; the error was written to stderr instead";
+
+/// The last-resort command for a windowless `showErrorBox` on Linux/Windows, given the resolved
+/// `zenity`/`kdialog` paths (zenity preferred, as listed in the docs): its program and arguments.
+/// `None` when neither tool is available — the caller then falls back to stderr rather than
+/// pretending the box was shown. Pure, so the choice and each tool's argument shape are testable
+/// without a desktop: zenity takes the text as `--text`, kdialog as the `--error` argument.
+fn error_box_command(
+    zenity: Option<&Path>,
+    kdialog: Option<&Path>,
+    title: &str,
+    content: &str,
+) -> Option<(PathBuf, Vec<String>)> {
+    let text = if content.is_empty() { title } else { content };
+    if let Some(zenity) = zenity {
+        let mut args = vec!["--error".to_owned()];
+        if !title.is_empty() {
+            args.push("--title".into());
+            args.push(title.into());
+        }
+        args.push("--text".into());
+        args.push(text.into());
+        Some((zenity.to_owned(), args))
+    } else {
+        let kdialog = kdialog?;
+        let mut args = vec!["--error".to_owned(), text.into()];
+        if !title.is_empty() {
+            args.push("--title".into());
+            args.push(title.into());
+        }
+        Some((kdialog.to_owned(), args))
+    }
+}
+
+/// The host reply for a windowless `showErrorBox` that fell back to an external tool (or not):
+/// no `error` field when something was handed to the desktop to display, an `error` when nothing
+/// could be shown, so JS never resolves as if a box the user never saw had been dismissed.
+fn error_box_fallback_reply(displayed: bool) -> Value {
+    if displayed {
+        json!({ "response": 0, "checkboxChecked": false })
+    } else {
+        json!({ "error": ERROR_BOX_NOT_SHOWN_ERROR })
+    }
+}
+
+/// The prominent stderr lines for an error box nothing could display: a last-resort error box's
+/// whole purpose is being seen, so the text goes to the log where a terminal user (or a captured
+/// app log) still finds it, title first.
+fn error_box_not_shown_stderr(title: &str, content: &str) -> String {
+    let mut text = "[gpuijs] showErrorBox: no open window and no zenity/kdialog to display it; \
+                    nothing was shown:\n"
+        .to_string();
+    if !title.is_empty() {
+        text.push_str(&format!("[gpuijs] {title}\n"));
+    }
+    let shown = if content.is_empty() { title } else { content };
+    text.push_str(&format!("[gpuijs] {shown}"));
+    text
+}
+
+/// `program` resolved on `PATH`, if it is there as a file.
+fn find_on_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Best-effort last resort for `dialog.showErrorBox` with no open window on Linux/Windows (macOS
+/// has a windowless alert, and a windowed call prompts in its window): spawn zenity or kdialog,
+/// when one is on `PATH`, detached with the error text, reaping it on a side thread so it does
+/// not outstay as a zombie. Returns whether anything was actually handed to the desktop; when it
+/// was not, the error text has been written to stderr. Detached means the caller does not wait
+/// for dismissal — this is best-effort UX for an error that would otherwise vanish, not a prompt
+/// whose answer matters.
+fn spawn_error_box_fallback(title: &str, content: &str) -> bool {
+    let zenity = find_on_path("zenity");
+    let kdialog = find_on_path("kdialog");
+    let Some((program, args)) =
+        error_box_command(zenity.as_deref(), kdialog.as_deref(), title, content)
+    else {
+        eprintln!("{}", error_box_not_shown_stderr(title, content));
+        return false;
+    };
+    match std::process::Command::new(&program)
+        .args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            true
+        }
+        Err(error) => {
+            eprintln!(
+                "{}\n[gpuijs] failed to launch {}: {error}",
+                error_box_not_shown_stderr(title, content),
+                program.display()
+            );
+            false
+        }
+    }
 }
 
 fn dialog(
@@ -704,33 +846,67 @@ fn dialog(
             })
             .detach();
         }
-        "message" => {
-            let level = dialog_prompt_level(options);
-            let labels = dialog_button_labels(options);
-            let buttons = dialog_prompt_buttons(options, &labels);
-            let cancel = dialog_cancel_index(options, &labels).unwrap_or(0);
+        "message" | "errorbox" => {
+            // `errorbox` is `showErrorBox`: a critical, single-Ok prompt whose `message` is the
+            // content and whose `title` matters only to the windowless fallback below. It is its
+            // own kind (not a `message`) so that fallback is not applied to a `showMessageBox`
+            // that merely looks like one — a message box needs its button answer, a spawned
+            // zenity/kdialog cannot give one.
+            let error_box = kind == "errorbox";
+            let level = if error_box {
+                PromptLevel::Critical
+            } else {
+                dialog_prompt_level(options)
+            };
+            let labels = if error_box {
+                vec!["OK".to_owned()]
+            } else {
+                dialog_button_labels(options)
+            };
+            let buttons = if error_box {
+                vec![PromptButton::ok("OK")]
+            } else {
+                dialog_prompt_buttons(options, &labels)
+            };
+            let cancel = if error_box {
+                0
+            } else {
+                dialog_cancel_index(options, &labels).unwrap_or(0)
+            };
             let last = labels.len().saturating_sub(1);
             let message = text("message").unwrap_or_default();
             let detail = text("detail");
+            let title = text("title").unwrap_or_default();
             // `title`, `checkboxLabel`/`checkboxChecked` and `icon` have no slot in gpui's
-            // prompt (message/detail/buttons only), so they are not shown; a checkbox answer
-            // stays `false`. See docs/pages/dialogs.md.
+            // prompt (message/detail/buttons only), so they are not shown there; a checkbox
+            // answer stays `false`. The windowless error-box fallback is the one place `title`
+            // is shown. See docs/pages/dialogs.md.
             // A windowless call prompts in the first open window when there is one (on Linux
             // that is the fallback renderer; gpui has no windowless prompt there).
             let owner = window.or_else(|| cx.windows().first().copied());
             let answer = if let Some(owner) = owner {
-                owner
-                    .update(cx, |_, window, cx| {
-                        window.prompt(level, &message, detail.as_deref(), &buttons, cx)
-                    })
-                    .unwrap_or_else(|_| {
-                        let (tx, rx) = futures::channel::oneshot::channel();
-                        let _ = tx.send(cancel);
-                        rx
-                    })
+                Some(
+                    owner
+                        .update(cx, |_, window, cx| {
+                            window.prompt(level, &message, detail.as_deref(), &buttons, cx)
+                        })
+                        .unwrap_or_else(|_| {
+                            let (tx, rx) = futures::channel::oneshot::channel();
+                            let _ = tx.send(cancel);
+                            rx
+                        }),
+                )
             } else if cfg!(target_os = "macos") {
                 // Electron's windowless form is an app-modal alert: macOS has one (NSAlert).
-                cx.prompt(level, &message, detail.as_deref(), &buttons)
+                Some(cx.prompt(level, &message, detail.as_deref(), &buttons))
+            } else if error_box {
+                // No window to prompt in, and gpui's windowless prompt has no implementation
+                // on Linux/Windows: spawn zenity/kdialog detached if one is available, else
+                // last-resort stderr — and say which happened in the reply (an `error` when
+                // nothing was displayed), never resolving as if the box had been dismissed.
+                let shown = spawn_error_box_fallback(&title, &message);
+                reply(error_box_fallback_reply(shown));
+                None
             } else {
                 // gpui's windowless prompt has no implementation on Linux/Windows and would
                 // silently answer the first button; answer the cancel button instead, as if
@@ -738,13 +914,15 @@ fn dialog(
                 eprintln!("[gpuijs] showMessageBox with no open window: answering the cancel button");
                 let (tx, rx) = futures::channel::oneshot::channel();
                 let _ = tx.send(cancel);
-                rx
+                Some(rx)
             };
-            cx.spawn(async move |_| {
-                let response = answer.await.unwrap_or(cancel).min(last);
-                reply(json!({ "response": response, "checkboxChecked": false }));
-            })
-            .detach();
+            if let Some(answer) = answer {
+                cx.spawn(async move |_| {
+                    let response = answer.await.unwrap_or(cancel).min(last);
+                    reply(json!({ "response": response, "checkboxChecked": false }));
+                })
+                .detach();
+            }
         }
         _ => {
             eprintln!("[gpuijs] unknown dialog: {kind}");
@@ -756,9 +934,11 @@ fn dialog(
 #[cfg(test)]
 mod tests {
     use super::{
-        Call, PromptButton, clipboard_write_result, dialog_button_labels, dialog_cancel_index,
-        dialog_file_types, dialog_initial_directory, dialog_open_result, dialog_prompt_buttons,
-        dialog_prompt_level, dialog_save_result, dialog_save_target, keystroke,
+        Call, ERROR_BOX_NOT_SHOWN_ERROR, NON_UTF8_PATH_ERROR, PromptButton, clipboard_write_result,
+        dialog_button_labels, dialog_cancel_index, dialog_file_types, dialog_initial_directory,
+        dialog_open_result, dialog_prompt_buttons, dialog_prompt_level, dialog_save_result,
+        dialog_save_target, error_box_command, error_box_fallback_reply,
+        error_box_not_shown_stderr, keystroke,
     };
     use gpui::PromptLevel;
     use serde_json::json;
@@ -872,6 +1052,132 @@ mod tests {
             dialog_save_result(Err("no portal".into())),
             json!({ "canceled": true, "filePath": "", "error": "no portal" })
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_picked_path_is_an_error_not_a_corrupted_success() {
+        use std::os::unix::ffi::OsStringExt;
+        // 0xff is never valid UTF-8; a lossy conversion would answer a different path as picked.
+        let bad = std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 0xff, b'x']));
+        let good = std::env::temp_dir().join("note.md");
+        assert_eq!(
+            dialog_open_result(Ok(Some(vec![good.clone(), bad.clone()]))),
+            json!({ "canceled": true, "filePaths": [], "error": NON_UTF8_PATH_ERROR }),
+            "one unrepresentable path poisons the whole answer, valid ones included"
+        );
+        assert_eq!(
+            dialog_save_result(Ok(Some(bad))),
+            json!({ "canceled": true, "filePath": "", "error": NON_UTF8_PATH_ERROR })
+        );
+        // Valid paths are unaffected (covered above too): still a plain success.
+        assert_eq!(
+            dialog_open_result(Ok(Some(vec![good.clone()]))),
+            json!({ "canceled": false, "filePaths": [good.to_string_lossy()] })
+        );
+    }
+
+    #[test]
+    fn a_default_and_cancel_on_the_same_button_stay_the_default() {
+        // Regression: cancel used to win, leaving no Ok button, so the fallback prompt's Enter
+        // (Ok, else button zero) confirmed button zero instead of the caller's default.
+        let options = json!({ "buttons": ["Delete", "Cancel"], "defaultId": 1, "cancelId": 1 });
+        let labels = dialog_button_labels(&options);
+        let buttons = dialog_prompt_buttons(&options, &labels);
+        assert!(matches!(&buttons[0], PromptButton::Other(label) if label == "Delete"));
+        assert!(matches!(&buttons[1], PromptButton::Ok(label) if label == "Cancel"));
+
+        // The same by label fallback alone: no cancelId, but the default is the "cancel" label.
+        let options = json!({ "buttons": ["Yes", "No"], "defaultId": 1, "cancelId": 1 });
+        let labels = dialog_button_labels(&options);
+        let buttons = dialog_prompt_buttons(&options, &labels);
+        assert!(matches!(&buttons[1], PromptButton::Ok(label) if label == "No"));
+
+        // showErrorBox's shape (single button named default and cancel) stays the default.
+        let options = json!({ "buttons": ["OK"], "defaultId": 0, "cancelId": 0 });
+        let labels = dialog_button_labels(&options);
+        let buttons = dialog_prompt_buttons(&options, &labels);
+        assert!(matches!(&buttons[0], PromptButton::Ok(label) if label == "OK"));
+
+        // And when no prompt can be shown, that same index is still the cancel answer.
+        assert_eq!(
+            dialog_cancel_index(
+                &json!({ "buttons": ["Delete", "Cancel"], "defaultId": 1, "cancelId": 1 }),
+                &["Delete".to_string(), "Cancel".to_string()]
+            ),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn windowless_error_box_fallback_prefers_zenity_then_kdialog_then_nothing() {
+        let zenity = Path::new("/usr/bin/zenity");
+        let kdialog = Path::new("/usr/bin/kdialog");
+        // zenity wins when both are there; its text rides --text.
+        assert_eq!(
+            error_box_command(Some(zenity), Some(kdialog), "Save failed", "The disk is full."),
+            Some((
+                zenity.to_path_buf(),
+                vec![
+                    "--error".to_string(),
+                    "--title".to_string(),
+                    "Save failed".to_string(),
+                    "--text".to_string(),
+                    "The disk is full.".to_string(),
+                ]
+            ))
+        );
+        // kdialog takes the text as the --error argument itself.
+        assert_eq!(
+            error_box_command(None, Some(kdialog), "Save failed", "The disk is full."),
+            Some((
+                kdialog.to_path_buf(),
+                vec![
+                    "--error".to_string(),
+                    "The disk is full.".to_string(),
+                    "--title".to_string(),
+                    "Save failed".to_string(),
+                ]
+            ))
+        );
+        // No title: no --title (the tool's own default title stands). No content: the title is
+        // the text shown. Neither tool: no command — the caller writes stderr instead.
+        assert_eq!(
+            error_box_command(None, Some(kdialog), "", "Boom"),
+            Some((kdialog.to_path_buf(), vec!["--error".to_string(), "Boom".to_string()]))
+        );
+        assert_eq!(
+            error_box_command(Some(zenity), None, "Boom", ""),
+            Some((
+                zenity.to_path_buf(),
+                vec![
+                    "--error".to_string(),
+                    "--title".to_string(),
+                    "Boom".to_string(),
+                    "--text".to_string(),
+                    "Boom".to_string(),
+                ]
+            ))
+        );
+        assert_eq!(error_box_command(None, None, "T", "C"), None);
+    }
+
+    #[test]
+    fn windowless_error_box_reply_and_stderr_say_whether_anything_was_shown() {
+        // Displayed somehow (a window, the macOS alert, or a spawned tool): no `error` field.
+        assert_eq!(
+            error_box_fallback_reply(true),
+            json!({ "response": 0, "checkboxChecked": false })
+        );
+        // Nothing could be shown: an `error`, so JS rejects instead of resolving as dismissed.
+        assert_eq!(
+            error_box_fallback_reply(false),
+            json!({ "error": ERROR_BOX_NOT_SHOWN_ERROR })
+        );
+        // And the last-resort stderr text carries the title and content it could not show.
+        let stderr = error_box_not_shown_stderr("Save failed", "The disk is full.");
+        assert!(stderr.contains("Save failed") && stderr.contains("The disk is full."), "{stderr}");
+        assert!(stderr.contains("nothing was shown"), "{stderr}");
     }
 
     #[test]

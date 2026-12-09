@@ -900,12 +900,46 @@ impl Platform for MacPlatform {
                     if let Some(detail) = detail {
                         let _: () = msg_send![alert, setInformativeText: ns_string(&detail)];
                     }
-                    for answer in &answers {
+                    // gpuijs patch: the buttons as added (in answer order here, so the runModal
+                    // index below still matches), for the Return-equivalent fix below.
+                    let mut added: Vec<(usize, id)> = Vec::with_capacity(answers.len());
+                    for (ix, answer) in answers.iter().enumerate() {
                         let button: id = msg_send![alert, addButtonWithTitle: ns_string(answer.label())];
+                        added.push((ix, button));
                         if answer.is_cancel()
                             && let Some(key) = std::char::from_u32(super::events::ESCAPE_KEY as u32)
                         {
                             let _: () = msg_send![button, setKeyEquivalent: ns_string(&key.to_string())];
+                        }
+                    }
+                    // gpuijs patch: as in the windowed alert (platform/mac/window.rs), NSAlert
+                    // gives Return to the first button added, not to an Ok (default) button a
+                    // `defaultId` names elsewhere. Give that button the Return key equivalent
+                    // and clear the first button's, unless it is Cancel (which keeps Escape);
+                    // when the Ok button already is first, AppKit's default is already right.
+                    let default_ix = answers
+                        .iter()
+                        .position(|answer| matches!(answer, PromptButton::Ok(_)));
+                    let first = added.first().copied();
+                    if let (Some(default_ix), Some((first_ix, first_button))) = (default_ix, first)
+                    {
+                        if first_ix != default_ix {
+                            if let Some((_, default_button)) =
+                                added.iter().find(|(ix, _)| *ix == default_ix)
+                            {
+                                if let Some(key) =
+                                    std::char::from_u32(super::events::ENTER_KEY as u32)
+                                {
+                                    let _: () = msg_send![
+                                        *default_button,
+                                        setKeyEquivalent: ns_string(&key.to_string())
+                                    ];
+                                }
+                            }
+                            if !answers[first_ix].is_cancel() {
+                                let _: () =
+                                    msg_send![first_button, setKeyEquivalent: ns_string("")];
+                            }
                         }
                     }
 

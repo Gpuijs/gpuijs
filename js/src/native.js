@@ -464,17 +464,22 @@ export const dialog = {
   /**
    * Electron's `showErrorBox(title, content)`: an error message box with a single OK button.
    * Ours resolves when it is dismissed (Electron's is synchronous `void`); `title` is passed
-   * through but the native prompt has no title slot on Linux/macOS, so the content is the text shown.
+   * through but the native prompt has no title slot on Linux/macOS, so the content is the text
+   * shown. It travels as its own `errorbox` dialog kind, not a message: with no open window on
+   * Linux/Windows the host cannot prompt, so it spawns zenity/kdialog detached when one is on
+   * PATH — and when none is, it writes the error to stderr and this promise rejects with an
+   * `error` instead of resolving as if a box nobody saw had been dismissed. See
+   * docs/pages/dialogs.md.
    */
   showErrorBox: (title, content) =>
-    showMessage({
-      type: "error",
-      title: String(title ?? ""),
-      message: String(content ?? ""),
-      buttons: ["OK"],
-      defaultId: 0,
-      cancelId: 0,
-    }).then(() => {}),
+    request({
+      t: "dialog",
+      kind: "errorbox",
+      options: { title: String(title ?? ""), message: String(content ?? "") },
+      window: 0,
+    }).then((result) => {
+      if (result?.error) throw new Error(result.error);
+    }),
 };
 
 // --- Notification

@@ -108,13 +108,27 @@ impl Render for FallbackPromptRenderer {
             // button, as the platform prompts do; without this a keyboard-only dismissal
             // of a fallback prompt did nothing.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let ok = this
+                    .actions
+                    .iter()
+                    .position(|action| matches!(action, PromptButton::Ok(_)));
                 let chosen = if event.keystroke.key.eq("enter") {
+                    ok.or_else(|| (!this.actions.is_empty()).then_some(0))
+                } else if event.keystroke.key.eq("escape") {
                     this.actions
                         .iter()
-                        .position(|action| matches!(action, PromptButton::Ok(_)))
-                        .or_else(|| (!this.actions.is_empty()).then_some(0))
-                } else if event.keystroke.key.eq("escape") {
-                    this.actions.iter().position(|action| action.is_cancel())
+                        .position(|action| action.is_cancel())
+                        // gpuijs patch: when the default and cancel buttons are the same one it
+                        // stays Ok (see gpuijs's dialog_prompt_buttons), so Escape finds it too
+                        // when it is the only button, or when it is labelled "cancel" (AppKit
+                        // gives a Cancel-titled button Escape as well). A real Cancel elsewhere
+                        // still wins by coming first.
+                        .or_else(|| {
+                            this.actions.iter().position(|action| {
+                                matches!(action, PromptButton::Ok(label) if label.eq_ignore_ascii_case("cancel"))
+                            })
+                        })
+                        .or_else(|| (this.actions.len() == 1).then_some(ok).flatten())
                 } else {
                     None
                 };

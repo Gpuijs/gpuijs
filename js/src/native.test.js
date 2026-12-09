@@ -141,12 +141,25 @@ test("showMessageBox carries defaultId/cancelId to the host; showErrorBox is an 
   const errored = dialog.showErrorBox("Save failed", "The disk is full.");
   expect(sent.at(-1)).toMatchObject({
     t: "dialog",
-    kind: "message",
+    kind: "errorbox",
     window: 0,
-    options: { type: "error", title: "Save failed", message: "The disk is full.", buttons: ["OK"], defaultId: 0, cancelId: 0 },
+    options: { title: "Save failed", message: "The disk is full." },
   });
+  // Displayed (a window prompt, the macOS alert, or a spawned zenity/kdialog): no `error`, resolves.
   hostEvent({ t: "event", type: "dialog", id: 0, req: sent.at(-1).req, response: 0, checkboxChecked: false });
   expect(await errored).toBeUndefined();
+
+  // Nothing could be shown (windowless Linux/Windows with no zenity/kdialog: the host wrote the
+  // error to stderr instead): the reply's `error` rejects, never a silent success.
+  const unshown = dialog.showErrorBox("Save failed", "The disk is full.");
+  hostEvent({
+    t: "event",
+    type: "dialog",
+    id: 0,
+    req: sent.at(-1).req,
+    error: "showErrorBox could not be displayed: no open window, and no zenity or kdialog found to show it on; the error was written to stderr instead",
+  });
+  await expect(unshown).rejects.toThrow("could not be displayed");
 });
 
 test("each Window has its own id, state, methods and close teardown", () => {

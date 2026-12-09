@@ -12972,14 +12972,15 @@ var dialog = {
   showOpenDialog: dialogCall("open"),
   showSaveDialog: dialogCall("save"),
   showMessageBox: showMessage,
-  showErrorBox: (title, content) => showMessage({
-    type: "error",
-    title: String(title ?? ""),
-    message: String(content ?? ""),
-    buttons: ["OK"],
-    defaultId: 0,
-    cancelId: 0
-  }).then(() => {})
+  showErrorBox: (title, content) => request({
+    t: "dialog",
+    kind: "errorbox",
+    options: { title: String(title ?? ""), message: String(content ?? "") },
+    window: 0
+  }).then((result) => {
+    if (result?.error)
+      throw new Error(result.error);
+  })
 };
 var notifications2 = new Map;
 var byTag = new Map;
