@@ -85,6 +85,8 @@ pub enum Pseudo {
     Placeholder,
     /// What a modal `<dialog>` covers the page with.
     Backdrop,
+    /// Not a box: only its `color`/`background-color` are used, for selected text.
+    Selection,
 }
 
 #[derive(Clone)]
@@ -302,7 +304,8 @@ impl Stylesheet {
             Some(PseudoElement::After) => Some(Pseudo::After),
             Some(PseudoElement::Placeholder(_)) => Some(Pseudo::Placeholder),
             Some(PseudoElement::Backdrop(_)) => Some(Pseudo::Backdrop),
-            Some(_) => return, // ::selection, ::marker... have no box to style here.
+            Some(PseudoElement::Selection(_)) => Some(Pseudo::Selection),
+            Some(_) => return, // ::marker, ::-webkit-scrollbar... have no box to style here.
         };
         // :has() keeps the specificity of the full selector, as in CSS.
         let specificity = selector.specificity();

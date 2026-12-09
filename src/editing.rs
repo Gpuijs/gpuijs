@@ -66,6 +66,9 @@ pub struct Marks {
     pub caret: Option<usize>,
     pub ranges: Vec<Range<usize>>,
     pub caret_color: Option<Hsla>,
+    /// The host's `::selection` (text color, background); the background is painted here,
+    /// the text color is applied to the paragraph's runs by the renderer.
+    pub selection: Option<(Option<Hsla>, Option<Hsla>)>,
 }
 
 impl Selection {
@@ -83,7 +86,7 @@ impl Selection {
             })
             .collect();
         let caret = self.caret.and_then(|(node, offset)| byte_at(segments, node, offset));
-        Marks { caret, ranges, caret_color: None }
+        Marks { caret, ranges, caret_color: None, selection: None }
     }
 }
 
@@ -99,6 +102,7 @@ pub fn paint(layout: &TextLayout, marks: &Marks, window: &mut Window) {
     let bounds = layout.bounds();
     let line = layout.line_height();
     let len = layout.len();
+    let highlight: Hsla = marks.selection.and_then(|s| s.1).unwrap_or_else(|| rgb(SELECTION).into());
     for r in &marks.ranges {
         let (Some(a), Some(b)) = (
             layout.position_for_index(r.start.min(len)),
@@ -109,10 +113,10 @@ pub fn paint(layout: &TextLayout, marks: &Marks, window: &mut Window) {
         // One band per line, to the right edge on all but the last.
         let (mut x, mut y) = (a.x, a.y);
         while y + px(0.5) < b.y {
-            window.paint_quad(fill(Bounds::from_corners(point(x, y), point(bounds.right(), y + line)), rgb(SELECTION)));
+            window.paint_quad(fill(Bounds::from_corners(point(x, y), point(bounds.right(), y + line)), highlight));
             (x, y) = (bounds.left(), y + line);
         }
-        window.paint_quad(fill(Bounds::from_corners(point(x, y), point(b.x, y + line)), rgb(SELECTION)));
+        window.paint_quad(fill(Bounds::from_corners(point(x, y), point(b.x, y + line)), highlight));
     }
     if let Some(at) = marks.caret.and_then(|i| layout.position_for_index(i.min(len))) {
         let color = marks.caret_color.unwrap_or(gpui::black());

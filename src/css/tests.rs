@@ -1812,6 +1812,29 @@ fn before_and_after_boxes_cascade_from_their_element() {
 }
 
 #[test]
+fn selection_colors_cascade_and_inherit() {
+    let blue = rgb(0.0, 0.0, 1.0).unwrap();
+    let red = rgb(1.0, 0.0, 0.0).unwrap();
+    let green = rgb(0.0, 128.0 / 255.0, 0.0).unwrap();
+    // A rule on the outer element: its own blue-on-red, inherited by a rule-less inner one.
+    let css = ".t::selection { color: blue; background-color: rgb(255, 0, 0) }";
+    let out = styles(css, "t", "", None, WIDE);
+    assert_eq!(out[&2].selection, Some((Some(blue), Some(red))));
+    assert_eq!(out[&3].selection, Some((Some(blue), Some(red))), "inherited");
+    // No rule anywhere: the platform highlight.
+    let out = styles("", "t", "u", None, WIDE);
+    assert_eq!(out[&3].selection, None);
+    // A background-only rule on the inner element: its background wins, and its text color
+    // is its own (black here), not the ancestor rule's.
+    let css = ".t::selection { color: blue; background-color: rgb(255, 0, 0) } .u::selection { background-color: rgb(0, 128, 0) }";
+    let out = styles(css, "t", "u", None, WIDE);
+    assert_eq!(out[&3].selection, Some((Some(gpui::black()), Some(green))));
+    // An app-wide rule reaches every element.
+    let out = styles("::selection { background-color: rgb(255, 0, 0) }", "", "", None, WIDE);
+    assert_eq!(out[&3].selection, Some((Some(gpui::black()), Some(red))));
+}
+
+#[test]
 fn hidden_border_sides_keep_the_drawn_sides_color() {
     // FullCalendar: gray borders, with the sides it hides reset by a shorthand (to currentColor).
     let css = ".c { color: #000; border: 1px solid #ddd } .h { border-left: 0 !important; border-right: 0 !important }";

@@ -102,6 +102,11 @@ pub struct Computed {
     pub order: i32,
     /// A text field's `::placeholder` color.
     pub placeholder: Option<Hsla>,
+    /// `::selection`'s (text color, background) for selected text in this subtree, inherited
+    /// like `color`; `None` is the platform highlight. When a rule matched, the text color is
+    /// `Some` (the rule's, or the element's when it sets none) and the background is the rule's
+    /// or an ancestor rule's, when any sets one.
+    pub selection: Option<(Option<Hsla>, Option<Hsla>)>,
     /// A dialog's `::backdrop` box, which a modal one covers the page with.
     pub backdrop_box: Option<Rc<Computed>>,
 }
@@ -174,6 +179,8 @@ struct Inherited {
     containers: Rc<Vec<(u64, Vec<String>)>>,
     color: Hsla,
     accent: Option<Hsla>,
+    /// `::selection` colors in scope; see `Computed::selection`.
+    selection: Option<(Option<Hsla>, Option<Hsla>)>,
     rtl: bool,
     case: TextCase,
     ws: Ws,
@@ -235,6 +242,7 @@ impl Inherited {
             && self.containers == other.containers
             && self.color == other.color
             && self.accent == other.accent
+            && self.selection == other.selection
             && self.rtl == other.rtl
             && self.case == other.case
             && self.ws == other.ws
@@ -259,6 +267,8 @@ struct MemoKey {
     vars: usize,
     color: [u32; 4],
     accent: Option<[u32; 4]>,
+    /// The inherited `::selection` colors: a cascade passes them down, so they key it.
+    selection: Option<(Option<[u32; 4]>, Option<[u32; 4]>)>,
     rtl: bool,
     case: TextCase,
     ws: Ws,
@@ -388,6 +398,7 @@ pub fn restyle_in_place(
         containers: Rc::default(),
         color: black(),
         accent: None,
+        selection: None,
         rtl: false,
         case: TextCase::None,
         ws: Ws::Collapse,
@@ -665,7 +676,7 @@ impl Walk<'_> {
         let node = self.tree.get(id);
         let mut base = Vec::new();
         let mut stateful = Vec::new();
-        let mut pseudo: [Vec<&Entry>; 4] = Default::default();
+        let mut pseudo: [Vec<&Entry>; 5] = Default::default();
         for e in self
             .sheet
             .candidates(&node.tag, node.props.id.as_deref(), &node.classes)
@@ -842,6 +853,7 @@ impl Walk<'_> {
             bg_layers,
             order,
             placeholder: None,
+            selection: inherited.selection,
             backdrop_box: None,
         };
         let mut computed = computed;
@@ -860,6 +872,24 @@ impl Walk<'_> {
         let backdrop = &pseudo[Pseudo::Backdrop as usize];
         computed.backdrop_box = (node.tag == "dialog" && !backdrop.is_empty())
             .then(|| Rc::new(generated(self.memo_cascade(backdrop, &None, &inherited))));
+        // `::selection` inherits into the subtree, as a browser's does: a rule on an ancestor
+        // styles selected text below it. Its color defaults to this element's (the cascade's
+        // inherited color when the rule sets none); its background keeps an ancestor rule's
+        // when this rule sets none. shortcut: the two properties don't merge per-property —
+        // a nested rule that sets only a background resets the text color to the element's.
+        let selection = &pseudo[Pseudo::Selection as usize];
+        if !selection.is_empty() {
+            let c = self.memo_cascade(selection, &None, &inherited);
+            let bg = c
+                .style
+                .background
+                .as_ref()
+                .and_then(|f| f.color())
+                .and_then(|b| b.solid_color())
+                .or_else(|| inherited.selection.and_then(|s| s.1));
+            inherited.selection = Some((Some(c.inherited.color), bg));
+            computed.selection = inherited.selection;
+        }
         out.insert(id, Rc::new(computed));
         // Generated boxes inherit from the element, so they cascade after it.
         for (kind, entries) in [Pseudo::Before, Pseudo::After].into_iter().zip(&pseudo) {
@@ -913,6 +943,9 @@ impl Walk<'_> {
             vars: Rc::as_ptr(&parent.vars) as usize,
             color: hsla_bits(parent.color),
             accent: parent.accent.map(hsla_bits),
+            selection: parent
+                .selection
+                .map(|(fg, bg)| (fg.map(hsla_bits), bg.map(hsla_bits))),
             rtl: parent.rtl,
             case: parent.case,
             ws: parent.ws,
@@ -1129,6 +1162,7 @@ impl Walk<'_> {
                 containers: Rc::default(),
                 color: ctx.color,
                 accent: ctx.accent,
+                selection: parent.selection,
                 rtl: ctx.rtl,
                 case: ctx.case,
                 ws: ctx.ws,
@@ -1207,6 +1241,7 @@ fn generated(c: Cascaded) -> Computed {
         bg_layers: c.bg_layers,
         order: c.order,
         placeholder: None,
+        selection: c.inherited.selection,
         backdrop_box: None,
     }
 }

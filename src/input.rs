@@ -102,6 +102,8 @@ pub struct TextInput {
     pub inert: Rc<Cell<bool>>,
     /// The `::placeholder` color, set by the root as it builds the field's box.
     pub placeholder_color: Rc<Cell<Option<gpui::Hsla>>>,
+    /// The `::selection` (text color, background), set likewise.
+    pub selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
     /// `field-sizing: content`, set likewise.
     pub grows: Rc<Cell<bool>>,
 }
@@ -126,6 +128,7 @@ impl TextInput {
             redo_stack: Vec::new(),
             inert: Rc::default(),
             placeholder_color: Rc::default(),
+            selection_style: Rc::default(),
             grows: Rc::default(),
         }
     }
@@ -713,33 +716,54 @@ impl Element for TextElement {
             letter_spacing: style.letter_spacing,
             break_words: false,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
-            vec![
-                TextRun {
-                    len: marked_range.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked_range.end - marked_range.start,
-                    underline: Some(UnderlineStyle {
+        // Runs break at the marked (composing) and selected ranges: marked text is underlined,
+        // selected text takes its `::selection` color when CSS sets one.
+        let (sel_color, sel_bg) = input.selection_style.get().unwrap_or((None, None));
+        let len = display_text.len();
+        let mut cuts = vec![0, len];
+        if let Some(m) = &input.marked_range {
+            cuts.push(m.start.min(len));
+            cuts.push(m.end.min(len));
+        }
+        if !selected_range.is_empty() {
+            cuts.push(selected_range.start.min(len));
+            cuts.push(selected_range.end.min(len));
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let runs: Vec<TextRun> = cuts
+            .windows(2)
+            .filter_map(|w| {
+                let (a, b) = (w[0], w[1]);
+                if a >= b {
+                    return None;
+                }
+                let in_marked = input
+                    .marked_range
+                    .as_ref()
+                    .is_some_and(|m| a >= m.start && b <= m.end);
+                let in_selected = !selected_range.is_empty()
+                    && a >= selected_range.start
+                    && b <= selected_range.end;
+                let color = if in_selected {
+                    sel_color.unwrap_or(text_color)
+                } else {
+                    text_color
+                };
+                Some(TextRun {
+                    len: b - a,
+                    underline: in_marked.then(|| UnderlineStyle {
                         offset: None,
-                        color: Some(run.color),
+                        color: Some(color),
                         thickness: px(1.0),
                         wavy: false,
                     }),
+                    color,
                     ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len() - marked_range.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
-        } else {
-            vec![run]
-        };
+                })
+            })
+            .collect();
+        let runs = if runs.is_empty() { vec![run] } else { runs };
 
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
@@ -766,8 +790,9 @@ impl Element for TextElement {
             (Vec::new(), Some(fill(caret, style.color)))
         } else {
             let (a, b) = (at(selected_range.start), at(selected_range.end));
+            let highlight: gpui::Hsla = sel_bg.unwrap_or_else(|| gpui::rgba(0x3b82f640).into());
             let row = |y: Pixels, from: Pixels, to: Pixels| {
-                fill(Bounds::from_corners(point(from, y), point(to, y + line_height)), gpui::rgba(0x3b82f640))
+                fill(Bounds::from_corners(point(from, y), point(to, y + line_height)), highlight)
             };
             let mut rows = vec![];
             if a.y == b.y {

@@ -282,6 +282,7 @@ struct Input {
     /// The field's `inert` (see `TextInput`).
     inert: Rc<Cell<bool>>,
     placeholder_color: Rc<Cell<Option<gpui::Hsla>>>,
+    selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
     grows: Rc<Cell<bool>>,
     _subscriptions: [Subscription; 2],
 }
@@ -1073,6 +1074,7 @@ impl Root {
                     let entity = cx.new(|cx| TextInput::new(id, props, multiline, bridge, cx));
                     let (focus, inert) = (entity.read(cx).focus_handle(cx), entity.read(cx).inert.clone());
                     let placeholder_color = entity.read(cx).placeholder_color.clone();
+                    let selection_style = entity.read(cx).selection_style.clone();
                     let grows = entity.read(cx).grows.clone();
                     // JS learns of focus changes too, for onFocus/onBlur and document.activeElement.
                     let _subscriptions = [
@@ -1092,6 +1094,7 @@ impl Root {
                             focus,
                             inert,
                             placeholder_color,
+                            selection_style,
                             grows,
                             _subscriptions,
                         },
@@ -1154,6 +1157,7 @@ impl Root {
         if let Some(input) = self.inputs.get(&id) {
             input.inert.set(c.no_pointer);
             input.placeholder_color.set(c.placeholder);
+            input.selection_style.set(c.selection);
             input.grows.set(c.field_grows);
             let el = self.boxed(id, c).child(input.entity.clone());
             if c.no_pointer {
@@ -3230,6 +3234,14 @@ impl Root {
                 copy.finish()
             });
             let segments = p.segments.take();
+            // `::selection`'s text color: the selected ranges take it over their runs' color.
+            if let Some(host) = host
+                && let Some(color) = self.styles.get(&host).and_then(|c| c.selection).and_then(|s| s.0)
+                && let Some(segments) = &segments
+            {
+                let ranges = self.edit.marks(host, segments).ranges;
+                p.recolor(&ranges, color);
+            }
             let p = p.finish()?;
             let p = match (host, segments) {
                 (Some(host), Some(segments)) => self.editable_text(host, ids[0], p, segments),
@@ -3282,6 +3294,7 @@ impl Root {
         let mut marks = self.edit.marks(host, &segments);
         marks.caret_color = std::iter::successors(Some(first), |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.color);
+        marks.selection = self.styles.get(&host).and_then(|c| c.selection);
         self.editables.borrow_mut().push(editing::Para { host, layout: layout.clone(), segments });
         let marks = canvas(|_, _, _, _| {}, move |_, _, window, _| editing::paint(&layout, &marks, window))
             .absolute()
@@ -4632,6 +4645,24 @@ mod tests {
     }
 
     #[test]
+    fn recolor_splits_highlights_at_the_selected_range() {
+        let red = gpui::rgb(0xff0000).into();
+        let blue = gpui::rgb(0x0000ff).into();
+        let mut p = Paragraph::default();
+        p.push_node(Some(1), "hello", Ws::Collapse, HighlightStyle::color(red));
+        p.push_node(Some(2), " world", Ws::Collapse, HighlightStyle::default());
+        // The selection covers "lo wo": the red run splits around it, the plain text gains a run.
+        p.recolor(&[3..8], blue);
+        let colored = |r: &std::ops::Range<usize>| p.highlights.iter().find(|(h, _)| h == r).map(|(_, s)| s.color);
+        assert_eq!(colored(&(0..3)), Some(Some(red)));
+        assert_eq!(colored(&(3..5)), Some(Some(blue)));
+        assert_eq!(colored(&(5..8)), Some(Some(blue)));
+        assert_eq!(colored(&(8..11)), None);
+        // Highlights stay sequential and disjoint, as gpui's runs require.
+        assert!(p.highlights.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+    }
+
+    #[test]
     fn only_text_added_at_the_end_is_parsed_alone() {
         let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<_>>();
         let old = s(&[".a{}", ".b{}"]);
@@ -5676,6 +5707,45 @@ impl Paragraph {
             bytes.push(self.text.len());
             segments.push(Segment { node, bytes });
         }
+    }
+
+    /// Gives the ranges their text `color`, splitting the highlights at their edges (gpui's
+    /// runs must be sequential and disjoint): `::selection` in editable content.
+    fn recolor(&mut self, ranges: &[Range<usize>], color: gpui::Hsla) {
+        if ranges.is_empty() {
+            return;
+        }
+        let len = self.text.len();
+        let mut cuts = vec![0, len];
+        for (r, _) in &self.highlights {
+            cuts.push(r.start.min(len));
+            cuts.push(r.end.min(len));
+        }
+        for r in ranges {
+            cuts.push(r.start.min(len));
+            cuts.push(r.end.min(len));
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut out = Vec::new();
+        for w in cuts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if a >= b {
+                continue;
+            }
+            let mut style = self
+                .highlights
+                .iter()
+                .find(|(r, _)| r.start <= a && a < r.end)
+                .map_or(HighlightStyle::default(), |(_, s)| *s);
+            if ranges.iter().any(|r| r.start <= a && a < r.end) {
+                style.color = Some(color);
+            }
+            if style != HighlightStyle::default() {
+                out.push((a..b, style));
+            }
+        }
+        self.highlights = out;
     }
 
     /// `<br>`: the line ends here, whatever the white-space.

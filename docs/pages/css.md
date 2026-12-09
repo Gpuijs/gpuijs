@@ -10,7 +10,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `!important` | Yes, including against inline styles |
 | Inline styles (`style` prop, `el.style`) | Yes |
 | Cascade layers (`@layer`, statements and blocks, nested) | Yes. Unlayered rules beat every layer, and the UA stylesheet sits in the lowest. |
-| Inheritance | Yes: `color`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events` and custom properties inherit |
+| Inheritance | Yes: `color`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events`, custom properties and `::selection`'s colors inherit |
 | `inherit`, `initial`, `unset`, `revert` | Yes |
 | Custom properties and `var()` with fallbacks | Yes, including nested fallbacks. Cycles resolve to the fallback. |
 | `@property` | Yes: `inherits` and `initial-value` are honoured |
@@ -27,7 +27,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `@layer` | Yes |
 | `@keyframes` | Yes. The last definition of a name wins. |
 | `@property` | Yes |
-| `@font-face` | Yes, for local fonts. The `url()`s in `src` are tried in order until one loads, and registered with the text system before the next restyle: a file path or `file:` URL (resolved as for CSS `url()` images: under `public/`, else as a path), or a `data:` URL. `woff` fonts are decompressed first; `woff2` fonts are not supported, so the next `src` is tried. `local()` sources and `embedded-opentype`/`svg` formats are skipped; `http(s)` fonts aren't fetched. The `font-family` name must match the font file's own family name — a renamed face can't be aliased — and weight/style come from the file, matched within the family as usual. A face inside `@media` registers only when the window matches at registration (resizing to match registers it later; registered faces aren't unregistered). Faces in `<svg>` markup don't apply. |
+| `@font-face` | Yes, for local fonts. The `url()`s in `src` are tried in order until one loads, and registered with the text system before the next restyle: a file path or `file:` URL (resolved as for CSS `url()` images: under `public/`, else as a path), or a `data:` URL. `woff` (1.0) fonts are decompressed to sfnt first; `woff2` fonts are not supported, so the next `src` is tried. `local()` sources and `embedded-opentype`/`svg` formats are skipped; `http(s)` fonts aren't fetched. The `font-family` name must match the font file's own family name — a renamed face can't be aliased — and weight/style come from the file, matched within the family as usual. A face inside `@media` registers only when the window matches at registration (resizing to match registers it later; registered faces aren't unregistered). Faces in `<svg>` markup don't apply. |
 | `@page`, `@counter-style`, `@namespace` | No |
 
 ## Selectors
@@ -50,7 +50,9 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `:dir()` | Always `ltr` for now |
 | `:visited`, `:target`, `:invalid`, `:required` and other states | Never match |
 | `::before`, `::after` | Yes, with string `content` |
-| Other pseudo-elements (`::placeholder`, `::selection`, `::marker`, `::-webkit-scrollbar`, `::backdrop`) | Skipped |
+| `::placeholder` | Yes: its `color`, for an empty text field's placeholder text |
+| `::selection` | Yes: its `color` and `background-color`, for selected text in text fields and `contenteditable` content. Inherited like `color`, so a rule on an ancestor styles selected text below it. Other properties (such as `text-shadow`) aren't applied |
+| Other pseudo-elements (`::marker`, `::-webkit-scrollbar`) | Skipped. `::backdrop` styles a modal dialog's backdrop; see [Elements](elements.html#dialog) |
 
 Selectors that the matcher can't evaluate are skipped whole, not misapplied: `:nth-col()`, `:nth-child(… of …)` and `&` outside a nested rule.
 
@@ -82,7 +84,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `border-*-radius` (and logical forms) | Yes |
 | `box-sizing` | Always `border-box` |
 | `aspect-ratio` | Yes |
-| `overflow`, `overflow-x`, `overflow-y` | `visible`, `hidden`, `clip`, `scroll`, `auto`. Clipping one axis clips both. |
+| `overflow`, `overflow-x`, `overflow-y` | `visible`, `hidden`, `clip`, `scroll`, `auto`. Clipping one axis clips both. No scrollbar thumb or track is painted for a scroll container, and `scrollbar-width`, `scrollbar-color` and `::-webkit-scrollbar` styling have no effect. |
 | `visibility` | `visible`, and `hidden` (`collapse` acts as `hidden`) |
 
 ### Layout
@@ -149,7 +151,7 @@ Radial gradients at other positions or sizes draw at the center, at farthest-cor
 
 | Property | Notes |
 | --- | --- |
-| `transform` | `translate*()`, `rotate()`/`rotateZ()`, `scale*()`, `skew*()` and invertible 2D `matrix()`, including lists of them. Translations in `px`, `%` or mixed `calc()`. `translate3d()` and `scale3d()` keep their 2D part, and `translateZ()`/`perspective()` are ignored. `rotateX()`/`rotateY()` and real 3D matrices aren't supported. |
+| `transform` | `translate*()`, `rotate()`/`rotateZ()`, `scale*()`, `skew*()` and invertible 2D `matrix()`, including lists of them. Translations in `px`, `%` or mixed `calc()`. `translate3d()` and `scale3d()` keep their 2D part, and `translateZ()`/`perspective()` are ignored. `rotateX()`/`rotateY()` and real 3D matrices aren't supported. Hit-testing follows transforms, so hover and clicks land where the box is painted. |
 | `translate`, `rotate`, `scale` | Yes, composed with `transform` as CSS composes them |
 | `transform-origin` | Keywords, lengths and percentages |
 
@@ -194,4 +196,4 @@ The main things missing, in rough order of how often apps hit them:
 
 1. Real 3D transforms and singular `matrix()` transforms.
 2. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
-3. `::placeholder`, `::selection` and scrollbar styling.
+3. Scrollbar styling (no scrollbar is painted at all, so `::-webkit-scrollbar`, `scrollbar-width` and `scrollbar-color` have nothing to style).

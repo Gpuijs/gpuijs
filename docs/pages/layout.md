@@ -41,7 +41,7 @@ Boxes are always sized as `box-sizing: border-box` (what Tailwind's preflight se
 
 ## Scrolling
 
-`overflow: auto` and `overflow: scroll` make a box scroll natively, with the trackpad and momentum, and its content clipped. `overflow: hidden` and `clip` clip without scrolling. Clipping one axis clips both.
+`overflow: auto` and `overflow: scroll` make a box scroll natively, with the trackpad and momentum, and its content clipped. `overflow: hidden` and `clip` clip without scrolling. Clipping one axis clips both. No scrollbar thumb or track is painted, and no gutter is reserved for one, so `scrollbar-width`, `scrollbar-color` and `::-webkit-scrollbar` rules have no effect.
 
 `<html>` is the viewport and scrolls the page, so a page taller than the window scrolls. `position: fixed` boxes stay put. `position: sticky` with a length `top` sticks at that offset inside its scroll container (the viewport included).
 
