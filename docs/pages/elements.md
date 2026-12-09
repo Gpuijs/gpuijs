@@ -102,7 +102,7 @@ The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are rea
 
 ## Tables
 
-`<table>`, `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<th>`, `<td>` and `<caption>` lay out like a browser table. The table becomes a grid with one track per column, and columns size to their content. `colspan` works. `rowspan` isn't supported, and row-level `:hover` styles don't apply.
+`<table>`, `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<th>`, `<td>` and `<caption>` lay out like a browser table. The table becomes a grid with one track per column, and columns size to their content. `colspan` and `rowspan` work: a spanning cell covers its rows or columns, growing them when its content needs more room (`rowspan="0"` spans to the end of its row group, and spans are clipped at the group boundary). Row-level `:hover` styles don't apply.
 
 ## Generated content
 

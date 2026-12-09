@@ -56,7 +56,7 @@ Selectors that the matcher can't evaluate are skipped whole, not misapplied: `:n
 
 ### Attributes in selectors
 
-The host sees these attributes: `id`, `class`, `role`, `type`, `name`, `href`, `title`, `for`, `colspan`, `disabled`, `hidden`, `checked`, and every attribute whose name contains a hyphen (`data-*`, `aria-*`, and custom ones like cmdk's `cmdk-item`). Inside SVG, every attribute is passed through.
+The host sees these attributes: `id`, `class`, `role`, `type`, `name`, `href`, `title`, `for`, `colspan`, `rowspan`, `disabled`, `hidden`, `checked`, and every attribute whose name contains a hyphen (`data-*`, `aria-*`, and custom ones like cmdk's `cmdk-item`). Inside SVG, every attribute is passed through.
 
 Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attribute selectors.
 
@@ -193,8 +193,7 @@ These parse without a warning but change nothing. Most have no effect in gpuijs,
 The main things missing, in rough order of how often apps hit them:
 
 1. Changing font size or family within a paragraph's inline text.
-2. `rowspan` in tables.
-3. Real 3D transforms and singular `matrix()` transforms.
-4. Gradients with more than eight stops, and color interpolation hints.
-5. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
-6. `::placeholder`, `::selection` and scrollbar styling.
+2. Real 3D transforms and singular `matrix()` transforms.
+3. Gradients with more than eight stops, and color interpolation hints.
+4. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
+5. `::placeholder`, `::selection` and scrollbar styling.

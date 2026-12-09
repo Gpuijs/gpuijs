@@ -1679,8 +1679,9 @@ impl Root {
     /// A `<table>` as a grid with one track per column: `auto` sizes columns by content like table
     /// layout does, and a cell's percent or px width sizes its whole column (the `max-w-0 w-2/3`
     /// truncating-column trick included). Rows have no box of their
-    /// own: their border and background go on each cell.
-    /// shortcut: no rowspan, and row hover styles don't apply; revisit if a table needs them.
+    /// own: their border and background go on each cell. A cell's `colspan`/`rowspan` spans its
+    /// grid area (`rowspan="0"` to its row group's end; spans never cross the group boundary).
+    /// shortcut: row hover styles don't apply.
     fn table(&self, id: u64, c: &Computed) -> AnyElement {
         use gpui::{GridLocation, GridPlacement, GridTrack};
         let shown = |id: &u64| self.styles.get(id).is_some_and(|c| c.disp != Disp::None);
@@ -1706,29 +1707,32 @@ impl Root {
         }
         let attr = |cell: u64, name: &str| {
             let attrs = &self.tree.get(cell).props.attrs;
-            attrs.get(name).and_then(|n| n.trim().parse().ok()).unwrap_or(1u16).max(1)
+            attrs.get(name).and_then(|n| n.trim().parse().ok()).unwrap_or(1u16)
         };
-        // Each cell's row and column, past the cells spanning down from rows above.
-        let mut taken: Vec<Vec<bool>> = vec![Vec::new(); rows.len()];
-        let mut cells = Vec::new();
-        for (r, &row) in rows.iter().enumerate() {
-            let mut col = 0;
-            for cell in kids(row) {
-                while taken[r].get(col).copied().unwrap_or(false) {
-                    col += 1;
-                }
-                let (cs, rs) = (attr(cell, "colspan") as usize, (attr(cell, "rowspan") as usize).min(rows.len() - r));
-                for line in &mut taken[r..r + rs] {
-                    if line.len() < col + cs {
-                        line.resize(col + cs, false);
-                    }
-                    line[col..col + cs].fill(true);
-                }
-                cells.push((cell, row, r, col, cs, rs));
-                col += cs;
+        // Each row's cells with their spans (a `rowspan` of 0 kept: it spans to its group's end).
+        let rows_cells: Vec<Vec<(u64, u16, u16)>> = rows
+            .iter()
+            .map(|&row| kids(row).map(|cell| (cell, attr(cell, "colspan"), attr(cell, "rowspan"))).collect())
+            .collect();
+        // A span never crosses its row group: `thead`/`tbody`/`tfoot` rows end at their group's
+        // end, and rows right in the table share one implicit group.
+        let group = |row: u64| {
+            self.tree
+                .get(row)
+                .parent
+                .filter(|&p| p != id && role(p) == Some(TableRole::RowGroup))
+        };
+        let mut group_ends = vec![rows.len(); rows.len()];
+        for r in 0..rows.len() {
+            let mut end = r + 1;
+            while end < rows.len() && group(rows[end]) == group(rows[r]) {
+                end += 1;
             }
+            group_ends[r] = end;
         }
-        let cols = taken.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        // Each cell's row and column, past the cells spanning down from rows above.
+        let cells = place_table_cells(&rows, &rows_cells, &group_ends);
+        let cols = cells.iter().map(|&(_, _, _, col, cs, _)| col + cs).max().unwrap_or(1).max(1);
         // Inherited, as `border-collapse` and `border-spacing` are.
         let up = || {
             std::iter::successors(Some(id), |&n| self.tree.get(n).parent).filter_map(|n| self.styles.get(&n))
@@ -4098,6 +4102,38 @@ impl Render for Root {
     }
 }
 
+/// Each cell's (cell, row node, row, column, colspan, rowspan), past the cells spanning down
+/// from rows above. `group_ends[r]` is the end of `r`'s row group: a `rowspan` of 0 spans to
+/// there, and any rowspan is clipped there, as browsers clip spans at the group boundary.
+fn place_table_cells(
+    rows: &[u64],
+    cells: &[Vec<(u64, u16, u16)>],
+    group_ends: &[usize],
+) -> Vec<(u64, u64, usize, usize, usize, usize)> {
+    let mut taken: Vec<Vec<bool>> = vec![Vec::new(); rows.len()];
+    let mut placed = Vec::new();
+    for (r, (&row, row_cells)) in rows.iter().zip(cells).enumerate() {
+        let end = group_ends[r].min(rows.len()).max(r + 1);
+        let mut col = 0;
+        for &(cell, colspan, rowspan) in row_cells {
+            while taken[r].get(col).copied().unwrap_or(false) {
+                col += 1;
+            }
+            let cs = (colspan as usize).max(1);
+            let rs = if rowspan == 0 { end - r } else { (rowspan as usize).min(end - r).max(1) };
+            for line in &mut taken[r..r + rs] {
+                if line.len() < col + cs {
+                    line.resize(col + cs, false);
+                }
+                line[col..col + cs].fill(true);
+            }
+            placed.push((cell, row, r, col, cs, rs));
+            col += cs;
+        }
+    }
+    placed
+}
+
 /// A replaced element's natural size for what CSS leaves auto: both, or the other side at its ratio.
 fn natural_size(style: &mut StyleRefinement, (width, height): (f32, f32)) {
     let auto = |l: &Option<Length>| matches!(l, None | Some(Length::Auto));
@@ -4256,7 +4292,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, font_bytes, layer_z, reported_padding, sfnt_bytes, z_priority};
+    use super::{Paragraph, appended, box_outline, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, fixed_order, font_bytes, layer_z, place_table_cells, reported_padding, sfnt_bytes, z_priority};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
 
@@ -4503,6 +4539,58 @@ mod tests {
         assert_eq!(sfnt_bytes(b"wOFFtruncated".to_vec()), None);
     }
 
+
+    #[test]
+    fn table_cells_place_past_rowspans_from_above() {
+        // The css-lab fixture: a colspan-2 and a rowspan-2 in the first row, then plain cells
+        // that must skip the slot the rowspan holds in the second row.
+        let rows = [10, 11, 12];
+        let cells = vec![
+            vec![(1, 2, 1), (2, 1, 2)],
+            vec![(3, 1, 1), (4, 1, 1)],
+            vec![(5, 1, 1), (6, 2, 1)],
+        ];
+        assert_eq!(
+            place_table_cells(&rows, &cells, &[3, 3, 3]),
+            [
+                (1, 10, 0, 0, 2, 1),
+                (2, 10, 0, 2, 1, 2),
+                (3, 11, 1, 0, 1, 1),
+                (4, 11, 1, 1, 1, 1),
+                (5, 12, 2, 0, 1, 1),
+                (6, 12, 2, 1, 2, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn rowspan_zero_spans_to_its_row_group_end_and_spans_clip_there() {
+        // Two groups: the head's one row, then three body rows. The head cell's rowspan 5
+        // clips to its single row, so the body's first cell still starts in column 0.
+        let rows = [10, 11, 12, 13];
+        let cells = vec![
+            vec![(1, 1, 5)],
+            vec![(2, 1, 0), (3, 1, 1)],
+            vec![(4, 1, 1)],
+            vec![(5, 1, 1)],
+        ];
+        assert_eq!(
+            place_table_cells(&rows, &cells, &[1, 4, 4, 4]),
+            [
+                (1, 10, 0, 0, 1, 1),
+                (2, 11, 1, 0, 1, 3),
+                (3, 11, 1, 1, 1, 1),
+                (4, 12, 2, 1, 1, 1),
+                (5, 13, 3, 1, 1, 1),
+            ]
+        );
+        // A colspan of 0 is one column, as an unparseable span is.
+        let cells = vec![vec![(1, 0, 1), (2, 1, 1)]];
+        assert_eq!(
+            place_table_cells(&[10], &cells, &[1]),
+            [(1, 10, 0, 0, 1, 1), (2, 10, 0, 1, 1, 1)]
+        );
+    }
 
     #[test]
     fn box_outline_rotates_after_translating() {

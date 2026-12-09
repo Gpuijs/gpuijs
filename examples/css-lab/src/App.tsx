@@ -425,6 +425,14 @@ const pages: Record<string, ReactNode> = {
           </tbody>
         </table>
       </Cell>
+      <Cell name="rowspan tall cell" wide>
+        <table className="t">
+          <tbody>
+            <tr><td rowSpan={2}>tall<br />cell<br />needs<br />more<br />height</td><td>short</td></tr>
+            <tr><td>short</td></tr>
+          </tbody>
+        </table>
+      </Cell>
       <Cell name="separate + spacing" wide>
         <table className="sep"><tbody><tr><td>one</td><td>two</td><td>three</td></tr><tr><td>four</td><td>five</td><td>six</td></tr></tbody></table>
       </Cell>

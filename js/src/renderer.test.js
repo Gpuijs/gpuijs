@@ -913,6 +913,55 @@ test("getAttribute reads React's camelCased tabIndex as the tabindex attribute",
   expect(el.getAttribute("tabindex")).toBe("-1");
 });
 
+test("getAttribute reads React's rowSpan/colSpan as the rowspan/colspan attributes", async () => {
+  let el;
+  setup(h("td", { rowSpan: 2, colSpan: 3, ref: (n) => (el = n) }));
+  await tick();
+  expect(el.hasAttribute("rowspan")).toBe(true);
+  expect(el.getAttribute("rowspan")).toBe("2");
+  expect(el.getAttribute("colspan")).toBe("3");
+});
+
+test("rowSpan/colSpan props reach the host as rowspan/colspan attributes", async () => {
+  const { sent } = setup(
+    h(
+      "table",
+      null,
+      h(
+        "tbody",
+        null,
+        h("tr", null, h("td", { colSpan: 2 }, "a"), h("td", { rowSpan: 2 }, "b")),
+        h("tr", null, h("td", null, "c"), h("td", null, "d")),
+      ),
+    ),
+  );
+  await tick();
+  const tds = sent
+    .flatMap((m) => m.ops ?? [])
+    .filter((op) => op.el?.[1] === "td")
+    .map((op) => op.el[2].attrs ?? {});
+  expect(tds.some((a) => a.colspan === "2")).toBe(true);
+  expect(tds.some((a) => a.rowspan === "2")).toBe(true);
+});
+
+test("rowspan/colspan written as markup or attributes reach the host", async () => {
+  let box;
+  const { r, sent } = setup(h("div", { ref: (n) => (box = n) }));
+  await tick();
+  const table = r.createElement("table");
+  table.innerHTML = '<tbody><tr><td rowspan="2" colspan="2">a</td><td>b</td></tr></tbody>';
+  box.appendChild(table);
+  await tick();
+  const wired = (id) => sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === id).at(-1)?.set[1];
+  const td = table.querySelector("td");
+  expect(wired(td.hid).attrs).toMatchObject({ rowspan: "2", colspan: "2" });
+  expect(td.getAttribute("rowspan")).toBe("2");
+  td.rowSpan = 3;
+  await tick();
+  expect(wired(td.hid).attrs).toMatchObject({ rowspan: "3" });
+  expect(td.getAttribute("rowspan")).toBe("3");
+});
+
 test("a window key reaches the focused element's handlers, then document", async () => {
   const heard = [];
   const doc = new EventTarget();

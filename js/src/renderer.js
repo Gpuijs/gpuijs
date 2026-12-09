@@ -121,7 +121,7 @@ for (const type of ["toggle", "cancel", "close", "load"]) {
 HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
 // React prop -> attribute, for attributes selectors or the host read.
-const ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+const ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
 const noop = () => {};
 
 // SVG subtrees are serialized back to markup by the host, so their elements carry every attribute.
@@ -718,7 +718,7 @@ const HostNode = {
     return out;
   },
   getAttribute(name) {
-    const prop = { class: "className", for: "htmlFor", colspan: "colSpan", tabindex: "tabIndex" }[name] ?? name;
+    const prop = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex" }[name] ?? name;
     const v = this.props?.[prop];
     // react-dom drops `false` attributes, except data-*/aria-* which it writes as "false".
     const absent = v === false && !/^(data|aria)-/.test(prop);
@@ -750,7 +750,7 @@ const HostNode = {
   setAttribute(name, value) {
     if (name === "style") this.style.cssText = value;
     else {
-      const prop = { class: "className", for: "htmlFor" }[name] ?? name;
+      const prop = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan" }[name] ?? name;
       const old = this.props[prop];
       this.props = { ...this.props, [prop]: String(value) };
       this.dom.attributeChanged(this, name, old);
@@ -763,7 +763,7 @@ const HostNode = {
   },
   removeAttribute(name) {
     if (name === "style") this.style.cssText = "";
-    const { [{ class: "className", for: "htmlFor" }[name] ?? name]: old, ...rest } = this.props;
+    const { [{ class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan" }[name] ?? name]: old, ...rest } = this.props;
     this.props = rest;
     if (old !== undefined) this.dom.attributeChanged(this, name, old);
     this.dom.touch(this);
@@ -1068,7 +1068,7 @@ function outermostSvg(n) {
   return svg;
 }
 
-const REFLECTED = ["type", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
+const REFLECTED = ["type", "placeholder", "title", "name", "href", "src", "checked", "disabled", "colSpan", "rowSpan"];
 const BOOLEAN = new Set(["checked", "disabled"]);
 // A boolean prop or attribute is on: React's `true`, or a script's `disabled=""`.
 const on = (v) => v === "" || Boolean(v);
