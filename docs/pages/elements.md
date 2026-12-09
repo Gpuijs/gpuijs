@@ -87,7 +87,7 @@ A video is letterboxed in its box (`object-fit: contain`) and is 300×150 until 
 
 Opening moves focus to its `autofocus` element, else its first focusable one, and closing gives focus back. Escape fires `cancel` (React's `onCancel`); unless that's cancelled, the dialog closes. `close(value)` sets `returnValue` and fires `close` (`onClose`) in a later task, and `requestClose()` goes through `cancel` first. A submit button in a `<form method="dialog">` closes the dialog with the button's `value`. A click on the backdrop is a click on the dialog itself, so `event.target === dialog` detects a click outside its box. `:modal` and `:open` match.
 
-Modal dialogs stack in document order, not in the order they were opened. Tab doesn't move focus anywhere in gpuijs, so there is no focus trap to need.
+Modal dialogs stack in document order, not in the order they were opened. Tab moves focus as in a browser and a modal dialog traps the cycle inside itself.
 
 ## Editable content
 

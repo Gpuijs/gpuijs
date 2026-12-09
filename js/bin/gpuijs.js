@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // `gpuijs dev <app-dir>`: bundle src/main.*, compile the CSS it imports (Tailwind included), launch the native host.
-// `gpuijs build <app-dir> [--sign <identity>]`: the same, packaged as a macOS app in <app-dir>/.gpuijs.
+// `gpuijs build <app-dir> [--sign <identity>]`: the same, packaged in <app-dir>/.gpuijs —
+// a macOS .app bundle, or a portable Linux directory with a desktop entry.
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { cssImportsOf, importedCss } from "../src/css-imports.js";
@@ -190,6 +191,81 @@ function solidJsx() {
 // (gpuijs.json; see `packaged` in src/main.rs). Name, id and version come from package.json:
 // `{ "name", "version", "gpuijs": { "name", "id" } }`; the window's options from the app's `new Window`.
 async function packageApp() {
+  if (process.platform === "linux") return packageLinuxApp();
+  if (process.platform !== "darwin") {
+    console.error(`gpuijs: build packages for macOS and Linux; ${process.platform} isn't supported yet`);
+    process.exit(1);
+  }
+  return packageMacApp();
+}
+
+// Linux: a portable directory the user puts anywhere — bin/<Name> is the release host, Resources
+// holds the compiled sidecar next to it (the host finds it as <pkg>/Resources), and the desktop
+// entry plus AppRun make it installable and double-clickable. `--sign` is macOS-only.
+async function packageLinuxApp() {
+  if (sign) {
+    console.error("gpuijs: --sign is a macOS option; Linux packaging doesn't sign");
+    process.exit(1);
+  }
+  const name = appName;
+  const id = pkg.gpuijs?.id ?? `dev.gpuijs.${pkg.name}`;
+  if (!name || /[/:]/.test(name) || !/^[A-Za-z0-9.-]+$/.test(id)) {
+    console.error(`gpuijs: package.json needs a name without / or : and a gpuijs.id of letters, digits, . and - (got ${name}, ${id})`);
+    process.exit(1);
+  }
+  const protocols = pkg.gpuijs?.protocols ?? [];
+  if (!Array.isArray(protocols) || protocols.some((p) => typeof p !== "string" || !/^[A-Za-z][A-Za-z0-9+.-]*$/.test(p))) {
+    console.error(`gpuijs: package.json gpuijs.protocols must be an array of scheme names like "myapp" (got ${JSON.stringify(protocols)})`);
+    process.exit(1);
+  }
+  const schemes = protocols.map((p) => p.toLowerCase());
+  const run = (cmd, opts) => {
+    if (Bun.spawnSync(cmd, { stdout: "inherit", stderr: "inherit", ...opts }).exitCode) {
+      console.error(`gpuijs: \`${cmd.join(" ")}\` failed`);
+      process.exit(1);
+    }
+  };
+
+  if (!process.env.GPUIJS_HOST && existsSync(path.join(repo, "Cargo.toml"))) run(["cargo", "build", "--release"], { cwd: repo });
+  const host = findHost("release");
+  const arch = { x64: "x86_64", arm64: "aarch64" }[process.arch] ?? process.arch;
+  const app = path.join(out, `${name}-linux-${arch}`);
+  const resources = path.join(app, "Resources");
+  rmSync(app, { recursive: true, force: true });
+  mkdirSync(path.join(app, "bin"), { recursive: true });
+  mkdirSync(resources, { recursive: true });
+  cpSync(host, path.join(app, "bin", name));
+  run([process.execPath, "build", "--compile", path.join(out, "app.js"), "--outfile", path.join(resources, "app")]);
+  // Native addons the bundle loads (Skia, for <canvas>) ship beside the sidecar, as on macOS.
+  const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));
+  for (const addon of addons) cpSync(path.join(out, path.basename(addon)), addon);
+  if (env.GPUIJS_CSS) cpSync(env.GPUIJS_CSS, path.join(resources, "app.css"));
+  if (existsSync(env.GPUIJS_PUBLIC)) cpSync(env.GPUIJS_PUBLIC, path.join(resources, "public"), { recursive: true });
+  await Bun.write(path.join(resources, "gpuijs.json"), JSON.stringify({ name, id }));
+
+  // Double-clickable entry point whatever the file manager does with the binary inside bin/.
+  const appRun = path.join(app, "AppRun");
+  await Bun.write(appRun, `#!/bin/sh\nexec "$(dirname "$0")/bin/${name}" "$@"\n`);
+  run(["chmod", "+x", appRun, path.join(app, "bin", name)]);
+
+  // The desktop entry installs with `desktop-file-install` or a copy into
+  // ~/.local/share/applications; the Exec path is where the package sits now, so rewrite it
+  // when the package moves. Deep-link schemes register as MimeType handlers.
+  const desktop = [
+    "[Desktop Entry]",
+    "Type=Application",
+    `Name=${name}`,
+    `Exec=${path.join(app, "bin", name)}${schemes.length ? " %u" : ""}`,
+    "Terminal=false",
+    `X-gpuijs-id=${id}`,
+    ...(schemes.length ? [`MimeType=${schemes.map((s2) => `x-scheme-handler/${s2}`).join(";")};`] : []),
+    "",
+  ].join("\n");
+  await Bun.write(path.join(app, `${id}.desktop`), desktop);
+  console.log(`gpuijs: built ${path.relative(process.cwd(), app)}`);
+}
+
+async function packageMacApp() {
   const name = appName;
   const id = pkg.gpuijs?.id ?? `dev.gpuijs.${pkg.name}`;
   if (!name || /[/:]/.test(name) || !/^[A-Za-z0-9.-]+$/.test(id)) {
