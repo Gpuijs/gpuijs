@@ -66,13 +66,14 @@ A video is letterboxed in its box (`object-fit: contain`) and is 300×150 until 
 
 | Element | How it renders |
 | --- | --- |
-| `<input>` (text-like types) | A native single-line text field. Typing is handled natively and reported with `onChange`. |
+| `<input>` (text-like types) | A native single-line text field. Typing is handled natively and reported with `onChange`. `type="password"` masks with bullets and suppresses copy/cut. |
 | `<input type="checkbox">`, `<input type="radio">` | A styleable box. A click toggles it and fires `onChange`, as in a browser. `:checked` matches. |
+| `<input type="range">` | A native slider. Dragging or the arrow keys move the thumb and fire `onInput`/`onChange`; `min`/`max`/`step` are honoured and the value is clamped and snapped. |
 | `<textarea>` | A native multiline text field. Lines wrap, Enter inserts a newline, and `rows`/`cols` size it. |
 | `<select>` + `<option>` / `<optgroup>` | Shows the chosen option. A click opens an option list over the window, and picking one fires `onChange`. |
 | `<button>` | A box. Submit buttons submit their form. |
 | `<label>` | Clicking it toggles its checkbox or radio, or focuses its text field. |
-| `<form>` | `onSubmit` fires for a submit button click, or Enter in a text field. |
+| `<form>` | `onSubmit` (and Vue's `@submit`, Solid's `onSubmit`) fires for a submit button click, or Enter in a text field. |
 
 [Forms and inputs](forms.html) has the details.
 
@@ -106,7 +107,7 @@ The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are rea
 
 ## Generated content
 
-`::before` and `::after` with a string `content` generate a box, styled from the element's rules. Counters, `attr()` and image content generate nothing. `::placeholder` takes its `color` on an empty text field, and `::selection` colors selected text in fields and editable content. Other pseudo-elements (`::marker`, `::-webkit-scrollbar`) have no box to style and are skipped.
+`::before` and `::after` with a string `content` generate a box, styled from the element's rules. Counters, `attr()` and image content generate nothing. `::placeholder` takes its `color`, `opacity` and font properties on an empty text field (inheriting the field's color at half opacity when it sets no color), and `::selection` colors selected text in fields and editable content. Other pseudo-elements (`::marker`, `::-webkit-scrollbar`) have no box to style and are skipped.
 
 ## Links
 

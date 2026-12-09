@@ -34,7 +34,7 @@ body { font: 13px/1.4 system-ui, sans-serif; color: #111827; background: #f3f4f6
 .counted > div::before { counter-increment: n; content: counter(n) ". "; color: #6b7280; }
 .attr [data-state="on"] { background: #bbf7d0; }
 .attr [data-kind^="pre"] { color: #b45309; }
-.placeholder::placeholder { color: #ef4444; }
+.placeholder::placeholder { color: #ef4444; opacity: .35; font-style: italic; }
 
 /* tables */
 .t { border-collapse: collapse; font-size: 12px; width: 100%; }
