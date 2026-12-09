@@ -42,6 +42,10 @@ export class Window extends EventEmitter {
     this.state = initialState();
     // Bounds as the host last reported them (see `windowEvent`); `null` until then.
     this._reportedBounds = null;
+    // `visible` as the host last reported it, likewise; `null` until a snapshot carries it.
+    this._reportedVisible = null;
+    // A `show()`/`hide()` whose result no host snapshot has confirmed yet.
+    this._pendingVisibleChange = false;
     // A blur held briefly, in case a minimize snapshot is right behind it
     // (see the focus transition in `windowEvent`); the timer flushes it.
     this._pendingBlurTimer = null;
@@ -123,6 +127,7 @@ export class Window extends EventEmitter {
   show() {
     const was = this.state.visible;
     this.state.visible = true;
+    if (!was) this._pendingVisibleChange = true;
     this.call("show");
     // `show`/`hide` are reported from these calls, optimistically (as
     // `visible` itself is tracked here), and from host snapshots that report
@@ -133,6 +138,7 @@ export class Window extends EventEmitter {
   hide() {
     const was = this.state.visible;
     this.state.visible = false;
+    if (was) this._pendingVisibleChange = true;
     this.call("hide");
     if (was && !this.destroyed) this.emit("hide");
   }
@@ -198,6 +204,7 @@ function flushAllPendingBlurs() {
 // establishes the baseline both are measured from. Geometry is measured from the last
 // bounds the host reported, not `state.bounds`: `setSize`/`setPosition` update that
 // optimistically, and the host's confirmation of them must still fire its event.
+// `visible` is measured from the last report the same way (see below).
 function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const current = windows.get(windowId ?? 1);
   if (!current || current.destroyed) return;
@@ -234,6 +241,35 @@ function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const focusedNow =
     ("focused" in next ? next.focused : prev.focused) && !current.state.minimized && !withdrawnNow;
   current.state.focused = focusedNow;
+  // Shown/withdrawn is derived from the host's reported `visible` change (like
+  // geometry from reported bounds), not by diffing the snapshot against the
+  // optimistic `state.visible`: `show()`/`hide()` update that and emit at once,
+  // while a snapshot captured before the host applied the call — the startup
+  // snapshot queued at open, delivered after an immediate `hide()` — still
+  // carries the pre-call value and must neither clobber the optimistic state
+  // nor re-derive the opposite event. The first report only establishes the
+  // baseline, a rereport changes nothing, and while a show/hide awaits its
+  // confirming report no snapshot derives an event from it; a report matching
+  // the optimistic state confirms it. A reported change with none pending is
+  // a re-show that bypassed `show()`/`hide()` — `focus()`, routed to the
+  // host's activate as a notification click is — and fires below, ahead of
+  // `focus`. Minimizing and being covered do not change `visible`.
+  let visibleEvent = null;
+  if ("visible" in next) {
+    const reportedVisible = current._reportedVisible;
+    current._reportedVisible = next.visible;
+    if (reportedVisible === null) {
+      if (current._pendingVisibleChange) current.state.visible = prev.visible;
+    } else if (
+      next.visible === reportedVisible ||
+      (current._pendingVisibleChange && next.visible !== prev.visible)
+    ) {
+      current.state.visible = prev.visible;
+    } else if (next.visible !== prev.visible) {
+      visibleEvent = next.visible ? "show" : "hide";
+    }
+    if (next.visible === prev.visible) current._pendingVisibleChange = false;
+  }
   if (name === "ready-to-show") {
     current.emit("ready-to-show");
   } else if (!["focus", "blur", "bounds", "state-change", "resize", "move"].includes(name)) {
@@ -247,15 +283,7 @@ function windowEvent({ t, id, type, window: windowId, name, ...next }) {
     current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
   if ("minimized" in next && next.minimized !== prev.minimized)
     current.emit(next.minimized ? "minimize" : "restore");
-  // Shown/withdrawn is a transition like the rest, where the host reports it
-  // (`visible`): `show()`/`hide()` already updated `state.visible` and emitted
-  // optimistically, so the host's confirmation of those changes nothing here,
-  // while a re-show that bypassed them — `focus()` (Electron's `show` is
-  // routed to the host's activate, as a notification click is) — arrives only
-  // as this snapshot: `isVisible()` reads true again and `show` fires here,
-  // ahead of the `focus` below. Minimizing and being covered do not change
-  // `visible`, so neither fires `show`/`hide`.
-  if ("visible" in next && next.visible !== prev.visible) current.emit(next.visible ? "show" : "hide");
+  if (visibleEvent) current.emit(visibleEvent);
   // Focus is a transition like the rest, on effective focus: a minimized or
   // withdrawn window is not focused however the host's last focus report read
   // (X11 reports a minimize as a focus-out, a minimized snapshot, then a stray

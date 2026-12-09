@@ -12589,6 +12589,8 @@ class Window extends EventEmitter {
     this.title = options.title ?? appName();
     this.state = initialState();
     this._reportedBounds = null;
+    this._reportedVisible = null;
+    this._pendingVisibleChange = false;
     this._pendingBlurTimer = null;
     this.destroyed = false;
     windows.set(this.id, this);
@@ -12662,6 +12664,8 @@ class Window extends EventEmitter {
   show() {
     const was = this.state.visible;
     this.state.visible = true;
+    if (!was)
+      this._pendingVisibleChange = true;
     this.call("show");
     if (!was && !this.destroyed)
       this.emit("show");
@@ -12669,6 +12673,8 @@ class Window extends EventEmitter {
   hide() {
     const was = this.state.visible;
     this.state.visible = false;
+    if (was)
+      this._pendingVisibleChange = true;
     this.call("hide");
     if (was && !this.destroyed)
       this.emit("hide");
@@ -12748,6 +12754,21 @@ function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const withdrawnNow = "visible" in next && !next.visible;
   const focusedNow = ("focused" in next ? next.focused : prev.focused) && !current.state.minimized && !withdrawnNow;
   current.state.focused = focusedNow;
+  let visibleEvent = null;
+  if ("visible" in next) {
+    const reportedVisible = current._reportedVisible;
+    current._reportedVisible = next.visible;
+    if (reportedVisible === null) {
+      if (current._pendingVisibleChange)
+        current.state.visible = prev.visible;
+    } else if (next.visible === reportedVisible || current._pendingVisibleChange && next.visible !== prev.visible) {
+      current.state.visible = prev.visible;
+    } else if (next.visible !== prev.visible) {
+      visibleEvent = next.visible ? "show" : "hide";
+    }
+    if (next.visible === prev.visible)
+      current._pendingVisibleChange = false;
+  }
   if (name === "ready-to-show") {
     current.emit("ready-to-show");
   } else if (!["focus", "blur", "bounds", "state-change", "resize", "move"].includes(name)) {
@@ -12763,8 +12784,8 @@ function windowEvent({ t, id, type, window: windowId, name, ...next }) {
     current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
   if ("minimized" in next && next.minimized !== prev.minimized)
     current.emit(next.minimized ? "minimize" : "restore");
-  if ("visible" in next && next.visible !== prev.visible)
-    current.emit(next.visible ? "show" : "hide");
+  if (visibleEvent)
+    current.emit(visibleEvent);
   const minimizedNow = "minimized" in next && next.minimized && !prev.minimized;
   if (focusedNow && !prev.focused) {
     flushAllPendingBlurs();

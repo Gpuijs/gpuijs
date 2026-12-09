@@ -299,6 +299,78 @@ test("a snapshot that re-shows a hidden window (focus/activate) fires show and r
   await new Promise((r) => setTimeout(r, 80));
 });
 
+test("a startup snapshot arriving after an immediate hide does not fire a spurious show", () => {
+  const win = new Window({ width: 640, height: 400 });
+  const seen = [];
+  for (const name of ["ready-to-show", "show", "hide", "focus"]) win.on(name, () => seen.push(name));
+  const bounds = { x: 10, y: 20, width: 640, height: 400 };
+  const snap = (name, extra = {}) =>
+    hostEvent({
+      t: "event",
+      type: "window",
+      window: win.id,
+      name,
+      focused: false,
+      maximized: false,
+      minimized: false,
+      fullScreen: false,
+      visible: true,
+      bounds,
+      ...extra,
+    });
+
+  // The app hides the window before the host's first snapshot arrives: that
+  // snapshot was captured at open (visible: true) but is delivered now.
+  win.hide();
+  expect([win.isVisible(), seen]).toEqual([false, ["hide"]]);
+  snap("ready-to-show");
+  snap("state-change");
+  snap("bounds");
+  expect(seen).toEqual(["hide", "ready-to-show"]);
+  expect(win.isVisible()).toBe(false);
+
+  // The host's confirmation of the hide adds nothing; a genuine re-show
+  // after it (focus/activate) still fires `show`.
+  snap("state-change", { visible: false });
+  expect(seen).toEqual(["hide", "ready-to-show"]);
+  snap("focus", { visible: true, focused: true });
+  expect(seen.slice(-2)).toEqual(["show", "focus"]);
+  expect(win.isVisible()).toBe(true);
+});
+
+test("a snapshot captured between a rapid hide and show does not fire a spurious hide", () => {
+  const win = new Window({ width: 640, height: 400 });
+  const seen = [];
+  for (const name of ["show", "hide"]) win.on(name, () => seen.push(name));
+  const bounds = { x: 10, y: 20, width: 640, height: 400 };
+  const snap = (name, extra = {}) =>
+    hostEvent({
+      t: "event",
+      type: "window",
+      window: win.id,
+      name,
+      focused: false,
+      maximized: false,
+      minimized: false,
+      fullScreen: false,
+      visible: true,
+      bounds,
+      ...extra,
+    });
+  snap("ready-to-show");
+
+  win.hide();
+  win.show();
+  expect(seen).toEqual(["hide", "show"]);
+  // Captured after the host applied the hide but before the show: delivering
+  // it now must not undo the show JS already reported.
+  snap("state-change", { visible: false });
+  expect([win.isVisible(), seen]).toEqual([true, ["hide", "show"]]);
+  // The host's confirmation of the show adds nothing either.
+  snap("state-change", { visible: true });
+  expect(seen).toEqual(["hide", "show"]);
+});
+
 test("one snapshot carrying a new origin and a new size fires resize and move together", () => {
   const win = new Window({ width: 640, height: 400 });
   const seen = [];
