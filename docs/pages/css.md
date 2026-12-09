@@ -84,7 +84,9 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `border-*-radius` (and logical forms) | Yes |
 | `box-sizing` | Always `border-box` |
 | `aspect-ratio` | Yes |
-| `overflow`, `overflow-x`, `overflow-y` | `visible`, `hidden`, `clip`, `scroll`, `auto`. Clipping one axis clips both. No scrollbar thumb or track is painted for a scroll container, and `scrollbar-width`, `scrollbar-color` and `::-webkit-scrollbar` styling have no effect. |
+| `overflow`, `overflow-x`, `overflow-y` | `visible`, `hidden`, `clip`, `scroll`, `auto`. Clipping one axis clips both. A box that overflows on a `scroll`/`auto` axis paints an overlay scrollbar thumb on that axis; see [Scrolling](layout.html#scrolling). |
+| `scrollbar-width` | `auto` (a 10px overlay thumb), `thin` (6px), `none` (no thumb painted; scrolling still works). Inherited. |
+| `scrollbar-color` | `auto`, or `<thumb-color> <track-color>`: the thumb takes the first color, and a track in the second is painted behind it (overlay scrollbars normally have none). Inherited. |
 | `visibility` | `visible`, and `hidden` (`collapse` acts as `hidden`) |
 
 ### Layout
@@ -196,4 +198,4 @@ The main things missing, in rough order of how often apps hit them:
 
 1. Real 3D transforms and singular `matrix()` transforms.
 2. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
-3. Scrollbar styling (no scrollbar is painted at all, so `::-webkit-scrollbar`, `scrollbar-width` and `scrollbar-color` have nothing to style).
+3. `::-webkit-scrollbar` styling (the host paints overlay thumbs for scroll containers, and `scrollbar-width`/`scrollbar-color` style them, but the webkit pseudo-element tree still has nothing to style).

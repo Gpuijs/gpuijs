@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, TextOverflow, px};
 
 use super::cascade::{Changes, Computed, StyleCache, compute, restyle};
-use super::props::{AppRegion, Disp, Float, Paint};
+use super::props::{AppRegion, Disp, Float, Paint, ScrollbarWidth};
 use super::{Env, Stylesheet, media_matches};
 use crate::protocol::{Op, Props};
 use crate::transition::Look;
@@ -218,6 +218,31 @@ fn accent_color_inherits_and_resolves_current_color() {
     let s = styles(css, "outer", "c", None, WIDE);
     assert_eq!(s[&2].accent, rgb(1.0, 0.0, 0.0));
     assert_eq!(s[&3].accent, rgb(0.0, 0.0, 1.0));
+}
+
+#[test]
+fn scrollbar_width_and_color_inherit() {
+    let css = ".outer { scrollbar-width: thin; scrollbar-color: #f00 rgb(0 0 255 / 50%) } \
+               .c { color: #00f; scrollbar-width: none; scrollbar-color: currentColor #0f0 }";
+    let s = styles(css, "outer", "c", None, WIDE);
+    let track = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 128.0 / 255.0 };
+    assert_eq!(s[&2].scrollbar_width, ScrollbarWidth::Thin);
+    assert_eq!(
+        s[&2].scrollbar_color,
+        Some((rgb(1.0, 0.0, 0.0).unwrap(), track.into()))
+    );
+    assert_eq!(s[&3].scrollbar_width, ScrollbarWidth::None);
+    assert_eq!(
+        s[&3].scrollbar_color,
+        Some((rgb(0.0, 0.0, 1.0).unwrap(), rgb(0.0, 1.0, 0.0).unwrap()))
+    );
+    // Unset: the initial values, not a parent's.
+    let s = styles(".outer { scrollbar-width: thin; scrollbar-color: red blue } .c { scrollbar-color: auto }", "outer", "c", None, WIDE);
+    assert_eq!(s[&3].scrollbar_width, ScrollbarWidth::Thin, "width inherits");
+    assert_eq!(s[&3].scrollbar_color, None, "`auto` resets the color");
+    let c = inner(".x { scrollbar-width: bogus; scrollbar-color: red }", "x");
+    assert_eq!(c.scrollbar_width, ScrollbarWidth::Auto);
+    assert_eq!(c.scrollbar_color, None, "one color alone is invalid");
 }
 
 #[test]

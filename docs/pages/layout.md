@@ -41,7 +41,9 @@ Boxes are always sized as `box-sizing: border-box` (what Tailwind's preflight se
 
 ## Scrolling
 
-`overflow: auto` and `overflow: scroll` make a box scroll natively, with the trackpad and momentum, and its content clipped. `overflow: hidden` and `clip` clip without scrolling. Clipping one axis clips both. No scrollbar thumb or track is painted, and no gutter is reserved for one, so `scrollbar-width`, `scrollbar-color` and `::-webkit-scrollbar` rules have no effect.
+`overflow: auto` and `overflow: scroll` make a box scroll natively, with the trackpad and momentum, and its content clipped. `overflow: hidden` and `clip` clip without scrolling. Clipping one axis clips both.
+
+A scroll container that overflows paints an overlay scrollbar thumb at its end edge (right for vertical, bottom for horizontal): a thin, rounded, translucent bar over the content, sized and positioned by how much of the content is visible and how far it has scrolled. No gutter is reserved for it, the thumb isn't draggable, and it stays visible while the content overflows rather than fading — wheel and programmatic scrolling move it. `scrollbar-width` picks its thickness (`auto`: 10px, `thin`: 6px, `none`: no thumb) and `scrollbar-color: <thumb> <track>` its colors; a track is painted only when `scrollbar-color` sets one. `::-webkit-scrollbar` rules have no effect.
 
 `<html>` is the viewport and scrolls the page, so a page taller than the window scrolls. `position: fixed` boxes stay put. `position: sticky` with a length `top` sticks at that offset inside its scroll container (the viewport included).
 

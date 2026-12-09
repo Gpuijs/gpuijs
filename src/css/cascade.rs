@@ -13,7 +13,7 @@ use lightningcss::stylesheet::{ParserOptions, StyleAttribute};
 use lightningcss::values::color::{CssColor, RGBA};
 use static_self::IntoOwned;
 
-use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, Float, GridAreas, ListStyle, Paint, Placement, REM, TableStyle, TextCase, Ws};
+use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, Float, GridAreas, ListStyle, Paint, Placement, REM, ScrollbarWidth, TableStyle, TextCase, Ws};
 use super::{
     ACTIVE, ContainerQuery, Entry, Env, FOCUS, FOCUS_VISIBLE, HOVER, Pseudo, States, Stylesheet, media_matches,
     select, value_text,
@@ -29,6 +29,10 @@ pub struct Computed {
     pub color: Hsla,
     /// Inherited `accent-color`; `None` is `auto`.
     pub accent: Option<Hsla>,
+    /// Inherited `scrollbar-width`.
+    pub scrollbar_width: ScrollbarWidth,
+    /// Inherited `scrollbar-color` as (thumb, track); `None` is `auto`.
+    pub scrollbar_color: Option<(Hsla, Hsla)>,
     /// Inherited inline base direction.
     pub rtl: bool,
     /// `text-transform` for the text directly inside it.
@@ -179,6 +183,8 @@ struct Inherited {
     containers: Rc<Vec<(u64, Vec<String>)>>,
     color: Hsla,
     accent: Option<Hsla>,
+    scrollbar_width: ScrollbarWidth,
+    scrollbar_color: Option<(Hsla, Hsla)>,
     /// `::selection` colors in scope; see `Computed::selection`.
     selection: Option<(Option<Hsla>, Option<Hsla>)>,
     rtl: bool,
@@ -242,6 +248,8 @@ impl Inherited {
             && self.containers == other.containers
             && self.color == other.color
             && self.accent == other.accent
+            && self.scrollbar_width == other.scrollbar_width
+            && self.scrollbar_color == other.scrollbar_color
             && self.selection == other.selection
             && self.rtl == other.rtl
             && self.case == other.case
@@ -267,6 +275,8 @@ struct MemoKey {
     vars: usize,
     color: [u32; 4],
     accent: Option<[u32; 4]>,
+    scrollbar_width: ScrollbarWidth,
+    scrollbar_color: Option<([u32; 4], [u32; 4])>,
     /// The inherited `::selection` colors: a cascade passes them down, so they key it.
     selection: Option<(Option<[u32; 4]>, Option<[u32; 4]>)>,
     rtl: bool,
@@ -398,6 +408,8 @@ pub fn restyle_in_place(
         containers: Rc::default(),
         color: black(),
         accent: None,
+        scrollbar_width: ScrollbarWidth::Auto,
+        scrollbar_color: None,
         selection: None,
         rtl: false,
         case: TextCase::None,
@@ -812,6 +824,8 @@ impl Walk<'_> {
         let computed = Computed {
             color: inherited.color,
             accent: inherited.accent,
+            scrollbar_width: inherited.scrollbar_width,
+            scrollbar_color: inherited.scrollbar_color,
             rtl: inherited.rtl,
             case: inherited.case,
             ws: inherited.ws,
@@ -943,6 +957,8 @@ impl Walk<'_> {
             vars: Rc::as_ptr(&parent.vars) as usize,
             color: hsla_bits(parent.color),
             accent: parent.accent.map(hsla_bits),
+            scrollbar_width: parent.scrollbar_width,
+            scrollbar_color: parent.scrollbar_color.map(|(t, b)| (hsla_bits(t), hsla_bits(b))),
             selection: parent
                 .selection
                 .map(|(fg, bg)| (fg.map(hsla_bits), bg.map(hsla_bits))),
@@ -1048,6 +1064,8 @@ impl Walk<'_> {
             color: parent.color,
             parent_color: parent.color,
             accent: parent.accent,
+            scrollbar_width: parent.scrollbar_width,
+            scrollbar_color: parent.scrollbar_color,
             rtl: parent.rtl,
             vw: self.env.width,
             vh: self.env.height,
@@ -1162,6 +1180,8 @@ impl Walk<'_> {
                 containers: Rc::default(),
                 color: ctx.color,
                 accent: ctx.accent,
+                scrollbar_width: ctx.scrollbar_width,
+                scrollbar_color: ctx.scrollbar_color,
                 selection: parent.selection,
                 rtl: ctx.rtl,
                 case: ctx.case,
@@ -1200,6 +1220,8 @@ fn generated(c: Cascaded) -> Computed {
     Computed {
         color: c.inherited.color,
         accent: c.inherited.accent,
+        scrollbar_width: c.inherited.scrollbar_width,
+        scrollbar_color: c.inherited.scrollbar_color,
         rtl: c.inherited.rtl,
         case: c.inherited.case,
         ws: c.inherited.ws,
@@ -1311,6 +1333,8 @@ fn resolve<'a>(
                         | "field-sizing"
                         | "float"
                         | "zoom"
+                        | "scrollbar-width"
+                        | "scrollbar-color"
                 ) =>
             {
                 resolved.push(d.clone())

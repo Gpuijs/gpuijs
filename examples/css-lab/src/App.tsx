@@ -289,6 +289,8 @@ const pages: Record<string, ReactNode> = {
       <Cell name="rounded-full avatar"><div style={{ width: 64, height: 64, borderRadius: 9999, overflow: "hidden", display: "flex" }}><img src="/photo.png" style={{ width: "100%", height: "100%", objectFit: "cover" }} /></div></Cell>
       <Cell name="overflow hidden + radius">{box({ overflow: 'hidden', borderRadius: 20 }, <div style={{ width: 200, height: 100, background: 'linear-gradient(45deg,#ef4444,#3b82f6)' }} />)}</Cell>
       <Cell name="overflow scroll">{box({ overflow: 'auto' }, <div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div>)}</Cell>
+      <Cell name="scrollbar thin + colors">{box({ overflow: 'auto', scrollbarWidth: 'thin', scrollbarColor: '#111827 #e5e7eb' }, <div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div>)}</Cell>
+      <Cell name="scrollbar-width none">{box({ overflow: 'auto', scrollbarWidth: 'none' }, <div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div>)}</Cell>
       <Cell name="overflow-x hidden">{box({ overflowX: 'hidden', whiteSpace: 'nowrap' }, lorem)}</Cell>
       <Cell name="overflow clip">{box({ overflow: 'clip' }, <div className="swatch" style={{ marginTop: 50 }} />)}</Cell>
       <Cell name="rotate 15deg">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'rotate(15deg)', width: 40 }} />)}</Cell>

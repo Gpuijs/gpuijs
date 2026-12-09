@@ -124,6 +124,10 @@ pub struct Ctx {
     pub parent_color: Hsla,
     /// Inherited `accent-color`; `None` is `auto`.
     pub accent: Option<Hsla>,
+    /// Inherited `scrollbar-width`.
+    pub scrollbar_width: ScrollbarWidth,
+    /// Inherited `scrollbar-color` as (thumb, track); `None` is `auto`.
+    pub scrollbar_color: Option<(Hsla, Hsla)>,
     /// Inherited inline base direction.
     pub rtl: bool,
     pub vw: f32,
@@ -139,6 +143,15 @@ pub struct Ctx {
 pub enum AppRegion {
     Drag,
     NoDrag,
+}
+
+/// CSS `scrollbar-width` (unknown to lightningcss, read as a custom property).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScrollbarWidth {
+    #[default]
+    Auto,
+    Thin,
+    None,
 }
 
 /// `text-transform`, applied to text as the renderer lays it out.
@@ -320,6 +333,33 @@ fn clip_polygon(text: &str) -> Option<Vec<(f32, f32)>> {
             Some((x, y))
         })
         .collect()
+}
+
+/// Whitespace-separated words, keeping parenthesized runs (a color function's spaces) together.
+fn top_level_words(text: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut depth = 0i32;
+    let mut start = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            c if c.is_whitespace() && depth <= 0 => {
+                if let Some(s) = start.take() {
+                    words.push(&text[s..i]);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        words.push(&text[s..]);
+    }
+    words
 }
 
 /// Where an image sits in its box: how it is fitted, and its position as fractions of the room
@@ -1545,6 +1585,38 @@ impl<'f> Builder<'f> {
                     "no-drag" => Some(AppRegion::NoDrag),
                     _ => None,
                 };
+            }
+            // `scrollbar-width` and `scrollbar-color` are unknown to lightningcss; both inherit,
+            // so the context is seeded with the parent's and only a recognized keyword replaces it.
+            P::Custom(c) if c.name.as_ref() == "scrollbar-width" => {
+                match super::value_text(p).trim().to_ascii_lowercase().as_str() {
+                    "thin" => self.ctx.scrollbar_width = ScrollbarWidth::Thin,
+                    "none" => self.ctx.scrollbar_width = ScrollbarWidth::None,
+                    "auto" | "initial" | "revert" | "revert-layer" => {
+                        self.ctx.scrollbar_width = ScrollbarWidth::Auto
+                    }
+                    _ => {}
+                }
+            }
+            P::Custom(c) if c.name.as_ref() == "scrollbar-color" => {
+                let text = super::value_text(p);
+                match text.trim().to_ascii_lowercase().as_str() {
+                    "auto" | "initial" | "revert" | "revert-layer" => self.ctx.scrollbar_color = None,
+                    "inherit" | "unset" => {}
+                    _ => {
+                        let words = top_level_words(text.trim());
+                        let color = |w: &str| {
+                            CssColor::parse_string(w)
+                                .ok()
+                                .and_then(|c| self.color(&c))
+                        };
+                        if words.len() == 2
+                            && let (Some(thumb), Some(track)) = (color(words[0]), color(words[1]))
+                        {
+                            self.ctx.scrollbar_color = Some((thumb, track));
+                        }
+                    }
+                }
             }
             P::Custom(c) if c.name.as_ref() == super::cascade::OKLAB_GRADIENT => self.bg_oklab = true,
             // A control without its native look keeps none of the UA sheet's drawing of it (the

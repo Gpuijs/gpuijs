@@ -28,12 +28,13 @@ use crate::bench::{self, Replies};
 use crate::css::cascade::{
     Changes, Computed, PSEUDO, PSEUDO_TEXT, StyleCache, pseudo_id, restyle_in_place,
 };
-use crate::css::props::{AppRegion, Disp, GENERATED, REM, TableRole, Ws, counter_style};
+use crate::css::props::{AppRegion, Disp, GENERATED, REM, ScrollbarWidth, TableRole, Ws, counter_style};
 use crate::css::{Env, FontFace, Pseudo, Stylesheet, warn_once};
 use crate::cull::{self, Cull, Kid, List};
 use crate::editing::{self, Segment};
 use crate::input::TextInput;
 use crate::media::{self, Player};
+use crate::scrollbar;
 use crate::sticky::Sticky;
 use crate::native;
 use crate::protocol::{Msg, Op};
@@ -1246,6 +1247,8 @@ impl Root {
             }
             _ => self.children(el, id, c.disp),
         };
+        // The host-painted overlay thumb goes on last, over the content (see `scrollbar`).
+        let el = self.scrollbar(el, id, c);
         let el = el.into_any_element();
         Some(match sticky_top {
             Some(Length::Definite(DefiniteLength::Absolute(top))) => {
@@ -2380,6 +2383,70 @@ impl Root {
         for id in focused {
             self.set_state(id, |s| s.focused = false, cx);
         }
+    }
+
+    /// A scroll container's host-painted overlay scrollbar (see `scrollbar`), added as the
+    /// box's last child so it paints over the content. The canvas is prepainted shifted by the
+    /// container's scroll offset like any child, so the offset is subtracted back out: the
+    /// thumb belongs to the container's frame and stays at its edge while content moves under
+    /// it. Sizes and ranges come from the `ScrollHandle` gpui updates in the container's own
+    /// prepaint, which runs before its children's. No hitbox: wheel scrolling over the thumb
+    /// scrolls the container as before.
+    fn scrollbar(&self, mut el: Stateful<Div>, id: u64, c: &Computed) -> Stateful<Div> {
+        if c.scrollbar_width == ScrollbarWidth::None
+            || el.style().visibility == Some(gpui::Visibility::Hidden)
+        {
+            return el;
+        }
+        let (overflow_x, overflow_y) = (el.style().overflow.x, el.style().overflow.y);
+        let scroll = (
+            overflow_x == Some(gpui::Overflow::Scroll),
+            overflow_y == Some(gpui::Overflow::Scroll),
+        );
+        if !scroll.0 && !scroll.1 {
+            return el;
+        }
+        let handle = self
+            .scrolls
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(unreported)
+            .0
+            .clone();
+        let (thumb_color, track_color) = match c.scrollbar_color {
+            Some((thumb, track)) => (thumb, Some(track)),
+            None => (scrollbar::DEFAULT_THUMB, None),
+        };
+        let thickness = scrollbar::thickness(c.scrollbar_width);
+        let paint = canvas(
+            move |bounds, _, _, _| {
+                let offset = handle.offset();
+                let origin = (
+                    f32::from(bounds.origin.x - offset.x),
+                    f32::from(bounds.origin.y - offset.y),
+                );
+                let frame = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                let view = handle.bounds().size;
+                let view = match (f32::from(view.width), f32::from(view.height)) {
+                    (0.0, _) | (_, 0.0) => frame,
+                    size => size,
+                };
+                let max = handle.max_offset();
+                scrollbar::bars(
+                    origin,
+                    frame,
+                    view,
+                    (f32::from(max.width), f32::from(max.height)),
+                    (-f32::from(offset.x), -f32::from(offset.y)),
+                    scroll,
+                    thickness,
+                    thumb_color,
+                    track_color,
+                )
+            },
+            |_, bars, window, _| scrollbar::paint(&bars, window),
+        );
+        el.child(paint.absolute().top_0().left_0().size_full())
     }
 
     /// A div carrying the node's own box: styles, state styles and events.
