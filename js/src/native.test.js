@@ -2,12 +2,19 @@ import { expect, test } from "bun:test";
 import { ClipboardItem, Menu, MenuItem, Window, app, argvUrls, attachHost, clipboard, dialog, hostEvent, wire } from "./native.js";
 
 const sent = [];
+const hostCalls = [];
 let started = false;
 let connects = 0;
 attachHost({
-  start: () => (started = true),
+  start: () => {
+    hostCalls.push("start");
+    return (started = true);
+  },
   started: () => started,
-  connect: () => (connects += 1),
+  connect: () => {
+    hostCalls.push("connect");
+    return (connects += 1);
+  },
   send: (msg) => sent.push(msg),
   render: () => {},
 });
@@ -194,6 +201,38 @@ test("argv URL scanning picks scheme arguments and leaves bundle paths and flags
   expect(argvUrls(["myapp:open", "https://example.com/x", "not a url", ""])).toEqual(["myapp:open", "https://example.com/x"]);
   expect(argvUrls()).toEqual([]);
   expect(argvUrls([42, null])).toEqual([]);
+});
+
+test("a cold open-url whose listener opens a window connects before that listener runs", async () => {
+  // The carried-over macOS cold-link claim, simulated JS-side (the host side
+  // is `deferred_bridge_queues_until_the_socket_attaches` in src/render.rs,
+  // and `src/main.rs` starts the event loop before JS connects): a URL
+  // arrives before any listener exists, and the listener that receives it
+  // creates a Window inside the handler. Registering the listener must
+  // connect to the host *before* the handler runs — so the window it opens
+  // is not what establishes the connection the URL arrived on.
+  const callsBefore = hostCalls.length;
+  const seen = [];
+  hostEvent({ t: "event", type: "open-url", url: "myapp://cold-window" });
+  const listener = (event, url) => {
+    seen.push(`listener:${url}`);
+    const win = new Window({ title: "Cold link" });
+    seen.push(`window:${win.id}`);
+  };
+  app.on("open-url", listener);
+  // `newListener` fires before the listener is added: the connect has
+  // already happened synchronously, before any flush delivers the URL.
+  expect(hostCalls.slice(callsBefore)).toEqual(["connect"]);
+  await tick();
+  expect(seen).toEqual([`listener:myapp://cold-window`, expect.stringMatching(/^window:\d+$/)]);
+  // The window opened inside the handler went through the already-open
+  // connection (connect first, then the window's start) — no deadlock, no
+  // lost URL.
+  expect(hostCalls.slice(callsBefore)).toEqual(["connect", "start"]);
+  expect(Window.getAllWindows().length).toBeGreaterThan(0);
+  // Restore the no-listener state the next test relies on.
+  app.off("open-url", listener);
+  expect(app.listenerCount("open-url")).toBe(0);
 });
 
 test("open-url host events queue until a listener exists, then flush to it", async () => {

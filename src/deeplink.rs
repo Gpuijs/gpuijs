@@ -19,6 +19,15 @@
 //! Entry ids carry a hash of the launch
 //! command, so two apps sharing a display name (or one app re-registering with
 //! a different launch target) never share — and silently overwrite — an entry.
+//! Every path written into an entry — the host, the CLI script, the bundle,
+//! Bun, and the path-valued `GPUIJS_*` assignments (`GPUIJS_HOST` above all) —
+//! is absolutized against the registering process's cwd before it is hashed or
+//! written, canonicalized when the file exists, because a desktop launch runs
+//! from an unrelated cwd with a different `PATH`. The `env` prefix is likewise
+//! the canonical `/usr/bin/env` (or `/bin/env`) when one exists, and
+//! re-registration compares launch targets semantically (see
+//! `semantic_exec_key`), so an entry written from a terminal whose `PATH`
+//! resolved a different `env` still merges instead of being refused.
 //!
 //! macOS registration/delivery goes through gpui's `register_url_scheme` /
 //! `on_open_urls` (see `native::protocol` and `main`); the pure helpers here are
@@ -208,6 +217,39 @@ pub const CAPTURED_ENV_VARS: &[&str] = &[
 /// which host binary the CLI used, production bundling, and the window size.
 pub const CLI_ENV_VARS: &[&str] = &["GPUIJS_HOST", "GPUIJS_PRODUCTION", "GPUIJS_WINDOW_SIZE"];
 
+/// The captured variables whose values are filesystem paths. A desktop launch
+/// starts from an unrelated cwd, so each one must be absolutized against the
+/// registering process's cwd before it is written into an `Exec` line: a
+/// relative `GPUIJS_HOST=target/debug/gpuijs` (the documented checkout form)
+/// otherwise names a different (missing) file from the desktop session.
+pub const PATH_ENV_VARS: &[&str] = &[
+    "GPUIJS_HOST",
+    "GPUIJS_BUN",
+    "GPUIJS_CSS",
+    "GPUIJS_PUBLIC",
+    "GPUIJS_DATA_DIR",
+    "GPUIJS_CACHE_DIR",
+    "GPUIJS_INDEXEDDB",
+];
+
+/// Absolutizes the path-valued variables in a captured environment in place
+/// (see `PATH_ENV_VARS`); every other value — names, flags, sizes — is left
+/// exactly as captured. `GPUIJS_HOST`/`GPUIJS_BUN` are executables, so a bare
+/// name is resolved as a command (see `absolutize_executable_path`); the rest
+/// are files/directories, so even a bare relative name means the file beside
+/// the registering process.
+pub fn absolutize_captured_env(env: &mut Vec<(String, String)>, cwd: &std::path::Path, get: &dyn Fn(&str) -> Option<String>) {
+    for (name, value) in env.iter_mut() {
+        *value = if matches!(name.as_str(), "GPUIJS_HOST" | "GPUIJS_BUN") {
+            absolutize_executable_path(cwd, value, get)
+        } else if PATH_ENV_VARS.contains(&name.as_str()) {
+            absolutize(cwd, value)
+        } else {
+            value.clone()
+        };
+    }
+}
+
 /// The captured values among `vars` that `get` reports, in list order. Empty
 /// values and values containing newlines (which cannot ride an `Exec` line)
 /// are skipped, as the JS consumers treat empty as unset.
@@ -313,41 +355,148 @@ fn path_dirs(get: &dyn Fn(&str) -> Option<String>) -> Vec<std::path::PathBuf> {
     }
 }
 
-/// `name` resolved against the `PATH` `get` reports, as a string.
-pub fn resolve_on_path(name: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    find_on_path_dirs(name, &path_dirs(get)).map(|p| p.to_string_lossy().into_owned())
+/// Lexically collapses `.`/`..` in `path` (no filesystem access, so it also
+/// works for a path that does not exist yet, as a staged entry's may).
+fn normalize_path(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir => out.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Pop a normal component; at the root of an absolute path
+                // `..` stays at the root, and in a relative path an
+                // unmatched `..` (empty, or after another `..`) is kept.
+                match out.components().last() {
+                    Some(Component::Normal(_)) => {
+                        out.pop();
+                    }
+                    Some(Component::RootDir) => {}
+                    _ => out.push(".."),
+                }
+            }
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+/// `path` canonicalized when it exists (symlinks and any remaining `.`/`..`
+/// resolved against the real filesystem), else lexically normalized. Callers
+/// join relative paths against a base first, so the result is absolute
+/// whenever the input was made absolute.
+fn canonical_or_normalized(path: &std::path::Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| normalize_path(path))
+}
+
+/// Makes a *file* path absolute against `base` (canonicalized when it exists).
+/// A bare name is a file beside the registering process here — bundles, CLI
+/// scripts and the path-valued `GPUIJS_*` settings are files, not commands —
+/// so it is joined too. Executable/command names go through
+/// `absolutize_executable_path` instead.
+fn absolutize(base: &std::path::Path, path: &str) -> String {
+    if path.is_empty() {
+        return path.to_string();
+    }
+    let p = std::path::Path::new(path);
+    let joined = if p.is_absolute() { p.to_path_buf() } else { base.join(p) };
+    canonical_or_normalized(&joined).to_string_lossy().into_owned()
+}
+
+/// Makes an *executable* path absolute against `base` for a desktop entry.
+/// A path carrying a `/` is a file path and is absolutized as such. A bare
+/// command name is resolved the way the registering process would run it —
+/// on its `PATH` (relative `PATH` entries against `base`), then as a file in
+/// `base` — and only left bare when neither resolves, so the desktop
+/// session's `PATH` remains the fallback of last resort rather than the
+/// (different) primary lookup.
+pub fn absolutize_executable_path(base: &std::path::Path, path: &str, get: &dyn Fn(&str) -> Option<String>) -> String {
+    if path.is_empty() {
+        return path.to_string();
+    }
+    if path.contains('/') {
+        return absolutize(base, path);
+    }
+    if let Some(found) = resolve_on_path(path, get, base) {
+        return found;
+    }
+    let in_base = base.join(path);
+    if in_base.is_file() {
+        return canonical_or_normalized(&in_base).to_string_lossy().into_owned();
+    }
+    path.to_string()
+}
+
+/// `name` resolved against the `PATH` `get` reports, as an absolute string.
+/// Relative `PATH` entries are read against `cwd` (the registering process's
+/// cwd), which is what running the name from that process would mean.
+pub fn resolve_on_path(name: &str, get: &dyn Fn(&str) -> Option<String>, cwd: &std::path::Path) -> Option<String> {
+    let dirs: Vec<std::path::PathBuf> = path_dirs(get)
+        .iter()
+        .map(|d| if d.is_absolute() { d.clone() } else { cwd.join(d) })
+        .collect();
+    find_on_path_dirs(name, &dirs).map(|p| canonical_or_normalized(&p).to_string_lossy().into_owned())
+}
+
+/// The `env` binary to prefix an entry's `Exec` line with. The canonical
+/// `/usr/bin/env` (or `/bin/env`, the same file on merged-`/usr` systems)
+/// wins over whatever this session's `PATH` happens to offer, so a terminal
+/// launch and a desktop launch write the *same* `Exec` line for the same
+/// launch instead of differing only in which `env` they found — the
+/// mismatch `plan_registration` used to refuse. `semantic_exec_key` covers
+/// entries already written with a session-specific `env`.
+pub fn resolve_env_bin(get: &dyn Fn(&str) -> Option<String>, cwd: &std::path::Path) -> String {
+    for candidate in ["/usr/bin/env", "/bin/env"] {
+        let path = std::path::Path::new(candidate);
+        if is_executable_file(path) {
+            return canonical_or_normalized(path).to_string_lossy().into_owned();
+        }
+    }
+    resolve_on_path("env", get, cwd).unwrap_or_else(|| "env".to_string())
 }
 
 /// The Bun executable to name absolutely in a regenerated launch: the CLI's
 /// `GPUIJS_BUN` (already the absolute `process.execPath` in a CLI launch) when
 /// it resolves, else a `bun` found on the registering process's `PATH`. This
 /// is what keeps a relaunch working when the desktop session's `PATH` has no
-/// Bun at all.
+/// Bun at all. Every form — absolute, relative-with-slash, bare-on-`PATH`
+/// (including via a relative `PATH` entry) — comes back absolute.
 pub fn resolve_bun(get: &dyn Fn(&str) -> Option<String>, cwd: &std::path::Path) -> Option<String> {
     if let Some(value) = get("GPUIJS_BUN").filter(|v| !v.is_empty()) {
         let path = std::path::Path::new(&value);
         if path.is_absolute() && is_executable_file(path) {
-            return Some(value);
+            return Some(canonical_or_normalized(path).to_string_lossy().into_owned());
         }
         if !path.is_absolute() && value.contains('/') {
             let joined = cwd.join(path);
             if is_executable_file(&joined) {
-                return Some(joined.to_string_lossy().into_owned());
+                return Some(canonical_or_normalized(&joined).to_string_lossy().into_owned());
             }
         }
         if !value.contains('/')
-            && let Some(found) = find_on_path_dirs(&value, &path_dirs(get))
+            && let Some(found) = resolve_on_path(&value, get, cwd).or_else(|| {
+                let in_cwd = cwd.join(path);
+                in_cwd.is_file().then(|| canonical_or_normalized(&in_cwd).to_string_lossy().into_owned())
+            })
         {
-            return Some(found.to_string_lossy().into_owned());
+            return Some(found);
         }
     }
-    resolve_on_path("bun", get)
+    resolve_on_path("bun", get, cwd)
 }
 
 /// Where the `gpuijs` CLI script lives for a relaunch through it: the path the
 /// CLI itself exported as `GPUIJS_CLI` when it launched this host, else the
 /// well-known spots beside this host binary (a checkout's `js/bin/`, an npm
-/// install's sibling `@gpuijs/core`) or in the app's `node_modules`.
+/// install's sibling `@gpuijs/core`) or in the app's `node_modules`. The
+/// returned path is absolute (canonicalized when it exists) in every branch —
+/// a relative `GPUIJS_CLI`, or a relative host/`appdir` the well-known spots
+/// are joined onto, would name a different file from a desktop launch's cwd.
 pub fn resolve_cli(
     get: &dyn Fn(&str) -> Option<String>,
     exe: &std::path::Path,
@@ -355,8 +504,7 @@ pub fn resolve_cli(
     cwd: &std::path::Path,
 ) -> Option<std::path::PathBuf> {
     if let Some(value) = get("GPUIJS_CLI").filter(|v| !v.is_empty()) {
-        let path = std::path::Path::new(&value);
-        let candidate = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
+        let candidate = std::path::PathBuf::from(absolutize(cwd, &value));
         if is_executable_file(&candidate) || candidate.is_file() {
             return Some(candidate);
         }
@@ -369,18 +517,11 @@ pub fn resolve_cli(
     if let Some(appdir) = appdir {
         candidates.push(appdir.join("node_modules/@gpuijs/core/js/bin/gpuijs.js"));
     }
-    candidates.into_iter().find(|p| p.is_file())
-}
-
-/// Makes `path` absolute against `base` when it is relative and carries a `/`
-/// (a bundle path from a dev launch); a bare command name is left for `PATH`.
-fn absolutize(base: &std::path::Path, path: &str) -> String {
-    let p = std::path::Path::new(path);
-    if p.is_absolute() || !path.contains('/') {
-        path.to_string()
-    } else {
-        base.join(p).to_string_lossy().into_owned()
-    }
+    candidates.into_iter().find_map(|p| {
+        let joined = if p.is_absolute() { p } else { cwd.join(p) };
+        let normalized = canonical_or_normalized(&joined);
+        normalized.is_file().then_some(normalized)
+    })
 }
 
 /// The `.desktop` entry claiming `schemes` (lowercase) for an app. Newlines in
@@ -435,11 +576,96 @@ pub fn existing_exec(content: &str) -> Option<String> {
         .filter(|exec| !exec.is_empty())
 }
 
+/// The tokens of an `Exec` line, unquoted (desktop-entry quoting undone:
+/// a quoted token and its unquoted spelling are the same token), or `None`
+/// for an unterminated quote.
+fn parse_exec_line(exec: &str) -> Option<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut started = false;
+    let mut quoted = false;
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        if quoted {
+            match c {
+                '"' => quoted = false,
+                '\\' => token.push(chars.next()?),
+                _ => token.push(c),
+            }
+        } else if c == '"' {
+            quoted = true;
+            started = true;
+        } else if c.is_whitespace() {
+            if started {
+                tokens.push(std::mem::take(&mut token));
+                started = false;
+            }
+        } else if c == '\\' {
+            token.push(chars.next()?);
+            started = true;
+        } else {
+            token.push(c);
+            started = true;
+        }
+    }
+    if quoted {
+        return None;
+    }
+    if started {
+        tokens.push(token);
+    }
+    Some(tokens)
+}
+
+fn is_env_token(token: &str) -> bool {
+    std::path::Path::new(token).file_name().is_some_and(|name| name == "env")
+}
+
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else { return false };
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The launch target an `Exec` line names, for comparison across sessions:
+/// the token list with a leading `env` *assignment prefix* normalized away.
+/// `env` is the same program however a session's `PATH` resolved it (`env`,
+/// `/bin/env`, `/usr/local/bin/env` …), and `resolve_env_bin` now picks one
+/// canonical `env` for new entries; entries written before that (or from a
+/// session with a different `PATH`) differ only in that token, not in what
+/// they launch. Only the assignment-prefix role is normalized — every
+/// generated entry uses `env` solely to carry assignments, and an `env`
+/// with none following compares literally. Everything after the prefix —
+/// the `NAME=value` assignments in their given order, the executable, its
+/// arguments and the trailing `%u` — is preserved verbatim, so a genuinely
+/// different target still differs. An unparseable line compares as itself.
+pub fn semantic_exec_key(exec: &str) -> String {
+    let Some(tokens) = parse_exec_line(exec) else { return exec.to_string() };
+    let mut parts: Vec<String> = Vec::new();
+    let mut rest: &[String] = &tokens;
+    if tokens.len() > 1 && is_env_token(&tokens[0]) {
+        let mut idx = 1;
+        while idx < tokens.len() && is_env_assignment(&tokens[idx]) {
+            idx += 1;
+        }
+        if idx > 1 {
+            parts.push("env".to_string());
+            parts.extend(tokens[1..idx].iter().cloned());
+            rest = &tokens[idx..];
+        }
+    }
+    parts.extend(rest.iter().cloned());
+    parts.join("\u{0}")
+}
+
 /// The existing launch command when writing `new_exec` over `existing` would
-/// silently change what the schemes it already claims launch with.
+/// silently change what the schemes it already claims launch with. Compared
+/// semantically (`semantic_exec_key`): a difference only in how `env` was
+/// resolved is the same launch, not a conflict.
 pub fn exec_conflict(existing: &str, new_exec: &str) -> Option<String> {
     match existing_exec(existing) {
-        Some(old) if old != new_exec => Some(old),
+        Some(old) if semantic_exec_key(&old) != semantic_exec_key(new_exec) => Some(old),
         _ => None,
     }
 }
@@ -475,7 +701,9 @@ pub fn plan_registration(
 /// `.desktop` entry under the user's applications directory, makes it the
 /// default `x-scheme-handler/<scheme>` handler with `xdg-mime`, and refreshes
 /// the desktop database where that tool exists. `path`/`args` are Electron's
-/// optional executable override, launched exactly as given; without them a
+/// optional executable override: the executable is absolutized against this
+/// process's cwd (like every path in the entry), the arguments are launched
+/// exactly as given; without them a
 /// dev launch re-runs the CLI (`gpuijs dev <app-dir>`) when it is locatable,
 /// else launches this host with the dev bundle behind the captured
 /// `GPUIJS_*` environment — and a packaged launch (no bundle) launches this
@@ -513,10 +741,13 @@ fn register_linux(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str
     let get_env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let extra_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let spec = match path {
-        Some(p) => LaunchSpec::new(absolutize(&cwd, p), extra_args),
+        // The override's executable is absolutized like every other path in
+        // the entry (a relative override otherwise breaks from the desktop
+        // session's cwd); its arguments are the caller's and stay as given.
+        Some(p) => LaunchSpec::new(absolutize_executable_path(&cwd, p, &get_env), extra_args),
         None => {
             let exe_path = std::env::current_exe().map_err(|e| format!("locating this app's executable: {e}"))?;
-            let exe = exe_path.to_string_lossy().into_owned();
+            let exe = canonical_or_normalized(&exe_path).to_string_lossy().into_owned();
             let argv: Vec<String> = std::env::args().skip(1).collect();
             let bundle = split_launch_args(&argv).0.map(|b| absolutize(&cwd, &b));
             match bundle {
@@ -525,17 +756,24 @@ fn register_linux(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str
                     let bun = resolve_bun(&get_env, &cwd);
                     let cli = resolve_cli(&get_env, &exe_path, appdir.as_deref(), &cwd);
                     if let (Some(appdir), Some(cli), Some(bun)) = (&appdir, &cli, &bun) {
+                        // resolve_* already absolutize, but every path that
+                        // reaches the entry is absolutized here at the point
+                        // of use too, so no branch can leak a relative path
+                        // (host in `GPUIJS_HOST`, CLI script, app dir, Bun)
+                        // into the Exec line.
                         let mut leading = vec![
-                            cli.to_string_lossy().into_owned(),
+                            absolutize(&cwd, &cli.to_string_lossy()),
                             "dev".to_string(),
-                            appdir.to_string_lossy().into_owned(),
+                            absolutize(&cwd, &appdir.to_string_lossy()),
                             "--".to_string(),
                         ];
                         leading.extend(extra_args);
+                        let mut env = captured_env_from(CLI_ENV_VARS, &get_env);
+                        absolutize_captured_env(&mut env, &cwd, &get_env);
                         LaunchSpec {
-                            executable: bun.clone(),
+                            executable: absolutize_executable_path(&cwd, bun, &get_env),
                             leading,
-                            env: captured_env_from(CLI_ENV_VARS, &get_env),
+                            env,
                         }
                     } else {
                         let mut env = captured_env(&get_env);
@@ -544,6 +782,7 @@ fn register_linux(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str
                             .map(|d| d.join("app.css"))
                             .is_some_and(|p| p.is_file());
                         synthesized_dev_env(&bundle, app_name, &mut env, css_exists, bun.as_deref());
+                        absolutize_captured_env(&mut env, &cwd, &get_env);
                         let mut leading = vec![bundle];
                         leading.extend(extra_args);
                         LaunchSpec { executable: exe, leading, env }
@@ -553,7 +792,10 @@ fn register_linux(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str
             }
         }
     };
-    let env_bin = resolve_on_path("env", &get_env).unwrap_or_else(|| "env".to_string());
+    // One canonical `env` whatever the launching session's `PATH` offered;
+    // entries written with a different `env` token still merge semantically
+    // in `plan_registration` (see `semantic_exec_key`).
+    let env_bin = resolve_env_bin(&get_env, &cwd);
     let exec = spec.exec_line(&env_bin);
 
     let data_home = std::env::var_os("XDG_DATA_HOME")
@@ -683,11 +925,23 @@ mod tests {
     }
 
     #[test]
-    fn relative_paths_with_slashes_become_absolute_bare_names_do_not() {
+    fn relative_file_paths_become_absolute_including_bare_names() {
+        // Regression: a file path written into a desktop entry as-is (the
+        // bundle, a bare `app.js`, `GPUIJS_HOST=target/debug/gpuijs`) cannot
+        // be found from the unrelated cwd a desktop launch starts in.
         let base = std::path::Path::new("/home/u/app");
         assert_eq!(absolutize(base, ".gpuijs/app.js"), "/home/u/app/.gpuijs/app.js");
         assert_eq!(absolutize(base, "/abs/app.js"), "/abs/app.js");
-        assert_eq!(absolutize(base, "gpuijs"), "gpuijs");
+        assert_eq!(absolutize(base, "gpuijs"), "/home/u/app/gpuijs");
+        assert_eq!(absolutize(base, "../shared/app.js"), "/home/u/shared/app.js");
+        assert_eq!(absolutize(base, "./a/./b/../app.js"), "/home/u/app/a/app.js");
+        assert_eq!(absolutize(base, "/abs/./app.js"), "/abs/app.js");
+        assert_eq!(absolutize(base, ""), "");
+        // Lexical normalization itself: unmatched `..` in a relative path is
+        // kept, `..` at an absolute root stays at the root.
+        assert_eq!(normalize_path(std::path::Path::new("../../x")), std::path::PathBuf::from("../../x"));
+        assert_eq!(normalize_path(std::path::Path::new("/../x")), std::path::PathBuf::from("/x"));
+        assert_eq!(normalize_path(std::path::Path::new("rel/base/../../x")), std::path::PathBuf::from("x"));
     }
 
     #[test]
@@ -863,7 +1117,205 @@ mod tests {
             "PATH" => Some(dir.to_string_lossy().into_owned()),
             _ => None,
         };
-        assert_eq!(resolve_bun(&get, &dir), Some(bun.to_string_lossy().into_owned()));
+        // Resolved paths come back canonicalized (they exist), so compare
+        // against the canonical form rather than the temp-dir spelling.
+        assert_eq!(
+            resolve_bun(&get, &dir),
+            Some(std::fs::canonicalize(&bun).unwrap().to_string_lossy().into_owned())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_host_bun_cli_and_bundle_paths_become_absolute_for_desktop_entries() {
+        // Regression (item 1): with the registering process in the app dir, a
+        // relative GPUIJS_HOST (and relative bundle/CLI/Bun) used to be
+        // written into the entry unchanged, then fail from a desktop cwd.
+        let base = std::path::Path::new("/home/u/app");
+        let get = |name: &str| match name {
+            "PATH" => Some("/usr/bin:/bin".to_string()),
+            _ => None,
+        };
+        // The CLI-routed env: GPUIJS_HOST is the reported bug; the
+        // session choices beside it are not paths and must not change.
+        let mut cli_env = vec![
+            ("GPUIJS_HOST".to_string(), "target/debug/gpuijs".to_string()),
+            ("GPUIJS_PRODUCTION".to_string(), "1".to_string()),
+            ("GPUIJS_WINDOW_SIZE".to_string(), "800x600".to_string()),
+        ];
+        absolutize_captured_env(&mut cli_env, base, &get);
+        assert_eq!(cli_env[0], ("GPUIJS_HOST".into(), "/home/u/app/target/debug/gpuijs".into()));
+        assert_eq!(cli_env[1], ("GPUIJS_PRODUCTION".into(), "1".into()));
+        assert_eq!(cli_env[2], ("GPUIJS_WINDOW_SIZE".into(), "800x600".into()));
+        // The direct-launch env: every path-valued variable absolutizes,
+        // including bare relative names; non-paths are untouched.
+        let mut env = vec![
+            ("GPUIJS_BUN".into(), ".bun/bin/bun".into()),
+            ("GPUIJS_CSS".into(), ".gpuijs/app.css".into()),
+            ("GPUIJS_PUBLIC".into(), "public".into()),
+            ("GPUIJS_DATA_DIR".into(), "data".into()),
+            ("GPUIJS_CACHE_DIR".into(), "../cache".into()),
+            ("GPUIJS_INDEXEDDB".into(), "/abs/indexeddb.sqlite".into()),
+            ("GPUIJS_APP_NAME".into(), "My App".into()),
+            ("GPUIJS_BUNDLE_ID".into(), "com.example.my-app".into()),
+            ("GPUIJS_BODY_CLASS".into(), "dark".into()),
+        ];
+        absolutize_captured_env(&mut env, base, &get);
+        assert_eq!(
+            env,
+            [
+                ("GPUIJS_BUN".into(), "/home/u/app/.bun/bin/bun".into()),
+                ("GPUIJS_CSS".into(), "/home/u/app/.gpuijs/app.css".into()),
+                ("GPUIJS_PUBLIC".into(), "/home/u/app/public".into()),
+                ("GPUIJS_DATA_DIR".into(), "/home/u/app/data".into()),
+                ("GPUIJS_CACHE_DIR".into(), "/home/u/cache".into()),
+                ("GPUIJS_INDEXEDDB".into(), "/abs/indexeddb.sqlite".into()),
+                ("GPUIJS_APP_NAME".into(), "My App".into()),
+                ("GPUIJS_BUNDLE_ID".into(), "com.example.my-app".into()),
+                ("GPUIJS_BODY_CLASS".into(), "dark".into()),
+            ]
+        );
+        // A CLI-routed spec built the way register_linux builds it carries no
+        // relative path into its Exec line (executable, CLI, app dir, host).
+        let spec = LaunchSpec {
+            executable: absolutize_executable_path(base, ".bun/bin/bun", &get),
+            leading: vec![
+                absolutize(base, "js/bin/gpuijs.js"),
+                "dev".into(),
+                absolutize(base, "."),
+                "--".into(),
+            ],
+            env: cli_env.clone(),
+        };
+        let exec = spec.exec_line("/usr/bin/env");
+        assert_eq!(
+            exec,
+            "/usr/bin/env GPUIJS_HOST=/home/u/app/target/debug/gpuijs GPUIJS_PRODUCTION=1 GPUIJS_WINDOW_SIZE=800x600 \
+             /home/u/app/.bun/bin/bun /home/u/app/js/bin/gpuijs.js dev /home/u/app -- %u",
+            "{exec}"
+        );
+        assert!(!exec.contains("GPUIJS_HOST=target/"), "{exec}");
+        // The bundle itself (direct branch): relative and bare both absolute.
+        assert_eq!(absolutize(base, ".gpuijs/app.js"), "/home/u/app/.gpuijs/app.js");
+        assert_eq!(absolutize(base, "app.js"), "/home/u/app/app.js");
+        // A bare command name stays a command when it resolves on PATH to a
+        // real (here: not-under-the-fake-base) executable: host overrides
+        // keep PATH semantics, resolved once, absolutely.
+        assert_eq!(absolutize_executable_path(base, "env", &get), resolve_on_path("env", &get, base).unwrap());
+    }
+
+    #[test]
+    fn relative_bun_cli_and_path_entries_resolve_against_the_registering_cwd() {
+        // Real files under a temp app dir: resolve_bun/resolve_cli must
+        // absolutize (a) a relative-with-slash GPUIJS_BUN, (b) a bare
+        // GPUIJS_BUN found via a *relative* PATH entry, and (c) a relative
+        // GPUIJS_CLI — all read against the registering cwd, not the test
+        // process's cwd.
+        let dir = std::env::temp_dir().join(format!("gpuijs-deeplink-relpaths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rebins = dir.join("rebins");
+        std::fs::create_dir_all(&rebins).unwrap();
+        let bun = rebins.join("bun");
+        std::fs::write(&bun, "#!/bin/sh\n").unwrap();
+        let cli_rel = std::path::Path::new("js/bin/gpuijs.js");
+        let cli = dir.join(cli_rel);
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "// cli\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let canonical_bun = std::fs::canonicalize(&bun).unwrap();
+        let get_slash = |name: &str| match name {
+            "GPUIJS_BUN" => Some("./rebins/bun".to_string()),
+            _ => None,
+        };
+        assert_eq!(resolve_bun(&get_slash, &dir), Some(canonical_bun.to_string_lossy().into_owned()));
+        let get_bare_relative_path = |name: &str| match name {
+            "GPUIJS_BUN" => Some("bun".to_string()),
+            "PATH" => Some("rebins:/nonexistent".to_string()),
+            _ => None,
+        };
+        assert_eq!(resolve_bun(&get_bare_relative_path, &dir), Some(canonical_bun.to_string_lossy().into_owned()));
+        let get_cli = |name: &str| match name {
+            "GPUIJS_CLI" => Some("js/bin/gpuijs.js".to_string()),
+            _ => None,
+        };
+        let resolved_cli = resolve_cli(&get_cli, std::path::Path::new("/nonexistent/gpuijs"), None, &dir).unwrap();
+        assert!(resolved_cli.is_absolute(), "{resolved_cli:?}");
+        assert_eq!(resolved_cli, std::fs::canonicalize(&cli).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reregistration_differing_only_in_env_resolution_merges_conflicts_do_not() {
+        // Regression (item 2): the entry was written from a session whose
+        // PATH resolved `env` one way; a desktop-launched app (another PATH)
+        // re-registering the same launch must merge, not be refused.
+        let target = "/home/u/.bun/bin/bun /home/u/repo/js/bin/gpuijs.js dev /home/u/app -- %u";
+        let with_assignments = format!("GPUIJS_HOST=/opt/host GPUIJS_PRODUCTION=1 {target}");
+        let existing = desktop_file("Fixture", &["one".into()], &format!("/usr/bin/env {with_assignments}"));
+        for env_bin in ["env", "/bin/env", "/usr/local/bin/env", "/home/u/.bun/bin/env"] {
+            let exec = format!("{env_bin} {with_assignments}");
+            let (schemes, merged) = plan_registration(Some(&existing), "two", "Fixture", &exec)
+                .unwrap_or_else(|e| panic!("{env_bin} re-registration refused: {e}"));
+            assert_eq!(schemes, ["one", "two"], "{env_bin}");
+            assert!(merged.contains("MimeType=x-scheme-handler/one;x-scheme-handler/two;"), "{merged}");
+            assert_eq!(exec_conflict(&existing, &exec), None, "{env_bin}");
+            assert_eq!(semantic_exec_key(&exec), semantic_exec_key(&existing_exec(&existing).unwrap()), "{env_bin}");
+        }
+        // Quoting differences are the same tokens, hence the same launch.
+        let quoted_existing = desktop_file("Fixture", &["one".into()], "/usr/bin/env \"GPUIJS_PUBLIC=/home/u/my app/public\" /opt/host %u");
+        assert_eq!(
+            exec_conflict(&quoted_existing, "env \"GPUIJS_PUBLIC=/home/u/my app/public\" /opt/host %u"),
+            None
+        );
+        // Only the assignment-prefix role is normalized: an `env` carrying
+        // no assignments (never generated) compares literally.
+        let bare_env_existing = desktop_file("Fixture", &["one".into()], "env /opt/host %u");
+        assert_eq!(exec_conflict(&bare_env_existing, "/usr/bin/env /opt/host %u"), Some("env /opt/host %u".into()));
+        // Genuinely different targets still conflict — each dimension of the
+        // semantic target (assignments, executable, arguments) is preserved.
+        for conflicting in [
+            format!("env GPUIJS_HOST=/other/host GPUIJS_PRODUCTION=1 {target}"), // host value
+            format!("env GPUIJS_HOST=/opt/host {target}"),                       // dropped assignment
+            "env GPUIJS_HOST=/opt/host GPUIJS_PRODUCTION=1 /usr/bin/bun /home/u/repo/js/bin/gpuijs.js dev /home/u/app -- %u".to_string(), // executable
+            "env GPUIJS_HOST=/opt/host GPUIJS_PRODUCTION=1 /home/u/.bun/bin/bun /home/u/repo/js/bin/gpuijs.js dev /home/u/other -- %u".to_string(), // app dir
+            "/opt/other/gpuijs %u".to_string(), // no env prefix at all, different launch
+        ] {
+            let err = plan_registration(Some(&existing), "two", "Fixture", &conflicting).unwrap_err();
+            assert!(err.contains("refusing to replace"), "{conflicting}: {err}");
+            assert_eq!(exec_conflict(&existing, &conflicting), Some(format!("/usr/bin/env {with_assignments}")));
+        }
+    }
+
+    #[test]
+    fn env_bin_resolution_prefers_the_canonical_env_over_the_session_path() {
+        // A session PATH offering its own `env` first must not change the
+        // written Exec line when the canonical env exists.
+        let dir = std::env::temp_dir().join(format!("gpuijs-deeplink-envbin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_env = dir.join("env");
+        std::fs::write(&fake_env, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_env, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let get = |name: &str| match name {
+            "PATH" => Some(dir.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let resolved = resolve_env_bin(&get, &dir);
+        if std::path::Path::new("/usr/bin/env").is_file() || std::path::Path::new("/bin/env").is_file() {
+            assert!(resolved == "/usr/bin/env" || resolved == "/bin/env", "{resolved}");
+            assert_ne!(resolved, fake_env.to_string_lossy().into_owned());
+        } else {
+            // No canonical env on this platform: fall back to PATH, absolutized.
+            assert_eq!(resolved, std::fs::canonicalize(&fake_env).unwrap().to_string_lossy().into_owned());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
