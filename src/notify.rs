@@ -328,14 +328,52 @@ async fn capabilities_body_markup(conn: &zbus::Connection) -> bool {
     }
 }
 
+/// The unique bus name currently owning `org.freedesktop.Notifications`, via the bus
+/// driver's `GetNameOwner`. The bus stamps this (never a client-supplied) name as the
+/// sender of the daemon's messages, so it is the identity `handle_signal` trusts.
+/// `None` when no daemon owns the name (or the query fails): callers fail closed and
+/// accept no signals until a later connection resolves an owner.
+#[cfg(target_os = "linux")]
+async fn daemon_unique_name(conn: &zbus::Connection) -> Option<String> {
+    match conn
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetNameOwner",
+            &"org.freedesktop.Notifications",
+        )
+        .await
+    {
+        Ok(reply) => match reply.body().deserialize::<zbus::names::OwnedUniqueName>() {
+            Ok(owner) => Some(owner.as_str().to_owned()),
+            Err(e) => {
+                eprintln!("[gpuijs] notifications: bad GetNameOwner reply: {e}");
+                None
+            }
+        },
+        Err(e) => {
+            eprintln!("[gpuijs] notifications: GetNameOwner failed: {e}");
+            None
+        }
+    }
+}
+
 /// One session-bus connection with the signal subscription on it, established *before* any
 /// `Notify` goes out over it — and used for both methods and signals. GNOME delivers
 /// `NotificationClosed`/`ActionInvoked` only to the unique name that posted the
 /// notification, so a second connection listening for signals would miss them all.
 /// Capabilities are queried (and thus cached in the caller for this connection's lifetime)
-/// after subscribing, still before the first `Notify`.
+/// after subscribing, still before the first `Notify`; the daemon's unique name is resolved
+/// after that query, because a call to the well-known name may auto-activate the daemon.
+///
+/// The returned daemon sender is resolved once, at establishment. Residual gap: if the
+/// daemon restarts while this connection stays up it returns under a new unique name and
+/// its signals fail closed (are ignored) until the connection is re-established — the
+/// agent re-establishes (and re-resolves) after a stream failure, on the next command.
 #[cfg(target_os = "linux")]
-async fn establish_connection() -> zbus::Result<(zbus::Connection, zbus::MessageStream, bool)> {
+async fn establish_connection()
+-> zbus::Result<(zbus::Connection, zbus::MessageStream, bool, Option<String>)> {
     use zbus::{MatchRule, MessageStream, message::Type};
 
     let conn = session_connection().await?;
@@ -345,7 +383,8 @@ async fn establish_connection() -> zbus::Result<(zbus::Connection, zbus::Message
         .build();
     let stream = MessageStream::for_match_rule(rule, &conn, Some(64)).await?;
     let body_markup = capabilities_body_markup(&conn).await;
-    Ok((conn, stream, body_markup))
+    let daemon_sender = daemon_unique_name(&conn).await;
+    Ok((conn, stream, body_markup, daemon_sender))
 }
 
 /// Carries out one agent command on `conn` (the connection signals are subscribed on):
@@ -416,15 +455,33 @@ async fn handle_command(
     }
 }
 
+/// Whether `msg` may be trusted as a daemon signal: the bus-stamped sender unique name
+/// must be `daemon_sender`, the owner of `org.freedesktop.Notifications` resolved when
+/// the connection was established (see `daemon_unique_name`). A missing sender, a
+/// foreign sender, or an unresolved daemon (`None`) all fail closed — any local client
+/// can emit these signals, but only the bus can stamp the daemon's unique name on one.
+#[cfg(target_os = "linux")]
+fn is_daemon_sender(msg: &zbus::Message, daemon_sender: Option<&str>) -> bool {
+    matches!(
+        (daemon_sender, msg.header().sender()),
+        (Some(expected), Some(sender)) if sender.as_str() == expected
+    )
+}
+
 /// One daemon signal: `NotificationClosed` → DOM `close` (with the freedesktop `reason`),
 /// `ActionInvoked("default")` → `focus` (the notification's window), then DOM `click`.
+/// Signals not from `daemon_sender` are ignored before parsing.
 #[cfg(target_os = "linux")]
 fn handle_signal(
     msg: &zbus::Message,
     registry: &Mutex<Registry>,
     bridge: &Bridge,
+    daemon_sender: Option<&str>,
     focus: impl FnOnce(Option<AnyWindowHandle>),
 ) {
+    if !is_daemon_sender(msg, daemon_sender) {
+        return;
+    }
     match parse_signal(msg) {
         Some(Signal::Closed { id, reason }) => {
             let nid = registry.lock().unwrap().remove_native(id).map(|(js, _)| js);
@@ -456,8 +513,9 @@ fn handle_signal(
 
 /// Starts the dbus agent on first use and returns its sender. One task on gpui's executor,
 /// owning one connection: commands (shown/closed, replies) are handled between signal
-/// polls, and the connection — with its signal subscription and cached capabilities — is
-/// established before the first `Notify` and reused for every method and signal after.
+/// polls, and the connection — with its signal subscription, cached capabilities and the
+/// daemon's resolved unique sender name — is established before the first `Notify` and
+/// reused for every method and signal after.
 /// Signals arriving while a `Notify` is in flight stay queued in the stream and are
 /// handled after the registration they refer to. A failed (re)connect fails only the
 /// notification that triggered it (an `error` reply); the next command retries.
@@ -476,6 +534,7 @@ fn agent_sender(cx: &mut App, bridge: &Bridge) -> Sender {
             let mut conn: Option<zbus::Connection> = None;
             let mut stream: Option<zbus::MessageStream> = None;
             let mut body_markup = false;
+            let mut daemon_sender: Option<String> = None;
             loop {
                 if conn.is_none() {
                     // No connection (yet, or the stream ended): the next command triggers
@@ -484,10 +543,11 @@ fn agent_sender(cx: &mut App, bridge: &Bridge) -> Sender {
                         break;
                     };
                     match establish_connection().await {
-                        Ok((fresh, fresh_stream, markup)) => {
+                        Ok((fresh, fresh_stream, markup, fresh_sender)) => {
                             conn = Some(fresh);
                             stream = Some(fresh_stream);
                             body_markup = markup;
+                            daemon_sender = fresh_sender;
                             handle_command(
                                 command,
                                 conn.as_ref().unwrap(),
@@ -520,24 +580,35 @@ fn agent_sender(cx: &mut App, bridge: &Bridge) -> Sender {
                     }
                     msg = stream.as_mut().unwrap().next() => {
                         match msg {
-                            Some(Ok(msg)) => handle_signal(&msg, &registry, &bridge, |window| {
-                                let _ = cx.update(|cx| match window {
-                                    Some(window) => {
-                                        let _ = window.update(cx, |_, window: &mut Window, _| {
-                                            window.activate_window();
-                                        });
-                                    }
-                                    None => cx.activate(true),
-                                });
-                            }),
+                            Some(Ok(msg)) => handle_signal(
+                                &msg,
+                                &registry,
+                                &bridge,
+                                daemon_sender.as_deref(),
+                                |window| {
+                                    let _ = cx.update(|cx| match window {
+                                        Some(window) => {
+                                            let _ = window.update(
+                                                cx,
+                                                |_, window: &mut Window, _| {
+                                                    window.activate_window();
+                                                },
+                                            );
+                                        }
+                                        None => cx.activate(true),
+                                    });
+                                },
+                            ),
                             Some(Err(e)) => {
                                 eprintln!("[gpuijs] notifications: signal stream ended: {e}");
                                 conn = None;
                                 stream = None;
+                                daemon_sender = None;
                             }
                             None => {
                                 conn = None;
                                 stream = None;
+                                daemon_sender = None;
                             }
                         }
                     }
@@ -765,6 +836,95 @@ mod tests {
         assert_eq!(parse_signal(&other), None);
     }
 
+    /// Only signals whose bus-stamped sender is the daemon owner resolved at
+    /// establishment may act: a foreign client's forged `ActionInvoked` must not
+    /// focus, its forged `NotificationClosed` must not forget the live notification,
+    /// a senderless message is untrusted, and an unresolved daemon (`None`) fails
+    /// closed. The daemon's own signals still focus and close.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_signals_from_the_daemons_unique_name_are_accepted() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use zbus::Message;
+
+        const DAEMON: &str = ":1.42";
+        const ATTACKER: &str = ":1.99";
+
+        fn signal<B>(member: &str, sender: Option<&str>, body: &B) -> Message
+        where
+            B: serde::ser::Serialize + zbus::zvariant::DynamicType,
+        {
+            let builder = Message::signal(
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                member,
+            )
+            .unwrap();
+            let builder = match sender {
+                Some(sender) => builder.sender(sender).unwrap(),
+                None => builder,
+            };
+            builder.build(body).unwrap()
+        }
+
+        let registry = Mutex::new(Registry::default());
+        registry.lock().unwrap().register(7, "chat", 10, None);
+        let (host_end, _js_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        let bridge = Bridge::new(host_end);
+        let focused = Rc::new(Cell::new(false));
+        let feed = |msg: &Message, expected: Option<&str>| {
+            let focused = focused.clone();
+            handle_signal(msg, &registry, &bridge, expected, move |_window| {
+                focused.set(true)
+            });
+        };
+
+        // Forged by another local client: neither click nor close lands.
+        feed(
+            &signal("ActionInvoked", Some(ATTACKER), &(10u32, "default")),
+            Some(DAEMON),
+        );
+        assert!(!focused.get(), "a foreign ActionInvoked must not focus");
+        feed(
+            &signal("NotificationClosed", Some(ATTACKER), &(10u32, 2u32)),
+            Some(DAEMON),
+        );
+        assert_eq!(
+            registry.lock().unwrap().js_for_native(10),
+            Some(7),
+            "a foreign NotificationClosed must not forget the notification"
+        );
+
+        // No sender at all is equally untrusted.
+        feed(
+            &signal("NotificationClosed", None, &(10u32, 2u32)),
+            Some(DAEMON),
+        );
+        assert_eq!(registry.lock().unwrap().js_for_native(10), Some(7));
+
+        // The daemon's own signals are processed.
+        feed(
+            &signal("ActionInvoked", Some(DAEMON), &(10u32, "default")),
+            Some(DAEMON),
+        );
+        assert!(focused.get(), "the daemon's ActionInvoked must focus");
+
+        // But with no resolved daemon owner, even its signals fail closed.
+        feed(
+            &signal("NotificationClosed", Some(DAEMON), &(10u32, 2u32)),
+            None,
+        );
+        assert_eq!(registry.lock().unwrap().js_for_native(10), Some(7));
+
+        feed(
+            &signal("NotificationClosed", Some(DAEMON), &(10u32, 2u32)),
+            Some(DAEMON),
+        );
+        assert_eq!(registry.lock().unwrap().js_for_native(10), None);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn notify_arguments_follow_the_freedesktop_shape() {
@@ -810,6 +970,9 @@ mod tests {
         bodies: Vec<String>,
         senders: Vec<String>,
         next_id: u32,
+        /// Whether `Notify` emits its signals itself (the scenario turns this off to
+        /// emit forged and genuine signals by hand, in a controlled order).
+        emit_on_notify: bool,
     }
 
     /// A minimal `org.freedesktop.Notifications` daemon: it answers `GetCapabilities`,
@@ -848,20 +1011,21 @@ mod tests {
             _expire_timeout: i32,
         ) -> u32 {
             let sender = header.sender().map(|sender| sender.as_str().to_owned());
-            let id = {
+            let (id, emit_signals) = {
                 let mut state = self.state.lock().unwrap();
                 state.bodies.push(body);
                 if let Some(sender) = &sender {
                     state.senders.push(sender.clone());
                 }
-                if replaces_id != 0 {
+                let id = if replaces_id != 0 {
                     replaces_id
                 } else {
                     state.next_id += 1;
                     state.next_id
-                }
+                };
+                (id, state.emit_on_notify)
             };
-            if let Some(sender) = &sender {
+            if emit_signals && let Some(sender) = &sender {
                 let _ = conn
                     .emit_signal(
                         Some(sender.as_str()),
@@ -955,8 +1119,9 @@ mod tests {
             bodies: Vec::new(),
             senders: Vec::new(),
             next_id: 0,
+            emit_on_notify: true,
         }));
-        let _daemon = zbus::conn::Builder::session()?
+        let daemon_conn = zbus::conn::Builder::session()?
             .name("org.freedesktop.Notifications")?
             .serve_at(
                 "/org/freedesktop/Notifications",
@@ -974,11 +1139,17 @@ mod tests {
                 state.caps_queries = 0;
                 state.bodies.clear();
                 state.senders.clear();
+                state.emit_on_notify = true;
             }
             // Exactly what the agent does: establish (subscribe + capabilities) first,
             // then send commands on that same connection.
-            let (conn, mut stream, advertised) = establish_connection().await?;
+            let (conn, mut stream, advertised, daemon_sender) = establish_connection().await?;
             assert_eq!(advertised, markup);
+            assert_eq!(
+                daemon_sender.as_deref(),
+                daemon_conn.unique_name().map(|name| name.as_str()),
+                "establishment resolves the fake daemon's own unique name"
+            );
             let registry = std::sync::Arc::new(Mutex::new(Registry::default()));
             let (host_end, _js_end) = std::os::unix::net::UnixStream::pair()?;
             let bridge = Bridge::new(host_end);
@@ -1028,12 +1199,146 @@ mod tests {
             // stream; draining them now still resolves through the registry.
             for _ in 0..2 {
                 let msg = next_directed_signal(&mut stream).await;
+                assert_eq!(
+                    msg.header().sender().map(|sender| sender.as_str()),
+                    daemon_sender.as_deref(),
+                    "the Notify-emitted signals carry the daemon's unique name"
+                );
                 let focused = focused.clone();
-                handle_signal(&msg, &registry, &bridge, move |_window| focused.set(true));
+                handle_signal(
+                    &msg,
+                    &registry,
+                    &bridge,
+                    daemon_sender.as_deref(),
+                    move |_w| focused.set(true),
+                );
             }
             assert!(focused.get(), "the default action focused a window");
+            {
+                let registry = registry.lock().unwrap();
+                assert_eq!(registry.js_for_native(native_id), None);
+                assert_eq!(registry.replaces_id("chat"), 0);
+            }
+
+            // Sender authentication, end to end on the private bus: a foreign client
+            // (its own connection, no well-known name) forges both signals for a live
+            // notification — the bus stamps the attacker's unique name on them and the
+            // handler must ignore them — then the daemon's own connection emits the
+            // same signals and they must be processed.
+            state.lock().unwrap().emit_on_notify = false;
+            let attacker = zbus::conn::Builder::session()?.build().await?;
+            let agent_name = conn
+                .unique_name()
+                .expect("session name")
+                .as_str()
+                .to_owned();
+            handle_command(
+                Command::Show {
+                    req: 2,
+                    nid: 8,
+                    spec: Spec {
+                        title: "T2".into(),
+                        body: "second".into(),
+                        tag: "chat".into(),
+                        ..Default::default()
+                    },
+                    window: None,
+                },
+                &conn,
+                advertised,
+                &registry,
+                &bridge,
+            )
+            .await;
+            let forged_native = state.lock().unwrap().next_id;
+            assert_eq!(
+                registry.lock().unwrap().js_for_native(forged_native),
+                Some(8)
+            );
+            let attacker_name = attacker
+                .unique_name()
+                .expect("session name")
+                .as_str()
+                .to_owned();
+            let focused = Rc::new(Cell::new(false));
+            attacker
+                .emit_signal(
+                    Some(agent_name.as_str()),
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "ActionInvoked",
+                    &(forged_native, "default"),
+                )
+                .await?;
+            attacker
+                .emit_signal(
+                    Some(agent_name.as_str()),
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "NotificationClosed",
+                    &(forged_native, 2u32),
+                )
+                .await?;
+            for _ in 0..2 {
+                let msg = next_directed_signal(&mut stream).await;
+                assert_eq!(
+                    msg.header().sender().map(|sender| sender.as_str()),
+                    Some(attacker_name.as_str()),
+                    "the forged signals carry the attacker's unique name"
+                );
+                let focused_cell = focused.clone();
+                handle_signal(
+                    &msg,
+                    &registry,
+                    &bridge,
+                    daemon_sender.as_deref(),
+                    move |_window| focused_cell.set(true),
+                );
+            }
+            assert!(!focused.get(), "a forged ActionInvoked must not focus");
+            assert_eq!(
+                registry.lock().unwrap().js_for_native(forged_native),
+                Some(8),
+                "a forged NotificationClosed must not forget the notification"
+            );
+
+            daemon_conn
+                .emit_signal(
+                    Some(agent_name.as_str()),
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "ActionInvoked",
+                    &(forged_native, "default"),
+                )
+                .await?;
+            daemon_conn
+                .emit_signal(
+                    Some(agent_name.as_str()),
+                    "/org/freedesktop/Notifications",
+                    "org.freedesktop.Notifications",
+                    "NotificationClosed",
+                    &(forged_native, 2u32),
+                )
+                .await?;
+            for _ in 0..2 {
+                let msg = next_directed_signal(&mut stream).await;
+                assert_eq!(
+                    msg.header().sender().map(|sender| sender.as_str()),
+                    daemon_sender.as_deref(),
+                    "the genuine signals carry the daemon's unique name"
+                );
+                let focused_cell = focused.clone();
+                handle_signal(
+                    &msg,
+                    &registry,
+                    &bridge,
+                    daemon_sender.as_deref(),
+                    move |_window| focused_cell.set(true),
+                );
+            }
+            assert!(focused.get(), "the daemon's ActionInvoked must focus");
             let registry = registry.lock().unwrap();
-            assert_eq!(registry.js_for_native(native_id), None);
+            assert_eq!(registry.js_for_native(forged_native), None);
             assert_eq!(registry.replaces_id("chat"), 0);
         }
         Ok(())
