@@ -668,6 +668,16 @@ impl PlatformWindow for WindowsWindow {
                     }
                     config.cButtons = buttons.len() as _;
                     config.pButtons = buttons.as_ptr();
+                    // gpuijs patch: name the Ok (default) button as the task dialog's default,
+                    // so Enter activates it rather than the first button. The id is the one the
+                    // button was given above (IDOK for an Ok button); with no Ok button the
+                    // field stays 0 and the dialog keeps its first-button default, as before.
+                    if let Some(default_ix) = answers
+                        .iter()
+                        .position(|btn| matches!(btn, PromptButton::Ok(_)))
+                    {
+                        config.nDefaultButton = button_id_map[default_ix];
+                    }
 
                     config.pfCallback = None;
                     let mut res = std::mem::zeroed();

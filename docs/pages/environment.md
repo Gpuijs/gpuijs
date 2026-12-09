@@ -32,6 +32,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | `DataTransfer`, `DragEvent` | The in-app HTML5 drag-and-drop transfer and event classes. A drag's `DataTransfer` supports `types`, `getData`/`setData`/`clearData`, string `items`, `effectAllowed` and `dropEffect` (with the spec's protected/read-only modes); `files` is always empty (no OS file drops). See [Events: drag and drop](events.html#drag-and-drop). |
 | `scrollTo()` | Does nothing |
 | `localStorage` | Persistent. See below. |
+| `sessionStorage` | In memory for this run only. See below. |
 | `location`, `history` | An in-memory history. See below. |
 | `navigator.language` | `"en-US"` unless something set it |
 | `navigator.clipboard` | `writeText(text)` and `readText()` settle with promises over the system clipboard (`readText()` is `""` when nothing readable is there); `write(items)`/`read()` take and return `ClipboardItem`s. The plain-text form reaches the system clipboard; an HTML form is remembered by the app and comes back from `read()` only while the system text is still the one this app wrote, so other apps see plain text only |
@@ -99,7 +100,11 @@ The cascade runs in the host, so `getComputedStyle(el)` can't report every compu
 - **In development** it's in memory and starts empty each run.
 - **In a packaged app** it persists in `~/Library/Application Support/<bundle id>/localStorage.json`. Each write is saved to a temporary file and renamed, so a crash never leaves a half-written store. An unreadable file is ignored with a warning.
 
-`sessionStorage` isn't provided. IndexedDB is available through the standard `indexedDB` global; committed transactions persist in the app's data directory (or `GPUIJS_INDEXEDDB` when set).
+### `sessionStorage`
+
+`sessionStorage` has the same `Storage` API (`getItem`, `setItem`, `removeItem`, `clear`, `key`, `length`), with string values, but it is **in memory only**: a session is one app run (a single process has no tabs to keep apart), so it starts empty each launch and never writes a file. It is a separate store from `localStorage` — clearing one leaves the other alone.
+
+IndexedDB is available through the standard `indexedDB` global; committed transactions persist in the app's data directory (or `GPUIJS_INDEXEDDB` when set).
 
 ## History and location
 
@@ -130,6 +135,6 @@ Libraries test values with `instanceof`, so the environment defines these classe
 ## What isn't there
 
 - Bun already provides `fetch`, `URL`, `TextEncoder`, `crypto`, timers, `EventTarget`, `Event`, `AbortController`, `structuredClone`, `WebSocket`, `Worker` and `BroadcastChannel`, so the environment leaves them alone.
-- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter) or `sessionStorage`. `IntersectionObserver` exists, but only the window is supported as its root and root margins/thresholds are approximate.
+- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter). `IntersectionObserver` exists, but only the window is supported as its root and root margins/thresholds are approximate.
 - `Notification` exists, backed by the desktop on Linux (see [API reference: Notification](api.html#notification)). Its permission is always `"granted"` — there is no prompt to show — and on platforms without a notification service wired up (macOS today) showing one fires the instance's `error` event. `navigator.clipboard` exists too (see above).
 - Bun's `alert()`, `confirm()` and `prompt()` read from the terminal, not the window. Use [`dialog.showMessageBox`](dialogs.html#showmessagebox) instead.

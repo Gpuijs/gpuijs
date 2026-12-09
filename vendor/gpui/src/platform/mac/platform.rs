@@ -7,7 +7,8 @@ use super::{
 use crate::{
     Action, AnyWindowHandle, BackgroundExecutor, ClipboardEntry, ClipboardItem, ClipboardString,
     CursorStyle, ForegroundExecutor, Image, ImageFormat, KeyContext, Keymap, MacDispatcher,
-    MacDisplay, MacWindow, Menu, MenuItem, OsMenu, OwnedMenu, PathPromptOptions, Platform,
+    MacDisplay, MacWindow, Menu, MenuItem, NewPathPromptOptions, OsMenu, OwnedMenu,
+    PathPromptOptions, Platform,
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
     PlatformWindow, PromptButton, PromptLevel, Result, SemanticVersion, SystemMenuType, Task,
     WindowAppearance, WindowParams, hash,
@@ -762,6 +763,16 @@ impl Platform for MacPlatform {
                     if let Some(prompt) = options.prompt {
                         let _: () = msg_send![panel, setPrompt: ns_string(&prompt)];
                     }
+                    // gpuijs patch: the caller's title and starting folder. `msg_send` rather
+                    // than the typed setters, which cocoa only declares on NSSavePanel.
+                    if let Some(title) = &options.title {
+                        let _: () = msg_send![panel, setTitle: ns_string(title.as_str())];
+                    }
+                    if let Some(directory) = &options.initial_directory {
+                        let path = ns_string(directory.to_string_lossy().as_ref());
+                        let url = NSURL::fileURLWithPath_isDirectory_(nil, path, true.to_objc());
+                        let _: () = msg_send![panel, setDirectoryURL: url];
+                    }
                     if !options.file_types.is_empty() {
                         let types: Vec<id> = options
                             .file_types
@@ -783,9 +794,11 @@ impl Platform for MacPlatform {
         &self,
         directory: &Path,
         suggested_name: Option<&str>,
+        options: &NewPathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         let directory = directory.to_owned();
         let suggested_name = suggested_name.map(|s| s.to_owned());
+        let options = options.clone();
         let (done_tx, done_rx) = oneshot::channel();
         self.foreground_executor()
             .spawn(async move {
@@ -798,6 +811,15 @@ impl Platform for MacPlatform {
                     if let Some(suggested_name) = suggested_name {
                         let name_string = ns_string(&suggested_name);
                         let _: () = msg_send![panel, setNameFieldStringValue: name_string];
+                    }
+
+                    // gpuijs patch: the caller's button label and title. File-type filters are
+                    // not wired here (NSSavePanel takes content types, not extensions).
+                    if let Some(prompt) = &options.prompt {
+                        let _: () = msg_send![panel, setPrompt: ns_string(prompt.as_str())];
+                    }
+                    if let Some(title) = &options.title {
+                        let _: () = msg_send![panel, setTitle: ns_string(title.as_str())];
                     }
 
                     let done_tx = Cell::new(Some(done_tx));
@@ -878,12 +900,46 @@ impl Platform for MacPlatform {
                     if let Some(detail) = detail {
                         let _: () = msg_send![alert, setInformativeText: ns_string(&detail)];
                     }
-                    for answer in &answers {
+                    // gpuijs patch: the buttons as added (in answer order here, so the runModal
+                    // index below still matches), for the Return-equivalent fix below.
+                    let mut added: Vec<(usize, id)> = Vec::with_capacity(answers.len());
+                    for (ix, answer) in answers.iter().enumerate() {
                         let button: id = msg_send![alert, addButtonWithTitle: ns_string(answer.label())];
+                        added.push((ix, button));
                         if answer.is_cancel()
                             && let Some(key) = std::char::from_u32(super::events::ESCAPE_KEY as u32)
                         {
                             let _: () = msg_send![button, setKeyEquivalent: ns_string(&key.to_string())];
+                        }
+                    }
+                    // gpuijs patch: as in the windowed alert (platform/mac/window.rs), NSAlert
+                    // gives Return to the first button added, not to an Ok (default) button a
+                    // `defaultId` names elsewhere. Give that button the Return key equivalent
+                    // and clear the first button's, unless it is Cancel (which keeps Escape);
+                    // when the Ok button already is first, AppKit's default is already right.
+                    let default_ix = answers
+                        .iter()
+                        .position(|answer| matches!(answer, PromptButton::Ok(_)));
+                    let first = added.first().copied();
+                    if let (Some(default_ix), Some((first_ix, first_button))) = (default_ix, first)
+                    {
+                        if first_ix != default_ix {
+                            if let Some((_, default_button)) =
+                                added.iter().find(|(ix, _)| *ix == default_ix)
+                            {
+                                if let Some(key) =
+                                    std::char::from_u32(super::events::ENTER_KEY as u32)
+                                {
+                                    let _: () = msg_send![
+                                        *default_button,
+                                        setKeyEquivalent: ns_string(&key.to_string())
+                                    ];
+                                }
+                            }
+                            if !answers[first_ix].is_cancel() {
+                                let _: () =
+                                    msg_send![first_button, setKeyEquivalent: ns_string("")];
+                            }
                         }
                     }
 

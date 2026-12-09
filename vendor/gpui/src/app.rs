@@ -37,7 +37,8 @@ use crate::{
     Action, ActionBuildError, ActionRegistry, Any, AnyView, AnyWindowHandle, AppContext, Asset,
     AssetSource, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DispatchPhase, DisplayId,
     EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext,
-    Keymap, Keystroke, LayoutId, Menu, MenuItem, OwnedMenu, PathPromptOptions, Pixels, Platform,
+    Keymap, Keystroke, LayoutId, Menu, MenuItem, NewPathPromptOptions, OwnedMenu, PathPromptOptions,
+    Pixels, Platform,
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PromptBuilder,
     PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle,
     Reservation, ScreenCaptureSource, SharedString, SubscriberSet, Subscription, SvgRenderer, Task,
@@ -1131,8 +1132,11 @@ impl App {
         &self,
         directory: &Path,
         suggested_name: Option<&str>,
+        // gpuijs patch: the save panel's label/title/file types.
+        options: &NewPathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
-        self.platform.prompt_for_new_path(directory, suggested_name)
+        self.platform
+            .prompt_for_new_path(directory, suggested_name, options)
     }
 
     /// gpuijs patch: displays a platform alert not attached to any window. Platforms without one

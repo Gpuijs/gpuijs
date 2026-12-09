@@ -458,14 +458,21 @@ impl Platform for WindowsPlatform {
         &self,
         directory: &Path,
         suggested_name: Option<&str>,
+        options: &NewPathPromptOptions,
     ) -> Receiver<Result<Option<PathBuf>>> {
         let directory = directory.to_owned();
         let suggested_name = suggested_name.map(|s| s.to_owned());
+        let options = options.clone();
         let (tx, rx) = oneshot::channel();
         let window = self.find_current_active_window();
         self.foreground_executor()
             .spawn(async move {
-                let _ = tx.send(file_save_dialog(directory, suggested_name, window));
+                let _ = tx.send(file_save_dialog(
+                    directory,
+                    suggested_name.as_deref(),
+                    &options,
+                    window,
+                ));
             })
             .detach();
 
@@ -914,12 +921,54 @@ fn file_open_dialog(
         dialog_options |= FOS_PICKFOLDERS;
     }
 
+    // gpuijs patch: filter specs for the extensions accepted, kept alive until the dialog
+    // closes (the specs hold pointers into `filter_text`).
+    let mut filter_text = Vec::new();
+    let mut filter_specs = Vec::new();
+    if !options.directories && !options.file_types.is_empty() {
+        filter_text.push(HSTRING::from(format!(
+            "*.{}",
+            options.file_types.join(";*.")
+        )));
+        filter_specs.push(Common::COMDLG_FILTERSPEC {
+            pszName: windows::core::w!("Files"),
+            pszSpec: PCWSTR::from_raw(filter_text[0].as_ptr()),
+        });
+        filter_specs.push(Common::COMDLG_FILTERSPEC {
+            pszName: windows::core::w!("All files"),
+            pszSpec: windows::core::w!("*.*"),
+        });
+    }
+
     unsafe {
         folder_dialog.SetOptions(dialog_options)?;
 
         if let Some(prompt) = options.prompt {
             let prompt: &str = &prompt;
             folder_dialog.SetOkButtonLabel(&HSTRING::from(prompt))?;
+        }
+
+        // gpuijs patch: the caller's title, starting folder and file-type filters, as in
+        // `file_save_dialog` below (all `IFileDialog` methods, as `SetOptions` above).
+        if let Some(title) = options.title {
+            let title: &str = &title;
+            folder_dialog.SetTitle(&HSTRING::from(title))?;
+        }
+        if !filter_specs.is_empty() {
+            folder_dialog.SetFileTypes(&filter_specs)?;
+        }
+        if let Some(directory) = options.initial_directory
+            && !directory.to_string_lossy().is_empty()
+            && let Some(full_path) = directory
+                .canonicalize()
+                .context("failed to canonicalize dialog folder")
+                .log_err()
+        {
+            let full_path = SanitizedPath::new(&full_path);
+            let full_path_string = full_path.to_string();
+            let path_item: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(full_path_string), None)?;
+            folder_dialog.SetFolder(&path_item)?;
         }
 
         if folder_dialog.Show(window).is_err() {
@@ -946,7 +995,8 @@ fn file_open_dialog(
 
 fn file_save_dialog(
     directory: PathBuf,
-    suggested_name: Option<String>,
+    suggested_name: Option<&str>,
+    options: &NewPathPromptOptions,
     window: Option<HWND>,
 ) -> Result<Option<PathBuf>> {
     let dialog: IFileSaveDialog = unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)? };
@@ -977,11 +1027,33 @@ fn file_save_dialog(
         };
     }
 
+    // gpuijs patch: the caller's button label, title and file-type filters, kept alive until
+    // the dialog closes (the specs hold pointers into `filter_text`).
+    let mut filter_text = Vec::new();
+    let mut filter_specs = Vec::new();
+    if !options.file_types.is_empty() {
+        filter_text.push(HSTRING::from(format!(
+            "*.{}",
+            options.file_types.join(";*.")
+        )));
+        filter_specs.push(Common::COMDLG_FILTERSPEC {
+            pszName: windows::core::w!("Files"),
+            pszSpec: PCWSTR::from_raw(filter_text[0].as_ptr()),
+        });
+    }
+    filter_specs.push(Common::COMDLG_FILTERSPEC {
+        pszName: windows::core::w!("All files"),
+        pszSpec: windows::core::w!("*.*"),
+    });
+
     unsafe {
-        dialog.SetFileTypes(&[Common::COMDLG_FILTERSPEC {
-            pszName: windows::core::w!("All files"),
-            pszSpec: windows::core::w!("*.*"),
-        }])?;
+        if let Some(prompt) = &options.prompt {
+            dialog.SetOkButtonLabel(&HSTRING::from(prompt.as_str()))?;
+        }
+        if let Some(title) = &options.title {
+            dialog.SetTitle(&HSTRING::from(title.as_str()))?;
+        }
+        dialog.SetFileTypes(&filter_specs)?;
         if dialog.Show(window).is_err() {
             // User cancelled
             return Ok(None);

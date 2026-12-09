@@ -22,9 +22,13 @@ if (!canceled) importFiles(filePaths)
 | --- | --- |
 | `properties` | An array of `"openFile"`, `"openDirectory"` and `"multiSelections"`. With neither `openFile` nor `openDirectory`, files can be chosen. |
 | `buttonLabel` | The confirm button's label |
-| `filters` | Electron-shaped `[{ name, extensions }]`. Extensions may include a leading dot; `*` is treated as no filter. |
+| `defaultPath` | Opens in this path's folder: the path itself when it is an existing directory, else its parent folder; a bare file name opens in the working directory. On Linux the folder is sent to the portal as its `current_folder` — honoured by save panels (verified against portal-gtk 1.14: breadcrumb, suggested name and filter all applied), but that backend ignores it for open panels and shows Recent instead; newer backends/GNOME are expected to honour it, and macOS/Windows set it directly. |
+| `title` | The panel's title, where the platform panel has one (Linux portal, macOS and Windows all show it). |
+| `filters` | Electron-shaped `[{ name, extensions }]`. Extensions may include a leading dot; `*` is treated as no filter. The host flattens them into one extension list (per-filter names aren't shown): a glob filter on Linux, allowed file types on macOS, a file-types list on Windows. |
 
-It resolves to `{ canceled: boolean, filePaths: string[] }`.
+It resolves to `{ canceled: boolean, filePaths: string[] }`. If the native panel cannot be shown at all — on Linux, when no `xdg-desktop-portal` file chooser is available — it instead resolves `{ canceled: true, filePaths: [], error: string }`, so a failure is not mistaken for a user cancel. An ordinary cancel has no `error`. The same `error` shape is used when a picked path is not valid UTF-8 (possible on Unix): paths reach JS as JSON strings, which cannot represent it, so the dialog reports the error rather than returning a lossily-converted path that names a different file than the one picked.
+
+Electron's other open properties are accepted but **not implemented**: `showHiddenFiles`, `createDirectory`, `promptToCreate`, `noResolveAliases`, `treatPackageAsSingleFile` and the macOS-only `securityScopedBookmarks` (no `bookmarks` are ever returned). The portal has no show-hidden or create-directory options for ashpd to pass (GTK's chooser toggles hidden files with `Ctrl+H` and offers folder creation in pick-folder mode itself), and macOS's panel always allows creating folders. Listing both `openFile` and `openDirectory` selects mixed files and folders on macOS only; on Linux and Windows the panel picks one mode, and folders win.
 
 ### `showSaveDialog`
 
@@ -35,9 +39,12 @@ if (!canceled) await Bun.write(filePath, text)
 
 | Option | Description |
 | --- | --- |
-| `defaultPath` | The suggested path. A bare file name starts in the home folder, as in Electron. |
+| `defaultPath` | The suggested path, split into the folder the panel opens in and the suggested file name. A bare file name starts in the home folder, as in Electron. |
+| `buttonLabel` | The confirm button's label. |
+| `title` | The panel's title, where the platform panel has one. |
+| `filters` | As in `showOpenDialog`, flattened to one extension list: a glob filter on Linux and a file-types list on Windows. **Not honoured on macOS** (its save panel takes content types, not extensions). |
 
-It resolves to `{ canceled: boolean, filePath: string }`.
+It resolves to `{ canceled: boolean, filePath: string }`, with an `error` field instead of a plain cancel when the panel cannot be shown, as in `showOpenDialog` — including when the chosen path is not valid UTF-8, which is reported as an error rather than saved to under a corrupted name. Electron's save-only properties (`showHiddenFiles`, `createDirectory`, macOS's `showsTagField`/`nameFieldLabel`, `securityScopedBookmarks`) are not implemented.
 
 ### `showMessageBox`
 
@@ -53,12 +60,31 @@ if (response === 0) deleteNote()
 
 | Option | Description |
 | --- | --- |
-| `type` | `"info"` (the default), `"warning"` or `"error"` |
+| `type` | `"info"` (the default), `"warning"`, `"error"`, `"question"` or `"none"`. `question` and `none` show as `info` (gpui has no question styling). |
 | `message` | The main text |
 | `detail` | Secondary text |
-| `buttons` | Button labels. Defaults to `["OK"]`. |
+| `buttons` | Button labels, shown verbatim. Defaults to `["OK"]`. |
+| `defaultId` | Index of the default button, activated by Enter. An index naming no button is ignored. |
+| `cancelId` | Index of the cancel button, activated by Escape. Defaults to the first button labelled `"cancel"` (case-insensitive) if there is one; an index naming no button is ignored, then that default applies. When `defaultId` and `cancelId` name the **same** button, that button stays the default: Enter activates it (it is not demoted to a cancel that would leave Enter to button zero). Escape activating it too is then expected where the platform can tell — in the Linux fallback prompt a lone such button, and a `"Cancel"`-labelled one, are Escape-able as well; on macOS/Windows the explicit default wins for Enter, and Escape there is whatever the native alert does with that button. |
+| `title` | Passed through, but **not shown**: gpui's prompt has no title slot (macOS shows `message` as its heading, Windows titles the dialog with the level word, and the Linux fallback shows neither). |
 
-It resolves to `{ response: number, checkboxChecked: false }`, where `response` is the index of the button clicked.
+It resolves to `{ response: number, checkboxChecked: false }`, where `response` is the index of the button clicked (or `defaultId`'s/cancel button's index when Enter/Escape answered). `checkboxChecked` is always `false`: `checkboxLabel`/`checkboxChecked`, `icon` and `noLink` are not implemented, because gpui's prompt carries only the button index back.
+
+With a window — the one passed, or the first open window when none is passed — the prompt is that window's: a native alert on macOS and Windows, and on Linux gpui's own modal prompt (message, detail and buttons; Enter and Escape work, there are no level icons). The `defaultId` button is the Enter default on all three platforms. **Without any open window** there is nothing to prompt in on Linux or Windows: the call resolves at once with the cancel button's index (see `cancelId`, else the first button) and logs a line to stderr, rather than silently answering the first button. macOS still shows its app-modal alert in that case. Pass a `Window` on Linux and Windows if the answer matters. (`showErrorBox` is the exception to this paragraph — see below.)
+
+### `showErrorBox`
+
+```tsx
+await dialog.showErrorBox("Save failed", "The disk is full.")
+```
+
+Electron's error box: an `error`-type message box with a single OK button showing `content`. Ours returns a Promise that resolves once it is dismissed (Electron's is synchronous); await it or ignore it. `title` is passed through but, as with `showMessageBox`'s `title`, it is not displayed by the windowed prompt on Linux or macOS — the content is the text shown.
+
+**With no open window at all** on Linux or Windows there is no window to prompt in, and an error box that resolves as if shown would be a silent failure — its whole purpose is last-resort display. So instead the host looks for `zenity`, then `kdialog`, on `PATH` and spawns the first it finds detached with `--error` and (when non-empty) `--title`: the promise resolves as soon as it is spawned, not when the tool's dialog is dismissed, because a detached dialog gives no answer to wait for. If neither tool is available (or spawning it fails), nothing is displayed: the host writes prominent `[gpuijs] showErrorBox: …` lines with the title and content to stderr, and the promise **rejects** with an error saying so — catch it and log it yourself if the stderr text is not enough. A windowed call, and the windowless macOS alert, are unaffected and resolve on dismissal as above. This fallback is best-effort last-resort UX, not a guaranteed channel; pass a `Window` if the error must be seen.
+
+### Not provided
+
+The synchronous variants (`showOpenDialogSync`, `showSaveDialogSync`, `showMessageBoxSync` — the host round-trip is asynchronous, so there is nothing honest to return synchronously) and `showCertificateTrustDialog` are not implemented. Every dialog above is the Promise form.
 
 ### Reading and writing files
 
