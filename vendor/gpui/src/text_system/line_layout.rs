@@ -131,6 +131,7 @@ impl LineLayout {
         wrap_width: Pixels,
         max_lines: Option<usize>,
         break_words: bool,
+        first_line_indent: Pixels,
     ) -> SmallVec<[WrapBoundary; 1]> {
         let mut boundaries = SmallVec::new();
         let mut first_non_whitespace_ix = None;
@@ -140,7 +141,11 @@ impl LineLayout {
             run_ix: 0,
             glyph_ix: 0,
         };
-        let mut last_boundary_x = px(0.);
+        // gpuijs patch: the first visual line loses `first_line_indent` of room, so widths on it
+        // measure as if the line started that far before the text (negative widths never break:
+        // they only mean the indent itself). Once a boundary is pushed, later lines measure from
+        // the break and are not indented.
+        let mut last_boundary_x = -first_line_indent;
         let mut prev_ch = '\0';
         let mut glyphs = self
             .runs
@@ -230,6 +235,10 @@ pub struct WrappedLineLayout {
 
     /// The width of the line, if it was wrapped
     pub wrap_width: Option<Pixels>,
+
+    /// gpuijs patch: CSS `text-indent` — the first visual line starts this far right of the
+    /// others (negative outdents). Zero in every line but a paragraph's first.
+    pub first_line_indent: Pixels,
 }
 
 /// A boundary at which a line was wrapped
@@ -365,6 +374,11 @@ impl WrappedLineLayout {
         };
 
         let mut position_in_unwrapped_line = position;
+        // gpuijs patch: the first visual line is indented; positions on it resolve in the
+        // unwrapped line's coordinates minus the indent.
+        if wrapped_line_ix == 0 {
+            position_in_unwrapped_line.x -= self.first_line_indent;
+        }
         position_in_unwrapped_line.x += wrapped_line_start_x;
         if position_in_unwrapped_line.x < wrapped_line_start_x {
             Err(wrapped_line_start_index)
@@ -407,6 +421,8 @@ impl WrappedLineLayout {
             } else {
                 let line_start_x = self.unwrapped_layout.x_for_index(line_start_ix);
                 let x = self.unwrapped_layout.x_for_index(index) - line_start_x;
+                // gpuijs patch: the first visual line is indented.
+                let x = if ix == 0 { x + self.first_line_indent } else { x };
                 return Some(point(x, line_y));
             }
         }
@@ -509,6 +525,7 @@ impl LineLayoutCache {
         runs: &[FontRun],
         wrap_width: Option<Pixels>,
         max_lines: Option<usize>,
+        first_line_indent: Pixels,
     ) -> Arc<WrappedLineLayout>
     where
         Text: AsRef<str>,
@@ -520,6 +537,7 @@ impl LineLayoutCache {
             runs,
             wrap_width,
             force_width: None,
+            first_line_indent,
         } as &dyn AsCacheKeyRef;
 
         let current_frame = self.current_frame.upgradable_read();
@@ -547,6 +565,7 @@ impl LineLayoutCache {
                     wrap_width,
                     max_lines,
                     break_words,
+                    first_line_indent,
                 )
             } else {
                 SmallVec::new()
@@ -555,6 +574,7 @@ impl LineLayoutCache {
                 unwrapped_layout,
                 wrap_boundaries,
                 wrap_width,
+                first_line_indent,
             });
             let key = Arc::new(CacheKey {
                 text,
@@ -562,6 +582,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 wrap_width,
                 force_width: None,
+                first_line_indent,
             });
 
             let mut current_frame = self.current_frame.write();
@@ -591,6 +612,7 @@ impl LineLayoutCache {
             runs,
             wrap_width: None,
             force_width,
+            first_line_indent: px(0.),
         } as &dyn AsCacheKeyRef;
 
         let current_frame = self.current_frame.upgradable_read();
@@ -629,6 +651,7 @@ impl LineLayoutCache {
                 runs: SmallVec::from(runs),
                 wrap_width: None,
                 force_width,
+                first_line_indent: px(0.),
             });
             let layout = Arc::new(layout);
             current_frame.lines.insert(key.clone(), layout.clone());
@@ -659,6 +682,7 @@ struct CacheKey {
     runs: SmallVec<[FontRun; 1]>,
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    first_line_indent: Pixels,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
@@ -668,6 +692,7 @@ struct CacheKeyRef<'a> {
     runs: &'a [FontRun],
     wrap_width: Option<Pixels>,
     force_width: Option<Pixels>,
+    first_line_indent: Pixels,
 }
 
 impl PartialEq for dyn AsCacheKeyRef + '_ {
@@ -692,6 +717,7 @@ impl AsCacheKeyRef for CacheKey {
             runs: self.runs.as_slice(),
             wrap_width: self.wrap_width,
             force_width: self.force_width,
+            first_line_indent: self.first_line_indent,
         }
     }
 }

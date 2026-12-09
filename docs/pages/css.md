@@ -139,6 +139,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `background-size` | `cover`, `contain`, `100% 100%`, `auto` |
 | `background-position` | Keywords, lengths, percentages |
 | `box-shadow` | Multiple shadows, `inset` shadows, spread, blur. Animatable. |
+| `text-indent` | Yes: px/em/rem indents the block's first formatted line (negative outdents, so hanging indents work with padding). Percentages (of the containing block) and the `each-line`/`hanging` keywords aren't supported |
 | `vertical-align` | Inline: `sub`/`super` shifts as in a browser, `middle` approximated as a constant lift, lengths raise or lower by their px; `top`/`bottom` draw on the baseline. Table cells: `middle`/`bottom` align the cell's content |
 | `outline`, `outline-width`, `outline-style`, `outline-color`, `outline-offset` | Drawn as a ring outside the border |
 
@@ -198,7 +199,7 @@ A list composes as translate, rotate, scale, then any translate that came after 
 
 These parse without a warning but change nothing. Most have no effect in gpuijs, or are always effectively on:
 
-`box-sizing`, `appearance`, `user-select`, `resize`, `text-indent`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `print-color-adjust`, `background-clip`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
+`box-sizing`, `appearance`, `user-select`, `resize`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `print-color-adjust`, `background-clip`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
 
 ## Known gaps
 
