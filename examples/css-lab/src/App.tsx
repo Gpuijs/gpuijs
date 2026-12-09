@@ -1,7 +1,7 @@
 // One page per area of CSS, opened by path (/box, /text...; ROUTE=/text in gpuijs). Each cell names
 // the feature it shows, so a difference against the browser points straight at a property.
 import type { CSSProperties, ReactNode } from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import './lab.css';
 
@@ -86,6 +86,15 @@ function HoverCase() {
       <output className="hover-result" style={{ marginLeft: 6, fontSize: 11 }}>{log}</output>
     </div>
   );
+}
+
+function TransitionCase() {
+  const [moved, setMoved] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setMoved(true), 100);
+    return () => clearTimeout(timer);
+  }, []);
+  return <div className={`transition-dot ${moved ? 'moved' : ''}`} />;
 }
 
 const lorem = 'The quick brown fox jumps over the lazy dog near the riverbank at dawn.';
@@ -406,6 +415,14 @@ const pages: Record<string, ReactNode> = {
       <Cell name="hr / details" wide>
         <div style={{ fontSize: 12 }}>above<hr />below<details><summary>summary</summary>hidden body</details></div>
       </Cell>
+    </>
+  ),
+  cascade: (
+    <>
+      <Cell name="@layer order"><div className="layered demo">layered</div></Cell>
+      <Cell name="@container width"><div className="container-wrap"><div className="container-child">container</div></div></Cell>
+      <Cell name="@keyframes fill forwards"><div className="keyframe-pop" /></Cell>
+      <Cell name="transition after mount"><TransitionCase /></Cell>
     </>
   ),
   selectors: (

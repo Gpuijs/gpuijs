@@ -17,6 +17,8 @@ mod svg;
 mod transition;
 mod tree;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{BufReader, ErrorKind, Read};
@@ -24,6 +26,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -32,7 +35,13 @@ use gpui::{AppContext, Application};
 use serde::Deserialize;
 
 use crate::protocol::Msg;
-use crate::render::Root;
+use crate::render::{Bridge, Root};
+
+/// A message read from JS, routed by the window id in its frame header.
+struct Incoming {
+    window: u64,
+    msg: Msg,
+}
 
 /// A packaged app's `Contents/Resources/gpuijs.json`, written by `gpuijs build`.
 #[derive(Deserialize)]
@@ -129,11 +138,12 @@ fn main() -> Result<()> {
             Ok(file) => BufReader::new(file),
             Err(e) => return eprintln!("[gpuijs] opening {}: {e}", input_path.display()),
         };
-        // Frames: a u8 kind (0 a JSON `Msg`, 1 a binary commit, 2 a canvas's pixels) and the u32
-        // length of the rest.
-        let mut head = [0u8; 5];
+        // Frames: a u8 kind (0 a JSON `Msg`, 1 a binary commit, 2 a canvas's pixels), the u32
+        // length of the rest, then the u32 id of the window the message is for.
+        let mut head = [0u8; 9];
         while reader.read_exact(&mut head).is_ok() {
-            let len = u32::from_le_bytes(head[1..].try_into().unwrap()) as usize;
+            let len = u32::from_le_bytes(head[1..5].try_into().unwrap()) as usize;
+            let window = u32::from_le_bytes(head[5..9].try_into().unwrap()) as u64;
             // Past this the stream is out of step (or JS sent something absurd): stop reading.
             if len > 1 << 30 {
                 eprintln!("[gpuijs] bad frame from js: {len} bytes");
@@ -150,7 +160,7 @@ fn main() -> Result<()> {
             };
             match parsed {
                 Ok(msg) => {
-                    if tx.unbounded_send(msg).is_err() {
+                    if tx.unbounded_send(Incoming { window, msg }).is_err() {
                         break;
                     }
                 }
@@ -169,72 +179,202 @@ fn main() -> Result<()> {
     let _ = std::fs::remove_file(&socket);
     let stream = stream?;
     let _ = child_tx.send(child);
-    // The window opens with what JS's `new Window(options)` (or a bare `render`) asked for.
-    let spec = match futures::executor::block_on(rx.next()) {
-        Some(Msg::Window { options }) => options,
-        Some(other) => bail!("js sent {other:?} before creating its Window"),
-        None => bail!("js exited before creating its Window"),
-    };
+    let bridge = Bridge::new(stream);
+    let app_name = app.as_ref().map(|a| a.name.clone());
 
     let application = Application::new();
     // The dock icon clicked: JS's `app` hears `activate`.
-    application.on_reopen(|cx| {
-        if let Some(root) = cx.windows().first().and_then(|w| w.downcast::<Root>()) {
-            let _ = root.update(cx, |root, _, _| root.app_event("activate"));
-        }
+    let reopen = bridge.clone();
+    application.on_reopen(move |_| {
+        reopen.event(tree::HTML, "app", serde_json::json!({ "name": "activate" }));
     });
     application.run(move |cx| {
         cx.bind_keys(input::bindings());
+        native::init(&bridge, cx);
         // `GPUIJS_WINDOW_SIZE=1440x900`, as a browser window's viewport is sized.
         let fixed_size = std::env::var("GPUIJS_WINDOW_SIZE").ok().and_then(|s| {
             let (w, h) = s.split_once('x')?;
             Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
         });
-        let options = spec.options(app.map(|a| a.name), fixed_size, cx);
-        cx.open_window(options, |window, cx| {
-            let handle = window.window_handle();
-            cx.new(|cx| {
-                cx.observe_window_visibility(window, |root: &mut Root, window, _| {
-                    root.visibility_changed(window)
-                })
-                .detach();
-                // gpui doesn't redraw for it: restyle `prefers-color-scheme` and `light-dark()`.
-                cx.observe_window_appearance(window, |_, _, cx| cx.notify())
-                    .detach();
-                // What JS's `Window` reports and emits.
-                cx.observe_window_activation(window, |root: &mut Root, window, _| {
-                    let name = if window.is_window_active() {
-                        "focus"
+        let shell = bridge.clone();
+        let senders = Rc::new(RefCell::new(HashMap::<
+            u64,
+            futures::channel::mpsc::UnboundedSender<Msg>,
+        >::new()));
+        let handles = Rc::new(RefCell::new(HashMap::<u64, gpui::AnyWindowHandle>::new()));
+        let order = Rc::new(RefCell::new(Vec::<u64>::new()));
+        let dispatcher_senders = senders.clone();
+        let dispatcher_handles = handles.clone();
+        let dispatcher_order = order.clone();
+        cx.spawn(async move |cx| {
+            while let Some(Incoming { window, msg }) = rx.next().await {
+                // Shell calls that do not name a window go to the first one open.
+                let window = if window == 0 {
+                    dispatcher_order.borrow().first().copied().unwrap_or(1)
+                } else {
+                    window
+                };
+                if let Msg::Window { options } = msg {
+                    if dispatcher_senders.borrow().contains_key(&window) {
+                        eprintln!("[gpuijs] js created window {window} twice");
+                        continue;
+                    }
+                    let (window_tx, window_rx) = futures::channel::mpsc::unbounded();
+                    let opened =
+                        sync_pipe
+                            .try_clone()
+                            .map_err(anyhow::Error::from)
+                            .and_then(|sync| {
+                                cx.update(|cx| {
+                                    open_window(
+                                        window,
+                                        options.clone(),
+                                        app_name.clone(),
+                                        fixed_size,
+                                        bridge.for_window(window),
+                                        sync,
+                                        window_rx,
+                                        cx,
+                                    )
+                                })
+                                .map_err(anyhow::Error::from)
+                                .and_then(|opened| opened)
+                            });
+                    match opened {
+                        Ok(handle) => {
+                            dispatcher_senders.borrow_mut().insert(window, window_tx);
+                            dispatcher_handles
+                                .borrow_mut()
+                                .insert(window, handle.into());
+                            dispatcher_order.borrow_mut().push(window);
+                        }
+                        Err(e) => eprintln!("[gpuijs] failed to open window {window}: {e}"),
+                    }
+                    continue;
+                }
+                if let Msg::Native(call) = msg {
+                    let direct = dispatcher_handles.borrow().get(&window).copied();
+                    let shell = bridge.clone();
+                    let _ = cx.update(|cx| {
+                        let window = direct
+                            .or_else(|| cx.active_window())
+                            .or_else(|| cx.windows().first().copied());
+                        native::handle(call, window, &shell, cx);
+                    });
+                    continue;
+                }
+                let target = {
+                    let windows = dispatcher_senders.borrow();
+                    if windows.contains_key(&window) {
+                        Some(window)
                     } else {
-                        "blur"
-                    };
-                    root.window_event(name, window)
-                })
-                .detach();
-                cx.observe_window_bounds(window, |root: &mut Root, window, _| {
-                    root.window_event("resize", window)
-                })
-                .detach();
-                let root = cx.weak_entity();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let _ = root.update(cx, |root, _| root.window_event("close", window));
-                    true
-                });
-                let root = Root::new(stream, sync_pipe, rx, handle, cx);
-                root.window_event("ready-to-show", window);
-                root
-            })
+                        dispatcher_order
+                            .borrow()
+                            .first()
+                            .copied()
+                            .filter(|first| windows.contains_key(first))
+                    }
+                };
+                if let Some(target) = target {
+                    let sent = dispatcher_senders.borrow()[&target].unbounded_send(msg);
+                    if sent.is_err() {
+                        dispatcher_senders.borrow_mut().remove(&target);
+                        dispatcher_handles.borrow_mut().remove(&target);
+                        dispatcher_order.borrow_mut().retain(|id| *id != target);
+                    }
+                }
+            }
+            // The JS side went away; there is nothing left to drive the UI.
+            let _ = cx.update(|cx| cx.quit());
         })
-        .expect("failed to open window");
+        .detach();
+        let closed = shell.clone();
         cx.on_window_closed(move |cx| {
+            let open = cx.windows();
+            let dead: Vec<u64> = handles
+                .borrow()
+                .iter()
+                .filter_map(|(id, handle)| (!open.contains(handle)).then_some(*id))
+                .collect();
+            for id in dead {
+                // Programmatic `win.close()` removes the native window directly, without the
+                // titlebar's `windowShouldClose` pass; report the same lifecycle either way.
+                closed.for_window(id).event(
+                    tree::HTML,
+                    "window",
+                    serde_json::json!({ "name": "close" }),
+                );
+                senders.borrow_mut().remove(&id);
+                handles.borrow_mut().remove(&id);
+                order.borrow_mut().retain(|open_id| *open_id != id);
+            }
+            if cx.windows().is_empty() {
+                closed.event(
+                    tree::HTML,
+                    "app",
+                    serde_json::json!({ "name": "window-all-closed" }),
+                );
+            }
+        })
+        .detach();
+        cx.on_app_quit(move |_| {
             let _ = std::fs::remove_file(&input);
             let _ = std::fs::remove_file(&sync);
-            cx.quit()
+            async {}
         })
         .detach();
         cx.activate(true);
     });
     Ok(())
+}
+
+/// Opens one native window with its own renderer tree, sharing the app's event socket and sync pipe.
+fn open_window(
+    id: u64,
+    spec: native::WindowSpec,
+    title: Option<String>,
+    fixed_size: Option<(f32, f32)>,
+    bridge: Bridge,
+    sync_pipe: std::fs::File,
+    rx: futures::channel::mpsc::UnboundedReceiver<Msg>,
+    cx: &mut gpui::App,
+) -> Result<gpui::WindowHandle<Root>> {
+    let options = spec.options(title, fixed_size, cx);
+    cx.open_window(options, |window, cx| {
+        let handle = window.window_handle();
+        cx.new(|cx| {
+            cx.observe_window_visibility(window, |root: &mut Root, window, _| {
+                root.visibility_changed(window)
+            })
+            .detach();
+            // gpui doesn't redraw for it: restyle `prefers-color-scheme` and `light-dark()`.
+            cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                .detach();
+            // What JS's `Window` reports and emits.
+            cx.observe_window_activation(window, |root: &mut Root, window, _| {
+                let name = if window.is_window_active() {
+                    "focus"
+                } else {
+                    "blur"
+                };
+                root.window_event(name, window)
+            })
+            .detach();
+            cx.observe_window_bounds(window, |root: &mut Root, window, _| {
+                root.window_event("resize", window)
+            })
+            .detach();
+            let root = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                let _ = root.update(cx, |root, _| root.window_event("close", window));
+                true
+            });
+            let root = Root::new(bridge, sync_pipe, rx, handle, cx);
+            root.window_event("ready-to-show", window);
+            root
+        })
+    })
+    .with_context(|| format!("opening window {id}"))
 }
 
 /// A packaged app (`gpuijs build`): the host is `Contents/MacOS/<name>`, and the compiled JS sidecar
@@ -280,6 +420,7 @@ fn packaged() -> Result<(Command, Option<AppInfo>)> {
     let mut sidecar = Command::new(resources.join("app"));
     sidecar
         .env("GPUIJS_APP_NAME", &info.name)
+        .env("GPUIJS_BUNDLE_ID", &info.id)
         .env("GPUIJS_PUBLIC", resources.join("public"))
         .env(
             "GPUIJS_DATA_DIR",

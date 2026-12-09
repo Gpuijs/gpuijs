@@ -27,7 +27,7 @@ Developers evaluate by reading code samples, running `bun js/bin/gpuijs.js dev e
 - React 19 (own reconciler, concurrent root), Vue 3 and Solid through their stock DOM runtimes; entry points `@gpuijs/core/react`, `@gpuijs/core/vue`, `@gpuijs/core/solid`.
 - Real CSS: selectors, specificity, cascade layers, custom properties, calc(), media and container queries, :has(), transitions, keyframes. Tailwind v4 compiled by the CLI.
 - Native text fields (typing never waits on JavaScript), native menus, dialogs, custom title bars via `app-region`.
-- Constraints: macOS only for now; one window per app; early software. Not a full DOM (no iframes).
+- Constraints: macOS only for now; early software. Not a full DOM (no iframes).
 - Published to npm as `@gpuijs/core` (scope `@gpuijs` because npm blocked `gpuijs` as too close to `gpui-js`), with prebuilt hosts `@gpuijs/darwin-arm64` and `@gpuijs/darwin-x64`.
 - Hosting: the landing page lives at gpuijs.dev, the docs at docs.gpuijs.dev.
 - Open: public repository URL (the user will provide it).
@@ -42,6 +42,6 @@ Name is lowercase "gpuijs". The docs use an orange accent (#c2410c light, #fb8a4
 
 ## Product Principles
 - Your app, unchanged: lead with the code the developer already writes.
-- Not a browser, and honest about it: state the limits (macOS only, one window, early).
+- Not a browser, and honest about it: state the limits (macOS only, partial DOM, early).
 - Native where it matters: text input, menus, dialogs, title bars.
 - Framework-neutral: React, Vue and Solid are peers.

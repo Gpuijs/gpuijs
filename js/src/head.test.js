@@ -57,6 +57,26 @@ test("a prepended <style> goes first (ApexCharts' defaults, under the app's shee
   expect(head.children).toEqual([lib, app]);
 });
 
+test("an adopted <style> leaves its old head and later edits reach its new one", async () => {
+  const firstSent = [];
+  const secondSent = [];
+  const first = createHead((msg) => firstSent.push(msg));
+  const second = createHead((msg) => secondSent.push(msg));
+  const style = first.createStyle();
+
+  first.head.appendChild(style);
+  second.head.appendChild(style);
+  await tick();
+  expect(first.head.contains(style)).toBe(false);
+  expect(second.head.contains(style)).toBe(true);
+  const firstCount = firstSent.length;
+
+  style.sheet.insertRule(".x{color:red}");
+  await tick();
+  expect(firstSent).toHaveLength(firstCount);
+  expect(secondSent.at(-1).sheets).toEqual(["\n.x{color:red}"]);
+});
+
 test("flush sends queued style edits now, and the queued send then has nothing to add", async () => {
   const sent = [];
   const { head, createStyle, flush } = createHead((msg) => sent.push(msg));

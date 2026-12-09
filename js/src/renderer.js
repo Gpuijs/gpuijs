@@ -1236,6 +1236,9 @@ export function createRenderer(send, sheets) {
   let nextId = 2;
   let ops = [];
   let priority = NoEventPriority;
+  // Set when the native window closes: layout can no longer be answered, so measuring must not
+  // block the whole JS side waiting for the host.
+  let hostClosed = false;
   // The element with focus, as `document.activeElement` reports it (null means <body>).
   let focused = null;
   // Pressed mouse buttons, as DOM pointer events' `buttons` (drag code ends a drag on a move with none).
@@ -1368,6 +1371,7 @@ export function createRenderer(send, sheets) {
       }
     },
     insert(parent, child, before) {
+      child = dom.adopt(child);
       before?.parent === parent ? insert(parent, child, before) : append(parent, child);
       // A drawing JS hit-tests needs its place on screen; and its listeners may come along.
       if (child.tag === "svg" && !outermostSvg(parent)) {
@@ -1437,6 +1441,15 @@ export function createRenderer(send, sheets) {
     createFragment() {
       // Holds children until they move into a real parent; it never reaches the host.
       return Object.assign(Object.create(HostNode), { dom, nodeType: 11, type: "#document-fragment", props: {}, kids: [], parent: null, imperative: true });
+    },
+    // Moves a detached library-made node into this renderer, preserving object identity. Solid
+    // templates are made at module scope (in the default document) and then mounted into another
+    // window; recreating them would break the references the framework updates through.
+    adopt(child) {
+      return adoptNode(child);
+    },
+    release(n) {
+      instances.delete(n.hid);
     },
     attributeChanged: (n, name, old) => editing.attributeChanged(n, name, old),
   };
@@ -1526,6 +1539,46 @@ export function createRenderer(send, sheets) {
   const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, img: ImageNode };
   for (const [type, api] of Object.entries(kinds)) kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
   const node = (fields) => Object.assign(Object.create(kinds[fields.tag] ?? Shared), fields);
+
+  // Re-keys a detached node subtree for this renderer and emits its creation and internal edges.
+  // Nodes already connected to another window are left alone: moving live UI across windows is not
+  // a DOM operation; this exists for detached templates and library-built DOM.
+  function adoptNode(root) {
+    if (!root?.dom || root.dom === dom || !root.imperative || root.isConnected) return root;
+    const migrate = (n) => {
+      if (n.dom === dom && instances.has(n.hid)) return;
+      n.dom?.release?.(n);
+      if (n.nodeType === 8) {
+        n.dom = dom;
+        return;
+      }
+      if (n.nodeType === 11) {
+        n.dom = dom;
+        for (const k of n.kids ?? []) migrate(k);
+        return;
+      }
+      if (n.nodeType === 3) {
+        n.dom = dom;
+        n.hid = nextId++;
+        instances.set(n.hid, n);
+        ops.push({ txt: [n.hid, n.text] });
+        return;
+      }
+      if (n.nodeType !== 1) return;
+      Object.setPrototypeOf(n, kinds[n.tag] ?? Shared);
+      n.dom = dom;
+      n.hid = nextId++;
+      instances.set(n.hid, n);
+      n.wired = wire(n);
+      ops.push({ el: [n.hid, n.tag, n.wired] });
+      for (const k of n.kids ?? []) {
+        migrate(k);
+        if (k.hid) ops.push({ append: [n.hid, k.hid] });
+      }
+    };
+    migrate(root);
+    return root;
+  }
   // `el.classList.add("vaul-dragging")`: imperative class edits apply over React's `className`
   // until React sets a new one, as in a browser.
   function writableClassList(n) {
@@ -1606,7 +1659,7 @@ export function createRenderer(send, sheets) {
   // Blocks until the host has laid out everything sent so far, then takes every measured rect: a
   // browser's forced layout. Outside the host (tests) there is nothing to wait for.
   function syncLayout() {
-    if (!process.env.GPUIJS_SYNC) return;
+    if (hostClosed || !process.env.GPUIJS_SYNC) return;
     sheets?.flush();
     flushStyleWrites();
     send({ t: "sync" });
@@ -2408,6 +2461,13 @@ export function createRenderer(send, sheets) {
     /** The `<body>` host node, for `document.body` (portals mount into it). */
     body,
     ResizeObserver,
+    /** Whether `node` belongs to this renderer's window. */
+    owns: (node) => node?.dom === dom,
+    /** Marks the native window closed: pending callbacks stop and forced layout becomes a no-op. */
+    close() {
+      hostClosed = true;
+      frameCallbacks.clear();
+    },
     /** `document.activeElement`: the focused host node, or <body>. */
     activeElement: () => focused ?? body,
     setRootClass(className) {

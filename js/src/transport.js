@@ -24,7 +24,7 @@ export function connect(onMessage) {
       if (line) onMessage(JSON.parse(line));
     }
   });
-  // The host owns our lifetime: when its window closes, the socket closes.
+  // The host owns our lifetime: when it quits, the socket closes.
   socket.on("close", () => process.exit(0));
   socket.on("error", (err) => {
     console.error("[gpuijs] socket error:", err);
@@ -32,15 +32,24 @@ export function connect(onMessage) {
   });
   const out = openSync(process.env.GPUIJS_IN, "w");
   return (msg) => {
-    const bytes = msg.t === "commit" ? encodeCommit(msg.ops, HEAD) : msg.t === "pixels" ? pixels(msg) : json(msg);
-    // Frame: a u8 kind (0 JSON, 1 binary commit, 2 canvas pixels) and the u32 length of what follows.
-    bytes[0] = msg.t === "commit" ? 1 : msg.t === "pixels" ? 2 : 0;
-    new DataView(bytes.buffer, bytes.byteOffset).setUint32(1, bytes.length - HEAD, true);
+    const bytes = frame(msg);
     for (let at = 0; at < bytes.length; ) at += writeSync(out, bytes, at);
   };
 }
 
-const HEAD = 5;
+/** One app → host frame (exported for the wire-format tests). */
+export function frame(msg) {
+  const bytes = msg.t === "commit" ? encodeCommit(msg.ops, HEAD) : msg.t === "pixels" ? pixels(msg) : json(msg);
+  // Frame: a u8 kind (0 JSON, 1 binary commit, 2 canvas pixels), the u32 length of what
+  // follows, then the u32 id of the window the message is for.
+  bytes[0] = msg.t === "commit" ? 1 : msg.t === "pixels" ? 2 : 0;
+  const head = new DataView(bytes.buffer, bytes.byteOffset);
+  head.setUint32(1, bytes.length - HEAD, true);
+  head.setUint32(5, msg.window ?? 1, true);
+  return bytes;
+}
+
+const HEAD = 9;
 function json(msg) {
   const body = Buffer.from(JSON.stringify(msg));
   const frame = Buffer.allocUnsafe(HEAD + body.length);

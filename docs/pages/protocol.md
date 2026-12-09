@@ -9,12 +9,15 @@ The authoritative definitions are `src/protocol.rs` (app → host), `js/src/wire
 Everything the app sends goes through the `GPUIJS_IN` pipe as frames:
 
 ```text
-┌─────────┬──────────────────┬───────────────────────┐
-│ kind u8 │ length u32 (LE)  │ body (length bytes)   │
-└─────────┴──────────────────┴───────────────────────┘
+┌─────────┬──────────────────┬──────────────────┬───────────────────────┐
+│ kind u8 │ length u32 (LE)  │ window u32 (LE)      │ body (length bytes)   │
+└─────────┴──────────────────┴──────────────────┴───────────────────────┘
 kind 0: body is a JSON message
 kind 1: body is a binary commit
+kind 2: body is canvas pixels
 ```
+
+The window id routes the frame to one native window. Id `0` on application-level shell calls means the first window still open; rendering frames always use their own id.
 
 The host stops reading if a frame claims more than 1 GiB, since the stream must be out of step by then.
 
@@ -24,7 +27,7 @@ Each is an object tagged by `t`.
 
 | `t` | Fields | Meaning |
 | --- | --- | --- |
-| `window` | `options` | `new Window(options)`. Always the first message. The window opens with these. |
+| `window` | `options` | `new Window(options)`. Opens another native window; each id is sent once. |
 | `css` | `text` | Replaces the app's stylesheet (the compiled `app.css`) |
 | `styles` | `sheets: string[]` | Replaces the runtime `<style>` sheets, in document order |
 | `sync` | | The app is blocked until the host writes the next layout's rects to `GPUIJS_SYNC` |
@@ -32,9 +35,9 @@ Each is an object tagged by `t`.
 | `bench` | `req`, `rect?` | Answers a benchmark query or settle request |
 | `menu` | `items` | Sets the application menu |
 | `dockmenu` | `items` | Sets the Dock menu |
-| `popup` | `req`, `items` | Shows a context menu. The host answers `menu-closed` with `req`. |
-| `win` | `op`, `arg` | A `Window` method: `setTitle`, `minimize`, `maximize`, `unmaximize`, `setFullScreen`, `close`, `focus`, `setSize` |
-| `app` | `op` | An `app` method: `quit`, `hide`, `show`, `focus` |
+| `popup` | `req`, `items`, `x`, `y` | Shows a context menu at content coordinates in the routed window, or the pointer when either is null. The host answers `menu-closed` with `req`. |
+| `win` | `op`, `arg` | A `Window` method: `setTitle`, `minimize`, `maximize`, `unmaximize`, `setFullScreen`, `close`, `focus`, `show`, `hide`, `setSize`, `setBounds`, `setPosition`, `setAlwaysOnTop` |
+| `app` | `op`, `arg` | An `app` method: `quit`, `hide`, `show`, `focus`, `setName`, `setDockBadge`, `dockBounce`, `cancelDockBounce` |
 | `dialog` | `req`, `kind`, `options` | `open`, `save` or `message`. The host answers `dialog` with `req`. |
 
 A menu item is `{ id, label, type, role, accelerator, checked, enabled, submenu }`, with `id` being the item's `commandId`.
@@ -96,10 +99,10 @@ Sent first. Advance widths of printable ASCII (space through `~`) in the system 
 ### `event`
 
 ```json
-{"t": "event", "id": 42, "type": "click", "clientX": 120, "clientY": 88, "target": 57}
+{"t": "event", "id": 42, "window": 1, "type": "click", "clientX": 120, "clientY": 88, "target": 57}
 ```
 
-All other messages are events with a node `id` (0 is `<html>`) and a `type`:
+All other messages are events with a node `id` (0 is `<html>`), the source native `window` id, and a `type`:
 
 | `type` | Extra fields | Meaning |
 | --- | --- | --- |
@@ -112,7 +115,7 @@ All other messages are events with a node `id` (0 is `<html>`) and a `type`:
 | `visibilitychange` | `hidden` | The window was hidden or shown |
 | `appearance` | `dark` | The system appearance changed |
 | `window` | `name`, `focused`, `maximized`, `fullScreen`, `bounds` | A window event (`ready-to-show`, `focus`, `blur`, `resize`, `close`) with the window's state |
-| `app` | `name` | An app event (`activate`) |
+| `app` | `name` | An app event (`activate`, `window-all-closed`) |
 | `menu` | `item` | A menu item was chosen (its `commandId`) |
 | `menu-closed` | `req` | A context menu closed |
 | `dialog` | `req`, and the result | A dialog closed |

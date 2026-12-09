@@ -22,6 +22,7 @@ if (!canceled) importFiles(filePaths)
 | --- | --- |
 | `properties` | An array of `"openFile"`, `"openDirectory"` and `"multiSelections"`. With neither `openFile` nor `openDirectory`, files can be chosen. |
 | `buttonLabel` | The confirm button's label |
+| `filters` | Electron-shaped `[{ name, extensions }]`. Extensions may include a leading dot; `*` is treated as no filter. |
 
 It resolves to `{ canceled: boolean, filePaths: string[] }`.
 
@@ -82,12 +83,16 @@ console.log(app.getName())
 | Member | Description |
 | --- | --- |
 | `app.name`, `app.getName()` | The app's name. See [Project structure](project.html#package-json). |
+| `app.setName(name)` | Changes the name used for later menu labels and `getName()` |
+| `app.getPath(name)` | macOS paths for `home`, `temp`, `appData`, `userData`, `cache`, `logs`, `documents`, `downloads`, `desktop`, `music`, `pictures` and `videos` |
 | `app.quit()` | Quits the app |
 | `app.hide()` | Hides the app (⌘H) |
 | `app.show()`, `app.focus()` | Activates the app and brings it to the front |
 | `app.isReady()` | Always `true` |
 | `app.whenReady()` | A resolved Promise, so Electron-style startup code works unchanged |
 | `app.dock.setMenu(menu)`, `app.dock.getMenu()` | The Dock menu. See [Menus](menus.html#dock-menu). |
+| `app.dock.setBadge(text)`, `app.dock.getBadge()` | The Dock icon's badge label |
+| `app.dock.bounce(type)`, `app.dock.cancelBounce(id)` | Bounces the Dock icon (`"informational"` or `"critical"`) and cancels the request |
 
 ### Events
 
@@ -98,3 +103,4 @@ console.log(app.getName())
 | `activate` | The Dock icon was clicked while the app was running |
 | `browser-window-focus` | The window gained focus. Listeners get `(event, window)`. |
 | `browser-window-blur` | The window lost focus. Listeners get `(event, window)`. |
+| `window-all-closed` | The last native window closed. Without a listener the app quits for backward compatibility. |

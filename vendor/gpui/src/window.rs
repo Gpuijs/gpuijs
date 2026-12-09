@@ -1805,6 +1805,21 @@ impl Window {
         self.platform_window.resize(size);
     }
 
+    /// gpuijs patch: moves the window's top-left corner within its display.
+    pub fn move_window(&mut self, origin: Point<Pixels>) {
+        self.platform_window.move_window(origin);
+    }
+
+    /// gpuijs patch: keeps the window above normal windows.
+    pub fn set_always_on_top(&mut self, on_top: bool) {
+        self.platform_window.set_always_on_top(on_top);
+    }
+
+    /// gpuijs patch: takes the window off-screen without minimizing it.
+    pub fn hide_window(&mut self) {
+        self.platform_window.hide_window();
+    }
+
     /// Returns whether or not the window is currently fullscreen
     pub fn is_fullscreen(&self) -> bool {
         self.platform_window.is_fullscreen()

@@ -1,7 +1,9 @@
 //! The app's native shell, driven from JS with Electron's API (`js/src/native.js`): the window's
 //! options, the application, dock and context menus, window and app operations, and dialogs.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use gpui::{
     Action, AnyWindowHandle, App, Bounds, DummyKeyboardMapper, KeyBinding, Keystroke, Menu,
@@ -16,7 +18,7 @@ use crate::render::Bridge;
 use crate::tree::HTML;
 
 /// `new Window(options)`: what the window opens with, in Electron's names.
-#[derive(Deserialize, Default, Debug)]
+#[derive(Deserialize, Default, Debug, Clone)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WindowSpec {
     pub width: Option<f32>,
@@ -102,8 +104,13 @@ pub enum Call {
     Menu { items: Vec<Item> },
     /// `app.dock.setMenu`.
     Dockmenu { items: Vec<Item> },
-    /// `menu.popup()`: a context menu at the pointer; `menu-closed` answers once it closes.
-    Popup { req: u64, items: Vec<Item> },
+    /// `menu.popup()`: a context menu at `x`/`y` or the pointer; `menu-closed` answers once it closes.
+    Popup {
+        req: u64,
+        items: Vec<Item>,
+        x: Option<f64>,
+        y: Option<f64>,
+    },
     /// A `Window` method: `setTitle`, `minimize`, `maximize`...
     Win {
         op: String,
@@ -111,7 +118,11 @@ pub enum Call {
         arg: Value,
     },
     /// An `app` method: `quit`, `hide`, `show`...
-    App { op: String },
+    App {
+        op: String,
+        #[serde(default)]
+        arg: Value,
+    },
     /// `dialog.showOpenDialog` (`open`), `showSaveDialog` (`save`) or `showMessageBox` (`message`);
     /// `dialog` answers with `req`.
     Dialog {
@@ -148,23 +159,36 @@ const HOST_ROLES: [&str; 9] = [
     "togglefullscreen",
 ];
 
-/// Menu actions go back to JS (clicks) or are done here (roles).
-pub fn init(bridge: &Bridge, window: AnyWindowHandle, cx: &mut App) {
+/// Menu actions go back to JS (clicks) or are done here (roles). Window roles act on the active
+/// window, falling back to the first one still open.
+pub fn init(bridge: &Bridge, cx: &mut App) {
     let bridge = bridge.clone();
     cx.on_action(move |a: &MenuClick, _| bridge.event(HTML, "menu", json!({ "item": a.id })));
-    cx.on_action(move |a: &MenuRole, cx| match a.role.as_str() {
-        "quit" => cx.quit(),
-        "hide" => cx.hide(),
-        "hideOthers" => cx.hide_other_apps(),
-        "unhide" => cx.unhide_other_apps(),
-        "front" => cx.activate(true),
-        "zoom" => window_op(window, "zoom", &Value::Null, cx),
-        "togglefullscreen" => window_op(window, "toggleFullScreen", &Value::Null, cx),
-        op => window_op(window, op, &Value::Null, cx),
+    cx.on_action(move |a: &MenuRole, cx| {
+        let window = cx.active_window().or_else(|| cx.windows().first().copied());
+        match a.role.as_str() {
+            "quit" => cx.quit(),
+            "hide" => cx.hide(),
+            "hideOthers" => cx.hide_other_apps(),
+            "unhide" => cx.unhide_other_apps(),
+            "front" => cx.activate(true),
+            "zoom" if let Some(window) = window => window_op(window, "zoom", &Value::Null, cx),
+            "togglefullscreen" if let Some(window) = window => {
+                window_op(window, "toggleFullScreen", &Value::Null, cx)
+            }
+            op if let Some(window) = window => window_op(window, op, &Value::Null, cx),
+            _ => {}
+        }
     });
 }
 
-pub fn handle(call: Call, window: AnyWindowHandle, bridge: &Bridge, cx: &mut App) {
+/// JS bounce ids to the request ids AppKit returned.
+fn attention_requests() -> &'static Mutex<HashMap<u64, usize>> {
+    static REQUESTS: OnceLock<Mutex<HashMap<u64, usize>>> = OnceLock::new();
+    REQUESTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: &mut App) {
     match call {
         Call::Menu { items } => {
             let mut keys = Vec::new();
@@ -182,8 +206,25 @@ pub fn handle(call: Call, window: AnyWindowHandle, bridge: &Bridge, cx: &mut App
             cx.set_menus(menus);
         }
         Call::Dockmenu { items } => cx.set_dock_menu(menu_items(&items, &mut Vec::new())),
-        Call::Popup { req, items } => {
-            let closed = cx.popup_menu(menu_items(&items, &mut Vec::new()));
+        Call::Popup { req, items, x, y } => {
+            // Electron's popup x/y are content coordinates in the target window; gpui's menu
+            // takes screen coordinates. `bounds` is the outer frame, so add its titlebar height.
+            let at = x.zip(y).and_then(|(x, y)| {
+                window.and_then(|window| {
+                    window
+                        .update(cx, |_, window, _| {
+                            let bounds = window.bounds();
+                            let titlebar = f32::from(bounds.size.height)
+                                - f32::from(window.viewport_size().height);
+                            (
+                                f32::from(bounds.origin.x) as f64 + x,
+                                (f32::from(bounds.origin.y) + titlebar.max(0.)) as f64 + y,
+                            )
+                        })
+                        .ok()
+                })
+            });
+            let closed = cx.popup_menu(menu_items(&items, &mut Vec::new()), at);
             let bridge = bridge.clone();
             cx.spawn(async move |_| {
                 closed.await;
@@ -191,14 +232,41 @@ pub fn handle(call: Call, window: AnyWindowHandle, bridge: &Bridge, cx: &mut App
             })
             .detach();
         }
-        Call::Win { op, arg } => window_op(window, &op, &arg, cx),
-        Call::App { op } => match op.as_str() {
+        Call::Win { op, arg } => {
+            if let Some(window) = window {
+                window_op(window, &op, &arg, cx);
+            }
+        }
+        Call::App { op, arg } => match op.as_str() {
             "quit" => cx.quit(),
             "hide" => cx.hide(),
             "show" | "focus" => cx.activate(true),
-            _ => eprintln!("[gpuijs] unknown app call: {op}"),
+            "setDockBadge" => {
+                let badge = arg.as_str().filter(|badge| !badge.is_empty());
+                cx.set_dock_badge(badge);
+            }
+            "dockBounce" => {
+                let critical = arg["type"].as_str() == Some("critical");
+                let native = cx.request_user_attention(critical);
+                if let Some(js) = arg["id"].as_u64() {
+                    attention_requests().lock().unwrap().insert(js, native);
+                }
+            }
+            "cancelDockBounce" => {
+                if let Some(request) = arg
+                    .as_u64()
+                    .and_then(|js| attention_requests().lock().unwrap().remove(&js))
+                {
+                    cx.cancel_user_attention(request);
+                }
+            }
+            // The app name is fixed in the bundle; JS still uses it for later menu labels.
+            "setName" => {}
+            _ => eprintln!("[gpuijs] unknown app call: {op} (arg {arg})"),
         },
-        Call::Dialog { req, kind, options } => dialog(req, &kind, &options, window, bridge, cx),
+        Call::Dialog { req, kind, options } => {
+            dialog(req, &kind, &options, window, bridge, cx);
+        }
     }
 }
 
@@ -232,12 +300,29 @@ fn window_op(window: AnyWindowHandle, op: &str, arg: &Value, cx: &mut App) {
             window.toggle_fullscreen()
         }
         "close" => window.remove_window(),
-        "focus" => window.activate_window(),
+        "focus" | "show" => window.activate_window(),
+        "hide" => window.hide_window(),
         "setSize" => {
             if let (Some(w), Some(h)) = (arg[0].as_f64(), arg[1].as_f64()) {
                 window.resize(size(px(w as f32), px(h as f32)));
             }
         }
+        "setBounds" => {
+            if let (Some(x), Some(y)) = (arg["x"].as_f64(), arg["y"].as_f64()) {
+                window.move_window(point(px(x as f32), px(y as f32)));
+            }
+            if let (Some(w), Some(h)) = (arg["width"].as_f64(), arg["height"].as_f64()) {
+                if w > 0. && h > 0. {
+                    window.resize(size(px(w as f32), px(h as f32)));
+                }
+            }
+        }
+        "setPosition" => {
+            if let (Some(x), Some(y)) = (arg[0].as_f64(), arg[1].as_f64()) {
+                window.move_window(point(px(x as f32), px(y as f32)));
+            }
+        }
+        "setAlwaysOnTop" => window.set_always_on_top(arg.as_bool().unwrap_or(false)),
         "maximize" | "unmaximize" | "setFullScreen" => {}
         _ => eprintln!("[gpuijs] unknown window call: {op}"),
     });
@@ -332,11 +417,27 @@ pub fn keystroke(accelerator: &str) -> Option<String> {
     Some(keystroke)
 }
 
+/// Electron's open-dialog filters as the extensions a native panel accepts.
+fn dialog_file_types(options: &Value) -> Vec<String> {
+    let mut types: Vec<String> = options["filters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|filter| filter["extensions"].as_array().into_iter().flatten())
+        .filter_map(|extension| extension.as_str())
+        .map(|extension| extension.trim_start_matches('.').to_ascii_lowercase())
+        .filter(|extension| !extension.is_empty() && extension != "*")
+        .collect();
+    types.sort();
+    types.dedup();
+    types
+}
+
 fn dialog(
     req: u64,
     kind: &str,
     options: &Value,
-    window: AnyWindowHandle,
+    window: Option<AnyWindowHandle>,
     bridge: &Bridge,
     cx: &mut App,
 ) {
@@ -353,11 +454,13 @@ fn dialog(
                     .as_array()
                     .is_some_and(|ps| ps.iter().any(|v| v == p))
             };
+            let file_types = dialog_file_types(options);
             let paths = cx.prompt_for_paths(PathPromptOptions {
                 files: has("openFile") || !has("openDirectory"),
                 directories: has("openDirectory"),
                 multiple: has("multiSelections"),
                 prompt: text("buttonLabel").map(Into::into),
+                file_types,
             });
             cx.spawn(async move |_| {
                 let paths = paths.await.ok().and_then(Result::ok).flatten();
@@ -403,15 +506,23 @@ fn dialog(
             }
             let message = text("message").unwrap_or_default();
             let detail = text("detail");
-            let answer = window.update(cx, |_, window, cx| {
-                let buttons: Vec<&str> = buttons.iter().map(String::as_str).collect();
-                window.prompt(level, &message, detail.as_deref(), &buttons, cx)
-            });
+            let buttons: Vec<&str> = buttons.iter().map(String::as_str).collect();
+            let answer = if let Some(owner) = window {
+                owner
+                    .update(cx, |_, window, cx| {
+                        window.prompt(level, &message, detail.as_deref(), &buttons, cx)
+                    })
+                    .unwrap_or_else(|_| {
+                        let (tx, rx) = futures::channel::oneshot::channel();
+                        let _ = tx.send(0);
+                        rx
+                    })
+            } else {
+                // Electron's windowless form is an app-modal alert, not a cancellation.
+                cx.prompt(level, &message, detail.as_deref(), &buttons)
+            };
             cx.spawn(async move |_| {
-                let response = match answer {
-                    Ok(answer) => answer.await.unwrap_or(0),
-                    Err(_) => 0,
-                };
+                let response = answer.await.unwrap_or(0);
                 reply(json!({ "response": response, "checkboxChecked": false }));
             })
             .detach();
@@ -422,7 +533,8 @@ fn dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::keystroke;
+    use super::{dialog_file_types, keystroke};
+    use serde_json::json;
 
     #[test]
     fn accelerators_become_keystrokes() {
@@ -436,5 +548,17 @@ mod tests {
         assert_eq!(keystroke("Cmd+,").as_deref(), Some("cmd-,"));
         assert_eq!(keystroke("Hyper+K"), None);
         assert_eq!(keystroke("Cmd+MediaPlayPause"), None);
+    }
+
+    #[test]
+    fn electron_open_filters_become_native_extensions() {
+        let options = json!({
+            "filters": [
+                { "name": "Images", "extensions": [".PNG", "jpg", "*"] },
+                { "name": "Documents", "extensions": ["md", ".jpg"] },
+            ]
+        });
+        assert_eq!(dialog_file_types(&options), ["jpg", "md", "png"]);
+        assert!(dialog_file_types(&json!({})).is_empty());
     }
 }
