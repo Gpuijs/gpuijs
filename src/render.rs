@@ -1,7 +1,7 @@
 //! Tree + computed styles -> gpui elements, rebuilt on every render.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::ops::Range;
 use std::os::unix::net::UnixStream;
@@ -333,11 +333,66 @@ struct Reported {
     dblclick: Cell<bool>,
     /// The innermost `wheel` listener under the pointer reported the current wheel event.
     wheel: Cell<bool>,
+    /// Seq of the wheel event being dispatched (assigned in capture, read by the reporting
+    /// element's bubble listener, so JS answers for exactly that event).
+    wheel_seq: Cell<u64>,
+    /// Whether any element in the current build listens for `wheel`. When none does, capture
+    /// takes no snapshot and JS never answers, so scrolling is never deferred.
+    any_wheel: Cell<bool>,
     /// The press is in editable content, which keeps the focus it takes.
     editing: Cell<bool>,
     /// The last input was a key, not a press: focus shows as `:focus-visible` then, as in a
     /// browser (a menu opened by mouse shows no ring on its focused item).
     keyboard: Cell<bool>,
+}
+
+/// One dispatched wheel event's scroll snapshot: every scroll container's offset before gpui
+/// applied this event's delta, by node id. Taken in capture (before any bubble-phase scroll
+/// listener moves an offset), so a canceled wheel can be undone exactly.
+struct WheelPending {
+    seq: u64,
+    before: Vec<(u64, ScrollHandle, gpui::Point<Pixels>)>,
+}
+
+/// JS's answer for wheel `seq`. When canceled, subtract the delta gpui scrolled for it
+/// (after − before; the after is the next snapshot's before, else the live offsets) from the
+/// live offsets, and shift later snapshots by the same delta so their own deltas stay exact
+/// when their answers land. The answered entry and every earlier one drop: earlier entries
+/// were never dispatched to JS (JS answers in order), so their deltas stand.
+fn wheel_answer(pending: &mut VecDeque<WheelPending>, seq: u64, prevented: bool) {
+    let Some(pos) = pending.iter().position(|p| p.seq == seq) else {
+        return;
+    };
+    let Some(entry) = pending.remove(pos) else {
+        return;
+    };
+    if prevented {
+        let next: HashMap<u64, gpui::Point<Pixels>> = pending
+            .front()
+            .map(|p| p.before.iter().map(|(id, _, o)| (*id, *o)).collect())
+            .unwrap_or_default();
+        let mut delta: HashMap<u64, gpui::Point<Pixels>> = HashMap::new();
+        for (id, handle, before) in &entry.before {
+            let after = next.get(id).copied().unwrap_or_else(|| handle.offset());
+            let d = point(after.x - before.x, after.y - before.y);
+            if d.x != px(0.) || d.y != px(0.) {
+                delta.insert(*id, d);
+                let live = handle.offset();
+                handle.set_offset(point(live.x - d.x, live.y - d.y));
+            }
+        }
+        if !delta.is_empty() {
+            for later in pending.iter_mut() {
+                for (id, _, o) in &mut later.before {
+                    if let Some(d) = delta.get(id) {
+                        o.x -= d.x;
+                        o.y -= d.y;
+                    }
+                }
+            }
+        }
+    }
+    pending.drain(..pos);
 }
 
 /// Pointer and focus state, tracked here rather than by gpui so state styles can be combined and animated.
@@ -362,6 +417,7 @@ struct Input {
 
 pub struct Root {
     _keystrokes: Subscription,
+    _key_ups: Subscription,
     this: WeakEntity<Root>,
     tree: Tree,
     sheet: Stylesheet,
@@ -449,6 +505,9 @@ pub struct Root {
     /// Scroll containers' offsets, which JS sets (`scrollTop`) and hears change (`scroll`), with
     /// the offset last reported.
     scrolls: Rc<RefCell<IdMap<(ScrollHandle, gpui::Point<Pixels>)>>>,
+    /// Wheel events dispatched to JS whose scroll gpui already applied, awaiting JS's
+    /// cancel answer (`wheel_answer`); empty when nothing listens for `wheel`.
+    wheel_pending: Rc<RefCell<VecDeque<WheelPending>>>,
     /// Those changed since the last sync, as JS sees them (rect, padding, border): the answer
     /// carries them. JS has the others already (each change is also sent as a `resize` event).
     rects: Rc<RefCell<IdMap<serde_json::Value>>>,
@@ -623,8 +682,29 @@ impl Root {
             }
             keys.event(HTML, "keydown", init);
         });
+        // Every physical key release in the window, focused or not, as `document` sees
+        // `keyup` in a browser — the mirror of the observer above (vendored gpui patch:
+        // releases reach element listeners on the focused path only, which is empty when
+        // nothing is focused, so a global observer is the only reliable report). gpui's
+        // platform layers already drop auto-repeat release/press pairs (X11's client does),
+        // so a held key's repeats fire keydowns only, never a keyup. Modifier keys alone
+        // never reach gpui as key events (they arrive as modifiers), as with keydown.
+        let keys_up = bridge.clone();
+        let _key_ups = cx.observe_key_ups(move |_root: &mut Root, e, window, _| {
+            if window.window_handle() != own_window {
+                return;
+            }
+            let (k, m) = (&e.keystroke, &e.keystroke.modifiers);
+            let key = dom_key(&k.key, k.key_char.as_deref());
+            keys_up.event(
+                HTML,
+                "keyup",
+                json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
+            );
+        });
         Root {
             _keystrokes,
+            _key_ups,
             this: cx.weak_entity(),
             tree: Tree::default(),
             sheet: Stylesheet::parse("").expect("UA stylesheet parses"),
@@ -680,6 +760,7 @@ impl Root {
             scale: Rc::new(Cell::new(1.0)),
             measured: Rc::default(),
             scrolls: Rc::default(),
+            wheel_pending: Rc::default(),
             rects: Rc::default(),
             sync_pending: Rc::default(),
             sync_pipe: Rc::new(RefCell::new(sync_pipe)),
@@ -886,6 +967,13 @@ impl Root {
             }
             Msg::Sync => {}
             Msg::Settled => self.bridge.settled(),
+            // Before the `Settled` behind it in the pipe, so the undo lands before that
+            // settled draw presents the scrolled frame. No dirty flag: the settled draw is
+            // the one that shows it (or its absence).
+            Msg::Wheel { seq, prevented } => {
+                wheel_answer(&mut self.wheel_pending.borrow_mut(), seq, prevented);
+                return;
+            }
             Msg::Frame => unreachable!("handled before it reaches the root"),
             // The window opened with these; a second `new Window` throws in JS.
             Msg::Window { .. } => {}
@@ -2744,8 +2832,11 @@ impl Root {
             });
         }
         // A DOM wheel event's deltas: positive scrolls down and right, the opposite of gpui's.
-        // shortcut: reported, not cancelable; `preventDefault` doesn't stop the host's scrolling.
+        // Cancelable: capture snapshots every container's offset before gpui scrolls (see the
+        // window wheel listener in `render`), and JS's answer (before its `settled`) undoes
+        // gpui's delta when a handler called `preventDefault()` — `wheel_answer`.
         if props.listens("wheel") && !no_pointer {
+            self.reported.any_wheel.set(true);
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             el = el.on_scroll_wheel(move |e, window, _| {
                 if reported.wheel.replace(true) {
@@ -2759,6 +2850,9 @@ impl Root {
                 init["deltaX"] = json!(dx);
                 init["deltaY"] = json!(dy);
                 init["deltaMode"] = json!(mode);
+                if reported.wheel_seq.get() > 0 {
+                    init["seq"] = json!(reported.wheel_seq.get());
+                }
                 bridge.event(id, "wheel", init);
             });
         }
@@ -2812,6 +2906,10 @@ impl Root {
                 shown.padding.bottom,
                 shown.padding.left,
             ];
+            // Whether each axis clips (`overflow` other than visible): JS's
+            // IntersectionObserver clips targets by ancestors that clip, per axis.
+            let clips = |v: Option<gpui::Overflow>| v.is_some_and(|v| v != gpui::Overflow::Visible);
+            let overflow = [clips(shown.overflow.x), clips(shown.overflow.y)];
             // An absolute child sees the box's laid-out bounds without affecting its layout: its
             // padding box, which the borders grow to the border box JS reads.
             // The probe rides the scrolled content, so a scroller's own box reads shifted by its
@@ -2832,7 +2930,7 @@ impl Root {
                     let padding: [f32; 4] = std::array::from_fn(|i| reported_padding(specified_padding[i], layout_padding[i]));
                     let (o, s) = (bounds.origin, bounds.size);
                     let [top, right, bottom, left] = layout_border;
-                    let mut rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "layoutPadding": layout_padding, "layoutBorder": layout_border, "scale": scale.get() });
+                    let mut rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "layoutPadding": layout_padding, "layoutBorder": layout_border, "scale": scale.get(), "overflow": overflow });
                     if let Some((width, height)) = window.layout_parent_device_content_size(layout) {
                         rect["deviceContentWidth"] = json!(width);
                         rect["deviceContentHeight"] = json!(height);
@@ -4126,6 +4224,9 @@ impl gpui::EntityInputHandler for Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Rebuilt below as `boxed` walks the tree: whether anything listens for `wheel`
+        // decides whether capture snapshots scroll offsets for cancelable wheels.
+        self.reported.any_wheel.set(false);
         // An injected input's time runs until the GPU has finished the first frame drawn with all
         // it changed: a recent draw's, or this one's.
         if let Some(bench) = &mut self.bench {
@@ -4367,6 +4468,7 @@ impl Render for Root {
             self.reported.clone(),
         );
         let (this, bridge) = (self.this.clone(), self.bridge.clone());
+        let (wheel_pending_cap, scrolls_cap) = (self.wheel_pending.clone(), self.scrolls.clone());
         let (bridge_up, bridge_move) = (self.bridge.clone(), self.bridge.clone());
         let bridge_present = self.bridge.clone();
         // `document`'s view of the mouse: window-level listeners, so boxes that block the pointer
@@ -4468,9 +4570,29 @@ impl Render for Root {
                     }
                 });
                 let wheel = wheel.clone();
+                let (wheel_pending, scrolls_cap) = (wheel_pending_cap.clone(), scrolls_cap.clone());
                 window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, _| {
-                    if phase == DispatchPhase::Capture {
-                        wheel.wheel.set(false);
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    wheel.wheel.set(false);
+                    // Snapshot before gpui's bubble-phase scroll listeners move anything:
+                    // if JS cancels this wheel, the host subtracts gpui's delta again
+                    // (`wheel_answer`). Only when something listens for `wheel` — otherwise
+                    // no JS answer comes and scrolling must not wait on one.
+                    if wheel.any_wheel.get() {
+                        let seq = wheel.wheel_seq.get() + 1;
+                        wheel.wheel_seq.set(seq);
+                        let before = scrolls_cap
+                            .borrow()
+                            .iter()
+                            .map(|(&id, (handle, _))| (id, handle.clone(), handle.offset()))
+                            .collect();
+                        let mut pending = wheel_pending.borrow_mut();
+                        pending.push_back(WheelPending { seq, before });
+                        while pending.len() > 128 {
+                            pending.pop_front();
+                        }
                     }
                 });
                 present_after::<MouseDownEvent>(window, &bridge_present);
@@ -4710,7 +4832,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FontClaim, FontFace, Paragraph, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, deepest, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, modifiers_json, place_table_cells, reported_padding, sfnt_bytes, split_words, table_group_ends, valid_sfnt, with_hit, z_priority, dark_appearance};
+    use super::{FontClaim, FontFace, Paragraph, WheelPending, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, deepest, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, modifiers_json, place_table_cells, reported_padding, sfnt_bytes, split_words, table_group_ends, valid_sfnt, wheel_answer, with_hit, z_priority, dark_appearance};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, Modifiers, px};
 
@@ -4726,6 +4848,36 @@ mod tests {
         assert!(with_hit(serde_json::json!({}), None).get("hit").is_none());
         assert_eq!(deepest(Some(7), 3), 7);
         assert_eq!(deepest(None, 3), 3);
+    }
+
+    #[test]
+    fn a_canceled_wheel_undoes_only_its_own_scroll() {
+        use gpui::ScrollHandle;
+        use std::collections::VecDeque;
+        // gpui offsets are negative down/right; a container scrolled −100 then −50 more.
+        let handle = ScrollHandle::new();
+        let off = |y: f32| gpui::point(px(0.), px(y));
+        let mut pending: VecDeque<WheelPending> = VecDeque::new();
+        pending.push_back(WheelPending { seq: 1, before: vec![(9, handle.clone(), off(0.))] });
+        handle.set_offset(off(-100.));
+        pending.push_back(WheelPending { seq: 2, before: vec![(9, handle.clone(), off(-100.))] });
+        handle.set_offset(off(-150.));
+        // Cancel the first: its −100 comes back out of the live offset, the second stands.
+        wheel_answer(&mut pending, 1, true);
+        assert_eq!(handle.offset(), off(-50.));
+        // Cancel the second too: the first cancel shifted its snapshot, so exactly its
+        // −50 is undone and the container is back at the top.
+        wheel_answer(&mut pending, 2, true);
+        assert_eq!(handle.offset(), off(0.));
+        assert!(pending.is_empty());
+        // An uncanceled wheel stands, and answering an unknown seq is a no-op.
+        pending.push_back(WheelPending { seq: 3, before: vec![(9, handle.clone(), off(0.))] });
+        handle.set_offset(off(-30.));
+        wheel_answer(&mut pending, 99, true);
+        assert_eq!(handle.offset(), off(-30.));
+        wheel_answer(&mut pending, 3, false);
+        assert_eq!(handle.offset(), off(-30.));
+        assert!(pending.is_empty());
     }
 
     #[test]

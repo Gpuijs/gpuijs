@@ -33,7 +33,7 @@ The `Mouse` and `Pointer` names map to the same host events. The pointer is alwa
 
 `onKeyPress`, `onDoubleClick`, `onTouch*` and `onCopy`/`onPaste` never fire. (In-app HTML5 drag and drop does fire — see [Drag and drop](#drag-and-drop).)
 
-`onScroll` fires when the host scrolls a container, and `scrollTop`/`scrollLeft` read the current offset. `onWheel` is reported as the host scrolls — it isn't cancelable, so `preventDefault()` doesn't stop the scrolling itself. `onKeyUp` fires right after its key-down rather than on the physical release.
+`onScroll` fires when the host scrolls a container, and `scrollTop`/`scrollLeft` read the current offset. `onWheel` is cancelable, as in a browser: a handler that calls `preventDefault()` (React or DOM, capture or bubble) stops the host's scrolling for that event, so a chart or map can zoom and pan itself instead. The host still applies its scroll first and undoes exactly that delta when JS answers canceled — before the frame presents — so canceling is per event; a handler that also scrolls the same container programmatically in the same dispatch has that movement undone with it. With no `wheel` listener anywhere, scrolling is immediate and never waits for an answer. `onKeyUp` fires on the physical release of the key: holding a key sends repeated `keydown`s (with `repeat: true`) and no `keyup` until the release.
 
 ## The event object
 
@@ -45,7 +45,8 @@ React handlers get a lightweight synthetic event:
 | `target`, `currentTarget` | Host nodes |
 | `clientX`, `clientY` | Pointer position in window coordinates |
 | `pageX`, `pageY` | The same as `clientX`/`clientY` on React events |
-| `key` | For `keydown`: the DOM `KeyboardEvent.key` (`"Enter"`, `"Escape"`, `"a"`, ...) |
+| `key` | For `keydown`/`keyup`: the DOM `KeyboardEvent.key` (`"Enter"`, `"Escape"`, `"a"`, ...) |
+| `repeat` | For `keydown`: whether this press is an auto-repeat of a key already held |
 | `ctrlKey`, `metaKey`, `shiftKey`, `altKey` | Modifier state |
 | `button` | Always `0` |
 | `pointerType` | Always `"mouse"` |
@@ -84,7 +85,8 @@ React events bubble through the **component** tree. A portal's events bubble to 
 | move | `pointermove`, `mousemove` |
 | enter | `pointerover`, `pointerenter`, `mouseover`, `mouseenter` |
 | leave | `pointerout`, `pointerleave`, `mouseout`, `mouseleave` |
-| key press | `keydown`, then `keyup` right after |
+| key press | `keydown` |
+| key release | `keyup` |
 | text edit | `input` (plus `change` for a `<select>`) |
 | checkbox or radio toggle | `input`, `change` |
 | focus, blur | `focus` and `focusin`, `blur` and `focusout` |
@@ -133,6 +135,8 @@ useEffect(() => {
 A focused **text field** keeps most keys to itself (typing, Backspace, Left/Right, Cmd+A/C/V/X, Home/End). It reports `Enter`, `Escape`, `Tab`, `ArrowUp` and `ArrowDown` to its `onKeyDown`, and those bubble. That's enough for cmdk-style list navigation.
 
 Named keys use DOM names: `Escape`, `Enter`, `Tab`, `Backspace`, `Delete`, `" "` (space), `ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Home`, `End`, `PageUp` and `PageDown`. Other keys report the character typed.
+
+`keyup` fires when the key is physically released, at the element focused then, with the modifiers held at the release — so a handler measuring how long a key was held, or clearing pressed-key state on release, sees the real timing. A held key auto-repeats as `keydown`s with `repeat: true` and no `keyup` in between. Modifier keys pressed on their own (`Shift`, `Control`, `Alt`, `Meta`) don't fire `keydown`/`keyup` by themselves; they arrive as the modifier flags on other keys' events.
 
 > [!TIP]
 > For shortcuts that should show in the menu bar, use a menu item's `accelerator` instead. See [Menus](menus.html#accelerators).

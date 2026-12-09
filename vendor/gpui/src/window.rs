@@ -7,7 +7,8 @@ use crate::{
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
     Filter, GroupEffect, Hsla, InputHandler, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
-    Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers, ModifiersChangedEvent,
+    KeyUpEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex, Modifiers,
+    ModifiersChangedEvent,
     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PolychromeSprite, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
@@ -1648,6 +1649,22 @@ impl Window {
                 self,
                 cx,
             )
+        });
+    }
+
+    /// gpuijs patch: key releases have no keystroke (no bindings, no observers in stock
+    /// gpui), so without this they reach only element `on_key_up` listeners on the focused
+    /// path — nothing at all when no element is focused. Observers are the global mirror
+    /// of `dispatch_keystroke_observers`, called from `finish_dispatch_key_event`.
+    pub(crate) fn dispatch_key_up_observers(&mut self, event: &dyn Any, cx: &mut App) {
+        let Some(key_up_event) = event.downcast_ref::<KeyUpEvent>() else {
+            return;
+        };
+        let key_up_event = KeyUpEvent {
+            keystroke: key_up_event.keystroke.clone(),
+        };
+        cx.key_up_observers.clone().retain(&(), move |callback| {
+            (callback)(&key_up_event, self, cx)
         });
     }
 
@@ -4359,6 +4376,9 @@ impl Window {
         }
 
         self.dispatch_keystroke_observers(event, None, context_stack, cx);
+        // gpuijs patch: releases are reported to global observers here, after element
+        // listeners (and after keystroke observers, which ignore them).
+        self.dispatch_key_up_observers(event, cx);
     }
 
     fn pending_input_changed(&mut self, cx: &mut App) {

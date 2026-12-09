@@ -146,6 +146,40 @@ const checks = {
     return n >= 1;
   },
   "IntersectionObserver exists": () => typeof IntersectionObserver === "function",
+  "IntersectionObserver clips by nested overflow containers and crosses thresholds": async () => {
+    const outer = document.createElement("div"), mid = document.createElement("div"), target = document.createElement("div");
+    outer.appendChild(mid); mid.appendChild(target); document.body.appendChild(outer);
+    outer.rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
+    mid.rect = { x: 0, y: 0, width: 400, height: 400, overflow: [true, true] };
+    target.rect = { x: 50, y: 50, width: 100, height: 100 };
+    const seen = [];
+    const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, Math.round(e.intersectionRatio * 100) / 100, e.intersectionRect.width, e.rootBounds.width])), { threshold: [0, 0.5, 1] });
+    io.observe(target);
+    await new Promise((r) => setTimeout(r, 10));
+    const initial = JSON.stringify(seen);
+    target.rect = { x: 0, y: 0, width: 100, height: 100 };
+    await fromHost({ type: "frame" });
+    target.rect = { x: 200, y: 200, width: 100, height: 100 };
+    await fromHost({ type: "frame" });
+    io.disconnect();
+    return initial === "[[true,0.25,50,1024]]" && JSON.stringify(seen) === "[[true,0.25,50,1024],[true,1,100,1024],[false,0,0,1024]]";
+  },
+  "IntersectionObserver scroll root, rootMargin and validation": async () => {
+    const root = document.createElement("div"), target = document.createElement("div");
+    root.appendChild(target); document.body.appendChild(root);
+    root.rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
+    target.rect = { x: 150, y: 0, width: 50, height: 50 };
+    const seen = [], plain = [];
+    const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio, e.rootBounds.width, e.rootBounds.x])), { root, rootMargin: "0px 60px" });
+    const io2 = new IntersectionObserver((es) => plain.push(...es.map((e) => e.isIntersecting)), { root });
+    io.observe(target); io2.observe(target);
+    await new Promise((r) => setTimeout(r, 10));
+    let badThreshold = false, badMargin = false;
+    try { new IntersectionObserver(() => {}, { threshold: 2 }); } catch (e) { badThreshold = e instanceof RangeError; }
+    try { new IntersectionObserver(() => {}, { rootMargin: "soon" }); } catch (e) { badMargin = e.name === "SyntaxError"; }
+    io.disconnect(); io2.disconnect();
+    return JSON.stringify(seen) === "[[true,0.2,220,-60]]" && JSON.stringify(plain) === "[false]" && io.rootMargin === "0px 60px 0px 60px" && badThreshold && badMargin;
+  },
   "requestIdleCallback": () => typeof requestIdleCallback === "function",
   "window size": () => typeof innerWidth === "number" && innerWidth > 0 && typeof devicePixelRatio === "number",
   "document.title/readyState": () => typeof document.title === "string" && document.readyState === "complete",
@@ -258,13 +292,15 @@ const checks = {
     const seen = [];
     d.addEventListener("pointerdown", (e) => seen.push([e instanceof PointerEvent, e.pointerId, e.pressure, e.screenX, e.buttons]));
     d.addEventListener("pointermove", (e) => seen.push(["move", e.pressure, e.buttons]));
-    d.addEventListener("keydown", (e) => seen.push([e instanceof KeyboardEvent, e.code, e.keyCode, e.which, e.getModifierState("Shift")]));
+    d.addEventListener("keydown", (e) => seen.push([e instanceof KeyboardEvent, e.code, e.keyCode, e.which, e.getModifierState("Shift"), e.repeat]));
+    d.addEventListener("keyup", (e) => seen.push(["up", e instanceof KeyboardEvent, e.key, e.repeat]));
     d.addEventListener("wheel", (e) => seen.push([e instanceof WheelEvent, e.deltaX, e.deltaY, e.deltaMode]));
     await fromHost({ id: d.hid, type: "mousedown", clientX: 8, clientY: 9 });
     await fromHost({ id: d.hid, type: "mousemove", clientX: 10, clientY: 11 });
     await fromHost({ id: d.hid, type: "keydown", key: "a", shiftKey: true });
+    await fromHost({ id: d.hid, type: "keyup", key: "a", shiftKey: true });
     await fromHost({ id: d.hid, type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 });
-    return JSON.stringify(seen) === JSON.stringify([[true, 1, 0.5, 8, 1], ["move", 0.5, 1], [true, "KeyA", 65, 65, true], [true, -2, 3, 1]]);
+    return JSON.stringify(seen) === JSON.stringify([[true, 1, 0.5, 8, 1], ["move", 0.5, 1], [true, "KeyA", 65, 65, true, false], ["up", true, "a", false], [true, -2, 3, 1]]);
   },
 };
 if (process.env.GPUIJS_DOM_CHECKS) {

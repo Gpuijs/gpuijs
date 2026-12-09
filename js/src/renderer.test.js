@@ -1692,6 +1692,7 @@ test("DOM listeners hear typing, focus, keys and toggles; boolean props read bac
   r.dispatch({ t: "event", type: "focus", id: field.hid });
   r.dispatch({ t: "event", type: "change", id: field.hid, value: "hi", seq: 1 });
   r.dispatch({ t: "event", type: "keydown", id: field.hid, key: "Enter" });
+  r.dispatch({ t: "event", type: "keyup", id: field.hid, key: "Enter" });
   r.dispatch({ t: "event", type: "click", id: check.hid });
   expect(heard).toEqual(["focusin:", "input:hi", "keydown:Enter", "keyup:Enter", "change:true"]);
   check.disabled = true;
@@ -1711,8 +1712,8 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   );
   await tick();
   const [id, , wired] = sent[0].ops.find((op) => op.el?.[1] === "div").el;
-  expect(wired.events.sort()).toEqual(["dblclick", "keydown", "scroll", "wheel"]);
-  for (const msg of [{ type: "dblclick" }, { type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 }, { type: "keydown", key: "a" }, { type: "scroll", scrollLeft: 0, scrollTop: 0, init: true }, { type: "scroll", scrollLeft: 0, scrollTop: 40 }])
+  expect(wired.events.sort()).toEqual(["dblclick", "keyup", "scroll", "wheel"]);
+  for (const msg of [{ type: "dblclick" }, { type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 }, { type: "keyup", key: "a" }, { type: "scroll", scrollLeft: 0, scrollTop: 0, init: true }, { type: "scroll", scrollLeft: 0, scrollTop: 40 }])
     r.dispatch({ t: "event", id, ...msg });
   expect(seen).toEqual(["dbl", "wheel -2 3 1", "up a", "scroll"]);
   const node = r.body.kids[0];
@@ -1725,6 +1726,47 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   await tick();
   expect(node.scrollTop).toBe(0);
   expect(sent.flatMap((m) => m.ops ?? [])).toEqual([{ scroll: [id, 0, 0] }]);
+});
+
+test("a held key repeats as keydowns until the host's real keyup", async () => {
+  const seen = [];
+  let box;
+  const { r } = setup(
+    h("div", {
+      ref: (n) => (box = n),
+      onKeyDown: (e) => seen.push(`down ${e.key} ${e.repeat}`),
+      onKeyUp: (e) => seen.push(`up ${e.key} ${e.repeat}`),
+    }),
+  );
+  await tick();
+  r.dispatch({ t: "event", type: "focus", id: box.hid });
+  // Window-level reports (id 0) are what the host sends for every key; repeats are
+  // keydowns only, and the release arrives as its own keyup.
+  for (const type of ["keydown", "keydown", "keydown", "keyup", "keydown"])
+    r.dispatch({ t: "event", id: 0, type, key: "a" });
+  expect(seen).toEqual(["down a false", "down a true", "down a true", "up a false", "down a false"]);
+});
+
+test("a canceled wheel answers the host before settled, so its scrolling is undone", async () => {
+  const seen = [];
+  let zoom = false;
+  const { r, sent } = setup(h("div", { onWheel: (e) => (seen.push(e.deltaY), zoom && e.preventDefault()) }));
+  await tick();
+  const [id] = sent[0].ops.find((op) => op.el?.[1] === "div").el;
+  sent.length = 0;
+  r.dispatch({ t: "event", id, type: "wheel", seq: 11, deltaY: 100 });
+  zoom = true;
+  r.dispatch({ t: "event", id, type: "wheel", seq: 12, deltaY: -50 });
+  expect(seen).toEqual([100, -50]);
+  expect(sent.filter((m) => m.t === "wheel")).toEqual([
+    { t: "wheel", seq: 11, prevented: false },
+    { t: "wheel", seq: 12, prevented: true },
+  ]);
+  // A DOM listener canceling counts too (the chart/map libraries' own code, not React's).
+  const node = r.body.kids[0];
+  node.addEventListener("wheel", (e) => e.preventDefault());
+  r.dispatch({ t: "event", id, type: "wheel", seq: 13, deltaY: 5 });
+  expect(sent.filter((m) => m.t === "wheel").at(-1)).toEqual({ t: "wheel", seq: 13, prevented: true });
 });
 
 test("scrollIntoView scrolls the nearest reported container into place", async () => {

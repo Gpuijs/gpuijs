@@ -214,39 +214,172 @@ g.CSS ??= {
   // shortcut: claims support for everything; test against the host's cascade if a library branches on it.
   supports: () => true,
 };
-// Visibility from the host's layout: an observed element intersects when its box overlaps the
-// window. Entries come when it is first observed and each time its box changes.
-// shortcut: the window is the only root and margins/thresholds are ignored; scrolling alone doesn't report.
+// Visibility from the host's layout: an observed element intersects its root (the window, or
+// a root element) after clipping by every ancestor between it and the root whose overflow
+// clips on an axis. The host reports that per axis in a measured rect's `overflow`
+// ([clipsX, clipsY], from the computed style); a scroll container the host reported falls
+// back to clipping both axes, then inline overflow. `rootMargin` expands the root bounds
+// (px, or % of the root's size across that axis, as browsers resolve it). An entry is
+// delivered when first observed and whenever `isIntersecting` or the count of thresholds
+// the ratio has reached changes, pumped by a ResizeObserver on the target, root and
+// ancestors (their boxes are what move) and by a per-frame loop while anything is
+// observed, which is also how scroll-only movement (no size change) gets noticed.
+const ioRect = (x, y, width, height) => ({ x, y, top: y, left: x, right: x + width, bottom: y + height, width, height });
+// A node's laid-out box, or null when it has none yet: `getBoundingClientRect` alone would
+// answer zeros for an unmeasured node, which must not read as a 0×0 clipping ancestor.
+const ioBox = (el) => {
+  if (!el) return null;
+  if (el.rect) return el.rect;
+  try {
+    el.getBoundingClientRect?.();
+  } catch {}
+  return el.rect ?? null;
+};
+// The padding box (the border box less borders): the box a clipping ancestor clips to.
+const ioClipBox = (el) => {
+  const r = ioBox(el);
+  if (!r || r.width == null || r.height == null) return null;
+  const [bt = 0, br = 0, bb = 0, bl = 0] = r.border ?? [];
+  return { left: r.x + bl, top: r.y + bt, right: r.x + r.width - br, bottom: r.y + r.height - bb };
+};
+const ioClips = (el) => {
+  if (Array.isArray(el?.rect?.overflow)) return el.rect.overflow;
+  const style = el?.style, props = el?.props?.style;
+  const x = style?.overflowX ?? props?.overflowX ?? style?.overflow ?? props?.overflow;
+  const y = style?.overflowY ?? props?.overflowY ?? style?.overflow ?? props?.overflow;
+  if (x == null && y == null) return el?.scrolled ? [true, true] : [false, false];
+  const clip = (v) => v != null && String(v) !== "" && String(v) !== "visible";
+  // As browsers compute it: `visible` on one axis becomes a clipping value when the other clips.
+  return [clip(x) || (clip(y) && x === "visible"), clip(y) || (clip(x) && y === "visible")];
+};
+const ioMargins = (text) => {
+  const parts = String(text ?? "0px").trim().split(/\s+/).filter(Boolean);
+  const bad = !parts.length || parts.length > 4 || parts.some((p) => !/^-?\d+(?:\.\d+)?(px|%)$/.test(p));
+  if (bad) throw new DOMException(`Failed to construct 'IntersectionObserver': rootMargin must be one to four px or % values`, "SyntaxError");
+  const values = parts.map((p) => ({ value: parseFloat(p), unit: p.endsWith("%") ? "%" : "px", raw: p }));
+  const [a, b, c, d] = values;
+  const four = values.length === 1 ? [a, a, a, a] : values.length === 2 ? [a, b, a, b] : values.length === 3 ? [a, b, c, b] : [a, b, c, d];
+  return { four, text: four.map((m) => m.raw).join(" ") };
+};
 g.IntersectionObserver = class {
+  #callback;
+  #rootEl = null;
+  #margins;
+  #targets = new Map();
+  #queue = [];
+  #scheduled = false;
+  #raf = 0;
   #observer;
   constructor(callback, options = {}) {
-    this.root = options.root ?? null;
-    this.rootMargin = options.rootMargin ?? "0px";
-    this.thresholds = [options.threshold ?? 0].flat();
-    this.#observer = new ResizeObserver((entries) => callback(entries.map((e) => this.#entry(e.target)), this));
+    if (typeof callback !== "function") throw new TypeError("IntersectionObserver constructor: callback must be a function");
+    this.#callback = callback;
+    const root = options.root ?? null;
+    // The document (and its root element) mean the viewport, as in a browser.
+    this.#rootEl = root == null || root === g.document || root === documentElement ? null : root;
+    if (this.#rootEl && root.nodeType !== 1) throw new TypeError("IntersectionObserver constructor: root must be an Element, the document, or null");
+    this.root = this.#rootEl;
+    const { four, text } = ioMargins(options.rootMargin ?? "0px");
+    this.#margins = four;
+    this.rootMargin = text;
+    const list = [options.thresholds ?? options.threshold ?? 0].flat();
+    for (const t of list) {
+      if (typeof t !== "number" || !Number.isFinite(t) || t < 0 || t > 1) {
+        throw new RangeError("Failed to construct 'IntersectionObserver': thresholds must be numbers between 0 and 1");
+      }
+    }
+    this.thresholds = [...list].sort((x, y) => x - y);
+    this.#observer = new ResizeObserver(() => this.#pump());
+  }
+  #rootBounds() {
+    const base = this.#rootEl ? ioBox(this.#rootEl) : null;
+    const fallback = { x: 0, y: 0, width: g.innerWidth, height: g.innerHeight };
+    const r = base ?? fallback;
+    const [top, right, bottom, left] = this.#margins.map((m, i) => (m.unit === "%" ? (m.value / 100) * (i % 2 ? r.width : r.height) : m.value));
+    const x = r.x - left, y = r.y - top;
+    return ioRect(x, y, Math.max(0, r.width + left + right), Math.max(0, r.height + top + bottom));
   }
   #entry(target) {
     const r = target.getBoundingClientRect();
-    const [w, h] = [g.innerWidth, g.innerHeight];
-    const x = Math.max(0, Math.min(r.right, w) - Math.max(r.left, 0));
-    const y = Math.max(0, Math.min(r.bottom, h) - Math.max(r.top, 0));
+    let [left, top, right, bottom] = [r.x, r.y, r.x + r.width, r.y + r.height];
+    let inside = this.#rootEl == null || target === this.#rootEl;
+    for (let a = target.parent; a; a = a.parent) {
+      // The root itself does not clip at its padding box: the margin-expanded root bounds
+      // are the boundary (a rootMargin reaches past a scroll root's visible box, as in a
+      // browser), so clipping stops at the ancestors between target and root.
+      if (this.#rootEl && a === this.#rootEl) {
+        inside = true;
+        break;
+      }
+      const [cx, cy] = ioClips(a);
+      if (cx || cy) {
+        const box = ioClipBox(a);
+        if (box) {
+          if (cx) [left, right] = [Math.max(left, box.left), Math.min(right, box.right)];
+          if (cy) [top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)];
+        }
+      }
+    }
+    const root = this.#rootBounds();
+    const [il, it, ir, ib] = [Math.max(left, root.left), Math.max(top, root.top), Math.min(right, root.right), Math.min(bottom, root.bottom)];
+    // Edge-adjacent counts as intersecting, as in a browser (a zero-area overlap at the edge).
+    const isIntersecting = inside && ir >= il && ib >= it;
     const area = r.width * r.height;
-    const isIntersecting = x > 0 && y > 0;
-    const root = { x: 0, y: 0, top: 0, left: 0, right: w, bottom: h, width: w, height: h };
-    const left = Math.max(r.left, 0), top = Math.max(r.top, 0);
-    const rect = { x: left, y: top, left, top, right: left + x, bottom: top + y, width: x, height: y };
-    return { target, time: performance.now(), isIntersecting, intersectionRatio: area ? (x * y) / area : 0, boundingClientRect: r, intersectionRect: rect, rootBounds: root };
+    const ratio = area ? Math.min(1, Math.max(0, (Math.max(0, ir - il) * Math.max(0, ib - it)) / area)) : isIntersecting ? 1 : 0;
+    const rect = isIntersecting
+      ? ioRect(il, it, Math.max(0, ir - il), Math.max(0, ib - it))
+      : ioRect(Math.min(Math.max(il, root.left), root.right), Math.min(Math.max(it, root.top), root.bottom), 0, 0);
+    return { target, time: performance.now(), isIntersecting, intersectionRatio: ratio, boundingClientRect: r, intersectionRect: rect, rootBounds: root };
+  }
+  #pump() {
+    for (const target of this.#targets.keys()) {
+      const prev = this.#targets.get(target);
+      const entry = this.#entry(target);
+      const index = this.thresholds.filter((t) => entry.intersectionRatio >= t).length;
+      if (!prev || prev.isIntersecting !== entry.isIntersecting || prev.index !== index) {
+        this.#targets.set(target, { isIntersecting: entry.isIntersecting, index });
+        this.#queue.push(entry);
+      }
+    }
+    if (this.#queue.length && !this.#scheduled) {
+      this.#scheduled = true;
+      queueMicrotask(() => {
+        this.#scheduled = false;
+        const records = this.#queue.splice(0);
+        if (records.length) this.#callback(records, this);
+      });
+    }
+  }
+  #loop() {
+    if (this.#raf || !this.#targets.size) return;
+    this.#raf = requestAnimationFrame(() => {
+      this.#raf = 0;
+      this.#pump();
+      this.#loop();
+    });
   }
   observe(target) {
+    if (this.#targets.has(target)) return;
+    this.#targets.set(target, null);
+    // Observing the chain measures it: the ancestors' boxes are the clipping boxes.
     this.#observer.observe(target);
+    if (this.#rootEl) this.#observer.observe(this.#rootEl);
+    for (let a = target.parent; a; a = a.parent) this.#observer.observe(a);
+    this.#pump();
+    this.#loop();
   }
   unobserve(target) {
+    if (!this.#targets.delete(target)) return;
     this.#observer.unobserve(target);
+    this.#queue = this.#queue.filter((e) => e.target !== target);
+    if (!this.#targets.size && this.#raf) cancelAnimationFrame(this.#raf), (this.#raf = 0);
   }
   disconnect() {
+    this.#targets.clear();
+    this.#queue = [];
     this.#observer.disconnect();
+    if (this.#raf) cancelAnimationFrame(this.#raf), (this.#raf = 0);
   }
-  takeRecords = () => [];
+  takeRecords = () => this.#queue.splice(0);
 };
 
 // Host nodes count as elements, so libraries (floating-ui) treat them as real ones; text and

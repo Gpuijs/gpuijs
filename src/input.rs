@@ -12,6 +12,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent,
+    KeyUpEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
     actions, div, fill, point, prelude::*, px, relative, size,
@@ -234,6 +235,26 @@ impl TextInput {
         self.bridge.event(
             self.id,
             "keydown",
+            json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
+        );
+    }
+
+    /// The physical release of a key `on_key_down` reports: the same subset, on release, so
+    /// a field's `onKeyUp` and DOM `keyup` listeners hear the real timing (auto-repeat
+    /// pairs never reach here — the platform layer filters them).
+    fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        let key = match event.keystroke.key.as_str() {
+            "enter" => "Enter",
+            "escape" => "Escape",
+            "tab" => "Tab",
+            "up" => "ArrowUp",
+            "down" => "ArrowDown",
+            _ => return,
+        };
+        let m = &event.keystroke.modifiers;
+        self.bridge.event(
+            self.id,
+            "keyup",
             json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
         );
     }
@@ -911,7 +932,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
-            .on_key_down(cx.listener(Self::on_key_down));
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up));
         if self.inert.get() {
             return el.child(TextElement { input: cx.entity() });
         }

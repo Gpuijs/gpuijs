@@ -17242,7 +17242,7 @@ for (const [prop, type] of Object.entries(EVENTS2))
 for (const [prop, type] of Object.entries(EVENTS2))
   if (!NON_BUBBLING_TYPES.includes(type))
     EVENTS2[prop + "Capture"] = type;
-EVENTS2.onKeyUp = EVENTS2.onKeyUpCapture = "keydown";
+EVENTS2.onKeyUp = EVENTS2.onKeyUpCapture = "keyup";
 HANDLERS.keyup = ["onKeyUp"];
 var EVENT_ENTRIES = Object.entries(EVENTS2);
 HANDLERS.submit = ["onSubmit"];
@@ -17273,13 +17273,14 @@ var WIRE_FOR_DOM = { keydown: "keydown" };
 for (const [wire, types] of Object.entries(DOM_EVENTS))
   for (const [type] of types)
     WIRE_FOR_DOM[type] = wire;
-WIRE_FOR_DOM.keyup = "keydown";
+WIRE_FOR_DOM.keyup = "keyup";
 Object.assign(WIRE_FOR_DOM, { dragstart: "mousedown", drag: "mousemove", dragend: "mouseup", dragenter: "mousemove", dragover: "mousemove", dragleave: "mousemove", drop: "mouseup" });
 Object.assign(DOM_EVENTS, {
   animationend: [["animationend", true]],
   transitionend: [["transitionend", true]],
   scroll: [["scroll", false]],
-  keydown: [["keydown", true], ["keyup", true]],
+  keydown: [["keydown", true]],
+  keyup: [["keyup", true]],
   change: [["input", true]],
   focus: [["focus", false], ["focusin", true]],
   blur: [["blur", false], ["focusout", true]]
@@ -18555,6 +18556,7 @@ function createRenderer(send, sheets) {
   let focused = null;
   let buttons = 0;
   let captured = null;
+  const downKeys = new Set;
   const instances = new Map;
   const ownerForm = (source) => {
     const id = source.props?.form;
@@ -19842,36 +19844,41 @@ function createRenderer(send, sheets) {
         return;
       }
       if (target === html) {
+        if (msg.type === "keydown" || msg.type === "keyup") {
+          const kid = msg.key?.length === 1 ? msg.key.toLowerCase() : msg.key;
+          msg.repeat = msg.type === "keydown" && kid != null && downKeys.has(kid);
+          if (kid != null)
+            msg.type === "keydown" ? downKeys.add(kid) : downKeys.delete(kid);
+        }
         const { t, id, type, ...init } = msg;
         const dom = makeDomEvent(type, { bubbles: true, cancelable: true }, init);
         const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.tag) ? focused : null;
         if (!el) {
           propagate(dom, body);
-          return void keyDefault(msg, dom.defaultPrevented);
+        } else {
+          captureOutside(dom);
+          const event = fire(el, type, msg, dom.defaultPrevented);
+          if (event.defaultPrevented)
+            dom.preventDefault();
+          if (!event.isPropagationStopped())
+            bubbleDomEvent(dom, el);
         }
-        captureOutside(dom);
-        const event = fire(el, type, msg, dom.defaultPrevented);
-        if (event.defaultPrevented)
-          dom.preventDefault();
-        if (!event.isPropagationStopped())
-          bubbleDomEvent(dom, el);
-        if (type === "keydown") {
-          const up = makeDomEvent("keyup", { bubbles: true, cancelable: true }, init);
-          captureOutside(up);
-          if (!fire(el, "keyup", msg).isPropagationStopped())
-            bubbleDomEvent(up, el);
-        }
-        return void keyDefault(msg, dom.defaultPrevented);
+        if (type === "wheel" && msg.seq != null)
+          send({ t: "wheel", seq: msg.seq, prevented: dom.defaultPrevented });
+        if (type === "keydown")
+          keyDefault(msg, dom.defaultPrevented);
+        return;
       }
       const types = msg.type === "change" && target.tag === "select" ? [...DOM_EVENTS.change, ["change", true]] : DOM_EVENTS[msg.type];
       const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
       for (const e of dom)
         captureOutside(e);
       const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
-      if (msg.type === "keydown")
-        fire(target, "keyup", msg);
       for (const e of dom)
         bubbleDomEvent(e, target);
+      if (msg.type === "wheel" && msg.seq != null) {
+        send({ t: "wheel", seq: msg.seq, prevented: event.defaultPrevented || dom.some((e) => e.defaultPrevented) });
+      }
       if (!event.defaultPrevented)
         submitFrom(target, msg);
       if (msg.type === "keydown") {
@@ -19953,7 +19960,7 @@ function createRenderer(send, sheets) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     const path = [];
@@ -19984,6 +19991,7 @@ function createRenderer(send, sheets) {
     const event = {
       type,
       key,
+      repeat: Boolean(msg.repeat),
       clientX,
       clientY,
       pageX: clientX,
@@ -24986,36 +24994,168 @@ g.CSS ??= {
   escape: (s) => String(s).replace(/[^\w-]/g, "\\$&").replace(/^(-?)(\d)/, (_, dash, d) => `${dash}\\3${d} `),
   supports: () => true
 };
+var ioRect = (x, y, width, height) => ({ x, y, top: y, left: x, right: x + width, bottom: y + height, width, height });
+var ioBox = (el) => {
+  if (!el)
+    return null;
+  if (el.rect)
+    return el.rect;
+  try {
+    el.getBoundingClientRect?.();
+  } catch {}
+  return el.rect ?? null;
+};
+var ioClipBox = (el) => {
+  const r = ioBox(el);
+  if (!r || r.width == null || r.height == null)
+    return null;
+  const [bt = 0, br = 0, bb = 0, bl = 0] = r.border ?? [];
+  return { left: r.x + bl, top: r.y + bt, right: r.x + r.width - br, bottom: r.y + r.height - bb };
+};
+var ioClips = (el) => {
+  if (Array.isArray(el?.rect?.overflow))
+    return el.rect.overflow;
+  const style = el?.style, props = el?.props?.style;
+  const x = style?.overflowX ?? props?.overflowX ?? style?.overflow ?? props?.overflow;
+  const y = style?.overflowY ?? props?.overflowY ?? style?.overflow ?? props?.overflow;
+  if (x == null && y == null)
+    return el?.scrolled ? [true, true] : [false, false];
+  const clip = (v) => v != null && String(v) !== "" && String(v) !== "visible";
+  return [clip(x) || clip(y) && x === "visible", clip(y) || clip(x) && y === "visible"];
+};
+var ioMargins = (text) => {
+  const parts = String(text ?? "0px").trim().split(/\s+/).filter(Boolean);
+  const bad = !parts.length || parts.length > 4 || parts.some((p) => !/^-?\d+(?:\.\d+)?(px|%)$/.test(p));
+  if (bad)
+    throw new DOMException(`Failed to construct 'IntersectionObserver': rootMargin must be one to four px or % values`, "SyntaxError");
+  const values = parts.map((p) => ({ value: parseFloat(p), unit: p.endsWith("%") ? "%" : "px", raw: p }));
+  const [a, b, c, d] = values;
+  const four = values.length === 1 ? [a, a, a, a] : values.length === 2 ? [a, b, a, b] : values.length === 3 ? [a, b, c, b] : [a, b, c, d];
+  return { four, text: four.map((m) => m.raw).join(" ") };
+};
 g.IntersectionObserver = class {
+  #callback;
+  #rootEl = null;
+  #margins;
+  #targets = new Map;
+  #queue = [];
+  #scheduled = false;
+  #raf = 0;
   #observer;
   constructor(callback, options = {}) {
-    this.root = options.root ?? null;
-    this.rootMargin = options.rootMargin ?? "0px";
-    this.thresholds = [options.threshold ?? 0].flat();
-    this.#observer = new ResizeObserver((entries) => callback(entries.map((e) => this.#entry(e.target)), this));
+    if (typeof callback !== "function")
+      throw new TypeError("IntersectionObserver constructor: callback must be a function");
+    this.#callback = callback;
+    const root = options.root ?? null;
+    this.#rootEl = root == null || root === g.document || root === documentElement ? null : root;
+    if (this.#rootEl && root.nodeType !== 1)
+      throw new TypeError("IntersectionObserver constructor: root must be an Element, the document, or null");
+    this.root = this.#rootEl;
+    const { four, text } = ioMargins(options.rootMargin ?? "0px");
+    this.#margins = four;
+    this.rootMargin = text;
+    const list = [options.thresholds ?? options.threshold ?? 0].flat();
+    for (const t of list) {
+      if (typeof t !== "number" || !Number.isFinite(t) || t < 0 || t > 1) {
+        throw new RangeError("Failed to construct 'IntersectionObserver': thresholds must be numbers between 0 and 1");
+      }
+    }
+    this.thresholds = [...list].sort((x, y) => x - y);
+    this.#observer = new ResizeObserver(() => this.#pump());
+  }
+  #rootBounds() {
+    const base = this.#rootEl ? ioBox(this.#rootEl) : null;
+    const fallback = { x: 0, y: 0, width: g.innerWidth, height: g.innerHeight };
+    const r = base ?? fallback;
+    const [top, right, bottom, left] = this.#margins.map((m, i) => m.unit === "%" ? m.value / 100 * (i % 2 ? r.width : r.height) : m.value);
+    const x = r.x - left, y = r.y - top;
+    return ioRect(x, y, Math.max(0, r.width + left + right), Math.max(0, r.height + top + bottom));
   }
   #entry(target) {
     const r = target.getBoundingClientRect();
-    const [w, h] = [g.innerWidth, g.innerHeight];
-    const x = Math.max(0, Math.min(r.right, w) - Math.max(r.left, 0));
-    const y = Math.max(0, Math.min(r.bottom, h) - Math.max(r.top, 0));
+    let [left, top, right, bottom] = [r.x, r.y, r.x + r.width, r.y + r.height];
+    let inside = this.#rootEl == null || target === this.#rootEl;
+    for (let a = target.parent;a; a = a.parent) {
+      if (this.#rootEl && a === this.#rootEl) {
+        inside = true;
+        break;
+      }
+      const [cx, cy] = ioClips(a);
+      if (cx || cy) {
+        const box = ioClipBox(a);
+        if (box) {
+          if (cx)
+            [left, right] = [Math.max(left, box.left), Math.min(right, box.right)];
+          if (cy)
+            [top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)];
+        }
+      }
+    }
+    const root = this.#rootBounds();
+    const [il, it, ir, ib] = [Math.max(left, root.left), Math.max(top, root.top), Math.min(right, root.right), Math.min(bottom, root.bottom)];
+    const isIntersecting = inside && ir >= il && ib >= it;
     const area = r.width * r.height;
-    const isIntersecting = x > 0 && y > 0;
-    const root = { x: 0, y: 0, top: 0, left: 0, right: w, bottom: h, width: w, height: h };
-    const left = Math.max(r.left, 0), top = Math.max(r.top, 0);
-    const rect = { x: left, y: top, left, top, right: left + x, bottom: top + y, width: x, height: y };
-    return { target, time: performance.now(), isIntersecting, intersectionRatio: area ? x * y / area : 0, boundingClientRect: r, intersectionRect: rect, rootBounds: root };
+    const ratio = area ? Math.min(1, Math.max(0, Math.max(0, ir - il) * Math.max(0, ib - it) / area)) : isIntersecting ? 1 : 0;
+    const rect = isIntersecting ? ioRect(il, it, Math.max(0, ir - il), Math.max(0, ib - it)) : ioRect(Math.min(Math.max(il, root.left), root.right), Math.min(Math.max(it, root.top), root.bottom), 0, 0);
+    return { target, time: performance.now(), isIntersecting, intersectionRatio: ratio, boundingClientRect: r, intersectionRect: rect, rootBounds: root };
+  }
+  #pump() {
+    for (const target of this.#targets.keys()) {
+      const prev = this.#targets.get(target);
+      const entry = this.#entry(target);
+      const index = this.thresholds.filter((t) => entry.intersectionRatio >= t).length;
+      if (!prev || prev.isIntersecting !== entry.isIntersecting || prev.index !== index) {
+        this.#targets.set(target, { isIntersecting: entry.isIntersecting, index });
+        this.#queue.push(entry);
+      }
+    }
+    if (this.#queue.length && !this.#scheduled) {
+      this.#scheduled = true;
+      queueMicrotask(() => {
+        this.#scheduled = false;
+        const records = this.#queue.splice(0);
+        if (records.length)
+          this.#callback(records, this);
+      });
+    }
+  }
+  #loop() {
+    if (this.#raf || !this.#targets.size)
+      return;
+    this.#raf = requestAnimationFrame(() => {
+      this.#raf = 0;
+      this.#pump();
+      this.#loop();
+    });
   }
   observe(target) {
+    if (this.#targets.has(target))
+      return;
+    this.#targets.set(target, null);
     this.#observer.observe(target);
+    if (this.#rootEl)
+      this.#observer.observe(this.#rootEl);
+    for (let a = target.parent;a; a = a.parent)
+      this.#observer.observe(a);
+    this.#pump();
+    this.#loop();
   }
   unobserve(target) {
+    if (!this.#targets.delete(target))
+      return;
     this.#observer.unobserve(target);
+    this.#queue = this.#queue.filter((e) => e.target !== target);
+    if (!this.#targets.size && this.#raf)
+      cancelAnimationFrame(this.#raf), this.#raf = 0;
   }
   disconnect() {
+    this.#targets.clear();
+    this.#queue = [];
     this.#observer.disconnect();
+    if (this.#raf)
+      cancelAnimationFrame(this.#raf), this.#raf = 0;
   }
-  takeRecords = () => [];
+  takeRecords = () => this.#queue.splice(0);
 };
 var isHostElement = (v) => v?.nodeType === 1;
 var nodeTest = {

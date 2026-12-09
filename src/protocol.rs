@@ -20,6 +20,14 @@ pub enum Msg {
     Sync,
     /// JS has done all it does for the input events it was sent (their commits came before this).
     Settled,
+    /// JS's answer for a wheel event it was sent (`seq` as the host sent it): `prevented` is
+    /// whether any handler called `preventDefault()`, so the host's scrolling for it is undone.
+    /// Sent before the `Settled` for the same event, so the undo lands before the draw it gates.
+    Wheel {
+        seq: u64,
+        #[serde(default)]
+        prevented: bool,
+    },
     /// JS has `requestAnimationFrame` callbacks: it hears `frame` as the display's next frame begins.
     Frame,
     /// A benchmark request answered (see `bench`): a queried element's rect, or, without one,
@@ -256,6 +264,15 @@ mod tests {
         };
         assert_eq!(tag, "div");
         assert!(props.listens("click"));
+    }
+
+    #[test]
+    fn parses_a_wheel_cancel_answer() {
+        // JS's answer for a wheel event (`seq` as the host sent it), before its `settled`.
+        let msg: Msg = serde_json::from_str(r#"{"t":"wheel","seq":7,"prevented":true}"#).unwrap();
+        assert!(matches!(msg, Msg::Wheel { seq: 7, prevented: true }));
+        let msg: Msg = serde_json::from_str(r#"{"t":"wheel","seq":8}"#).unwrap();
+        assert!(matches!(msg, Msg::Wheel { seq: 8, prevented: false }));
     }
 
     #[test]
