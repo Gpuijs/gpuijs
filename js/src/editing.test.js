@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createElement as h } from "react";
 import { MutationObserver, Range, selection } from "./editing.js";
 import { createRenderer } from "./renderer.js";
+import { attachHost, hostEvent } from "./native.js";
 
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
@@ -150,4 +151,32 @@ test("the host gets the caret and selected text of the focused editing host", as
   root.blur();
   await tick();
   expect(sent.at(-1)).toMatchObject({ t: "selection", host: null, caret: null });
+});
+
+test("copy and paste in editable content go through the host's clipboard", async () => {
+  const writes = [];
+  attachHost({
+    send: (msg) => {
+      if (msg.t !== "clipboard") return;
+      if (msg.op === "write") {
+        writes.push(msg.text);
+        hostEvent({ type: "clipboard", req: msg.req });
+      } else if (msg.op === "read") {
+        hostEvent({ type: "clipboard", req: msg.req, text: "CLIP" });
+      }
+    },
+  });
+  const { key, event, html, text } = await editor("hello");
+  event("caret", { node: text(0).hid, offset: 0 });
+  key("a", { ctrlKey: true });
+  key("c", { ctrlKey: true });
+  await tick();
+  // The selection's plain text is what the system clipboard was asked to hold.
+  expect(writes).toEqual(["hello"]);
+  // Paste over the still-selected text: the host's clipboard text replaces it.
+  key("v", { ctrlKey: true });
+  await tick();
+  await tick();
+  expect(html()).toContain("CLIP");
+  expect(html()).not.toContain("hello");
 });

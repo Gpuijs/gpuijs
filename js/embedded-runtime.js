@@ -17664,9 +17664,12 @@ class DataTransfer {
   }
 }
 var copied = null;
-function readClipboard() {
+async function readClipboard() {
   const data = new DataTransfer;
-  const text = Bun.spawnSync(["pbpaste"]).stdout.toString();
+  let text = "";
+  try {
+    text = await clipboard.readText();
+  } catch {}
   data.setData("text/plain", text);
   if (copied?.["text/plain"] === text)
     for (const [k, v] of Object.entries(copied))
@@ -17675,7 +17678,7 @@ function readClipboard() {
 }
 function writeClipboard(data) {
   const text = data.getData("text/plain");
-  Bun.spawnSync(["pbcopy"], { stdin: Buffer.from(text) });
+  clipboard.writeText(text).catch(() => {});
   copied = Object.fromEntries(data.types.map((t) => [t, data.getData(t)]));
 }
 function selectionHtml() {
@@ -17701,8 +17704,8 @@ function copy(host, cut) {
     writeClipboard(data);
   }
 }
-function paste(host) {
-  const data = readClipboard();
+async function paste(host) {
+  const data = await readClipboard();
   if (!clipboardEvent(host, "paste", data))
     return;
   edit(host, "insertFromPaste", { dataTransfer: data }, () => {
