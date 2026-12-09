@@ -90,7 +90,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | Property | Notes |
 | --- | --- |
 | `display` | `block`, `inline`, `inline-block`, `flex`, `inline-flex`, `grid`, `inline-grid`, `flow-root`, `none`, `contents`, table values, `-webkit-box`. See [Layout](layout.html#layout-modes). |
-| `position` | `static`, `relative`, `absolute`, `fixed`. `sticky` acts as `relative`. |
+| `position` | `static`, `relative`, `absolute`, `fixed`, `sticky`. Sticky with a length `top` (px, rem, em, … — not a percentage) sticks at that offset inside its scroll container while scrolling; `bottom`, `left` and `right` don't stick, and the box isn't held inside its containing block. |
 | `top`, `right`, `bottom`, `left`, `inset` (and logical forms) | Yes |
 | `z-index` | Yes |
 | `flex-direction`, `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `flex`, `flex-flow` | Yes |
@@ -192,10 +192,9 @@ These parse without a warning but change nothing. Most have no effect in gpuijs,
 
 The main things missing, in rough order of how often apps hit them:
 
-1. `position: sticky`.
-2. Changing font size or family within a paragraph's inline text.
-3. `rowspan` in tables.
-4. Real 3D transforms and singular `matrix()` transforms.
-5. Gradients with more than eight stops, and color interpolation hints.
-6. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
-7. `::placeholder`, `::selection` and scrollbar styling.
+1. Changing font size or family within a paragraph's inline text.
+2. `rowspan` in tables.
+3. Real 3D transforms and singular `matrix()` transforms.
+4. Gradients with more than eight stops, and color interpolation hints.
+5. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
+6. `::placeholder`, `::selection` and scrollbar styling.

@@ -1,7 +1,7 @@
 // One page per area of CSS, opened by path (/box, /text...; ROUTE=/text in gpuijs). Each cell names
 // the feature it shows, so a difference against the browser points straight at a property.
 import type { CSSProperties, ReactNode } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import './lab.css';
 
@@ -95,6 +95,24 @@ function TransitionCase() {
     return () => clearTimeout(timer);
   }, []);
   return <div className={`transition-dot ${moved ? 'moved' : ''}`} />;
+}
+
+function PrescrolledStickyCase() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (ref.current) ref.current.scrollTop = 40;
+    }, 100);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div ref={ref} style={{ background: '#e5e7eb', width: '100%', height: 64, overflow: 'auto' }}>
+      <div style={{ position: 'sticky', top: 0, zIndex: 1, background: '#111827', color: '#fff', fontSize: 11 }}>sticky header</div>
+      <div style={{ height: 120, background: 'linear-gradient(#fde68a,#f87171)' }}>
+        <div style={{ marginTop: 32, fontSize: 11 }}>scrolled-under content</div>
+      </div>
+    </div>
+  );
 }
 
 const lorem = 'The quick brown fox jumps over the lazy dog near the riverbank at dawn.';
@@ -282,6 +300,7 @@ const pages: Record<string, ReactNode> = {
       <Cell name="matrix rotate + translate">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'matrix(0.866, 0.5, -0.5, 0.866, 10, 4)', width: 44 }} />)}</Cell>
       <Cell name="matrix scale + skew">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'matrix(1.2, 0.2, 0.35, 0.9, 0, 0)', width: 44 }} />)}</Cell>
       <Cell name="sticky in scroll box">{box({ overflow: 'auto' }, <><div style={{ position: 'sticky', top: 0, background: '#111827', color: '#fff', fontSize: 11 }}>sticky header</div><div style={{ height: 120 }}>content</div></>)}</Cell>
+      <Cell name="sticky in pre-scrolled box"><PrescrolledStickyCase /></Cell>
       <Cell name="badge ::after absolute"><div className="badge demo" style={{ width: 40, height: 28 }} /></Cell>
       <Cell name="individual translate/scale" s={{ translate: '20px 6px', scale: '0.8', width: 60 }} />
       <Cell name="inset shorthand %">{box({ position: 'relative' }, <div style={{ position: 'absolute', inset: '10% 40% 10% 10%', background: '#0ea5e9' }} />)}</Cell>

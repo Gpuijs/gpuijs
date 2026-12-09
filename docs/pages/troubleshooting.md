@@ -58,7 +58,7 @@ A `@font-face` with an `http(s)` `src` isn't fetched (local files and `data:` UR
 
 ### An element with `position: sticky` scrolls away
 
-`sticky` behaves like `relative` for now.
+`sticky` only sticks with a length `top` (px, rem, em, … — not a percentage), inside its nearest scroll container. A percentage `top`, or only `bottom`/`left`/`right`, doesn't stick. It also isn't held inside its containing block, so a sticky section title rides along past its section instead of stopping at its end — and if content scrolling under a stuck header paints over it, give the header a `z-index`.
 
 ### A virtualized list only shows its first rows
 
