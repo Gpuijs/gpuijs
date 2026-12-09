@@ -5,8 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, Hsla, Pixels,
-    Point, Radians, ScaledPixels, Size, bounds_tree::BoundsTree, point,
+    AtlasTextureId, AtlasTile, Background, BlendMode, Bounds, ContentMask, Corners, Edges, Hsla,
+    Pixels, Point, Radians, ScaledPixels, Size, bounds_tree::BoundsTree, point,
 };
 use std::{
     fmt::Debug,
@@ -118,8 +118,13 @@ impl Scene {
         let effect = self.groups[index].effect.clone();
         let now = self.marks();
         // Taken just after this group started: any group since nests inside it.
+        // gpuijs patch: a clip, mask or non-normal blend is a per-pixel composite effect:
+        // fading each primitive instead would not reproduce it.
         if effect.transform != TransformationMatrix::unit()
             || effect.filter.is_some()
+            || effect.clip.is_some()
+            || effect.mask.is_some()
+            || effect.blend != BlendMode::Normal
             || now.groups != start.groups
             || now.backdrops != start.backdrops
             || now.paths != start.paths
@@ -210,6 +215,13 @@ impl Scene {
             self.layer_stack = layers.iter().map(|_| end).collect();
         }
         self.paint_operations.push(PaintOperation::EndGroup);
+    }
+
+    /// gpuijs patch: whether any group blends, so a renderer knows its target must be
+    /// readable (a blend composite samples what is below the group). Only Metal asks.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn has_blended_groups(&self) -> bool {
+        self.groups.iter().any(|g| g.effect.blend != BlendMode::Normal)
     }
 
     /// gpuijs patch: the groups drawing `order`, outermost first.
@@ -413,6 +425,63 @@ pub struct GroupEffect {
     /// The clip active where the group was pushed, in window device pixels: the composited
     /// group (shadow and blur included) is clipped to it as a whole, not just its primitives.
     pub content_mask: ContentMask<ScaledPixels>,
+    /// gpuijs patch: CSS `clip-path`, resolved to device pixels in the group's own
+    /// (pre-transform) space: the composite keeps only pixels inside it.
+    pub clip: Option<GroupClip>,
+    /// gpuijs patch: CSS `mask-image` linear gradient, resolved to device pixels in the
+    /// group's own space: the composite multiplies alpha by it.
+    pub mask: Option<GroupMask>,
+    /// gpuijs patch: CSS `mix-blend-mode` (`Normal` composites over, as before).
+    pub blend: BlendMode,
+}
+
+/// gpuijs patch: a resolved `clip-path` shape, in window device pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupClip {
+    /// A circle or ellipse (a circle's radii are equal).
+    Ellipse {
+        /// The center xy.
+        center: [f32; 2],
+        /// The radii xy.
+        radii: [f32; 2],
+    },
+    /// A polygon.
+    Polygon {
+        /// The vertices xy.
+        points: Vec<[f32; 2]>,
+        /// The `evenodd` fill rule, where set.
+        evenodd: bool,
+    },
+    /// An inset rectangle with rounded corners.
+    Inset {
+        /// The rectangle.
+        bounds: Bounds<ScaledPixels>,
+        /// The corner radii.
+        radii: Corners<ScaledPixels>,
+    },
+}
+
+/// gpuijs patch: a resolved `mask-image` linear gradient, in window device pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupMask {
+    /// The mask's border box.
+    pub bounds: Bounds<ScaledPixels>,
+    /// The gradient angle, clockwise from "to top".
+    pub angle: f32,
+    /// The stops along the gradient line.
+    pub stops: Vec<GroupMaskStop>,
+    /// `mask-mode: luminance`, where set.
+    pub luminance: bool,
+}
+
+/// gpuijs patch: one resolved mask stop: `at` as a fraction of the gradient line, `color`
+/// unpremultiplied rgba.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroupMaskStop {
+    /// The position as a fraction of the gradient line.
+    pub at: f32,
+    /// The unpremultiplied rgba color.
+    pub color: [f32; 4],
 }
 
 /// gpuijs patch: an area whose backdrop is blurred: what was drawn there before `order` (within

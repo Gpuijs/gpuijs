@@ -356,9 +356,20 @@ const pages: Record<string, ReactNode> = {
       <Cell name="mix-blend multiply">{box({ background: 'linear-gradient(90deg,#fde047,#22d3ee)', display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ mixBlendMode: 'multiply', width: 60 }} />)}</Cell>
       <Cell name="mix-blend screen">{box({ background: 'linear-gradient(90deg,#1e3a8a,#7c2d12)', display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ mixBlendMode: 'screen', width: 60 }} />)}</Cell>
       <Cell name="clip-path circle" s={{ clipPath: 'circle(40%)', background: '#ec4899' }} />
+      <Cell name="clip-path ellipse" s={{ clipPath: 'ellipse(60% 40% at 50% 50%)', background: '#14b8a6' }} />
       <Cell name="clip-path polygon" s={{ clipPath: 'polygon(50% 0, 100% 100%, 0 100%)', background: '#8b5cf6' }} />
+      <Cell name="clip-path polygon px" s={{ clipPath: 'polygon(20px 0, 100% 100%, 0 100%)', background: '#f59e0b' }} />
       <Cell name="clip-path inset round" s={{ clipPath: 'inset(8px 16px round 10px)', background: '#0ea5e9' }} />
+      <Cell name="clip-path on img"><img src="/photo.png" alt="" style={{ width: 120, height: 56, clipPath: 'circle(45% at 50% 50%)' }} /></Cell>
+      <Cell name="clip-path with child">{box({ clipPath: 'polygon(50% 0, 100% 100%, 0 100%)', background: '#8b5cf6', display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ width: 90, height: 40 }} />)}</Cell>
+      <Cell name="mix-blend overlay">{box({ background: 'linear-gradient(90deg,#fde047,#22d3ee)', display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ mixBlendMode: 'overlay', width: 60 }} />)}</Cell>
+      <Cell name="mix-blend difference">{box({ background: 'linear-gradient(90deg,#2563eb,#f97316)', display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ mixBlendMode: 'difference', width: 60, background: '#eab308' }} />)}</Cell>
       <Cell name="mask-image fade" s={{ maskImage: 'linear-gradient(to right, #000, transparent)', WebkitMaskImage: 'linear-gradient(to right, #000, transparent)', background: '#111827' }} />
+      <Cell name="mask-image fade bottom"><div style={{ height: 56, background: '#111827', color: '#fff', fontSize: 11, maskImage: 'linear-gradient(to bottom, #000 60%, transparent)', WebkitMaskImage: 'linear-gradient(to bottom, #000 60%, transparent)' }}>fade<br />fade<br />fade</div></Cell>
+      <Cell name="clip-path + rotate">{box({ display: 'grid', placeItems: 'center' }, <div style={{ width: 70, height: 50, background: '#ec4899', clipPath: 'polygon(50% 0, 100% 100%, 0 100%)', transform: 'rotate(25deg)' }} />)}</Cell>
+      <Cell name="nested clip in rounded overflow">{box({ overflow: 'hidden', borderRadius: 18, background: '#e5e7eb' }, <div style={{ width: 120, height: 56, background: '#2563eb', clipPath: 'circle(45% at 30% 50%)' }} />)}</Cell>
+      <Cell name="mix multiply alpha .6">{box({ background: 'linear-gradient(90deg,#fde047,#22d3ee)', display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ mixBlendMode: 'multiply', width: 60, background: 'rgba(249,115,22,.6)' }} />)}</Cell>
+      <Cell name="mix-blend on img">{box({ background: '#93c5fd', display: 'grid', placeItems: 'center' }, <img src="/photo.png" alt="" style={{ width: 84, height: 44, mixBlendMode: 'multiply' }} />)}</Cell>
       <Cell name="nested opacity">{box({ opacity: 0.5, background: '#dc2626', padding: 8 }, <div style={{ opacity: 0.5, background: '#111', height: '100%' }} />)}</Cell>
       <Cell name="big blur shadow" s={{ boxShadow: '0 20px 30px -10px rgba(37,99,235,.8)', borderRadius: 10 }} />
       <Cell name="filter on text"><div style={{ filter: 'blur(1px)', fontWeight: 700, fontSize: 18 }}>blurred text</div></Cell>

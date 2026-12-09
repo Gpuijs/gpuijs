@@ -485,6 +485,9 @@ impl Element for Img {
             window,
             cx,
             |style, window, cx| {
+                // gpuijs patch: an image is a group too, so `filter`, `clip-path`,
+                // `mask-image` and `mix-blend-mode` on it composite like a box's do.
+                window.with_group(style, bounds, false, |window| {
                 if let Some(Ok(data)) = source.use_data(
                     self.image_cache
                         .clone()
@@ -524,6 +527,7 @@ impl Element for Img {
                 } else if let Some(replacement) = &mut layout_state.replacement {
                     replacement.paint(window, cx);
                 }
+                });
             },
         )
     }

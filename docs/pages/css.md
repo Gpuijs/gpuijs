@@ -147,8 +147,9 @@ Radial gradients at other positions or sizes draw at the center, at farthest-cor
 | `opacity` | Group opacity. A translucent box with children is composited once, as in a browser. |
 | `filter` | `blur()`, `brightness()`, `contrast()`, `grayscale()`, `hue-rotate()`, `invert()`, `opacity()`, `saturate()`, `sepia()`, composed into one color matrix. `drop-shadow()` (the first one: offset, blur, color) renders on both backends. `url()` isn't supported. |
 | `backdrop-filter` | `blur()`: what's behind the box is blurred under its background. Other functions are skipped. |
-| `clip-path` | `inset(50%)` or more hides the box (Tailwind's `sr-only`). Other shapes aren't applied. |
-| `mix-blend-mode`, `mask` | No |
+| `clip-path` | `circle()`, `ellipse()`, `polygon()` (up to 32 points) and `inset(... round ...)` clip the box and its contents — children, shadows and `<img>`s included: the box paints as one offscreen group and is clipped as it composites, so nested clips compound. `inset(50%)` or more hides the box (Tailwind's `sr-only`). `calc()` polygon points, reference boxes other than the border box (the border box is used) and `url()` references aren't supported. Areas the shape cuts away still take pointer hits: hit-testing uses the box, not the shape. |
+| `mask-image` | A `linear-gradient()` masks the box and its contents, composited like `clip-path` — the usual fade-out (`linear-gradient(to bottom, #000 70%, transparent)` on a scrollable list works). Percentage stops only, up to eight (more are resampled keeping the first and last); `mask-mode: luminance` masks by luminance × alpha instead of alpha. Length stops, radial/conic/repeating gradients, multiple layers and the `mask` shorthand are skipped, and areas the mask fades away still take hits. A `url()` keeps its older meaning: an SVG glyph tinted with the element's background color, for an otherwise empty icon box. |
+| `mix-blend-mode` | `normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `color-dodge`, `color-burn`, `hard-light`, `soft-light`, `difference`, `exclusion`, `hue`, `saturation`, `color` and `luminosity`. The box paints as one group and blends with what's behind it inside the nearest isolated group (an ancestor with `opacity` below 1, a `filter` or a transform — or the page). `plus-darker` and `plus-lighter` fall back to `normal`. |
 
 ### Transforms
 
@@ -198,5 +199,5 @@ These parse without a warning but change nothing. Most have no effect in gpuijs,
 The main things missing, in rough order of how often apps hit them:
 
 1. Real 3D transforms and singular `matrix()` transforms.
-2. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
+2. `mask` beyond a linear-gradient `mask-image` (mask images, multiple layers and the shorthand), and `clip-path: url()` shapes.
 3. `::-webkit-scrollbar` styling (the host paints overlay thumbs for scroll containers, and `scrollbar-width`/`scrollbar-color` style them, but the webkit pseudo-element tree still has nothing to style).

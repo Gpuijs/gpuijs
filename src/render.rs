@@ -2029,9 +2029,13 @@ impl Root {
             })
         };
         // gpui can't rotate or scale a box; an SVG box is turned inside its own image instead.
+        // With a `clip-path`/`mask-image` the turn is left to the group composite instead:
+        // baking it into the image would cut the turned drawing in layout space.
         let mut style = self.shown(id, c);
-        let transform = (style.rotate.is_some_and(|r| r != 0.0)
-            || style.scale.is_some_and(|s| s.x != 1.0 || s.y != 1.0))
+        let shaped = style.clip_path.is_some() || style.mask_gradient.is_some();
+        let transform = (!shaped
+            && (style.rotate.is_some_and(|r| r != 0.0)
+                || style.scale.is_some_and(|s| s.x != 1.0 || s.y != 1.0)))
         .then(|| {
             let scale = style.scale.unwrap_or(gpui::point(1.0, 1.0));
             let background = style
@@ -2142,7 +2146,9 @@ impl Root {
                 true => self.boxed(id, c),
                 false => {
                     let mut plain = div().id(("svg", id));
-                    (style.rotate, style.scale) = (None, None);
+                    if transform.is_some() {
+                        (style.rotate, style.scale) = (None, None);
+                    }
                     *plain.style() = style;
                     plain
                 }
@@ -2158,7 +2164,9 @@ impl Root {
             .as_ref()
             .map_or((0.0, 0.0), |t| t.overflow((w, h)));
         // The image already shows the transform; the box itself must not turn again.
-        (style.rotate, style.scale) = (None, None);
+        if transform.is_some() {
+            (style.rotate, style.scale) = (None, None);
+        }
         let mut el = img(ImageSource::Render(image));
         let props = &self.tree.get(id).props;
         if (mx, my) == (0.0, 0.0) && (props.measure || !props.events.is_empty()) {
@@ -2228,6 +2236,12 @@ impl Root {
     /// sonner's spinner bars) is painted as a transformed path instead, taking `style`'s background.
     fn transformed_fill(&self, id: u64, style: &mut StyleRefinement) -> Option<AnyElement> {
         if identity_transform(style) {
+            return None;
+        }
+        // The canvas below paints the box already turned, in device space: a `clip-path`
+        // or `mask-image` would then cut that turned box in layout space. Leave those to
+        // the group composite, which turns the clipped group as one.
+        if style.clip_path.is_some() || style.mask_gradient.is_some() {
             return None;
         }
         let border = &style.border_widths;

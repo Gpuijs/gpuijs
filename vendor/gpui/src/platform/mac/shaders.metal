@@ -899,14 +899,206 @@ struct GroupComposite {
   float pad0;
   float pad1;
   float pad2;
+  // gpuijs patch: CSS `clip-path` (kind 0 none, 1 ellipse, 2 polygon, 3 inset; count,
+  // evenodd flag, blend id in BlendMode's order), `mask-image` stops and the viewport.
+  float4 clip_kind;
+  float4 clip_center;
+  float4 clip_radii;
+  float4 polygon[32];
+  float4 mask_bounds;
+  float4 mask_dir;
+  float4 mask_stops[8];
+  float4 mask_positions[8];
+  float2 viewport_size;
+  float pad3;
+  float pad4;
 };
+
+float group_lum(float3 c) {
+  return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b;
+}
+
+float3 group_clip_color(float3 c_in) {
+  float3 c = c_in;
+  float l = group_lum(c);
+  float n = min(c.r, min(c.g, c.b));
+  float x = max(c.r, max(c.g, c.b));
+  if (n < 0.) {
+    c = l + (c - l) * (l / (l - n));
+  }
+  if (x > 1.) {
+    c = l + (c - l) * ((1. - l) / (x - l));
+  }
+  return c;
+}
+
+float3 group_set_lum(float3 c_in, float l) {
+  return group_clip_color(c_in + float3(l - group_lum(c_in)));
+}
+
+float3 group_set_sat(float3 c_in, float s) {
+  float mx = max(c_in.r, max(c_in.g, c_in.b));
+  float mn = min(c_in.r, min(c_in.g, c_in.b));
+  if (mx <= mn) {
+    return float3(0.);
+  }
+  float mid = ((c_in.r + c_in.g + c_in.b) - mx - mn) * s / (mx - mn);
+  float3 c = float3(0.);
+  c.r = c_in.r >= mx ? s : (c_in.r <= mn ? 0. : mid);
+  c.g = c_in.g >= mx ? s : (c_in.g <= mn ? 0. : mid);
+  c.b = c_in.b >= mx ? s : (c_in.b <= mn ? 0. : mid);
+  return c;
+}
+
+float group_blend_channel(int mode, float cb, float cs) {
+  switch (mode) {
+    case 1: return cb * cs;
+    case 2: return 1. - (1. - cb) * (1. - cs);
+    case 3: return cb <= 0.5 ? 2. * cb * cs : 1. - 2. * (1. - cb) * (1. - cs);
+    case 4: return min(cb, cs);
+    case 5: return max(cb, cs);
+    case 6: return cs >= 1. ? 1. : min(1., cb / max(1. - cs, 1e-6));
+    case 7: return cb <= 0. ? 0. : 1. - min(1., (1. - cb) / max(cs, 1e-6));
+    case 8: return cs <= 0.5 ? 2. * cs * cb : 1. - 2. * (1. - cs) * (1. - cb);
+    case 9: {
+      if (cs <= 0.5) {
+        return cb - (1. - 2. * cs) * cb * (1. - cb);
+      }
+      float d = cb <= 0.25 ? ((16. * cb - 12.) * cb + 4.) * cb : sqrt(cb);
+      return cb + (2. * cs - 1.) * (d - cb);
+    }
+    case 10: return fabs(cb - cs);
+    default: return cb + cs - 2. * cb * cs;
+  }
+}
+
+float3 group_blend_color(int mode, float3 cb, float3 cs) {
+  switch (mode) {
+    case 12:
+      return group_set_lum(group_set_sat(cs, max(cb.r, max(cb.g, cb.b)) - min(cb.r, min(cb.g, cb.b))), group_lum(cb));
+    case 13:
+      return group_set_lum(group_set_sat(cb, max(cs.r, max(cs.g, cs.b)) - min(cs.r, min(cs.g, cs.b))), group_lum(cb));
+    case 14:
+      return group_set_lum(cs, group_lum(cb));
+    case 15:
+      return group_set_lum(cb, group_lum(cs));
+    default:
+      return float3(
+        group_blend_channel(mode, cb.r, cs.r),
+        group_blend_channel(mode, cb.g, cs.g),
+        group_blend_channel(mode, cb.b, cs.b));
+  }
+}
+
+// Coverage (0..1, antialiased) of the group's `clip-path` shape at `position`, in the
+// group's own (pre-transform) pixels.
+float group_clip_coverage(constant GroupComposite *composite, float2 position) {
+  uint kind = uint(composite->clip_kind.x + 0.5);
+  if (kind == 0) {
+    return 1.;
+  }
+  if (kind == 1) {
+    float2 radii = composite->clip_center.zw;
+    if (radii.x <= 0. || radii.y <= 0.) {
+      return 0.;
+    }
+    float2 q = (position - composite->clip_center.xy) / radii;
+    float sdf = (length(q) - 1.) * (radii.x + radii.y) * 0.5;
+    return saturate(0.5 - sdf);
+  }
+  if (kind == 3) {
+    Bounds_ScaledPixels bounds;
+    bounds.origin.x = composite->clip_center.x;
+    bounds.origin.y = composite->clip_center.y;
+    bounds.size.width = composite->clip_center.z;
+    bounds.size.height = composite->clip_center.w;
+    Corners_ScaledPixels radii;
+    radii.top_left = composite->clip_radii.x;
+    radii.top_right = composite->clip_radii.y;
+    radii.bottom_right = composite->clip_radii.z;
+    radii.bottom_left = composite->clip_radii.w;
+    return saturate(0.5 - quad_sdf(position, bounds, radii));
+  }
+  uint n = uint(composite->clip_kind.y + 0.5);
+  if (n < 3) {
+    return 1.;
+  }
+  int winding = 0;
+  int crossings = 0;
+  float min_dist = 1e9;
+  for (uint i = 0; i < 32; i++) {
+    if (i >= n) {
+      break;
+    }
+    float2 a = composite->polygon[i].xy;
+    float2 b = composite->polygon[(i + 1) % n].xy;
+    float2 ab = b - a;
+    float t = clamp(dot(position - a, ab) / max(dot(ab, ab), 1e-9), 0., 1.);
+    min_dist = min(min_dist, length(position - (a + ab * t)));
+    float is_left = (b.x - a.x) * (position.y - a.y) - (position.x - a.x) * (b.y - a.y);
+    if (a.y <= position.y) {
+      if (b.y > position.y && is_left > 0.) {
+        winding++;
+      }
+    } else {
+      if (b.y <= position.y && is_left < 0.) {
+        winding--;
+      }
+    }
+    if ((a.y > position.y) != (b.y > position.y)) {
+      float x_intersect = a.x + (position.y - a.y) * (b.x - a.x) / (b.y - a.y);
+      if (position.x < x_intersect) {
+        crossings++;
+      }
+    }
+  }
+  bool inside = composite->clip_kind.z > 0.5 ? (crossings % 2 == 1) : (winding != 0);
+  float signed_dist = inside ? -min_dist : min_dist;
+  return saturate(0.5 - signed_dist);
+}
+
+float group_mask_stop_value(constant GroupComposite *composite, uint i) {
+  float4 c = composite->mask_stops[i];
+  float luminance = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  return composite->mask_dir.w > 0.5 ? c.a * luminance : c.a;
+}
+
+// The `mask-image` gradient's alpha at `position`, in the group's own pixels.
+float group_mask_alpha(constant GroupComposite *composite, float2 position) {
+  float2 bounds_size = composite->mask_bounds.zw;
+  if (bounds_size.x <= 0. || bounds_size.y <= 0.) {
+    return 1.;
+  }
+  uint n = uint(composite->mask_dir.z + 0.5);
+  if (n < 2) {
+    return 1.;
+  }
+  float2 direction = composite->mask_dir.xy;
+  float line = fabs(bounds_size.x * direction.x) + fabs(bounds_size.y * direction.y);
+  float2 center = composite->mask_bounds.xy + bounds_size * 0.5;
+  float t = clamp(dot(position - center, direction) / max(line, 1e-6) + 0.5,
+                  composite->mask_positions[0].x, composite->mask_positions[n - 1].x);
+  uint i = 0;
+  while (i + 1 < n && t > composite->mask_positions[i + 1].x) {
+    i++;
+  }
+  if (i + 1 >= n) {
+    return group_mask_stop_value(composite, n - 1);
+  }
+  float a = composite->mask_positions[i].x;
+  float b = composite->mask_positions[i + 1].x;
+  float s = clamp((t - a) / max(b - a, 1e-6), 0., 1.);
+  return mix(group_mask_stop_value(composite, i), group_mask_stop_value(composite, i + 1), s);
+}
 
 // gpuijs patch: a group's premultiplied pixels, recolored by CSS `filter`'s color matrix (which
 // works on unpremultiplied color) and scaled by the group's opacity. Linear filtering keeps a
-// scaled group smooth and is exact at scale 1, where texels and pixels line up.
+// scaled group smooth and is exact at scale 1, where texels and pixels line up. The second
+// texture (slot 5) is what a blended group composites over, copied before compositing.
 fragment float4 group_sprite_fragment(
   PathSpriteVertexOutput input [[stage_in]],
   texture2d<float> group_texture [[texture(SpriteInputIndex_AtlasTexture)]],
+  texture2d<float> dst_texture [[texture(5)]],
   constant GroupComposite *composite [[buffer(SpriteInputIndex_AtlasTextureSize)]]
 ) {
   constexpr sampler group_texture_sampler(mag_filter::linear, min_filter::linear);
@@ -918,7 +1110,23 @@ fragment float4 group_sprite_fragment(
     dot(composite->rows[2], color),
     dot(composite->rows[3], color)
   ) + composite->offset);
-  return float4(out.rgb * out.a, out.a) * composite->opacity;
+  // `clip-path`/`mask-image` are evaluated in the group's own pixels, so a transform
+  // moves the clipped result with the group.
+  float2 local = input.texture_coords * composite->viewport_size;
+  float coverage = group_clip_coverage(composite, local) * group_mask_alpha(composite, local);
+  float scale = composite->opacity * coverage;
+  float src_a = out.a * scale;
+  int blend_id = int(composite->clip_kind.w + 0.5);
+  if (blend_id == 0) {
+    return float4(out.rgb * out.a * scale, src_a);
+  }
+  float4 dst = dst_texture.sample(group_texture_sampler, input.position.xy / composite->viewport_size);
+  float3 cb = dst.a > 0. ? dst.rgb / dst.a : float3(0.);
+  float3 blended = group_blend_color(blend_id, cb, out.rgb);
+  float3 co = src_a * (1. - dst.a) * out.rgb + src_a * dst.a * blended
+      + (1. - src_a) * dst.a * cb;
+  float ao = src_a + dst.a * (1. - src_a);
+  return float4(co, ao);
 }
 
 struct SurfaceVertexOutput {

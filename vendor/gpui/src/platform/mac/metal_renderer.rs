@@ -105,6 +105,9 @@ pub(crate) struct MetalRenderer {
     path_sprites_pipeline_state: metal::RenderPipelineState,
     /// gpuijs patch: composites an opacity group's offscreen pixels onto the drawable.
     group_sprites_pipeline_state: metal::RenderPipelineState,
+    /// gpuijs patch: a blended group's composite replaces its texels (the shader blends
+    /// with a copy of the target made just before).
+    group_blend_pipeline_state: metal::RenderPipelineState,
     shadows_pipeline_state: metal::RenderPipelineState,
     quads_pipeline_state: metal::RenderPipelineState,
     underlines_pipeline_state: metal::RenderPipelineState,
@@ -127,6 +130,8 @@ pub(crate) struct MetalRenderer {
     backdrop_composite_pipeline_state: metal::RenderPipelineState,
     /// gpuijs patch: two half-viewport textures the blur passes ping-pong between.
     backdrop_textures: Vec<metal::Texture>,
+    /// gpuijs patch: a viewport-sized copy of a blend composite's target.
+    blend_textures: Vec<metal::Texture>,
 }
 
 #[repr(C)]
@@ -224,6 +229,15 @@ impl MetalRenderer {
             "group_sprite_fragment",
             MTLPixelFormat::BGRA8Unorm,
         );
+        // gpuijs patch: the blended composite writes its blended texels back as-is.
+        let group_blend_pipeline_state = build_group_blend_pipeline_state(
+            &device,
+            &library,
+            "group_blend",
+            "group_sprite_vertex",
+            "group_sprite_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+        );
         let backdrop_pipeline_state = |label, fragment_fn_name, blend_color| {
             build_backdrop_pipeline_state(&device, &library, label, fragment_fn_name, blend_color)
         };
@@ -295,6 +309,7 @@ impl MetalRenderer {
             paths_rasterization_pipeline_state,
             path_sprites_pipeline_state,
             group_sprites_pipeline_state,
+            group_blend_pipeline_state,
             shadows_pipeline_state,
             quads_pipeline_state,
             underlines_pipeline_state,
@@ -313,6 +328,7 @@ impl MetalRenderer {
             backdrop_blur_pipeline_state,
             backdrop_composite_pipeline_state,
             backdrop_textures: Vec::new(),
+            blend_textures: Vec::new(),
         }
     }
 
@@ -361,6 +377,7 @@ impl MetalRenderer {
             self.path_intermediate_msaa_texture = None;
             self.group_textures.clear();
             self.backdrop_textures.clear();
+            self.blend_textures.clear();
             return;
         }
 
@@ -374,6 +391,8 @@ impl MetalRenderer {
         self.group_textures = (0..MAX_GROUP_DEPTH)
             .map(|_| self.device.new_texture(&texture_descriptor))
             .collect();
+        // gpuijs patch: where a blend composite's target is copied before compositing.
+        self.blend_textures = vec![self.device.new_texture(&texture_descriptor)];
         // gpuijs patch: the blur starts at half size; only the GPU touches these.
         let backdrop_descriptor = metal::TextureDescriptor::new();
         backdrop_descriptor.set_width((size.width.0 as u64).div_ceil(2));
@@ -413,8 +432,8 @@ impl MetalRenderer {
             (viewport_size.height.ceil() as i32).into(),
         );
         // gpuijs patch: a backdrop blur reads the drawable; other frames keep it write-only, which
-        // lets the GPU skip work.
-        let readable = !scene.backdrops.is_empty();
+        // lets the GPU skip work. A blended group reads it too (its copy is sampled).
+        let readable = !scene.backdrops.is_empty() || scene.has_blended_groups();
         if layer.framebuffer_only() == readable {
             layer.set_framebuffer_only(!readable);
         }
@@ -871,17 +890,73 @@ impl MetalRenderer {
             self.draw_backdrop(&blur, pixels, viewport_size, command_buffer);
         }
         let [r, g, b, a] = filter.matrix;
+        // gpuijs patch: a blended group reads what is below it: copy the target into the
+        // blend scratch texture first (1:1 through the backdrop downsample pass, as
+        // `draw_backdrop`'s passes run), then composite with the replacing pipeline.
+        let blended = effect.blend != crate::BlendMode::Normal && !self.blend_textures.is_empty();
+        if blended {
+            let scratch = &self.blend_textures[0];
+            let (w, h) = (viewport_size.width.0 as f32, viewport_size.height.0 as f32);
+            let pass = BackdropPass {
+                dst_origin: [0., 0.],
+                dst_size: [w, h],
+                target_size: [w, h],
+                src_origin: [0., 0.],
+                src_size: [w, h],
+                src_texture_size: [w, h],
+                scale: [1., 1.],
+                direction: [0., 0.],
+                bounds_origin: [0., 0.],
+                bounds_size: [w, h],
+                radii_top: [0., 0.],
+                radii_bottom: [0., 0.],
+                sigma: 0.,
+                padding: 0.,
+            };
+            let encoder =
+                new_command_encoder(command_buffer, scratch, viewport_size, |attachment| {
+                    attachment.set_load_action(metal::MTLLoadAction::DontCare);
+                });
+            encoder.set_render_pipeline_state(&self.backdrop_downsample_pipeline_state);
+            encoder.set_vertex_buffer(0, Some(&self.unit_vertices), 0);
+            let bytes = mem::size_of::<BackdropPass>() as u64;
+            encoder.set_vertex_bytes(1, bytes, &pass as *const BackdropPass as *const c_void);
+            encoder.set_fragment_bytes(1, bytes, &pass as *const BackdropPass as *const c_void);
+            encoder.set_fragment_texture(0, Some(target));
+            encoder.draw_primitives(metal::MTLPrimitiveType::Triangle, 0, 6);
+            encoder.end_encoding();
+        }
+        let (mut clip_kind, clip_center, clip_radii, polygon, mask_bounds, mask_dir, mask_stops, mask_positions) =
+            group_shape_params(&effect);
+        if !blended {
+            // No scratch copy to blend with (not sized yet): composite over instead.
+            clip_kind[3] = 0.;
+        }
         let composite = GroupComposite {
             rows: [r, g, b, a].map(|row| [row[0], row[1], row[2], row[3]]),
             offset: [r[4], g[4], b[4], a[4]],
             opacity: effect.opacity,
             pad: [0.; 3],
+            clip_kind,
+            clip_center,
+            clip_radii,
+            polygon,
+            mask_bounds,
+            mask_dir,
+            mask_stops,
+            mask_positions,
+            viewport_size: [viewport_size.width.0 as f32, viewport_size.height.0 as f32],
+            pad2: [0.; 2],
         };
         let command_encoder =
             new_command_encoder(command_buffer, target, viewport_size, |attachment| {
                 attachment.set_load_action(metal::MTLLoadAction::Load);
             });
-        command_encoder.set_render_pipeline_state(&self.group_sprites_pipeline_state);
+        command_encoder.set_render_pipeline_state(if blended {
+            &self.group_blend_pipeline_state
+        } else {
+            &self.group_sprites_pipeline_state
+        });
         command_encoder.set_vertex_buffer(
             SpriteInputIndex::Vertices as u64,
             Some(&self.unit_vertices),
@@ -898,6 +973,13 @@ impl MetalRenderer {
             &viewport_size as *const Size<DevicePixels> as *const _,
         );
         command_encoder.set_fragment_texture(SpriteInputIndex::AtlasTexture as u64, Some(pixels));
+        // gpuijs patch: texture slot 5 is what a blended group composites over (the group
+        // texture itself when not blending, where the shader never samples it).
+        if blended {
+            command_encoder.set_fragment_texture(5, Some(&self.blend_textures[0]));
+        } else {
+            command_encoder.set_fragment_texture(5, Some(pixels));
+        }
         command_encoder.set_fragment_bytes(
             SpriteInputIndex::AtlasTextureSize as u64,
             mem::size_of::<GroupComposite>() as u64,
@@ -1525,6 +1607,95 @@ struct GroupComposite {
     offset: [f32; 4],
     opacity: f32,
     pad: [f32; 3],
+    // gpuijs patch: `clip_kind`/`clip_center`/`clip_radii`/`polygon`/`mask_*` in shaders.metal.
+    clip_kind: [f32; 4],
+    clip_center: [f32; 4],
+    clip_radii: [f32; 4],
+    polygon: [[f32; 4]; 32],
+    mask_bounds: [f32; 4],
+    mask_dir: [f32; 4],
+    mask_stops: [[f32; 4]; 8],
+    mask_positions: [[f32; 4]; 8],
+    viewport_size: [f32; 2],
+    pad2: [f32; 2],
+}
+
+/// gpuijs patch: a group's `clip-path`/`mask-image`/`mix-blend-mode` as the group shader's
+/// uniform arrays (kinds and blend ids as in shaders.metal).
+#[allow(clippy::type_complexity)]
+fn group_shape_params(
+    effect: &GroupEffect,
+) -> (
+    [f32; 4],
+    [f32; 4],
+    [f32; 4],
+    [[f32; 4]; 32],
+    [f32; 4],
+    [f32; 4],
+    [[f32; 4]; 8],
+    [[f32; 4]; 8],
+) {
+    use crate::scene::GroupClip;
+    let mut kind = [0f32, 0.0, 0.0, effect.blend.id()];
+    let mut center = [0f32; 4];
+    let mut radii = [0f32; 4];
+    let mut polygon = [[0f32; 4]; 32];
+    match &effect.clip {
+        None => {}
+        Some(GroupClip::Ellipse { center: c, radii: r }) => {
+            kind[0] = 1.;
+            center = [c[0], c[1], r[0], r[1]];
+        }
+        Some(GroupClip::Polygon { points, evenodd }) => {
+            kind[0] = 2.;
+            kind[1] = points.len() as f32;
+            kind[2] = if *evenodd { 1. } else { 0. };
+            for (slot, p) in polygon.iter_mut().zip(points) {
+                *slot = [p[0], p[1], 0., 0.];
+            }
+        }
+        Some(GroupClip::Inset { bounds, radii: r }) => {
+            kind[0] = 3.;
+            center = [
+                bounds.origin.x.0,
+                bounds.origin.y.0,
+                bounds.size.width.0,
+                bounds.size.height.0,
+            ];
+            radii = [r.top_left.0, r.top_right.0, r.bottom_right.0, r.bottom_left.0];
+        }
+    }
+    let (mask_bounds, mask_dir, mask_stops, mask_positions) = match &effect.mask {
+        None => ([0f32; 4], [0f32; 4], [[0f32; 4]; 8], [[0f32; 4]; 8]),
+        Some(mask) => {
+            let radians = mask.angle.to_radians();
+            let mut stops = [[0f32; 4]; 8];
+            let mut positions = [[0f32; 4]; 8];
+            for (i, stop) in mask.stops.iter().enumerate() {
+                stops[i] = stop.color;
+                positions[i] = [stop.at, 0., 0., 0.];
+            }
+            (
+                [
+                    mask.bounds.origin.x.0,
+                    mask.bounds.origin.y.0,
+                    mask.bounds.size.width.0,
+                    mask.bounds.size.height.0,
+                ],
+                [
+                    radians.sin(),
+                    -radians.cos(),
+                    mask.stops.len() as f32,
+                    if mask.luminance { 1. } else { 0. },
+                ],
+                stops,
+                positions,
+            )
+        }
+    };
+    (
+        kind, center, radii, polygon, mask_bounds, mask_dir, mask_stops, mask_positions,
+    )
 }
 
 /// gpuijs patch: one `backdrop-filter: blur()` pass's parameters; `BackdropPass` in shaders.metal.
@@ -1703,6 +1874,36 @@ fn build_path_sprite_pipeline_state(
     // gpuijs patch: alpha composites "over" (was additive), so an opacity group's offscreen
     // alpha is its coverage; an opaque drawable stays opaque either way.
     color_attachment.set_destination_alpha_blend_factor(metal::MTLBlendFactor::OneMinusSourceAlpha);
+
+    device
+        .new_render_pipeline_state(&descriptor)
+        .expect("could not create render pipeline state")
+}
+
+/// gpuijs patch: a blended group's composite: the shader blends with the copied target
+/// itself, so the pipeline replaces texels instead of blending them.
+fn build_group_blend_pipeline_state(
+    device: &metal::DeviceRef,
+    library: &metal::LibraryRef,
+    label: &str,
+    vertex_fn_name: &str,
+    fragment_fn_name: &str,
+    pixel_format: metal::MTLPixelFormat,
+) -> metal::RenderPipelineState {
+    let vertex_fn = library
+        .get_function(vertex_fn_name, None)
+        .expect("error locating vertex function");
+    let fragment_fn = library
+        .get_function(fragment_fn_name, None)
+        .expect("error locating fragment function");
+
+    let descriptor = metal::RenderPipelineDescriptor::new();
+    descriptor.set_label(label);
+    descriptor.set_vertex_function(Some(vertex_fn.as_ref()));
+    descriptor.set_fragment_function(Some(fragment_fn.as_ref()));
+    let color_attachment = descriptor.color_attachments().object_at(0).unwrap();
+    color_attachment.set_pixel_format(pixel_format);
+    color_attachment.set_blending_enabled(false);
 
     device
         .new_render_pipeline_state(&descriptor)

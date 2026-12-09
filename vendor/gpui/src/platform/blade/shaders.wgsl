@@ -1388,6 +1388,11 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
 
 // --- group compositing (gpuijs patch) --- //
 
+// gpuijs patch: where a blended group reads what is below it (a copy of the target made
+// before compositing; the plain group pipeline binds the group texture itself, unused).
+var t_dst: texture_2d<f32>;
+var s_dst: sampler;
+
 // A group's pixels, drawn offscreen, are composited once with the group's effect: the
 // transform places them, the color matrix applies CSS `filter`, and the opacity scales alpha.
 // All fields vec4-sized so the Rust and uniform layouts agree.
@@ -1403,6 +1408,23 @@ struct GroupSpriteParams {
     // then corner radii (top left, top right, bottom right, bottom left)
     mask_origin_size: vec4<f32>,
     mask_radii: vec4<f32>,
+    // gpuijs patch: CSS `clip-path`/`mix-blend-mode`: shape kind (0 none, 1 ellipse,
+    // 2 polygon, 3 inset), polygon point count, evenodd flag, blend id (0 normal, else
+    // BlendMode's order in style.rs).
+    clip_kind: vec4<f32>,
+    // Ellipse: center xy, radii xy. Inset: bounds origin xy, size xy.
+    clip_center: vec4<f32>,
+    // Inset: corner radii (top left, top right, bottom right, bottom left).
+    clip_radii: vec4<f32>,
+    // Polygon vertices xy.
+    polygon: array<vec4<f32>, 32>,
+    // gpuijs patch: CSS `mask-image` gradient: bounds origin xy, size xy (0 = no mask).
+    mask_bounds: vec4<f32>,
+    // Direction xy, stop count z, luminance flag w.
+    mask_dir: vec4<f32>,
+    // Stop colors rgba (unpremultiplied), positions in mask_positions[i].x.
+    mask_stops: array<vec4<f32>, 8>,
+    mask_positions: array<vec4<f32>, 8>,
 }
 var<uniform> group_locals: GroupSpriteParams;
 
@@ -1426,6 +1448,188 @@ fn vs_group_sprite(@builtin(vertex_index) vertex_id: u32) -> GroupSpriteVarying 
     out.position = to_device_position_transformed(unit_vertex, viewport, transform);
     out.texture_coords = unit_vertex;
     return out;
+}
+
+// gpuijs patch: coverage (0..1, antialiased at the edge) of the group's `clip-path` shape
+// at `position`, in the group's own (pre-transform) pixels.
+fn group_clip_coverage(position: vec2<f32>) -> f32 {
+    let kind = u32(group_locals.clip_kind.x + 0.5);
+    if (kind == 0u) {
+        return 1.0;
+    }
+    if (kind == 1u) {
+        // Ellipse: the boundary is exact; the distance is scaled by the mean radius, as
+        // `quarter_ellipse_sdf` does, so only the antialias width is approximate.
+        let radii = group_locals.clip_center.zw;
+        if (radii.x <= 0.0 || radii.y <= 0.0) {
+            return 0.0;
+        }
+        let q = (position - group_locals.clip_center.xy) / radii;
+        let sdf = (length(q) - 1.0) * (radii.x + radii.y) * 0.5;
+        return saturate(0.5 - sdf);
+    }
+    if (kind == 3u) {
+        var bounds: Bounds;
+        bounds.origin = group_locals.clip_center.xy;
+        bounds.size = group_locals.clip_center.zw;
+        var radii: Corners;
+        radii.top_left = group_locals.clip_radii.x;
+        radii.top_right = group_locals.clip_radii.y;
+        radii.bottom_right = group_locals.clip_radii.z;
+        radii.bottom_left = group_locals.clip_radii.w;
+        return saturate(0.5 - quad_sdf(position, bounds, radii));
+    }
+    // Polygon: inside by winding (or even-odd crossings), signed distance to the nearest
+    // edge antialiases the boundary.
+    let n = u32(group_locals.clip_kind.y + 0.5);
+    var winding = 0;
+    var crossings = 0;
+    var min_dist = 1e9;
+    for (var i = 0u; i < 32u; i++) {
+        if (i >= n) {
+            break;
+        }
+        let a = group_locals.polygon[i].xy;
+        let b = group_locals.polygon[(i + 1u) % n].xy;
+        let ab = b - a;
+        let t = clamp(dot(position - a, ab) / max(dot(ab, ab), 1e-9), 0.0, 1.0);
+        min_dist = min(min_dist, length(position - (a + ab * t)));
+        let is_left = (b.x - a.x) * (position.y - a.y) - (position.x - a.x) * (b.y - a.y);
+        if (a.y <= position.y) {
+            if (b.y > position.y && is_left > 0.0) {
+                winding++;
+            }
+        } else {
+            if (b.y <= position.y && is_left < 0.0) {
+                winding--;
+            }
+        }
+        if ((a.y > position.y) != (b.y > position.y)) {
+            let x_intersect = a.x + (position.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if (position.x < x_intersect) {
+                crossings++;
+            }
+        }
+    }
+    let inside = select(winding != 0, (crossings % 2) == 1, group_locals.clip_kind.z > 0.5);
+    let signed_dist = select(min_dist, -min_dist, inside);
+    return saturate(0.5 - signed_dist);
+}
+
+// gpuijs patch: one mask stop's value: its alpha, or luminance times alpha.
+fn group_mask_stop_value(i: u32) -> f32 {
+    let c = group_locals.mask_stops[i];
+    let luminance = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    return select(c.a, c.a * luminance, group_locals.mask_dir.w > 0.5);
+}
+
+// gpuijs patch: the `mask-image` gradient's alpha at `position`, in the group's own pixels.
+fn group_mask_alpha(position: vec2<f32>) -> f32 {
+    let bounds_size = group_locals.mask_bounds.zw;
+    if (bounds_size.x <= 0.0 || bounds_size.y <= 0.0) {
+        return 1.0;
+    }
+    let n = u32(group_locals.mask_dir.z + 0.5);
+    if (n < 2u) {
+        return 1.0;
+    }
+    let direction = group_locals.mask_dir.xy;
+    let line = abs(bounds_size.x * direction.x) + abs(bounds_size.y * direction.y);
+    let center = group_locals.mask_bounds.xy + bounds_size * 0.5;
+    let t = clamp(dot(position - center, direction) / max(line, 1e-6) + 0.5,
+        group_locals.mask_positions[0].x, group_locals.mask_positions[n - 1u].x);
+    var i = 0u;
+    while (i + 1u < n && t > group_locals.mask_positions[i + 1u].x) {
+        i++;
+    }
+    if (i + 1u >= n) {
+        return group_mask_stop_value(n - 1u);
+    }
+    let a = group_locals.mask_positions[i].x;
+    let b = group_locals.mask_positions[i + 1u].x;
+    let s = clamp((t - a) / max(b - a, 1e-6), 0.0, 1.0);
+    return mix(group_mask_stop_value(i), group_mask_stop_value(i + 1u), s);
+}
+
+// gpuijs patch: W3C compositing separable blend on one channel.
+fn group_blend_channel(mode: u32, cb: f32, cs: f32) -> f32 {
+    switch (mode) {
+        case 1u: { return cb * cs; }
+        case 2u: { return 1.0 - (1.0 - cb) * (1.0 - cs); }
+        case 3u: {
+            if (cb <= 0.5) { return 2.0 * cb * cs; }
+            return 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs);
+        }
+        case 4u: { return min(cb, cs); }
+        case 5u: { return max(cb, cs); }
+        case 6u: { return select(min(1.0, cb / max(1.0 - cs, 1e-6)), 1.0, cs >= 1.0); }
+        case 7u: { return select(1.0 - min(1.0, (1.0 - cb) / max(cs, 1e-6)), 0.0, cb <= 0.0); }
+        case 8u: {
+            if (cs <= 0.5) { return 2.0 * cs * cb; }
+            return 1.0 - 2.0 * (1.0 - cs) * (1.0 - cb);
+        }
+        case 9u: {
+            if (cs <= 0.5) { return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb); }
+            let d = select(sqrt(cb), ((16.0 * cb - 12.0) * cb + 4.0) * cb, cb <= 0.25);
+            return cb + (2.0 * cs - 1.0) * (d - cb);
+        }
+        case 10u: { return abs(cb - cs); }
+        default: { return cb + cs - 2.0 * cb * cs; }
+    }
+}
+
+fn group_lum(c: vec3<f32>) -> f32 {
+    return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b;
+}
+
+fn group_clip_color(c_in: vec3<f32>) -> vec3<f32> {
+    var c = c_in;
+    let l = group_lum(c);
+    let n = min(c.r, min(c.g, c.b));
+    let x = max(c.r, max(c.g, c.b));
+    if (n < 0.0) {
+        c = l + (c - l) * (l / (l - n));
+    }
+    if (x > 1.0) {
+        c = l + (c - l) * ((1.0 - l) / (x - l));
+    }
+    return c;
+}
+
+fn group_set_lum(c_in: vec3<f32>, l: f32) -> vec3<f32> {
+    let d = l - group_lum(c_in);
+    return group_clip_color(c_in + vec3<f32>(d));
+}
+
+fn group_set_sat(c_in: vec3<f32>, s: f32) -> vec3<f32> {
+    let mx = max(c_in.r, max(c_in.g, c_in.b));
+    let mn = min(c_in.r, min(c_in.g, c_in.b));
+    if (mx <= mn) {
+        return vec3<f32>(0.0);
+    }
+    let mid = ((c_in.r + c_in.g + c_in.b) - mx - mn) * s / (mx - mn);
+    var c = vec3<f32>(0.0);
+    if (c_in.r >= mx) { c.r = s; } else if (c_in.r <= mn) { c.r = 0.0; } else { c.r = mid; }
+    if (c_in.g >= mx) { c.g = s; } else if (c_in.g <= mn) { c.g = 0.0; } else { c.g = mid; }
+    if (c_in.b >= mx) { c.b = s; } else if (c_in.b <= mn) { c.b = 0.0; } else { c.b = mid; }
+    return c;
+}
+
+// gpuijs patch: CSS `mix-blend-mode` on unpremultiplied backdrop/source colors.
+fn group_blend(mode: u32, cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
+    if (mode >= 12u) {
+        switch (mode) {
+            case 12u: { return group_set_lum(group_set_sat(cs, max(cb.r, max(cb.g, cb.b)) - min(cb.r, min(cb.g, cb.b))), group_lum(cb)); }
+            case 13u: { return group_set_lum(group_set_sat(cb, max(cs.r, max(cs.g, cs.b)) - min(cs.r, min(cs.g, cs.b))), group_lum(cb)); }
+            case 14u: { return group_set_lum(cs, group_lum(cb)); }
+            default: { return group_set_lum(cb, group_lum(cs)); }
+        }
+    }
+    return vec3<f32>(
+        group_blend_channel(mode, cb.r, cs.r),
+        group_blend_channel(mode, cb.g, cs.g),
+        group_blend_channel(mode, cb.b, cs.b),
+    );
 }
 
 // The group's premultiplied pixels, recolored by CSS `filter`'s color matrix (which works on
@@ -1456,11 +1660,35 @@ fn fs_group_sprite(input: GroupSpriteVarying) -> @location(0) vec4<f32> {
         dot(group_locals.rows[3], color),
     ) + group_locals.offset;
     let clamped = saturate(recolored);
+    // gpuijs patch: `clip-path` and `mask-image` are evaluated in the group's own pixels
+    // (its texture space), so a transform moves the clipped result with the group.
+    let local = input.texture_coords * globals.viewport_size;
+    let coverage = group_clip_coverage(local) * group_mask_alpha(local);
     // The blend multiplies rgb by alpha itself unless the surface is premultiplied, as
     // `mask_color` does: scaling here too would apply the alpha twice.
-    let alpha = clamped.a * group_locals.translation_opacity.z;
-    let rgb_scale = select(1.0, alpha, globals.premultiplied_alpha != 0u);
-    return vec4<f32>(clamped.rgb * rgb_scale, alpha);
+    let alpha = clamped.a * group_locals.translation_opacity.z * coverage;
+    let blend_id = u32(group_locals.clip_kind.w + 0.5);
+    if (blend_id == 0u) {
+        let rgb_scale = select(1.0, alpha, globals.premultiplied_alpha != 0u);
+        return vec4<f32>(clamped.rgb * rgb_scale, alpha);
+    }
+    // gpuijs patch: `mix-blend-mode`: blend with what is below the group (copied into
+    // `t_dst` before compositing), written back with a replacing pipeline as the W3C
+    // formula over unpremultiplied colors.
+    let premultiplied = globals.premultiplied_alpha != 0u;
+    let dst = textureSample(t_dst, s_dst, input.position.xy / globals.viewport_size);
+    var cb = dst.rgb;
+    if (premultiplied && dst.a > 0.0) {
+        cb = dst.rgb / dst.a;
+    }
+    let blended = group_blend(blend_id, cb, clamped.rgb);
+    let co = alpha * (1.0 - dst.a) * clamped.rgb + alpha * dst.a * blended
+        + (1.0 - alpha) * dst.a * cb;
+    let ao = alpha + dst.a * (1.0 - alpha);
+    if (premultiplied) {
+        return vec4<f32>(co, ao);
+    }
+    return vec4<f32>(select(vec3<f32>(0.0), co / max(ao, 1e-6), ao > 0.0), ao);
 }
 
 // --- backdrop blur (gpuijs patch) --- //

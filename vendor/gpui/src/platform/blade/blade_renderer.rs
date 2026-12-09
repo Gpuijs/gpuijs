@@ -113,6 +113,15 @@ struct GroupSpriteParams {
     // origin/size, then corner radii (top left, top right, bottom right, bottom left).
     mask_origin_size: [f32; 4],
     mask_radii: [f32; 4],
+    // gpuijs patch: `clip_kind`/`clip_center`/`clip_radii`/`polygon`/`mask_*` in shaders.wgsl.
+    clip_kind: [f32; 4],
+    clip_center: [f32; 4],
+    clip_radii: [f32; 4],
+    polygon: [[f32; 4]; 32],
+    mask_bounds: [f32; 4],
+    mask_dir: [f32; 4],
+    mask_stops: [[f32; 4]; 8],
+    mask_positions: [[f32; 4]; 8],
 }
 
 #[derive(blade_macros::ShaderData)]
@@ -121,6 +130,88 @@ struct ShaderGroupSpritesData {
     group_locals: GroupSpriteParams,
     t_sprite: gpu::TextureView,
     s_sprite: gpu::Sampler,
+    // gpuijs patch: what a blended group composites over (see `composite_group`).
+    t_dst: gpu::TextureView,
+    s_dst: gpu::Sampler,
+}
+
+/// gpuijs patch: a group's `clip-path`/`mask-image`/`mix-blend-mode` as the group shader's
+/// uniform arrays (kinds and blend ids as in shaders.wgsl).
+#[allow(clippy::type_complexity)]
+fn group_shape_params(
+    effect: &GroupEffect,
+) -> (
+    [f32; 4],
+    [f32; 4],
+    [f32; 4],
+    [[f32; 4]; 32],
+    [f32; 4],
+    [f32; 4],
+    [[f32; 4]; 8],
+    [[f32; 4]; 8],
+) {
+    use crate::scene::GroupClip;
+    let mut kind = [0f32, 0.0, 0.0, effect.blend.id()];
+    let mut center = [0f32; 4];
+    let mut radii = [0f32; 4];
+    let mut polygon = [[0f32; 4]; 32];
+    match &effect.clip {
+        None => {}
+        Some(GroupClip::Ellipse { center: c, radii: r }) => {
+            kind[0] = 1.;
+            center = [c[0], c[1], r[0], r[1]];
+        }
+        Some(GroupClip::Polygon { points, evenodd }) => {
+            kind[0] = 2.;
+            kind[1] = points.len() as f32;
+            kind[2] = if *evenodd { 1. } else { 0. };
+            for (slot, p) in polygon.iter_mut().zip(points) {
+                *slot = [p[0], p[1], 0., 0.];
+            }
+        }
+        Some(GroupClip::Inset { bounds, radii: r }) => {
+            kind[0] = 3.;
+            center = [
+                bounds.origin.x.0,
+                bounds.origin.y.0,
+                bounds.size.width.0,
+                bounds.size.height.0,
+            ];
+            radii = [r.top_left.0, r.top_right.0, r.bottom_right.0, r.bottom_left.0];
+        }
+    }
+    let (mask_bounds, mask_dir, mask_stops, mask_positions) =
+        match &effect.mask {
+            None => ([0f32; 4], [0f32; 4], [[0f32; 4]; 8], [[0f32; 4]; 8]),
+            Some(mask) => {
+                let radians = mask.angle.to_radians();
+                let mut stops = [[0f32; 4]; 8];
+                let mut positions = [[0f32; 4]; 8];
+                for (i, stop) in mask.stops.iter().enumerate() {
+                    stops[i] = stop.color;
+                    positions[i] = [stop.at, 0., 0., 0.];
+                }
+                (
+                    [
+                        mask.bounds.origin.x.0,
+                        mask.bounds.origin.y.0,
+                        mask.bounds.size.width.0,
+                        mask.bounds.size.height.0,
+                    ],
+                    [
+                        radians.sin(),
+                        -radians.cos(),
+                        mask.stops.len() as f32,
+                        if mask.luminance { 1. } else { 0. },
+                    ],
+                    stops,
+                    positions,
+                )
+            }
+        };
+    (
+        kind, center, radii, polygon, mask_bounds, mask_dir, mask_stops, mask_positions,
+    )
 }
 
 // gpuijs patch: `BackdropPass` in shaders.wgsl. One pass of a backdrop blur: the rectangle of
@@ -272,6 +363,9 @@ struct BladePipelines {
     poly_sprites: gpu::RenderPipeline,
     surfaces: gpu::RenderPipeline,
     groups: gpu::RenderPipeline,
+    /// gpuijs patch: a blended group's composite replaces its texels (the shader blends
+    /// with the copied target itself).
+    groups_blend: gpu::RenderPipeline,
     backdrop_downsample: gpu::RenderPipeline,
     backdrop_blur: gpu::RenderPipeline,
     backdrop_composite: gpu::RenderPipeline,
@@ -464,6 +558,26 @@ impl BladePipelines {
                 color_targets,
                 multisample_state: gpu::MultisampleState::default(),
             }),
+            // gpuijs patch: a blended group's composite replaces its texels with the
+            // shader's blend against the copied target.
+            groups_blend: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "groups blend",
+                data_layouts: &[&ShaderGroupSpritesData::layout()],
+                vertex: shader.at("vs_group_sprite"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_group_sprite")),
+                color_targets: &[gpu::ColorTargetState {
+                    format: surface_info.format,
+                    blend: Some(gpu::BlendState::REPLACE),
+                    write_mask: gpu::ColorWrites::default(),
+                }],
+                multisample_state: gpu::MultisampleState::default(),
+            }),
             // gpuijs patch: the scratch passes overwrite every texel they read, so no blending;
             // the composite blends the blurred texels in, their alpha premultiplied in-shader.
             backdrop_downsample: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
@@ -529,6 +643,7 @@ impl BladePipelines {
         gpu.destroy_render_pipeline(&mut self.poly_sprites);
         gpu.destroy_render_pipeline(&mut self.surfaces);
         gpu.destroy_render_pipeline(&mut self.groups);
+        gpu.destroy_render_pipeline(&mut self.groups_blend);
         gpu.destroy_render_pipeline(&mut self.backdrop_downsample);
         gpu.destroy_render_pipeline(&mut self.backdrop_blur);
         gpu.destroy_render_pipeline(&mut self.backdrop_composite);
@@ -565,6 +680,9 @@ pub struct BladeRenderer {
     group_textures: Vec<(gpu::Texture, gpu::TextureView)>,
     /// gpuijs patch: the half-size pair a backdrop blur ping-pongs through.
     backdrop_textures: [(gpu::Texture, gpu::TextureView); 2],
+    /// gpuijs patch: a viewport-sized copy of a blend composite's target, made just
+    /// before compositing so the shader can read what is below the group.
+    blend_texture: (gpu::Texture, gpu::TextureView),
 }
 
 /// gpuijs patch: how deep groups may nest and still composite; deeper groups draw uncomposited.
@@ -657,6 +775,13 @@ impl BladeRenderer {
             )
         });
 
+        let blend_texture = create_group_texture(
+            &context.gpu,
+            surface.info().format,
+            config.size.width.max(1),
+            config.size.height.max(1),
+        );
+
         Ok(Self {
             gpu: Arc::clone(&context.gpu),
             surface,
@@ -676,6 +801,7 @@ impl BladeRenderer {
             rendering_parameters,
             group_textures,
             backdrop_textures,
+            blend_texture,
         })
     }
 
@@ -783,6 +909,17 @@ impl BladeRenderer {
                     gpu_size.height.div_ceil(2).max(1),
                 )
             });
+            let (texture, view) = std::mem::replace(
+                &mut self.blend_texture,
+                create_group_texture(
+                    &self.gpu,
+                    self.surface.info().format,
+                    gpu_size.width.max(1),
+                    gpu_size.height.max(1),
+                ),
+            );
+            self.gpu.destroy_texture_view(view);
+            self.gpu.destroy_texture(texture);
         }
     }
 
@@ -916,6 +1053,8 @@ impl BladeRenderer {
             self.gpu.destroy_texture_view(view);
             self.gpu.destroy_texture(texture);
         }
+        self.gpu.destroy_texture_view(self.blend_texture.1);
+        self.gpu.destroy_texture(self.blend_texture.0);
         if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
             self.gpu.destroy_texture(msaa_texture);
         }
@@ -1148,6 +1287,39 @@ impl BladeRenderer {
                 );
             }
         }
+        // gpuijs patch: a blended group reads what is below it: copy the target into the
+        // blend scratch texture first (1:1 through the backdrop downsample pass), then
+        // composite with the replacing blend pipeline.
+        let blend = effect.blend;
+        let (clip_kind, clip_center, clip_radii, polygon, mask_bounds, mask_dir, mask_stops, mask_positions) =
+            group_shape_params(&effect);
+        let blended = blend != crate::BlendMode::Normal;
+        if blended {
+            let (w, h) = (
+                self.surface_config.size.width as f32,
+                self.surface_config.size.height as f32,
+            );
+            let copy = BackdropPass {
+                dst_origin: [0., 0.],
+                dst_size: [w, h],
+                target_size: [w, h],
+                src_origin: [0., 0.],
+                src_size: [w, h],
+                src_texture_size: [w, h],
+                scale: [1., 1.],
+                ..BackdropPass::default()
+            };
+            run_backdrop_pass(
+                &mut self.command_encoder,
+                self.atlas_sampler,
+                &self.pipelines.backdrop_downsample,
+                &copy,
+                target,
+                self.blend_texture.1,
+                false,
+                globals,
+            );
+        }
         let [r, g, b, a] = filter.matrix;
         let group_locals = GroupSpriteParams {
             rotation_scale: [
@@ -1181,6 +1353,14 @@ impl BladeRenderer {
                 effect.content_mask.corner_radii.bottom_right.0,
                 effect.content_mask.corner_radii.bottom_left.0,
             ],
+            clip_kind,
+            clip_center,
+            clip_radii,
+            polygon,
+            mask_bounds,
+            mask_dir,
+            mask_stops,
+            mask_positions,
         };
         let mut pass = self.command_encoder.render(
             "group composite",
@@ -1193,7 +1373,11 @@ impl BladeRenderer {
                 depth_stencil: None,
             },
         );
-        let mut encoder = pass.with(&self.pipelines.groups);
+        let mut encoder = pass.with(if blended {
+            &self.pipelines.groups_blend
+        } else {
+            &self.pipelines.groups
+        });
         encoder.bind(
             0,
             &ShaderGroupSpritesData {
@@ -1201,6 +1385,9 @@ impl BladeRenderer {
                 group_locals,
                 t_sprite: src_view,
                 s_sprite: self.atlas_sampler,
+                // Unused unless blended; bound either way so the layout is one.
+                t_dst: if blended { self.blend_texture.1 } else { src_view },
+                s_dst: self.atlas_sampler,
             },
         );
         encoder.draw(0, 4, 0, 1);
@@ -1223,6 +1410,7 @@ impl BladeRenderer {
         for (texture, _) in self.backdrop_textures.iter().copied() {
             self.command_encoder.init_texture(texture);
         }
+        self.command_encoder.init_texture(self.blend_texture.0);
 
         let globals = GlobalParams {
             viewport_size: [
