@@ -41,7 +41,7 @@ gpuijs/
 │       ├── markup.js       small HTML/SVG parser (innerHTML, svg?react)
 │       ├── svgr.js         *.svg?react components
 │       ├── css-imports.js  CSS import order from the bundle's metafile
-│       ├── storage.js      localStorage
+│       ├── storage.js      localStorage and sessionStorage
 │       ├── style.js        React style objects → CSS text
 │       └── text.js         measureText
 ├── vendor/

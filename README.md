@@ -61,7 +61,7 @@ async function open() {
 // on a contextmenu event: Menu.buildFromTemplate([...]).popup()
 ```
 
-- **`Window`:** `setTitle`, `minimize`, `maximize`, `unmaximize`, `isMaximized`, `setFullScreen`, `show`, `hide`, `close`, `destroy`, `focus`, `isFocused`, `setAlwaysOnTop`, `getBounds`, `setBounds`, `getPosition`, `setPosition`, `getSize`, `setSize`. Events: `ready-to-show`, `focus`, `blur`, `resize`, `maximize`, `enter-full-screen`, `close`, `closed`.
+- **`Window`:** `setTitle`, `minimize`, `restore`, `isMinimized`, `maximize`, `unmaximize`, `isMaximized`, `setFullScreen`, `isFullScreen`, `show`, `hide`, `isVisible`, `close`, `destroy`, `isDestroyed`, `focus`, `isFocused`, `setAlwaysOnTop`, `isAlwaysOnTop`, `getBounds`, `setBounds`, `getPosition`, `setPosition`, `getSize`, `setSize`. Events: `ready-to-show`, `focus`, `blur`, `resize`, `move`, `maximize`, `unmaximize`, `minimize`, `restore`, `enter-full-screen`, `leave-full-screen`, `show`, `hide`, `close`, `closed`.
 - **`MenuItem`:** `label`, `type` (`normal`, `separator`, `submenu`, `checkbox`, `radio`), `role`, `accelerator`, `enabled`, `visible`, `checked`, `click`.
 - **`dialog`:** `showOpenDialog`, `showSaveDialog`, `showMessageBox`.
 

@@ -24,8 +24,9 @@ use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
 use crate::{
     Action, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, DisplayId,
-    ForegroundExecutor, Keymap, LinuxDispatcher, Menu, MenuItem, OwnedMenu, PathPromptOptions,
-    Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper,
+    ForegroundExecutor, Keymap, LinuxDispatcher, Menu, MenuItem, NewPathPromptOptions, OwnedMenu,
+    PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout,
+    PlatformKeyboardMapper,
     PlatformTextSystem, PlatformWindow, Point, Result, Task, WindowAppearance, WindowParams, px,
 };
 
@@ -42,6 +43,20 @@ pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
 #[cfg(any(feature = "wayland", feature = "x11"))]
 const FILE_PICKER_PORTAL_MISSING: &str =
     "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
+
+/// gpuijs patch: the extensions a panel accepts as the one glob filter the FileChooser portal
+/// takes (`*.ext` per extension); `None` accepts everything.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn portal_file_filter(file_types: &[String]) -> Option<ashpd::desktop::file_chooser::FileFilter> {
+    if file_types.is_empty() {
+        return None;
+    }
+    let mut filter = ashpd::desktop::file_chooser::FileFilter::new("Files");
+    for extension in file_types {
+        filter = filter.glob(&format!("*.{extension}"));
+    }
+    Some(filter)
+}
 
 pub trait LinuxClient {
     fn compositor_name(&self) -> &'static str;
@@ -313,22 +328,49 @@ impl<P: LinuxClient + 'static> Platform for P {
         #[cfg(any(feature = "wayland", feature = "x11"))]
         self.foreground_executor()
             .spawn(async move {
-                let title = if options.directories {
+                let PathPromptOptions {
+                    directories,
+                    multiple,
+                    prompt,
+                    file_types,
+                    initial_directory,
+                    title,
+                    ..
+                } = options;
+                // gpuijs patch: the caller's title and starting folder, and the file-type
+                // filters the portal takes as globs (all previously dropped here).
+                let title = title
+                    .as_ref()
+                    .map(crate::SharedString::as_str)
+                    .unwrap_or(if directories {
                     "Open Folder"
                 } else {
                     "Open File"
-                };
-
-                let request = match ashpd::desktop::file_chooser::OpenFileRequest::default()
-                    .identifier(identifier.await)
+                });
+                let identifier = identifier.await;
+                let mut request_builder = ashpd::desktop::file_chooser::OpenFileRequest::default();
+                if let Some(directory) = &initial_directory {
+                    // `current_folder` only fails on a NUL byte in the path; then the panel
+                    // simply opens in the portal's default folder.
+                    if let Ok(with_folder) =
+                        ashpd::desktop::file_chooser::OpenFileRequest::default()
+                            .current_folder(directory)
+                    {
+                        request_builder = with_folder;
+                    }
+                }
+                let mut request_builder = request_builder
+                    .identifier(identifier)
                     .modal(true)
                     .title(title)
-                    .accept_label(options.prompt.as_ref().map(crate::SharedString::as_str))
-                    .multiple(options.multiple)
-                    .directory(options.directories)
-                    .send()
-                    .await
-                {
+                    .accept_label(prompt.as_ref().map(crate::SharedString::as_str))
+                    .multiple(multiple)
+                    .directory(directories);
+                if let Some(filter) = portal_file_filter(&file_types) {
+                    request_builder = request_builder.filter(filter);
+                }
+
+                let request = match request_builder.send().await {
                     Ok(request) => request,
                     Err(err) => {
                         let result = match err {
@@ -361,11 +403,12 @@ impl<P: LinuxClient + 'static> Platform for P {
         &self,
         directory: &Path,
         suggested_name: Option<&str>,
+        options: &NewPathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         let (done_tx, done_rx) = oneshot::channel();
 
         #[cfg(not(any(feature = "wayland", feature = "x11")))]
-        let _ = (done_tx.send(Ok(None)), directory, suggested_name);
+        let _ = (done_tx.send(Ok(None)), directory, suggested_name, options);
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
         let identifier = self.window_identifier();
@@ -375,15 +418,37 @@ impl<P: LinuxClient + 'static> Platform for P {
             .spawn({
                 let directory = directory.to_owned();
                 let suggested_name = suggested_name.map(|s| s.to_owned());
+                let options = options.clone();
 
                 async move {
+                    let identifier = identifier.await;
+                    // gpuijs patch: the caller's title, button label and file-type filters.
                     let mut request_builder =
+                        ashpd::desktop::file_chooser::SaveFileRequest::default();
+                    // `current_folder` only fails on a NUL byte in the path; then the panel
+                    // simply opens in the portal's default folder.
+                    if let Ok(with_folder) =
                         ashpd::desktop::file_chooser::SaveFileRequest::default()
-                            .identifier(identifier.await)
-                            .modal(true)
-                            .title("Save File")
-                            .current_folder(directory)
-                            .expect("pathbuf should not be nul terminated");
+                            .current_folder(&directory)
+                    {
+                        request_builder = with_folder;
+                    }
+                    let mut request_builder = request_builder
+                        .identifier(identifier)
+                        .modal(true)
+                        .title(
+                            options
+                                .title
+                                .as_ref()
+                                .map(crate::SharedString::as_str)
+                                .unwrap_or("Save File"),
+                        )
+                        .accept_label(
+                            options.prompt.as_ref().map(crate::SharedString::as_str),
+                        );
+                    if let Some(filter) = portal_file_filter(&options.file_types) {
+                        request_builder = request_builder.filter(filter);
+                    }
 
                     if let Some(suggested_name) = suggested_name {
                         request_builder = request_builder.current_name(suggested_name.as_str());

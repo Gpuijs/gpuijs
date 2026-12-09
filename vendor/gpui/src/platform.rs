@@ -223,6 +223,8 @@ pub(crate) trait Platform: 'static {
         &self,
         directory: &Path,
         suggested_name: Option<&str>,
+        // gpuijs patch: the save panel's label/title/file types (Electron `buttonLabel`/`title`/`filters`).
+        options: &NewPathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>>;
     /// gpuijs patch: a platform alert not attached to any window, for Electron's windowless
     /// `showMessageBox`. Platforms without one report no implementation and the caller answers
@@ -517,6 +519,28 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_title(&mut self, title: &str);
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
     fn minimize(&self);
+    /// gpuijs patch: whether the window is minimized. Platforms that don't
+    /// report it (Wayland: the protocol has no minimized state) keep the
+    /// default `false`.
+    fn is_minimized(&self) -> bool {
+        false
+    }
+    /// gpuijs patch: undoes `minimize`. The default does nothing, for the
+    /// platforms that don't report minimized state.
+    fn unminimize(&self) {}
+    /// gpuijs patch: whether the window is shown — not withdrawn by
+    /// `hide_window` — as opposed to `on_visibility_change`'s occlusion
+    /// (minimized, covered, another Space): a minimized or covered window
+    /// is still shown. `None` on platforms that don't track it; callers
+    /// then keep their own optimistic shown state.
+    fn is_shown(&self) -> Option<bool> {
+        None
+    }
+    /// gpuijs patch: called when the maximized, fullscreen or minimized
+    /// state changes (X11 `_NET_WM_STATE`, Wayland xdg configure), beyond
+    /// what resize/move/focus callbacks already carry. Platforms that
+    /// don't report it never call it.
+    fn on_window_state_change(&self, _callback: Box<dyn FnMut()>) {}
     fn zoom(&self);
     fn toggle_fullscreen(&self);
     fn is_fullscreen(&self) -> bool;
@@ -1373,6 +1397,24 @@ pub struct PathPromptOptions {
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
     /// gpuijs patch: file extensions the panel accepts, without their leading dot.
+    pub file_types: Vec<String>,
+    /// gpuijs patch: folder the panel opens in (Electron's open-dialog `defaultPath`, reduced to
+    /// its folder by the caller), when one was named.
+    pub initial_directory: Option<PathBuf>,
+    /// gpuijs patch: the panel's title (Electron's `title`), when one was named; a platform
+    /// without a titled panel uses its own.
+    pub title: Option<SharedString>,
+}
+
+/// gpuijs patch: the save panel's extras beyond its folder and suggested name (Electron's
+/// `showSaveDialog` `buttonLabel`, `title` and `filters`, as extensions without their leading dot).
+#[derive(Clone, Debug, Default)]
+pub struct NewPathPromptOptions {
+    /// The confirm button's label.
+    pub prompt: Option<SharedString>,
+    /// The panel's title.
+    pub title: Option<SharedString>,
+    /// File extensions the panel accepts, without their leading dot.
     pub file_types: Vec<String>,
 }
 

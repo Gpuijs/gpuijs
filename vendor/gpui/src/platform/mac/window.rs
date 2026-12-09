@@ -1214,6 +1214,8 @@ impl PlatformWindow for MacWindow {
                 let _: () = msg_send![alert, setInformativeText: ns_string(detail)];
             }
 
+            // gpuijs patch: the buttons as added, for the Return-equivalent fix below.
+            let mut added: Vec<(usize, id)> = Vec::with_capacity(answers.len());
             for (ix, answer) in answers
                 .iter()
                 .enumerate()
@@ -1221,6 +1223,7 @@ impl PlatformWindow for MacWindow {
             {
                 let button: id = msg_send![alert, addButtonWithTitle: ns_string(answer.label())];
                 let _: () = msg_send![button, setTag: ix as NSInteger];
+                added.push((ix, button));
 
                 if answer.is_cancel() {
                     // Bind Escape Key to Cancel Button
@@ -1233,6 +1236,35 @@ impl PlatformWindow for MacWindow {
             if let Some((ix, answer)) = latest_non_cancel_label {
                 let button: id = msg_send![alert, addButtonWithTitle: ns_string(answer.label())];
                 let _: () = msg_send![button, setTag: ix as NSInteger];
+                added.push((ix, button));
+            }
+
+            // gpuijs patch: NSAlert gives Return to the FIRST button added (see above), which
+            // is not the Ok (default) button when a `defaultId` names another one — and the
+            // reorder above often moves that button last, for focus. Give the Ok button the
+            // Return key equivalent instead, and clear the first button's so the two do not
+            // compete; a first button that is Cancel keeps its Escape equivalent above. When
+            // the Ok button already is first, AppKit's default is already right and nothing
+            // here runs. Focus is unaffected (a key equivalent does not move it, as noted).
+            let default_ix = answers
+                .iter()
+                .position(|answer| matches!(answer, PromptButton::Ok(_)));
+            let first = added.first().copied();
+            if let (Some(default_ix), Some((first_ix, first_button))) = (default_ix, first) {
+                if first_ix != default_ix {
+                    if let Some((_, default_button)) =
+                        added.iter().find(|(ix, _)| *ix == default_ix)
+                    {
+                        if let Some(key) = std::char::from_u32(super::events::ENTER_KEY as u32) {
+                            let _: () =
+                                msg_send![*default_button, setKeyEquivalent: ns_string(&key.to_string())];
+                        }
+                    }
+                    if !answers[first_ix].is_cancel() {
+                        let _: () =
+                            msg_send![first_button, setKeyEquivalent: ns_string("")];
+                    }
+                }
             }
 
             let (done_tx, done_rx) = oneshot::channel();

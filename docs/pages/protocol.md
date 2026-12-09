@@ -117,7 +117,7 @@ All other messages are events with a node `id` (0 is `<html>`), the source nativ
 | `resize` | `rect` | A measured node's new rect: `{ x, y, width, height, padding, border }` |
 | `visibilitychange` | `hidden` | The window was hidden or shown |
 | `appearance` | `dark` | The system appearance changed |
-| `window` | `name`, `focused`, `maximized`, `fullScreen`, `bounds` | A window event (`ready-to-show`, `focus`, `blur`, `resize`, `close`) with the window's state |
+| `window` | `name`, `focused`, `maximized`, `minimized`, `fullScreen`, `bounds` | The window's state, named for what prompted it (`ready-to-show`, `focus`, `blur`, `bounds`, `state-change`, `close`); JS derives the Electron events (`resize`, `move`, `maximize`, `minimize`, …) from what changed since the last snapshot |
 | `app` | `name` | An app event (`activate`, `window-all-closed`) |
 | `menu` | `item` | A menu item was chosen (its `commandId`) |
 | `menu-closed` | `req` | A context menu closed |

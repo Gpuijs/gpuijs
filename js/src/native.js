@@ -22,6 +22,7 @@ let nextWindowId = 1;
 const initialState = () => ({
   focused: false,
   maximized: false,
+  minimized: false,
   fullScreen: false,
   visible: true,
   alwaysOnTop: false,
@@ -39,6 +40,15 @@ export class Window extends EventEmitter {
     this.id = nextWindowId++;
     this.title = options.title ?? appName();
     this.state = initialState();
+    // Bounds as the host last reported them (see `windowEvent`); `null` until then.
+    this._reportedBounds = null;
+    // `visible` as the host last reported it, likewise; `null` until a snapshot carries it.
+    this._reportedVisible = null;
+    // A `show()`/`hide()` whose result no host snapshot has confirmed yet.
+    this._pendingVisibleChange = false;
+    // A blur held briefly, in case a minimize snapshot is right behind it
+    // (see the focus transition in `windowEvent`); the timer flushes it.
+    this._pendingBlurTimer = null;
     this.destroyed = false;
     windows.set(this.id, this);
     // Something reached the host first (a render, or DOM in an earlier task) and opened a default one.
@@ -78,6 +88,12 @@ export class Window extends EventEmitter {
   minimize() {
     this.call("minimize");
   }
+  isMinimized() {
+    return this.state.minimized;
+  }
+  restore() {
+    this.call("restore");
+  }
   maximize() {
     this.call("maximize");
   }
@@ -109,12 +125,22 @@ export class Window extends EventEmitter {
     return this.state.focused;
   }
   show() {
+    const was = this.state.visible;
     this.state.visible = true;
+    if (!was) this._pendingVisibleChange = true;
     this.call("show");
+    // `show`/`hide` are reported from these calls, optimistically (as
+    // `visible` itself is tracked here), and from host snapshots that report
+    // `visible` (see `windowEvent`): minimizing is its own event and does
+    // not fire `hide` in either.
+    if (!was && !this.destroyed) this.emit("show");
   }
   hide() {
+    const was = this.state.visible;
     this.state.visible = false;
+    if (was) this._pendingVisibleChange = true;
     this.call("hide");
+    if (was && !this.destroyed) this.emit("hide");
   }
   isVisible() {
     return this.state.visible && !this.destroyed;
@@ -152,26 +178,148 @@ export class Window extends EventEmitter {
   }
 }
 
-// The host reports a window event with the window's state; changes in that state are Electron's
-// other events.
+// How long a blur is held in case the minimize that caused it is delivered
+// right behind it (see the focus transition below); then it fires anyway.
+const BLUR_HOLD_MS = 50;
+
+/** Emits a blur held by `windowEvent`, if one is pending. */
+function flushPendingBlur(win) {
+  if (!win._pendingBlurTimer) return;
+  clearTimeout(win._pendingBlurTimer);
+  win._pendingBlurTimer = null;
+  if (win.destroyed) return;
+  win.emit("blur");
+  app.emit("browser-window-blur", {}, win);
+}
+
+function flushAllPendingBlurs() {
+  for (const win of windows.values()) flushPendingBlur(win);
+}
+
+// The host reports the window's state, named for what prompted it (`focus`, `bounds`,
+// `state-change`...); changes in that state are Electron's events. Geometry events are
+// derived from the bounds change itself, so the host's one bounds callback — which fires
+// for resizes, moves and activations alike — reports a move as `move`, not `resize`, and
+// a focus that moved nothing as neither. The first snapshot (at `ready-to-show`) only
+// establishes the baseline both are measured from. Geometry is measured from the last
+// bounds the host reported, not `state.bounds`: `setSize`/`setPosition` update that
+// optimistically, and the host's confirmation of them must still fire its event.
+// `visible` is measured from the last report the same way (see below).
 function windowEvent({ t, id, type, window: windowId, name, ...next }) {
   const current = windows.get(windowId ?? 1);
   if (!current || current.destroyed) return;
   const prev = current.state;
   current.state = { ...prev, ...next };
   if (name === "close") {
+    clearTimeout(current._pendingBlurTimer);
+    current._pendingBlurTimer = null;
     current.emit("close", { preventDefault() {} });
     current.destroyed = true;
     windows.delete(current.id);
     current.emit("closed");
     return;
   }
-  if (name === "focus") for (const other of windows.values()) if (other !== current) other.state.focused = false;
-  current.emit(name);
-  if (next.maximized !== prev.maximized) current.emit(next.maximized ? "maximize" : "unmaximize");
-  if (next.fullScreen !== prev.fullScreen) current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
-  if (name === "focus") app.emit("browser-window-focus", {}, current);
-  if (name === "blur") app.emit("browser-window-blur", {}, current);
+  const prevBounds = current._reportedBounds;
+  const hasBaseline = !!prevBounds && (prevBounds.width !== 0 || prevBounds.height !== 0);
+  const sizeChanged =
+    hasBaseline &&
+    next.bounds &&
+    (next.bounds.width !== prevBounds.width || next.bounds.height !== prevBounds.height);
+  const moved =
+    hasBaseline &&
+    next.bounds &&
+    (next.bounds.x !== prevBounds.x || next.bounds.y !== prevBounds.y);
+  if (next.bounds) current._reportedBounds = { ...next.bounds };
+  // Effective focus (see the focus transition below) is settled now, so listeners of
+  // any of this snapshot's events already read the new `isFocused()`. A window the
+  // host reports withdrawn (`visible: false`, where it tracks that) is not focused
+  // either, however its last focus report read.
+  // Only an explicit `visible: false` withdraws focus here: a snapshot
+  // without `visible` (a host that does not track it) must not let the
+  // optimistic `hide()` flag veto the focus it reports.
+  const withdrawnNow = "visible" in next && !next.visible;
+  const focusedNow =
+    ("focused" in next ? next.focused : prev.focused) && !current.state.minimized && !withdrawnNow;
+  current.state.focused = focusedNow;
+  // Shown/withdrawn is derived from the host's reported `visible` change (like
+  // geometry from reported bounds), not by diffing the snapshot against the
+  // optimistic `state.visible`: `show()`/`hide()` update that and emit at once,
+  // while a snapshot captured before the host applied the call — the startup
+  // snapshot queued at open, delivered after an immediate `hide()` — still
+  // carries the pre-call value and must neither clobber the optimistic state
+  // nor re-derive the opposite event. The first report only establishes the
+  // baseline, a rereport changes nothing, and while a show/hide awaits its
+  // confirming report no snapshot derives an event from it; a report matching
+  // the optimistic state confirms it. A reported change with none pending is
+  // a re-show that bypassed `show()`/`hide()` — `focus()`, routed to the
+  // host's activate as a notification click is — and fires below, ahead of
+  // `focus`. Minimizing and being covered do not change `visible`.
+  let visibleEvent = null;
+  if ("visible" in next) {
+    const reportedVisible = current._reportedVisible;
+    current._reportedVisible = next.visible;
+    if (reportedVisible === null) {
+      if (current._pendingVisibleChange) current.state.visible = prev.visible;
+    } else if (
+      next.visible === reportedVisible ||
+      (current._pendingVisibleChange && next.visible !== prev.visible)
+    ) {
+      current.state.visible = prev.visible;
+    } else if (next.visible !== prev.visible) {
+      visibleEvent = next.visible ? "show" : "hide";
+    }
+    if (next.visible === prev.visible) current._pendingVisibleChange = false;
+  }
+  if (name === "ready-to-show") {
+    current.emit("ready-to-show");
+  } else if (!["focus", "blur", "bounds", "state-change", "resize", "move"].includes(name)) {
+    current.emit(name);
+  }
+  if (sizeChanged) current.emit("resize");
+  if (moved) current.emit("move");
+  if ("maximized" in next && next.maximized !== prev.maximized)
+    current.emit(next.maximized ? "maximize" : "unmaximize");
+  if ("fullScreen" in next && next.fullScreen !== prev.fullScreen)
+    current.emit(next.fullScreen ? "enter-full-screen" : "leave-full-screen");
+  if ("minimized" in next && next.minimized !== prev.minimized)
+    current.emit(next.minimized ? "minimize" : "restore");
+  if (visibleEvent) current.emit(visibleEvent);
+  // Focus is a transition like the rest, on effective focus: a minimized or
+  // withdrawn window is not focused however the host's last focus report read
+  // (X11 reports a minimize as a focus-out, a minimized snapshot, then a stray
+  // focus-in). Deriving it here keeps `blur` with the minimize that caused it
+  // and `focus` with the restore.
+  //
+  // The order the host delivers those two snapshots in depends on the WM and
+  // how the minimize was asked for (probed on KWin: the minimized snapshot
+  // first for `minimize()`/xdotool, the focus-out first on other paths): when
+  // the blur snapshot lands first, emitting it at once would put `blur` (with
+  // `isMinimized()` still false) ahead of the `minimize` that caused it. So a
+  // blur that is not already carrying its minimize is held for
+  // `BLUR_HOLD_MS`: a minimize arriving in that window emits first (above)
+  // and flushes the held blur right after it; a focus for any window flushes
+  // held blurs first, so a switch still reads blur-then-focus; otherwise the
+  // timer fires the plain blur. `isFocused()` already reads false throughout.
+  const minimizedNow = "minimized" in next && next.minimized && !prev.minimized;
+  if (focusedNow && !prev.focused) {
+    flushAllPendingBlurs();
+    for (const other of windows.values()) if (other !== current) other.state.focused = false;
+    current.emit("focus");
+    app.emit("browser-window-focus", {}, current);
+  } else if (!focusedNow && prev.focused) {
+    if (minimizedNow) {
+      // The minimize was emitted above, in this same snapshot: its blur comes
+      // with it, now.
+      current.emit("blur");
+      app.emit("browser-window-blur", {}, current);
+    } else {
+      current._pendingBlurTimer = setTimeout(() => flushPendingBlur(current), BLUR_HOLD_MS);
+    }
+  } else if (minimizedNow) {
+    // The blur snapshot arrived first and is being held: the minimize above
+    // has landed, so the held blur follows it.
+    flushPendingBlur(current);
+  }
 }
 
 // --- Menu
@@ -517,13 +665,43 @@ const dialogCall = (kind) => (win, options) => {
   return request({ t: "dialog", kind, options: (owner || win == null ? options : win) ?? {}, window: owner?.id ?? 0 });
 };
 
+const showMessage = dialogCall("message");
+
 export const dialog = {
-  /** `{ properties: ["openFile" | "openDirectory" | "multiSelections"], buttonLabel }` → `{ canceled, filePaths }`. */
+  /**
+   * `{ properties, buttonLabel, defaultPath, title, filters }` → `{ canceled, filePaths }`
+   * (`error` too when the native panel itself fails, e.g. no portal on Linux).
+   * `properties` is Electron's `openFile`/`openDirectory`/`multiSelections`; `showHiddenFiles`,
+   * `createDirectory` and `securityScopedBookmarks` are accepted but not honoured — see
+   * docs/pages/dialogs.md per platform.
+   */
   showOpenDialog: dialogCall("open"),
-  /** `{ defaultPath }` → `{ canceled, filePath }`. */
+  /** `{ defaultPath, buttonLabel, title, filters }` → `{ canceled, filePath }` (plus `error` as above). */
   showSaveDialog: dialogCall("save"),
-  /** `{ type, message, detail, buttons }` → `{ response, checkboxChecked }`. */
-  showMessageBox: dialogCall("message"),
+  /**
+   * `{ type, message, detail, buttons, defaultId, cancelId, title }` →
+   * `{ response, checkboxChecked }` (`checkboxChecked` is always `false`: no checkbox is shown).
+   */
+  showMessageBox: showMessage,
+  /**
+   * Electron's `showErrorBox(title, content)`: an error message box with a single OK button.
+   * Ours resolves when it is dismissed (Electron's is synchronous `void`); `title` is passed
+   * through but the native prompt has no title slot on Linux/macOS, so the content is the text
+   * shown. It travels as its own `errorbox` dialog kind, not a message: with no open window on
+   * Linux/Windows the host cannot prompt, so it spawns zenity/kdialog detached when one is on
+   * PATH — and when none is, it writes the error to stderr and this promise rejects with an
+   * `error` instead of resolving as if a box nobody saw had been dismissed. See
+   * docs/pages/dialogs.md.
+   */
+  showErrorBox: (title, content) =>
+    request({
+      t: "dialog",
+      kind: "errorbox",
+      options: { title: String(title ?? ""), message: String(content ?? "") },
+      window: 0,
+    }).then((result) => {
+      if (result?.error) throw new Error(result.error);
+    }),
 };
 
 // --- Notification
@@ -727,7 +905,8 @@ export function hostEvent(msg) {
     case "clipboard":
     case "protocol":
     case "dialog": {
-      const { t, id, type, req, ...result } = msg;
+      // The host stamps every event with its window; it is not part of these answers.
+      const { t, id, type, req, window: _window, ...result } = msg;
       pending.get(req)?.(result);
       pending.delete(req);
       return true;

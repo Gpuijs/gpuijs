@@ -743,20 +743,45 @@ impl X11Client {
                     window_ref.is_mapped = false;
                 }
                 state.update_refresh_loop(event.window);
+                drop(state);
+                // gpuijs patch: an unmapped window cannot be seen; a
+                // withdrawn one's state-change tells observers it is hidden.
+                if let Some(window) = self.get_window(event.window) {
+                    window.note_unmapped();
+                    window.set_visible(false);
+                }
             }
             Event::MapNotify(event) => {
                 let mut state = self.0.borrow_mut();
+                let mut visible = false;
                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
                     window_ref.is_mapped = true;
+                    visible = !matches!(window_ref.last_visibility, Visibility::FULLY_OBSCURED);
                 }
                 state.update_refresh_loop(event.window);
+                drop(state);
+                // gpuijs patch: a mapped window is shown (however it was
+                // mapped) and can be seen again (unless fully obscured).
+                if let Some(window) = self.get_window(event.window) {
+                    window.note_mapped();
+                    window.set_visible(visible);
+                }
             }
             Event::VisibilityNotify(event) => {
                 let mut state = self.0.borrow_mut();
+                let mut visible = false;
                 if let Some(window_ref) = state.windows.get_mut(&event.window) {
                     window_ref.last_visibility = event.state;
+                    visible = window_ref.is_mapped
+                        && !matches!(window_ref.last_visibility, Visibility::FULLY_OBSCURED);
                 }
                 state.update_refresh_loop(event.window);
+                drop(state);
+                // gpuijs patch: covered/uncovered is `Window::visible`;
+                // it is not a show/hide (the window stays shown).
+                if let Some(window) = self.get_window(event.window) {
+                    window.set_visible(visible);
+                }
             }
             Event::ClientMessage(event) => {
                 let window = self.get_window(event.window)?;

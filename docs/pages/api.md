@@ -195,6 +195,76 @@ Downloads a remote URL into the asset cache. It resolves to the local file path,
 | `Notification` | [Notification](#notification) |
 | `clipboard`, `ClipboardItem` | [Browser environment: navigator.clipboard](environment.html) |
 
+### `Window`
+
+Electron's `BrowserWindow` as `Window` (see [Window](window.html) for options, platform notes and examples):
+
+```ts
+new Window(options?: { width?, height?, minWidth?, minHeight?, title?, resizable?, minimizable?, titleBarStyle?, trafficLightPosition? }): Window
+Window.getAllWindows(): Window[]
+Window.getFocusedWindow(): Window | null
+Window.fromId(id: number): Window | null
+win.id: number
+win.render(element): void
+win.setTitle(title: string): void
+win.getTitle(): string
+win.minimize(): void
+win.restore(): void
+win.isMinimized(): boolean
+win.maximize(): void
+win.unmaximize(): void
+win.isMaximized(): boolean
+win.setFullScreen(flag: boolean): void
+win.isFullScreen(): boolean
+win.focus(): void
+win.isFocused(): boolean
+win.show(): void
+win.hide(): void
+win.isVisible(): boolean
+win.setAlwaysOnTop(flag: boolean): void
+win.isAlwaysOnTop(): boolean
+win.close(): void
+win.destroy(): void
+win.isDestroyed(): boolean
+win.getBounds(): { x, y, width, height }
+win.setBounds(bounds): void
+win.getSize(): [number, number]
+win.setSize(width: number, height: number): void
+win.getPosition(): [number, number]
+win.setPosition(x: number, y: number): void
+```
+
+`Window` is a Node `EventEmitter` for `ready-to-show`, `focus`, `blur`, `resize`, `move`, `maximize`, `unmaximize`, `minimize`, `restore`, `enter-full-screen`, `leave-full-screen`, `show`, `hide`, `close` and `closed`. `resize` fires only when the size changes (`move` covers position-only changes); a minimized window reports `isVisible() === true` and `isMinimized() === true`. On Linux/Wayland the compositor reports neither position nor minimized state, so `move`/`minimize`/`restore` don't fire there and `getPosition()` is `[0, 0]`; on macOS `minimize()` works but GPUI doesn't surface miniaturize state yet. Details and caveats: [Window](window.html#events).
+
+### `dialog`
+
+```ts
+dialog.showOpenDialog(win?, options?: {
+  properties?: ("openFile" | "openDirectory" | "multiSelections")[],
+  buttonLabel?: string, defaultPath?: string, title?: string,
+  filters?: { name: string, extensions: string[] }[],
+}): Promise<{ canceled: boolean, filePaths: string[], error?: string }>
+
+dialog.showSaveDialog(win?, options?: {
+  defaultPath?: string, buttonLabel?: string, title?: string,
+  filters?: { name: string, extensions: string[] }[],
+}): Promise<{ canceled: boolean, filePath: string, error?: string }>
+
+dialog.showMessageBox(win?, options?: {
+  type?: "none" | "info" | "warning" | "error" | "question",
+  message?: string, detail?: string, buttons?: string[],
+  defaultId?: number, cancelId?: number, title?: string,
+}): Promise<{ response: number, checkboxChecked: false }>
+
+dialog.showErrorBox(title: string, content: string): Promise<void>
+```
+
+Electron's native panels and alerts, as Promises; the parent `Window` argument is optional. What works per platform, in short (full option tables in [Dialogs and app](dialogs.html#dialog)):
+
+- **Open/save panels** go through the platform file chooser: on Linux the `xdg-desktop-portal` chooser (filters as globs, `defaultPath` as the starting folder, `title`/`buttonLabel` shown), on macOS `NSOpenPanel`/`NSSavePanel` (always allows creating folders; save-panel `filters` not honoured), on Windows the common file dialogs (filters as a file-types list). Listing both `openFile` and `openDirectory` mixes files and folders on macOS only — elsewhere folders win. If no panel can be shown (Linux without the portal), open/save resolve `canceled: true` with an `error` string rather than looking like a cancel.
+- **`showMessageBox`** shows message, detail and buttons natively on macOS/Windows and as gpui's modal prompt on Linux, with `defaultId` on Enter and `cancelId` (default: a `"cancel"`-labelled button) on Escape. `title`, `checkboxLabel`/`checkboxChecked`, `icon` and `noLink` are not shown (gpui's prompt has no title or checkbox slot; `checkboxChecked` is always `false`). Without any open window, Linux/Windows cannot prompt and resolve at once with the cancel button's index; macOS shows an app-modal alert.
+- **Not implemented**: `showHiddenFiles`, `createDirectory`, `securityScopedBookmarks` and Electron's other macOS-only open/save properties, the `*Sync` dialog variants, and `showCertificateTrustDialog`. `showErrorBox` is an error message box with one OK button that resolves on dismissal (its `title` is not displayed on Linux/macOS).
+
 ### `Notification`
 
 ```ts
