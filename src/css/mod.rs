@@ -87,6 +87,12 @@ pub enum Pseudo {
     Backdrop,
     /// Not a box: only its `color`/`background-color` are used, for selected text.
     Selection,
+    /// Not a box: `::-webkit-scrollbar`'s `width`/`height`, for the host-painted overlay bars.
+    Scrollbar,
+    /// Not a box: `::-webkit-scrollbar-thumb`'s background and border-radius.
+    ScrollbarThumb,
+    /// Not a box: `::-webkit-scrollbar-track`'s background.
+    ScrollbarTrack,
 }
 
 #[derive(Clone)]
@@ -305,7 +311,15 @@ impl Stylesheet {
             Some(PseudoElement::Placeholder(_)) => Some(Pseudo::Placeholder),
             Some(PseudoElement::Backdrop(_)) => Some(Pseudo::Backdrop),
             Some(PseudoElement::Selection(_)) => Some(Pseudo::Selection),
-            Some(_) => return, // ::marker, ::-webkit-scrollbar... have no box to style here.
+            Some(PseudoElement::WebKitScrollbar(part)) => match part {
+                lightningcss::selector::WebKitScrollbarPseudoElement::Scrollbar => Some(Pseudo::Scrollbar),
+                lightningcss::selector::WebKitScrollbarPseudoElement::Thumb => Some(Pseudo::ScrollbarThumb),
+                lightningcss::selector::WebKitScrollbarPseudoElement::Track => Some(Pseudo::ScrollbarTrack),
+                // Buttons, track pieces and corners have no meaning in the overlay bars the
+                // host paints.
+                _ => return,
+            },
+            Some(_) => return, // ::marker... have no box to style here.
         };
         // :has() keeps the specificity of the full selector, as in CSS.
         let specificity = selector.specificity();

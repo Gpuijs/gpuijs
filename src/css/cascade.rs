@@ -31,6 +31,20 @@ pub struct PlaceholderStyle {
     pub text: Option<TextStyleRefinement>,
 }
 
+/// What `::-webkit-scrollbar`, `::-webkit-scrollbar-thumb` and `::-webkit-scrollbar-track` set
+/// on a scroll container, for the host-painted overlay bars: the bar thickness along each axis
+/// (`width` is the vertical bar's, `height` the horizontal's), the thumb's color and uniform
+/// border radius, and the track's color. `None` fields fall back to `scrollbar-width`/
+/// `scrollbar-color` and the overlay defaults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebkitScrollbar {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub thumb: Option<Hsla>,
+    pub thumb_radius: Option<f32>,
+    pub track: Option<Hsla>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computed {
     pub disp: Disp,
@@ -128,6 +142,8 @@ pub struct Computed {
     pub selection: Option<(Option<Hsla>, Option<Hsla>)>,
     /// A dialog's `::backdrop` box, which a modal one covers the page with.
     pub backdrop_box: Option<Rc<Computed>>,
+    /// The element's `::-webkit-scrollbar*` styles, when any of those rules match it.
+    pub webkit_scrollbar: Option<Rc<WebkitScrollbar>>,
 }
 
 /// How a parent lays out its children, which decides how `fit-content` widths avoid stretching.
@@ -708,7 +724,7 @@ impl Walk<'_> {
         let node = self.tree.get(id);
         let mut base = Vec::new();
         let mut stateful = Vec::new();
-        let mut pseudo: [Vec<&Entry>; 5] = Default::default();
+        let mut pseudo: [Vec<&Entry>; 8] = Default::default();
         for e in self
             .sheet
             .candidates(&node.tag, node.props.id.as_deref(), &node.classes)
@@ -892,6 +908,7 @@ impl Walk<'_> {
             placeholder: None,
             selection: inherited.selection,
             backdrop_box: None,
+            webkit_scrollbar: None,
         };
         let mut computed = computed;
         // An SVG `opacity` attribute is a style below every CSS rule (presentation attributes are),
@@ -933,6 +950,68 @@ impl Walk<'_> {
                 .or_else(|| inherited.selection.and_then(|s| s.1));
             inherited.selection = Some((Some(c.inherited.color), bg));
             computed.selection = inherited.selection;
+        }
+        // `::-webkit-scrollbar*` styles the element's own overlay bars; they don't inherit.
+        // Only the bar thicknesses, the thumb's color and radius and the track's color are
+        // read — the overlay has no buttons or pieces for the rest to style.
+        let bar = &pseudo[Pseudo::Scrollbar as usize];
+        let thumb = &pseudo[Pseudo::ScrollbarThumb as usize];
+        let track = &pseudo[Pseudo::ScrollbarTrack as usize];
+        if !bar.is_empty() || !thumb.is_empty() || !track.is_empty() {
+            let px_length = |length: Option<gpui::Length>| match length {
+                Some(gpui::Length::Definite(gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Pixels(px)))) => {
+                    Some(f32::from(px))
+                }
+                _ => None,
+            };
+            let solid = |cascaded: &Cascaded| {
+                cascaded
+                    .style
+                    .background
+                    .as_ref()
+                    .and_then(|f| f.color())
+                    .and_then(|b| b.solid_color())
+            };
+            let radius = |cascaded: &Cascaded| {
+                let r = &cascaded.style.corner_radii;
+                [r.top_left, r.top_right, r.bottom_right, r.bottom_left]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| match l {
+                        gpui::AbsoluteLength::Pixels(px) => Some(f32::from(px)),
+                        _ => None,
+                    })
+                    .reduce(f32::max)
+            };
+            let mut style = WebkitScrollbar {
+                width: None,
+                height: None,
+                thumb: None,
+                thumb_radius: None,
+                track: None,
+            };
+            if !bar.is_empty() {
+                let c = self.memo_cascade(bar, &None, &inherited);
+                // `display: none` is how pages hide the bars with the webkit pseudos;
+                // a zero thickness paints nothing, as `width: 0` would.
+                if c.disp == Disp::None {
+                    style.width = Some(0.0);
+                    style.height = Some(0.0);
+                } else {
+                    style.width = px_length(c.style.size.width);
+                    style.height = px_length(c.style.size.height);
+                }
+            }
+            if !thumb.is_empty() {
+                let c = self.memo_cascade(thumb, &None, &inherited);
+                style.thumb = solid(&c);
+                style.thumb_radius = radius(&c);
+            }
+            if !track.is_empty() {
+                let c = self.memo_cascade(track, &None, &inherited);
+                style.track = solid(&c);
+            }
+            computed.webkit_scrollbar = Some(Rc::new(style));
         }
         out.insert(id, Rc::new(computed));
         // Generated boxes inherit from the element, so they cascade after it.
@@ -1327,6 +1406,7 @@ fn generated(c: Cascaded) -> Computed {
         placeholder: None,
         selection: c.inherited.selection,
         backdrop_box: None,
+        webkit_scrollbar: None,
     }
 }
 

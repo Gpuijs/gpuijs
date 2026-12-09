@@ -2762,6 +2762,16 @@ impl Root {
             None => (scrollbar::default_thumb(c.dark), None),
         };
         let thickness = scrollbar::thickness(c.scrollbar_width);
+        // `::-webkit-scrollbar*` overrides per property: the vertical bar's width and the
+        // horizontal bar's height, the thumb's color and radius, the track's color.
+        let ws = c.webkit_scrollbar.as_deref();
+        let style = scrollbar::BarStyle {
+            vertical: ws.and_then(|s| s.width).unwrap_or(thickness),
+            horizontal: ws.and_then(|s| s.height).unwrap_or(thickness),
+            thumb: ws.and_then(|s| s.thumb).unwrap_or(thumb_color),
+            thumb_radius: ws.and_then(|s| s.thumb_radius),
+            track: ws.and_then(|s| s.track).or(track_color),
+        };
         let paint = canvas(
             move |bounds, layout, window, _| {
                 let offset = handle.offset();
@@ -2788,9 +2798,7 @@ impl Root {
                     (f32::from(max.width), f32::from(max.height)),
                     (-f32::from(offset.x), -f32::from(offset.y)),
                     scroll,
-                    thickness,
-                    thumb_color,
-                    track_color,
+                    &style,
                 )
             },
             |_, bars, window, _| scrollbar::paint(&bars, window),

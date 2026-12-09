@@ -293,6 +293,8 @@ const pages: Record<string, ReactNode> = {
       <Cell name="overflow scroll">{box({ overflow: 'auto' }, <div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div>)}</Cell>
       <Cell name="scrollbar thin + colors">{box({ overflow: 'auto', scrollbarWidth: 'thin', scrollbarColor: '#111827 #e5e7eb' }, <div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div>)}</Cell>
       <Cell name="scrollbar-width none">{box({ overflow: 'auto', scrollbarWidth: 'none' }, <div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div>)}</Cell>
+      <Cell name="::-webkit-scrollbar styled"><div className="webkit-bars" style={{ background: '#e5e7eb', width: '100%', height: 64, overflow: 'auto' }}><div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div></div></Cell>
+      <Cell name="::-webkit-scrollbar display none"><div className="webkit-hidden" style={{ background: '#e5e7eb', width: '100%', height: 64, overflow: 'auto' }}><div style={{ height: 200, background: 'linear-gradient(#fde68a,#f87171)' }}>scroll me</div></div></Cell>
       <Cell name="overflow-x hidden">{box({ overflowX: 'hidden', whiteSpace: 'nowrap' }, lorem)}</Cell>
       <Cell name="overflow clip">{box({ overflow: 'clip' }, <div className="swatch" style={{ marginTop: 50 }} />)}</Cell>
       <Cell name="rotate 15deg">{box({ display: 'grid', placeItems: 'center' }, <div className="swatch" style={{ transform: 'rotate(15deg)', width: 40 }} />)}</Cell>
