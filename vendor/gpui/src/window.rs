@@ -2074,6 +2074,22 @@ impl Window {
         self.mouse_position
     }
 
+    /// gpuijs patch: the inverse transform of the topmost hitbox under `position`,
+    /// mapping window space into that hitbox's local layout space — for consumers
+    /// that compare event positions against untransformed layout geometry (caret
+    /// placement in a rotated editor). `None` when the hit is untransformed, as
+    /// it is for a hitbox recorded before the transform stack existed. Nested
+    /// transforms inside the hitbox's own subtree are the accepted approximation:
+    /// the hit shares its ancestors' composed transform either way.
+    pub fn inverse_transform_at(&self, position: Point<Pixels>) -> Option<TransformationMatrix> {
+        for hitbox in self.rendered_frame.hitboxes.iter().rev() {
+            if hitbox_contains(hitbox, position) {
+                return hitbox.inverse_transform.flatten();
+            }
+        }
+        None
+    }
+
     /// The current state of the keyboard's modifiers
     pub fn modifiers(&self) -> Modifiers {
         self.modifiers

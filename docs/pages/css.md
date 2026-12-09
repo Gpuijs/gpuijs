@@ -155,7 +155,7 @@ Radial gradients at other positions or sizes draw at the center, at farthest-cor
 
 | Property | Notes |
 | --- | --- |
-| `transform` | `translate*()`, `rotate()`/`rotateZ()`, `scale*()`, `skew*()` and invertible 2D `matrix()`, including lists of them. Translations in `px`, `%` or mixed `calc()`. `translate3d()` and `scale3d()` keep their 2D part, and `translateZ()`/`perspective()` are ignored. `rotateX()`/`rotateY()` and real 3D matrices aren't supported. Hit-testing follows transforms, so hover and clicks land where the box is painted. |
+| `transform` | `translate*()`, `rotate()`/`rotateZ()`, `scale*()`, `skew*()` and invertible 2D `matrix()`, including lists of them. Translations in `px`, `%` or mixed `calc()`. `translate3d()` and `scale3d()` keep their 2D part, and `translateZ()`/`perspective()` are ignored. `rotateX()`/`rotateY()` and real 3D matrices aren't supported. Hit-testing follows transforms, so hover and clicks land where the box is painted, and caret placement and selection drags inside a transformed input or editable use the painted position. Event coordinates (`clientX`/`clientY`) stay in window coordinates, as in a browser. |
 | `translate`, `rotate`, `scale` | Yes, composed with `transform` as CSS composes them |
 | `transform-origin` | Keywords, lengths and percentages |
 
