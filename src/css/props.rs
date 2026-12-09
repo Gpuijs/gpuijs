@@ -659,6 +659,8 @@ pub enum VAlign {
     Top,
     Middle,
     Bottom,
+    /// `vertical-align: <length>` — raised above the baseline by this many px (negative lowers).
+    Raise(f32),
 }
 
 /// A `list-style-type`.
@@ -2006,6 +2008,12 @@ impl<'f> Builder<'f> {
                     CssVAlign::Keyword(K::Bottom | K::TextBottom) => VAlign::Bottom,
                     CssVAlign::Keyword(K::Sub) => VAlign::Sub,
                     CssVAlign::Keyword(K::Super) => VAlign::Super,
+                    CssVAlign::Length(l) => VAlign::Raise(match l {
+                        DimensionPercentage::Dimension(v) => self.length_value(v, self.ctx.font_px).unwrap_or(0.0),
+                        // A percentage of the line height; 1.2x the font size approximates it.
+                        DimensionPercentage::Percentage(p) => p.0 * self.ctx.font_px * 1.2,
+                        _ => 0.0,
+                    }),
                     _ => VAlign::Baseline,
                 })
             }

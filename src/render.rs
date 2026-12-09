@@ -4045,7 +4045,7 @@ impl Root {
         if node.is_text() || c.disp == Disp::None {
             return false;
         }
-        matches!(c.table.valign, Some(VAlign::Sub | VAlign::Super))
+        matches!(c.table.valign, Some(VAlign::Sub | VAlign::Super | VAlign::Middle | VAlign::Raise(_)))
             || inline_box(&c.base)
             || font_needs_words(&self.styles, &self.tree, id)
             || self.kids(id).into_iter().any(|k| self.needs_words(k))
@@ -4084,6 +4084,12 @@ impl Root {
             seg.shift += match c.table.valign {
                 Some(VAlign::Sub) => 0.2 * parent_px,
                 Some(VAlign::Super) => -0.34 * parent_px,
+                // shortcut: `middle` aligns the box's middle with the baseline plus half the
+                // parent's x-height; a constant lift approximates it for text-sized boxes.
+                // `top`/`bottom` need the line box's edges, which wrapping rows don't track —
+                // they draw on the baseline.
+                Some(VAlign::Middle) => -0.25 * parent_px,
+                Some(VAlign::Raise(v)) => -v,
                 _ => 0.0,
             };
             if inline_box(&c.base) {
