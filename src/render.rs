@@ -5948,7 +5948,8 @@ fn bg_image(c: &Computed) -> Option<gpui::Img> {
         .left_0()
         .size_full()
         .object_fit(at.fit)
-        .object_position(point(at.at.0, at.at.1));
+        .object_position(point(at.at.0, at.at.1))
+        .tiled(at.repeat);
     layer.style().corner_radii = c.base.corner_radii.clone();
     Some(layer)
 }

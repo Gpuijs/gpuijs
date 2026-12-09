@@ -1234,7 +1234,15 @@ impl Walk<'_> {
             .mask_url
             .take()
             .map(|url| (url, b.bg.unwrap_or(b.ctx.color)));
-        let bg_image = b.bg_url.take().map(|url| (url, b.bg_place));
+        let bg_image = b.bg_url.take().map(|url| {
+            let mut place = b.bg_place;
+            // The url image is the last background layer; its repeat cycles its own list.
+            // `background-repeat` defaults to tiling on both axes.
+            if let Some(r) = b.bg_repeats.last() {
+                place.repeat = *r;
+            }
+            (url, place)
+        });
         let (mut style, mut disp) = b.finish();
         // gpui has no float layout yet. Treating a floated block as inline-level is the
         // closest useful approximation for the common float-as-columns pattern: consecutive

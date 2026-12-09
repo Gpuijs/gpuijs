@@ -315,7 +315,7 @@ pub struct Builder<'f> {
     bg_oklab: bool,
     bg_sizes: Vec<[Option<Lp>; 2]>,
     bg_at: [Vec<Lp>; 2],
-    bg_repeats: Vec<[bool; 2]>,
+    pub bg_repeats: Vec<[bool; 2]>,
     /// Flex and grid items are laid out in `order`, then tree order.
     pub order: i32,
     /// The independent `translate` property's x/y parts as (fraction of the box, px).
@@ -405,6 +405,8 @@ fn top_level_words(text: &str) -> Vec<&str> {
 pub struct Placement {
     pub fit: ObjectFit,
     pub at: (f32, f32),
+    /// `background-repeat` per axis (ignored for an `<img>`'s object placement).
+    pub repeat: [bool; 2],
 }
 
 /// `counter-reset` (and `-set`) and `counter-increment`: (name, value) pairs.
@@ -793,7 +795,7 @@ impl<'f> Builder<'f> {
             animation: AnimationParts::default(),
             grid_areas: None,
             parent_areas: None,
-            image: Placement { fit: ObjectFit::Fill, at: (0.5, 0.5) },
+            image: Placement { fit: ObjectFit::Fill, at: (0.5, 0.5), repeat: [false, false] },
             list: ListStyle::default(),
             table: TableStyle::default(),
             text_shadow: None,
@@ -802,8 +804,8 @@ impl<'f> Builder<'f> {
             mask_gradient: None,
             mask_luminance: false,
             bg_url: None,
-            // shortcut: `auto` draws the image once at its size; backgrounds don't repeat.
-            bg_place: Placement { fit: ObjectFit::None, at: (0.0, 0.0) },
+            // `auto` draws the image at its natural size; `background-repeat` defaults to tiling.
+            bg_place: Placement { fit: ObjectFit::None, at: (0.0, 0.0), repeat: [true, true] },
             bg_layers: Vec::new(),
             bg_oklab: false,
             bg_sizes: Vec::new(),
