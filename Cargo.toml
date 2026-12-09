@@ -33,6 +33,8 @@ opt-level = 1
 
 [dev-dependencies]
 taffy = "=0.9.0"
+# tests/scroll_limit.rs drives a real Div through gpui's test window.
+gpui = { version = "=0.2.2", features = ["test-support"] }
 
 # Vendored copies with small fixes, each marked "gpuijs patch" in the source:
 # - taffy: clamp a flex item's definite cross size by min/max before measuring it, and keep gaps
@@ -53,7 +55,9 @@ taffy = "=0.9.0"
 #   platform/mac/metal_renderer.rs, shaders.metal); scroll containers reach content their
 #   children overflow visibly, such as a table's columns, and measure content from the
 #   content-box origin so host overlay canvases at the padding corner don't inflate the
-#   scrollable size by the padding (elements/div.rs, window.rs, taffy.rs);
+#   scrollable size by the padding, sharing those Taffy-resolved padding/border widths
+#   with the scroll limit so percent padding and borders don't leave the end of the
+#   content unreachable (elements/div.rs, window.rs, taffy.rs);
 #   CSS `backdrop-filter: blur()` on macOS: what is behind a box is downsampled, blurred and drawn
 #   back under its background (style.rs, scene.rs, window.rs, elements/div.rs,
 #   platform/mac/metal_renderer.rs, shaders.metal); window visibility (`is_window_visible`,

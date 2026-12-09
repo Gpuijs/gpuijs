@@ -77,6 +77,49 @@ fn wheel_scrolled(
     }
 }
 
+/// gpuijs patch: a resolved edge list's (left + right, top + bottom) size, `edges`
+/// being top/right/bottom/left.
+fn edges_size(edges: [f32; 4]) -> Size<Pixels> {
+    size(px(edges[3] + edges[1]), px(edges[0] + edges[2]))
+}
+
+/// gpuijs patch: the maximum scroll offset for a content size measured from the
+/// content-box origin (Div's prepaint) and the same Taffy-resolved padding/border
+/// widths (top/right/bottom/left) that measurement used. The scrollable extent is
+/// the content plus both paddings; the scrollport it scrolls within is the padding
+/// box, the border box less the borders:
+///
+/// `max = content + padding - (bounds - border)`, both size differences per axis.
+///
+/// Nothing is resolved from the style here: percentage padding is already resolved
+/// by Taffy when the element was laid out (against the containing block, in CSS
+/// pixels), where re-resolving it against this element's own size (against its
+/// height for the vertical sides, as `scroll_max` used to) disagrees whenever the
+/// two differ, and subtracting the full border box while adding back only padding
+/// left the end of bordered content unreachable by the border widths. With no
+/// padding and no border both terms are zero and the result is the plain
+/// `content - bounds`.
+fn scroll_max_from_edges(
+    content_size: Size<Pixels>,
+    bounds_size: Size<Pixels>,
+    padding: [f32; 4],
+    border: [f32; 4],
+) -> Size<Pixels> {
+    fn round_to_two_decimals(pixels: Pixels) -> Pixels {
+        const ROUNDING_FACTOR: f32 = 100.0;
+        (pixels * ROUNDING_FACTOR).round() / ROUNDING_FACTOR
+    }
+
+    // The floating point values produced by Taffy and ours often vary slightly after
+    // ~5 decimal places. This can lead to cases where after subtracting these, the
+    // container becomes scrollable for less than 0.00000x pixels. As we generally
+    // don't benefit from a precision that high for the maximum scroll, we round the
+    // scroll max to 2 decimal places here.
+    ((content_size + edges_size(padding) + edges_size(border)) - bounds_size)
+        .map(round_to_two_decimals)
+        .max(&Default::default())
+}
+
 const DRAG_THRESHOLD: f64 = 2.;
 const TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
 const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
@@ -1294,7 +1337,10 @@ impl Div {
 /// during the UI update cycle. It holds a small vector of `LayoutId` values, each corresponding to
 /// a child element of the `Div`. These IDs are used to query the layout engine for the computed
 /// bounds of the children after the layout phase is complete.
+/// gpuijs patch: also the element's own layout ID, so prepaint can read its resolved
+/// padding/border widths even when it has no children to ask through.
 pub struct DivFrameState {
+    layout_id: LayoutId,
     child_layout_ids: SmallVec<[LayoutId; 2]>,
 }
 
@@ -1308,7 +1354,7 @@ pub struct DivInspectorState {
     pub base_style: Box<StyleRefinement>,
     /// Inspects the bounds of the element.
     pub bounds: Bounds<Pixels>,
-    /// Size of the children of the element, or `bounds.size` if it has no children.
+    /// Size of the children of the element, or the content-box size if it has no children.
     pub content_size: Size<Pixels>,
 }
 
@@ -1376,7 +1422,13 @@ impl Element for Div {
             )
         });
 
-        (layout_id, DivFrameState { child_layout_ids })
+        (
+            layout_id,
+            DivFrameState {
+                layout_id,
+                child_layout_ids,
+            },
+        )
     }
 
     #[stacksafe]
@@ -1401,13 +1453,19 @@ impl Element for Div {
         // gpuijs patch: measure the content from the content-box origin, not the border box:
         // the scroll-max formula adds the padding back on, so a direct child sitting in the
         // padding strip (a host overlay/probe canvas at the padding-box corner, measuring
-        // spans) would otherwise count that padding as scrollable content. Resolved through
-        // the first child's parent edges, as `layout_parent_edges` already provides.
-        let content_origin = match request_layout
-            .child_layout_ids
-            .first()
-            .and_then(|id| window.layout_parent_edges(*id))
-        {
+        // spans) would otherwise count that padding as scrollable content. The padding and
+        // border widths are Taffy's resolved values (percentages against the containing
+        // block, in CSS pixels), read once here from this element's own layout node
+        // (`layout_parent_edges` of the first child is the same node) and stashed for
+        // `scroll_max`, which used to re-resolve the padding against `bounds` instead.
+        let scroll_edges = window.layout_edges(request_layout.layout_id).or_else(|| {
+            request_layout
+                .child_layout_ids
+                .first()
+                .and_then(|id| window.layout_parent_edges(*id))
+        });
+        self.interactivity.scroll_edges = scroll_edges;
+        let content_origin = match scroll_edges {
             Some((padding, border)) => {
                 bounds.origin + point(px(border[3] + padding[3]), px(border[0] + padding[0]))
             }
@@ -1417,7 +1475,16 @@ impl Element for Div {
             *handle.last_origin.borrow_mut() = bounds.origin - window.element_offset();
         }
         let content_size = if request_layout.child_layout_ids.is_empty() {
-            bounds.size
+            // gpuijs patch: the content box, in the same terms as the measurement below
+            // (from the content-box origin), so `scroll_max` comes to zero for an empty
+            // panel however much padding or border it has.
+            match scroll_edges {
+                Some((padding, border)) => {
+                    (bounds.size - edges_size(padding) - edges_size(border))
+                        .map(|pixels| pixels.max(px(0.)))
+                }
+                None => bounds.size,
+            }
         } else if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {
             let mut state = scroll_handle.0.borrow_mut();
             state.child_bounds = Vec::with_capacity(request_layout.child_layout_ids.len());
@@ -1554,6 +1621,11 @@ pub struct Interactivity {
     pub hovered: Option<bool>,
     pub(crate) tooltip_id: Option<TooltipId>,
     pub(crate) content_size: Size<Pixels>,
+    /// gpuijs patch: this element's Taffy-resolved padding and border widths
+    /// (top/right/bottom/left, CSS pixels), set by Div's prepaint measurement and
+    /// shared with `scroll_max` so both use the same values. `None` for elements
+    /// that don't measure through Div (Img, Svg, UniformList).
+    pub(crate) scroll_edges: Option<([f32; 4], [f32; 4])>,
     pub(crate) key_context: Option<KeyContext>,
     pub(crate) focusable: bool,
     pub(crate) tracked_focus_handle: Option<FocusHandle>,
@@ -1832,24 +1904,34 @@ impl Interactivity {
 
     /// How far the content can scroll on each axis.
     fn scroll_max(&self, bounds: Bounds<Pixels>, style: &Style, window: &Window) -> Size<Pixels> {
-        fn round_to_two_decimals(pixels: Pixels) -> Pixels {
-            const ROUNDING_FACTOR: f32 = 100.0;
-            (pixels * ROUNDING_FACTOR).round() / ROUNDING_FACTOR
-        }
-
-        let rem_size = window.rem_size();
-        let padding = style.padding.to_pixels(bounds.size.into(), rem_size);
-        let padding_size = size(padding.left + padding.right, padding.top + padding.bottom);
-        // The floating point values produced by Taffy and ours often vary
-        // slightly after ~5 decimal places. This can lead to cases where after
-        // subtracting these, the container becomes scrollable for less than
-        // 0.00000x pixels. As we generally don't benefit from a precision that
-        // high for the maximum scroll, we round the scroll max to 2 decimal
-        // places here.
-        let padded_content_size = self.content_size + padding_size;
-        (padded_content_size - bounds.size)
-            .map(round_to_two_decimals)
-            .max(&Default::default())
+        // gpuijs patch: Div's prepaint measures `content_size` from the content-box
+        // origin with Taffy-resolved padding/border widths, stashed in `scroll_edges`;
+        // use those same widths here (see `scroll_max_from_edges`). Re-resolving
+        // `style.padding` against `bounds.size` disagrees with Taffy for percentage
+        // padding (Taffy resolved it against the containing block at layout time,
+        // this against the element's own width and, for the vertical sides, its
+        // height), and the old formula subtracted the borders without adding them back.
+        // Elements that don't measure through Div pass a `content_size` defined
+        // against the border box (Img/Svg pass `bounds.size`, UniformList's already
+        // includes its padding), so they keep the previous accounting.
+        let (padding, border) = match self.scroll_edges {
+            Some(edges) => edges,
+            None => {
+                let padding = style
+                    .padding
+                    .to_pixels(bounds.size.into(), window.rem_size());
+                (
+                    [
+                        f32::from(padding.top),
+                        f32::from(padding.right),
+                        f32::from(padding.bottom),
+                        f32::from(padding.left),
+                    ],
+                    [0.0; 4],
+                )
+            }
+        };
+        scroll_max_from_edges(self.content_size, bounds.size, padding, border)
     }
 
     /// Paint this element according to this interactivity state's configured styles
@@ -3334,5 +3416,124 @@ impl ScrollHandle {
     /// Get the count of children for scrollable item.
     pub fn children_count(&self) -> usize {
         self.0.borrow().child_bounds.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `content` measured from the content-box origin, inside a border box of
+    /// `bounds`, with the given Taffy-resolved padding/border (top/right/bottom/left).
+    fn limit(
+        content: (f32, f32),
+        bounds: (f32, f32),
+        padding: [f32; 4],
+        border: [f32; 4],
+    ) -> Size<Pixels> {
+        scroll_max_from_edges(
+            size(px(content.0), px(content.1)),
+            size(px(bounds.0), px(bounds.1)),
+            padding,
+            border,
+        )
+    }
+
+    #[test]
+    fn scroll_max_without_padding_or_border_is_plain_overflow() {
+        // Bit-identical to the previous formula: both added-back terms are zero.
+        assert_eq!(
+            limit((1000.0, 800.0), (200.0, 100.0), [0.0; 4], [0.0; 4]),
+            size(px(800.0), px(700.0))
+        );
+        // Content that exactly fills the box does not scroll.
+        assert_eq!(
+            limit((200.0, 100.0), (200.0, 100.0), [0.0; 4], [0.0; 4]),
+            size(px(0.0), px(0.0))
+        );
+    }
+
+    #[test]
+    fn scroll_max_adds_back_absolute_padding_as_before() {
+        // 10px padding on every side, no border: content box 200x100 in a 220x120 box.
+        // The previous formula agreed here (absolute padding re-resolves identically).
+        assert_eq!(
+            limit((1000.0, 1000.0), (220.0, 120.0), [10.0; 4], [0.0; 4]),
+            size(px(800.0), px(900.0))
+        );
+        // Content exactly filling the content box still does not scroll.
+        assert_eq!(
+            limit((200.0, 100.0), (220.0, 120.0), [10.0; 4], [0.0; 4]),
+            size(px(0.0), px(0.0))
+        );
+    }
+
+    #[test]
+    fn scroll_max_adds_back_borders_the_old_formula_subtracted() {
+        // 5px borders, no padding: content box 200x100 in a 210x110 box. The old
+        // formula subtracted the full 210/110 having added back no border, leaving
+        // the last 10px (both borders) of content unreachable.
+        assert_eq!(
+            limit((1000.0, 1000.0), (210.0, 110.0), [0.0; 4], [5.0; 4]),
+            size(px(800.0), px(900.0))
+        );
+        // Padding and border together: content box 200x100 in a 230x130 box.
+        assert_eq!(
+            limit((1000.0, 1000.0), (230.0, 130.0), [10.0; 4], [5.0; 4]),
+            size(px(800.0), px(900.0))
+        );
+        // Content exactly filling the content box (which is also what prepaint
+        // reports for an empty panel) does not scroll, however much padding or
+        // border the panel has: the added widths cancel against the padding box.
+        assert_eq!(
+            limit((200.0, 100.0), (230.0, 130.0), [10.0; 4], [5.0; 4]),
+            size(px(0.0), px(0.0))
+        );
+    }
+
+    #[test]
+    fn scroll_max_uses_each_sides_padding_and_border() {
+        // (top, right, bottom, left): padding sums 8 wide / 12 tall, border sums
+        // 6 wide / 4 tall, counted in that order on both axes.
+        assert_eq!(
+            limit(
+                (500.0, 400.0),
+                (200.0, 150.0),
+                [4.0, 6.0, 8.0, 2.0],
+                [1.0, 2.0, 3.0, 4.0]
+            ),
+            size(px(314.0), px(266.0))
+        );
+    }
+
+    #[test]
+    fn scroll_max_uses_percentage_padding_resolved_against_the_containing_block() {
+        // `padding: 10%` resolved by Taffy to 100px a side (10% of the 1000px
+        // containing block; a 200x100 content box in a borderless 400x300 border
+        // box). Re-resolving the style against the element's own bounds instead
+        // gave 40px left/right and 30px top/bottom, and the end of the content
+        // fell short by 120px horizontally, 140px vertically.
+        assert_eq!(
+            limit((500.0, 1000.0), (400.0, 300.0), [100.0; 4], [0.0; 4]),
+            size(px(300.0), px(900.0))
+        );
+        // The same resolved padding with 4px borders (content box 192x92):
+        // the borders are added back too, not subtracted away.
+        assert_eq!(
+            limit((500.0, 1000.0), (400.0, 300.0), [100.0; 4], [4.0; 4]),
+            size(px(308.0), px(908.0))
+        );
+    }
+
+    #[test]
+    fn scroll_max_rounds_to_two_decimals_and_clamps_at_zero() {
+        assert_eq!(
+            limit((100.004, 99.996), (100.0, 100.0), [0.0; 4], [0.0; 4]),
+            size(px(0.0), px(0.0))
+        );
+        assert_eq!(
+            limit((100.006, 100.014), (100.0, 100.0), [0.0; 4], [0.0; 4]),
+            size(px(0.01), px(0.01))
+        );
     }
 }

@@ -297,7 +297,15 @@ impl TaffyLayoutEngine {
     /// in CSS pixels and top/right/bottom/left order.
     pub fn parent_edges(&self, id: LayoutId, scale_factor: f32) -> Option<([f32; 4], [f32; 4])> {
         let parent = self.taffy.parent(id.into())?;
-        let layout = self.taffy.layout(parent).expect(EXPECT_MESSAGE);
+        self.edges(parent.into(), scale_factor)
+    }
+
+    /// gpuijs patch: the layout node's own resolved padding and border widths, in CSS
+    /// pixels and top/right/bottom/left order. `parent_edges` of a child returns these
+    /// for its parent; this is the same for the node itself, which a childless element
+    /// has no child to ask through.
+    pub fn edges(&self, id: LayoutId, scale_factor: f32) -> Option<([f32; 4], [f32; 4])> {
+        let layout = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE);
         let edges = |r: TaffyRect<f32>| {
             [
                 r.top / scale_factor,

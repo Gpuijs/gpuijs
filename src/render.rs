@@ -2436,22 +2436,20 @@ impl Root {
                 );
                 // The canvas is 0x0 (see above), so the frame is the container's padding box:
                 // its border-box size from the handle (updated in the container's prepaint,
-                // before this child's) less the resolved border widths.
+                // before this child's) less the resolved border widths. That padding box is
+                // also the scrollport `max_offset` is measured against (vendored gpui adds
+                // the borders back to the scroll limit), so `bars` takes the frame itself
+                // as the visible size; for a borderless panel it is the border box either way.
                 let view = handle.bounds().size;
                 let view = (f32::from(view.width), f32::from(view.height));
                 let frame = match window.layout_parent_edges(layout) {
                     Some((_, border)) => scrollbar::frame_size(view, border),
                     None => view,
                 };
-                let view = match view {
-                    (0.0, _) | (_, 0.0) => frame,
-                    size => size,
-                };
                 let max = handle.max_offset();
                 scrollbar::bars(
                     origin,
                     frame,
-                    view,
                     (f32::from(max.width), f32::from(max.height)),
                     (-f32::from(offset.x), -f32::from(offset.y)),
                     scroll,

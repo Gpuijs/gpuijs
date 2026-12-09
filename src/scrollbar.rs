@@ -79,15 +79,16 @@ pub fn frame_size(size: (f32, f32), border: [f32; 4]) -> (f32, f32) {
 }
 
 /// The bars to paint for a container whose padding box, in its own (unscrolled) frame, starts
-/// at `origin` with `frame` size. `view` is the border-box size the scroll range is measured
-/// against, `scroll` which axes overflow-scroll, and `offset` the scroll position per axis
-/// (positive down/right). A track bar comes first on each axis it has a color for, then the
-/// thumb; with both axes scrolling each track stops short of the other axis's thumb.
+/// at `origin` with `frame` size. The padding box is the scrollport the scroll range is
+/// measured against (vendored gpui's `scroll_max` subtracts it), so it is also the visible
+/// size a thumb's proportion is taken from. `scroll` is which axes overflow-scroll, and
+/// `offset` the scroll position per axis (positive down/right). A track bar comes first on
+/// each axis it has a color for, then the thumb; with both axes scrolling each track stops
+/// short of the other axis's thumb.
 #[allow(clippy::too_many_arguments)]
 pub fn bars(
     origin: (f32, f32),
     frame: (f32, f32),
-    view: (f32, f32),
     max_offset: (f32, f32),
     offset: (f32, f32),
     scroll: (bool, bool),
@@ -102,8 +103,8 @@ pub fn bars(
         .min((w - EDGE_INSET).max(0.0))
         .min((h - EDGE_INSET).max(0.0))
         .max(0.0);
-    let vertical = scroll.1 && thumb(h, view.1, max_offset.1, offset.1).is_some();
-    let horizontal = scroll.0 && thumb(w, view.0, max_offset.0, offset.0).is_some();
+    let vertical = scroll.1 && thumb(h, h, max_offset.1, offset.1).is_some();
+    let horizontal = scroll.0 && thumb(w, w, max_offset.0, offset.0).is_some();
     let corner = if vertical && horizontal { t + EDGE_INSET } else { 0.0 };
     let mut painted = Vec::new();
     let bar = |x: f32, y: f32, bw: f32, bh: f32, color: Hsla, radius: f32, painted: &mut Vec<Bar>| {
@@ -117,14 +118,14 @@ pub fn bars(
     };
     // Reserving the corner can leave a track with nothing in it (a panel barely taller than
     // the corner): that axis simply paints nothing, it must not unwrap a `None` thumb.
-    if vertical && let Some((pos, len)) = thumb(h - corner, view.1, max_offset.1, offset.1) {
+    if vertical && let Some((pos, len)) = thumb(h - corner, h, max_offset.1, offset.1) {
         let x = w - EDGE_INSET - t;
         if let Some(track) = track_color {
             bar(x, 0.0, t, h - corner, track, 0.0, &mut painted);
         }
         bar(x, pos, t, len, thumb_color, t / 2.0, &mut painted);
     }
-    if horizontal && let Some((pos, len)) = thumb(w - corner, view.0, max_offset.0, offset.0) {
+    if horizontal && let Some((pos, len)) = thumb(w - corner, w, max_offset.0, offset.0) {
         let y = h - EDGE_INSET - t;
         if let Some(track) = track_color {
             bar(0.0, y, w - corner, t, track, 0.0, &mut painted);
@@ -198,16 +199,16 @@ mod tests {
     #[test]
     fn bars_sit_on_the_end_edges() {
         // Vertical only: right edge, inset 2px, 6px thick, half the 200px track at scroll 0.
-        let list = bars((10.0, 20.0), (100.0, 200.0), (100.0, 200.0), (0.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        let list = bars((10.0, 20.0), (100.0, 200.0), (0.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
         assert_eq!(rects(&list), vec![(102.0, 20.0, 6.0, 100.0, 3.0)]);
         // Scrolled to the bottom, the thumb ends flush with the track end.
-        let list = bars((10.0, 20.0), (100.0, 200.0), (100.0, 200.0), (0.0, 200.0), (0.0, 200.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        let list = bars((10.0, 20.0), (100.0, 200.0), (0.0, 200.0), (0.0, 200.0), (true, true), 6.0, DEFAULT_THUMB, None);
         assert_eq!(rects(&list), vec![(102.0, 120.0, 6.0, 100.0, 3.0)]);
         // Horizontal only: bottom edge.
-        let list = bars((0.0, 0.0), (200.0, 100.0), (200.0, 100.0), (200.0, 0.0), (100.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        let list = bars((0.0, 0.0), (200.0, 100.0), (200.0, 0.0), (100.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
         assert_eq!(rects(&list), vec![(50.0, 92.0, 100.0, 6.0, 3.0)]);
         // An axis that doesn't scroll paints nothing, overflowing or not.
-        let list = bars((0.0, 0.0), (200.0, 100.0), (200.0, 100.0), (200.0, 200.0), (0.0, 0.0), (false, true), 6.0, DEFAULT_THUMB, None);
+        let list = bars((0.0, 0.0), (200.0, 100.0), (200.0, 200.0), (0.0, 0.0), (false, true), 6.0, DEFAULT_THUMB, None);
         assert!(rects(&list).iter().all(|&(_, _, w, _, _)| w == 6.0));
     }
 
@@ -215,7 +216,7 @@ mod tests {
     fn bars_shorten_at_the_corner_and_paint_tracks_only_when_colored() {
         let track = Hsla { h: 0.0, s: 0.0, l: 0.9, a: 1.0 };
         // Both axes: each track stops 8px (6 thumb + 2 inset) short of the corner.
-        let list = bars((0.0, 0.0), (200.0, 200.0), (200.0, 200.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, Some(track));
+        let list = bars((0.0, 0.0), (200.0, 200.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, Some(track));
         assert_eq!(
             rects(&list),
             vec![
@@ -228,7 +229,7 @@ mod tests {
         assert_eq!(list[0].1, track);
         assert_eq!(list[1].1, DEFAULT_THUMB);
         // No track color: thumbs only.
-        let list = bars((0.0, 0.0), (200.0, 200.0), (200.0, 200.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        let list = bars((0.0, 0.0), (200.0, 200.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
         assert_eq!(rects(&list).len(), 2);
     }
 
@@ -236,23 +237,23 @@ mod tests {
     fn narrow_panels_with_both_axes_never_panic_and_stay_in_frame() {
         // Zero-size, and panels too small for a thumb plus its inset on an axis: nothing.
         for frame in [(0.0, 0.0), (0.0, 100.0), (100.0, 0.0), (6.0, 6.0), (2.0, 2.0), (10.0, 10.0)] {
-            let list = bars((0.0, 0.0), frame, frame, (200.0, 200.0), (0.0, 0.0), (true, true), 10.0, DEFAULT_THUMB, Some(DEFAULT_THUMB));
+            let list = bars((0.0, 0.0), frame, (200.0, 200.0), (0.0, 0.0), (true, true), 10.0, DEFAULT_THUMB, Some(DEFAULT_THUMB));
             assert!(list.is_empty(), "{frame:?} -> {:?}", rects(&list));
         }
         // A track exactly eaten by the corner reservation paints only the other axis:
         // 4px wide at 6px thickness leaves a 2px thumb, corner 4px, no horizontal track.
-        let list = bars((0.0, 0.0), (4.0, 100.0), (4.0, 100.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        let list = bars((0.0, 0.0), (4.0, 100.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
         assert_eq!(rects(&list), vec![(0.0, 0.0, 2.0, 32.0, 1.0)]);
         // Symmetrically for height.
-        let list = bars((0.0, 0.0), (100.0, 4.0), (100.0, 4.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        let list = bars((0.0, 0.0), (100.0, 4.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
         assert_eq!(rects(&list), vec![(0.0, 0.0, 32.0, 2.0, 1.0)]);
         // 20px square, 6px thumbs: the shortened 12px tracks are all thumb (under the minimum).
-        let list = bars((0.0, 0.0), (20.0, 20.0), (20.0, 20.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
+        let list = bars((0.0, 0.0), (20.0, 20.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None);
         assert_eq!(rects(&list), vec![(12.0, 0.0, 6.0, 12.0, 3.0), (0.0, 12.0, 12.0, 6.0, 3.0)]);
         // Every small frame in both axes: bars, if any, lie inside the frame.
         for w in [0.0, 1.0, 2.0, 4.0, 7.0, 8.0, 20.0, 200.0] {
             for h in [0.0, 1.0, 2.0, 4.0, 7.0, 8.0, 20.0, 200.0] {
-                let list = bars((3.0, 5.0), (w, h), (w, h), (200.0, 200.0), (50.0, 50.0), (true, true), 6.0, DEFAULT_THUMB, Some(DEFAULT_THUMB));
+                let list = bars((3.0, 5.0), (w, h), (200.0, 200.0), (50.0, 50.0), (true, true), 6.0, DEFAULT_THUMB, Some(DEFAULT_THUMB));
                 for &(x, y, bw, bh, _) in &rects(&list) {
                     assert!(
                         x >= 3.0 && y >= 5.0 && x + bw <= 3.0 + w && y + bh <= 5.0 + h,
@@ -263,7 +264,7 @@ mod tests {
         }
         // Degenerate sizes from a 0x0 canvas frame or a shrunk window: no bars, no panic.
         for frame in [(f32::NAN, 100.0), (100.0, f32::NAN), (-10.0, 100.0)] {
-            assert!(bars((0.0, 0.0), frame, (100.0, 100.0), (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None).is_empty(), "{frame:?}");
+            assert!(bars((0.0, 0.0), frame, (200.0, 200.0), (0.0, 0.0), (true, true), 6.0, DEFAULT_THUMB, None).is_empty(), "{frame:?}");
         }
     }
 

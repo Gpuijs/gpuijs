@@ -3702,6 +3702,16 @@ impl Window {
             .parent_edges(layout_id, self.scale_factor())
     }
 
+    /// gpuijs patch: the layout node's own resolved padding and border widths, in CSS
+    /// pixels and top/right/bottom/left order (the same values `layout_parent_edges`
+    /// returns for a child, for the node itself).
+    pub fn layout_edges(&self, layout_id: LayoutId) -> Option<([f32; 4], [f32; 4])> {
+        self.layout_engine
+            .as_ref()
+            .unwrap()
+            .edges(layout_id, self.scale_factor())
+    }
+
     /// gpuijs patch: the parent layout node's content box in physical pixels.
     pub fn layout_parent_device_content_size(&self, layout_id: LayoutId) -> Option<(f32, f32)> {
         self.layout_engine
