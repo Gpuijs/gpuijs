@@ -2422,3 +2422,50 @@ test("a real Vue app's @submit fires on click and Enter", async () => {
     for (const [k, v] of Object.entries(saved)) v === undefined ? delete globalThis[k] : (globalThis[k] = v);
   }
 });
+
+test("clipboard events dispatch with a DataTransfer and answer the host", async () => {
+  const seen = [];
+  const { r, sent } = setup(
+    h("input", {
+      onPaste: (e) => seen.push(`paste ${e.clipboardData.getData("text/plain")}`),
+      onCopy: (e) => {
+        seen.push("copy");
+        e.clipboardData.setData("text/plain", "rewritten");
+        e.preventDefault();
+      },
+    }),
+  );
+  await tick();
+  const [id, , wired] = sent[0].ops.find((op) => op.el?.[1] === "input").el;
+  expect(wired.events.sort()).toEqual(["copy", "paste"]);
+  sent.length = 0;
+
+  // A paste the handler only reads answers uncanceled: the host inserts the text.
+  r.dispatch({ t: "event", id, type: "paste", seq: 1, text: "pasted text" });
+  expect(seen).toEqual(["paste pasted text"]);
+  expect(sent.filter((m) => m.t === "clipboard")).toEqual([{ t: "clipboard", id, seq: 1, prevented: false }]);
+  seen.length = 0;
+  sent.length = 0;
+
+  // A canceled copy with setData writes the override instead of the selection.
+  r.dispatch({ t: "event", id, type: "copy", seq: 2, text: "selected" });
+  expect(seen).toEqual(["copy"]);
+  expect(sent.filter((m) => m.t === "clipboard")).toEqual([{ t: "clipboard", id, seq: 2, prevented: true, text: "rewritten" }]);
+});
+
+test("a paste's clipboardData is read-only, a copy's writable", async () => {
+  const seen = [];
+  const { r, sent } = setup(
+    h("input", {
+      onPaste: (e) => {
+        e.clipboardData.setData("text/plain", "sneaky");
+        seen.push(e.clipboardData.getData("text/plain"));
+      },
+    }),
+  );
+  await tick();
+  const [id] = sent[0].ops.find((op) => op.el?.[1] === "input").el;
+  r.dispatch({ t: "event", id, type: "paste", seq: 1, text: "original" });
+  // Writes to a paste's transfer are ignored, as in a browser: the original text reads back.
+  expect(seen).toEqual(["original"]);
+});

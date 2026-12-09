@@ -31,7 +31,7 @@ The `Mouse` and `Pointer` names map to the same host events. The pointer is alwa
 
 ### Not supported yet
 
-`onKeyPress`, `onDoubleClick`, `onTouch*` and `onCopy`/`onPaste` never fire. (In-app HTML5 drag and drop does fire — see [Drag and drop](#drag-and-drop).)
+`onKeyPress` and `onTouch*` never fire. (In-app HTML5 drag and drop does fire — see [Drag and drop](#drag-and-drop).)
 
 `onScroll` fires when the host scrolls a container, and `scrollTop`/`scrollLeft` read the current offset. `onWheel` is cancelable, as in a browser: a handler that calls `preventDefault()` (React or DOM, capture or bubble) stops the host's scrolling for that event, so a chart or map can zoom and pan itself instead. The host still applies its scroll first and undoes exactly that delta when JS answers canceled — before the frame presents — so canceling is per event; a handler that also scrolls the same container programmatically in the same dispatch has that movement undone with it. With no `wheel` listener anywhere, scrolling is immediate and never waits for an answer. `onKeyUp` fires on the physical release of the key: holding a key sends repeated `keydown`s (with `repeat: true`) and no `keyup` until the release.
 
@@ -125,6 +125,15 @@ Dragging files in from the OS file manager (or another app) fires the same `drag
 ```
 
 Not in v1: dragging out to other apps, custom drag images (no drag preview is rendered; `setDragImage` is accepted and ignored), and cross-window drags (a drag stays in the window it started in; a release delivered to another window never drops, and the next press in the source window abandons the stale session). `<img>` and link default-draggable behavior is not implemented — set `draggable` explicitly.
+
+### Clipboard events
+
+`copy`, `cut` and `paste` fire in native text fields (`<input>`, `<textarea>`) with their browser semantics, as `ClipboardEvent`s carrying a `clipboardData` DataTransfer:
+
+- In a `paste`, `clipboardData` is pre-filled with the clipboard text and read-only, as in a browser. With no listener — or a listener that does not cancel — the text is inserted. `e.preventDefault()` cancels the insertion.
+- In a `copy`/`cut`, `clipboardData` starts empty and writable. With no cancel, the selection is written to the clipboard (and deleted, for a cut). `e.preventDefault()` skips the default; whatever the handler then wrote with `clipboardData.setData("text/plain", ...)` is what reaches the clipboard instead — the standard trick for copying a rewritten selection. Canceling with no `setData` leaves the clipboard untouched.
+
+One deliberate difference from a browser: when any field in the window has a clipboard listener, the field's copy/paste/cut is deferred until the event has been dispatched (a frame or so), and the default then applies to the text as it is at that moment — an edit typed in between is not lost. With no clipboard listeners anywhere there is no deferral at all: the default is immediate.
 
 ### Events on `document`
 

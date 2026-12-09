@@ -20325,6 +20325,9 @@ var EVENTS2 = {
   onMouseEnter: "mouseenter",
   onMouseLeave: "mouseleave",
   onKeyDown: "keydown",
+  onCopy: "copy",
+  onCut: "cut",
+  onPaste: "paste",
   onContextMenu: "contextmenu",
   onDoubleClick: "dblclick",
   onWheel: "wheel",
@@ -20382,6 +20385,9 @@ Object.assign(DOM_EVENTS, {
   scroll: [["scroll", false]],
   keydown: [["keydown", true]],
   keyup: [["keyup", true]],
+  copy: [["copy", true]],
+  cut: [["cut", true]],
+  paste: [["paste", true]],
   change: [["input", true]],
   focus: [["focus", false], ["focusin", true]],
   blur: [["blur", false], ["focusout", true]]
@@ -23192,6 +23198,15 @@ function createRenderer(send, sheets) {
           keyDefault(msg, dom.defaultPrevented);
         return;
       }
+      if (["copy", "cut", "paste"].includes(msg.type) && msg.seq != null) {
+        const dt = new DataTransfer;
+        if (msg.type === "paste") {
+          dt._dragMode("readwrite");
+          dt.setData("text/plain", msg.text ?? "");
+          dt._dragMode("readonly");
+        }
+        msg.clipboardData = dt;
+      }
       const types = msg.type === "change" && target.tag === "select" ? [...DOM_EVENTS.change, ["change", true]] : DOM_EVENTS[msg.type];
       const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
       for (const e of dom)
@@ -23201,6 +23216,11 @@ function createRenderer(send, sheets) {
         bubbleDomEvent(e, target);
       if (msg.type === "wheel" && msg.seq != null) {
         send({ t: "wheel", seq: msg.seq, prevented: event.defaultPrevented || dom.some((e) => e.defaultPrevented) });
+      }
+      if (["copy", "cut", "paste"].includes(msg.type) && msg.seq != null) {
+        const prevented = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
+        const overridden = prevented && msg.type !== "paste" && msg.clipboardData.types.includes("text/plain");
+        send({ t: "clipboard", id: target.hid, seq: msg.seq, prevented, ...overridden ? { text: msg.clipboardData.getData("text/plain") } : {} });
       }
       if (!event.defaultPrevented)
         submitFrom(target, msg);
@@ -23283,7 +23303,7 @@ function createRenderer(send, sheets) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     const path = [];
@@ -23336,6 +23356,7 @@ function createRenderer(send, sheets) {
       elapsedTime: msg.elapsedTime,
       pseudoElement: msg.pseudoElement,
       ...msg.dataTransfer ? { dataTransfer: msg.dataTransfer } : {},
+      ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {},
       ...msg.relatedTarget !== undefined ? { relatedTarget: msg.relatedTarget } : {},
       defaultPrevented: prevented,
       preventDefault() {

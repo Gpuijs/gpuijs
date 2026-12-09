@@ -28,6 +28,19 @@ pub enum Msg {
         #[serde(default)]
         prevented: bool,
     },
+    /// JS's answer for a clipboard event it was sent (`id` the field's node, `seq` as the host
+    /// sent it): `prevented` is whether a handler called `preventDefault()`, in which case the
+    /// deferred default never runs and `text` (what the handler's `clipboardData.setData`
+    /// collected) is written instead of the field's own content for copy/cut. Without
+    /// listeners nothing is deferred and no answer arrives.
+    Clipboard {
+        id: u64,
+        seq: u64,
+        #[serde(default)]
+        prevented: bool,
+        #[serde(default)]
+        text: Option<String>,
+    },
     /// JS has `requestAnimationFrame` callbacks: it hears `frame` as the display's next frame begins.
     Frame,
     /// A benchmark request answered (see `bench`): a queried element's rect, or, without one,

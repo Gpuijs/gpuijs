@@ -138,6 +138,24 @@ pub struct TextInput {
     pub selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
     /// `field-sizing: content`, set likewise.
     pub grows: Rc<Cell<bool>>,
+    /// Set when anything in the page listens for `copy`/`cut`/`paste` (see render): the
+    /// clipboard actions then defer their default to JS's answer instead of running at once.
+    /// Shared with the root and every other field.
+    pub clipboard_listening: Rc<Cell<bool>>,
+    /// Answers awaited, by the seq the event carried.
+    clipboard_pending: std::collections::HashMap<u64, PendingClipboard>,
+    clipboard_seq: u64,
+}
+
+/// A clipboard action whose default waits on JS's answer (see `clipboard_listening`): the
+/// event went first, this runs only when the answer is not canceled. The operation reads the
+/// field's state fresh when it runs — the answer takes milliseconds, so the selection the user
+/// sees is the one it applies to.
+enum PendingClipboard {
+    /// Insert this clipboard text (already newline-flattened for a single-line field).
+    Paste { text: String },
+    Copy,
+    Cut,
 }
 
 impl TextInput {
@@ -162,6 +180,9 @@ impl TextInput {
             placeholder_style: Rc::default(),
             selection_style: Rc::default(),
             grows: Rc::default(),
+            clipboard_listening: Rc::default(),
+            clipboard_pending: std::collections::HashMap::new(),
+            clipboard_seq: 0,
         }
     }
 
@@ -400,7 +421,15 @@ impl TextInput {
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = if self.multiline { text } else { text.replace('\n', " ") };
-            self.replace_text_in_range(None, &text, window, cx);
+            if !self.clipboard_listening.get() {
+                self.replace_text_in_range(None, &text, window, cx);
+                return;
+            }
+            // Deferred default: the `paste` event goes first, as a browser dispatches it before
+            // the insertion, and the text is inserted only when JS's answer is not canceled
+            // (see `clipboard_answer`). A `preventDefault()` there — the paste-as-plain-text
+            // pattern, OTP handlers — means no insertion at all.
+            self.defer_clipboard("paste", PendingClipboard::Paste { text: text.clone() }, &text);
         }
     }
 
@@ -411,10 +440,16 @@ impl TextInput {
             return;
         }
         let range = clamp_range_to_text(&self.content, self.selected_range.clone());
-        if !range.is_empty() {
+        if range.is_empty() {
+            return;
+        }
+        if !self.clipboard_listening.get() {
             // Editing copy/cut ignore the result, as before: no JS promise to reject.
             let _ = cx.write_to_clipboard(ClipboardItem::new_string(self.content[range].to_string()));
+            return;
         }
+        let text = self.content[range].to_string();
+        self.defer_clipboard("copy", PendingClipboard::Copy, &text);
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
@@ -423,9 +458,97 @@ impl TextInput {
             return;
         }
         let range = clamp_range_to_text(&self.content, self.selected_range.clone());
-        if !range.is_empty() {
+        if range.is_empty() {
+            return;
+        }
+        if !self.clipboard_listening.get() {
             let _ = cx.write_to_clipboard(ClipboardItem::new_string(self.content[range].to_string()));
-            self.replace_text_in_range(None, "", window, cx)
+            self.replace_text_in_range(None, "", window, cx);
+            return;
+        }
+        let text = self.content[range].to_string();
+        self.defer_clipboard("cut", PendingClipboard::Cut, &text);
+    }
+
+    /// `replace_text_in_range` without the window the trait signature carries (it goes unused):
+    /// the deferred clipboard default runs it from the root's message handling, where there is
+    /// no window.
+    fn replace_content(&mut self, range_utf16: Option<Range<usize>>, new_text: &str, cx: &mut Context<Self>) {
+        if self.props.disabled {
+            return;
+        }
+        let range = clamp_range_to_text(
+            &self.content,
+            range_utf16
+                .as_ref()
+                .map(|range_utf16| self.range_from_platform(range_utf16))
+                .or(self.marked_range.clone())
+                .unwrap_or(self.selected_range.clone()),
+        );
+
+        self.push_undo();
+        self.content =
+            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+                .into();
+        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
+        self.marked_range.take();
+        self.edited();
+        cx.notify();
+    }
+
+    /// Sends the clipboard event for JS to dispatch (cancelable, with `text` already in its
+    /// `clipboardData`) and queues the default behind its answer.
+    fn defer_clipboard(&mut self, kind: &str, pending: PendingClipboard, text: &str) {
+        self.clipboard_seq += 1;
+        let seq = self.clipboard_seq;
+        self.clipboard_pending.insert(seq, pending);
+        self.bridge.event(self.id, kind, json!({ "seq": seq, "text": text }));
+    }
+
+    /// JS's answer to a deferred clipboard event: run the default unless a handler canceled
+    /// it. A canceled copy/cut with `override_text` (the handler's `clipboardData.setData`)
+    /// writes that instead of the selection, as in a browser. The selection is read fresh:
+    /// the answer takes milliseconds, and what the user still sees selected is what applies.
+    pub fn clipboard_answer(
+        &mut self,
+        seq: u64,
+        prevented: bool,
+        override_text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.clipboard_pending.remove(&seq) else {
+            return;
+        };
+        let write = |text: String| {
+            let _ = cx.write_to_clipboard(ClipboardItem::new_string(text));
+        };
+        let selected = |input: &TextInput| {
+            let range = clamp_range_to_text(&input.content, input.selected_range.clone());
+            (!range.is_empty() && !input.is_masked()).then(|| input.content[range].to_string())
+        };
+        match pending {
+            PendingClipboard::Paste { text } => {
+                if !prevented {
+                    self.replace_content(None, &text, cx);
+                }
+            }
+            PendingClipboard::Copy | PendingClipboard::Cut => {
+                let cut = matches!(pending, PendingClipboard::Cut);
+                match (prevented, override_text) {
+                    (true, None) => {}
+                    (true, Some(text)) => write(text),
+                    (false, _) => {
+                        if let Some(text) = selected(self) {
+                            write(text);
+                        }
+                    }
+                }
+                // The deletion a canceled cut never performs either: nothing about the
+                // selection was the handler's to keep otherwise.
+                if cut && !prevented {
+                    self.replace_content(None, "", cx);
+                }
+            }
         }
     }
 
@@ -808,26 +931,7 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.props.disabled {
-            return;
-        }
-        let range = clamp_range_to_text(
-            &self.content,
-            range_utf16
-                .as_ref()
-                .map(|range_utf16| self.range_from_platform(range_utf16))
-                .or(self.marked_range.clone())
-                .unwrap_or(self.selected_range.clone()),
-        );
-
-        self.push_undo();
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
-        self.marked_range.take();
-        self.edited();
-        cx.notify();
+        self.replace_content(range_utf16, new_text, cx);
     }
 
     fn replace_and_mark_text_in_range(
