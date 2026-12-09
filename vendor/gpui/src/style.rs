@@ -686,6 +686,22 @@ pub struct TextStyle {
     /// gpuijs patch: CSS `text-indent` — how far right of the others the paragraph's first
     /// visual line starts.
     pub text_indent: Pixels,
+
+    /// gpuijs patch: CSS `background-clip: text` over a linear gradient: glyphs are tinted per
+    /// position along the gradient line instead of in the run's color.
+    pub text_gradient: Option<TextGradient>,
+}
+
+/// gpuijs patch: a linear gradient text is tinted with (`background-clip: text`): the gradient
+/// line's endpoints as fractions of the text element's box, and color stops along it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TextGradient {
+    /// The gradient line's start, as fractions of the box (0.5 centers).
+    pub start: (f32, f32),
+    /// The gradient line's end, as fractions of the box.
+    pub end: (f32, f32),
+    /// Color stops along the line, positions ascending in 0..=1.
+    pub stops: Vec<(f32, Hsla)>,
 }
 
 /// gpuijs patch: where a word too long for its line may break.
@@ -725,6 +741,7 @@ impl Default for TextStyle {
             letter_spacing: Pixels::ZERO,
             word_break: WordBreak::Normal,
             text_indent: Pixels::ZERO,
+            text_gradient: None,
         }
     }
 }

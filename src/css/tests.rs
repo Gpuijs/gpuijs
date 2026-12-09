@@ -2622,15 +2622,39 @@ fn supports_a_var_value_of_a_known_property() {
 }
 
 /// The 404 page's `bg-clip-text text-transparent` gradient: the text shows, the box doesn't.
+/// Opaque linear stops become a per-glyph text gradient; translucent ones (flattened opaque
+/// here) too, while a background that is no linear gradient still falls to its middle color.
 #[test]
-fn text_clipped_to_a_gradient_takes_its_middle_color() {
+fn text_clipped_to_a_linear_gradient_tints_per_glyph() {
+    let c = inner(
+        ".i { background-image: linear-gradient(90deg, red, blue); background-clip: text; color: transparent }",
+        "i",
+    );
+    assert!(c.base.background.is_none());
+    let g = c.base.text.as_ref().and_then(|t| t.text_gradient.clone()).expect("text gradient");
+    assert_eq!(g.start, (0.0, 0.49999997));
+    assert_eq!(g.end, (1.0, 0.5));
+    assert_eq!(g.stops.len(), 2);
+    assert_eq!(Some(g.stops[0].1), rgb(1.0, 0.0, 0.0));
+    assert_eq!(Some(g.stops[1].1), rgb(0.0, 0.0, 1.0));
+
+    // White over transparent flattens opaque: the gradient still applies, both stops white.
     let c = inner(
         ".i { background-image: linear-gradient(to bottom, white, transparent); background-clip: text; color: transparent }",
         "i",
     );
     assert!(c.base.background.is_none());
-    // Stops are flattened onto the backdrop (white here), so the middle is opaque white.
-    assert_eq!(text_color(&c), rgb(1.0, 1.0, 1.0));
+    let g = c.base.text.as_ref().and_then(|t| t.text_gradient.clone()).expect("text gradient");
+    assert!(g.stops.iter().all(|(_, c)| Some(*c) == rgb(1.0, 1.0, 1.0)));
+
+    // No linear gradient behind the text: the middle color shortcut, as before.
+    let c = inner(
+        ".i { background: green; background-clip: text; color: transparent }",
+        "i",
+    );
+    assert!(c.base.background.is_none());
+    assert!(c.base.text.as_ref().and_then(|t| t.text_gradient.clone()).is_none());
+    assert_eq!(text_color(&c), rgb(0.0, 0.5019608, 0.0));
 }
 
 /// `:has()` away from the subject compound: on an ancestor (shadcn's `has-[>x]:[&>input]:pt-3`),
@@ -2886,5 +2910,6 @@ fn webkit_scrollbar_is_per_element_and_absent_without_rules() {
     let none = inner(css, "b");
     assert!(none.webkit_scrollbar.is_none());
 }
+
 
 
