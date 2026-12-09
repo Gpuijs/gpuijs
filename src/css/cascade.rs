@@ -1031,6 +1031,9 @@ impl Walk<'_> {
         let field_grows = b.field_grows;
         let transition = b.transition();
         let animation = b.animation();
+        // Before the tuple below reads `gradient_mid`: finalizing the layers can refresh it
+        // (a `background-color` written after `background-image` still composites under it).
+        let bg_layers = b.bg_layers().into();
         let (bg, gradient_mid, fit, float, clip_polygon, fixed, sticky, app_region) = (
             b.bg,
             b.gradient_mid,
@@ -1048,7 +1051,6 @@ impl Walk<'_> {
         let presentation = std::mem::take(&mut b.presentation);
         let grid_areas = b.grid_areas.take();
         let (image, order, list, table, text_shadow) = (b.image, b.order, b.list.clone(), b.table, b.text_shadow);
-        let bg_layers = b.bg_layers().into();
         let border_sides = b.border_sides();
         let mask_image = b
             .mask_url

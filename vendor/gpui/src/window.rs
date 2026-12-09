@@ -537,8 +537,8 @@ pub struct Hitbox {
     /// gpuijs patch: the inverse of the CSS transform accumulated over this hitbox's
     /// ancestors (and the hitbox's own element) when it was inserted, in logical pixels,
     /// so `hit_test` can map a window-space position back into this hitbox's local space
-    /// before testing `bounds`. `None` means no transform was active, and the bounds are
-    /// tested directly as before; `Some(None)` means the accumulated transform was
+    /// before testing `bounds` and the content mask there. `None` means no transform was
+    /// active, and both are tested directly as before; `Some(None)` means the accumulated transform was
     /// singular (e.g. `scale(0)`), so the hitbox can never be hit; `Some(Some(inverse))`
     /// is that inverse.
     pub(crate) inverse_transform: Option<Option<TransformationMatrix>>,
@@ -5577,9 +5577,15 @@ fn hit_transform_inverse(
 
 /// gpuijs patch: whether `position` (window space) hits `hitbox`. An untransformed
 /// hitbox keeps the original test exactly. A transformed one inverse-maps the position
-/// into the hitbox's local space and tests `bounds` there, while the content mask —
-/// captured untransformed, as an ancestor clip in window space — is still tested in
-/// window space. A singular transform never hits.
+/// into the hitbox's local space and tests both `bounds` and the content mask there:
+/// both were captured in that same untransformed logical space at insertion (the mask
+/// is an ancestor's clip, e.g. a translated `overflow: hidden` container's, which
+/// visibly translates with the content — testing it in window space would reject
+/// clicks on visible children outside the original clip rect). Residual approximation:
+/// clips contributed by ancestors outside the transform are then also tested in local
+/// space, which over/under-approximates for rotated clips — the same class of
+/// approximation as testing `bounds` alone, and strictly better for translation and
+/// scale (the common cases). A singular transform never hits.
 fn hitbox_contains(hitbox: &Hitbox, position: Point<Pixels>) -> bool {
     match hitbox.inverse_transform {
         None => hitbox
@@ -5588,10 +5594,8 @@ fn hitbox_contains(hitbox: &Hitbox, position: Point<Pixels>) -> bool {
             .contains(&position),
         Some(None) => false,
         Some(Some(inverse_transform)) => {
-            hitbox.content_mask.bounds.contains(&position)
-                && hitbox
-                    .bounds
-                    .contains(&inverse_transform.apply(position))
+            let p = inverse_transform.apply(position);
+            hitbox.content_mask.bounds.contains(&p) && hitbox.bounds.contains(&p)
         }
     }
 }
@@ -5844,20 +5848,59 @@ mod tests {
     }
 
     #[test]
-    fn hitbox_contains_mask_stays_in_window_space() {
-        // The ancestors' clip is kept in window space: a point where the rotated box
-        // is drawn but which the (untransformed) mask excludes does not hit.
+    fn hitbox_contains_mask_is_tested_in_local_space() {
+        // Bounds and mask were both captured in the same untransformed local space, so
+        // the mask is tested there too: the rotated box is drawn at window (-5, 10)
+        // (local (10, 5)). A mask covering that local point hits even though the window
+        // point is outside the mask's rect as written; a mask excluding the local point
+        // does not hit even though it covers the window point.
         let inverse = hit_transform_inverse(&[rotate_90()], 1.0)
             .expect("transformed")
             .expect("invertible");
-        let hitbox = hitbox(
+        let inside_local = hitbox(
             1,
             bounds(0., 0., 20., 10.),
             bounds(0., 0., 100., 100.),
             HitboxBehavior::Normal,
+            Some(Some(inverse.clone())),
+        );
+        assert!(hitbox_contains(&inside_local, point(px(-5.), px(10.))));
+        let outside_local = hitbox(
+            1,
+            bounds(0., 0., 20., 10.),
+            bounds(-100., -100., 100., 100.),
+            HitboxBehavior::Normal,
             Some(Some(inverse)),
         );
-        assert!(!hitbox_contains(&hitbox, point(px(-5.), px(10.))));
+        assert!(!hitbox_contains(&outside_local, point(px(-5.), px(10.))));
+    }
+
+    #[test]
+    fn hitbox_contains_translated_mask_moves_with_the_content() {
+        // A container at local (0,0,100x20) with `overflow: hidden`, translated +50 in x:
+        // a child hitbox (80,0,40x20) sticks out of the clip in local space (to x=120) and
+        // is drawn at window x in [130, 170], clipped to the translated clip's [50, 150].
+        let translate_x_50 = TransformationMatrix {
+            rotation_scale: [[1., 0.], [0., 1.]],
+            translation: [50., 0.],
+        };
+        let inverse = hit_transform_inverse(&[translate_x_50], 1.0)
+            .expect("transformed")
+            .expect("invertible");
+        let hitbox = hitbox(
+            1,
+            bounds(80., 0., 40., 20.),
+            bounds(0., 0., 100., 20.),
+            HitboxBehavior::Normal,
+            Some(Some(inverse)),
+        );
+        // Visible sliver of the child: local (90, 10), outside the original clip rect in
+        // window space (x=140 > 100) but inside the translated clip.
+        assert!(hitbox_contains(&hitbox, point(px(140.), px(10.))));
+        // Past the translated clip: local (110, 10) is in the bounds but clipped away.
+        assert!(!hitbox_contains(&hitbox, point(px(160.), px(10.))));
+        // Where the untransformed box sits: local (30, 10) is outside the child bounds.
+        assert!(!hitbox_contains(&hitbox, point(px(30.), px(10.))));
     }
 
     #[test]

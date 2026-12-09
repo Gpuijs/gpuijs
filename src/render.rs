@@ -3292,21 +3292,7 @@ impl Root {
     /// Whether `id` is in editable content: inside an element whose `contenteditable` is
     /// `true`, empty or `plaintext-only`, with no `false` in between.
     fn editable(&self, id: u64) -> bool {
-        if self.tree.editable.is_empty() {
-            return false;
-        }
-        for n in std::iter::successors(Some(id), |&n| self.tree.nodes.get(&n)?.parent) {
-            if !self.tree.editable.contains(&n) {
-                continue;
-            }
-            let value = self.tree.get(n).props.attrs.get("contenteditable").map(|v| v.to_ascii_lowercase());
-            match value.as_deref() {
-                Some("false") => return false,
-                Some("inherit") | None => {}
-                Some(v) => return matches!(v, "" | "true" | "plaintext-only"),
-            }
-        }
-        false
+        editable_at(&self.tree, id)
     }
 
     /// The outermost editable element around `id`: it takes focus and the caret.
@@ -3511,7 +3497,8 @@ impl Root {
 
     /// Inline text in `id` that one gpui text can't draw: another font size or family, raised
     /// or lowered (`sub`, `super`), or in a span with a box of its own (a background, padding
-    /// or border).
+    /// or border). Inside editable content a font difference alone never counts (see
+    /// `font_needs_words`): the runs path keeps the caret working, in the wrong font.
     fn needs_words(&self, id: u64) -> bool {
         use crate::css::props::VAlign;
         let node = self.tree.get(id);
@@ -3523,7 +3510,7 @@ impl Root {
         }
         matches!(c.table.valign, Some(VAlign::Sub | VAlign::Super))
             || inline_box(&c.base)
-            || inline_font_differs(&self.styles, &self.tree, id)
+            || font_needs_words(&self.styles, &self.tree, id)
             || self.kids(id).into_iter().any(|k| self.needs_words(k))
     }
 
@@ -3532,28 +3519,27 @@ impl Root {
     /// paints behind its words, its start and end edges on its first and last.
     fn word_boxes(&self, ids: &[u64]) -> AnyElement {
         use crate::css::props::VAlign;
-        struct Segment {
-            text: String,
-            style: TextStyleRefinement,
-            /// How far it is lowered, in px.
-            shift: f32,
-            /// The spans with boxes it is in, outermost first.
-            boxes: Vec<u64>,
-        }
-        fn walk(r: &Root, id: u64, parent: &Segment, out: &mut Vec<Segment>) {
+        fn walk(r: &Root, id: u64, parent: &WordSegment, out: &mut Vec<WordSegment>) {
             let node = r.tree.get(id);
-            let here = |text: String| Segment { text, style: parent.style.clone(), shift: parent.shift, boxes: parent.boxes.clone() };
+            let here = |text: String, ws: Ws, line_break: bool| WordSegment {
+                text,
+                style: parent.style.clone(),
+                shift: parent.shift,
+                boxes: parent.boxes.clone(),
+                ws,
+                line_break,
+            };
             if let Some(text) = &node.text {
-                return out.push(here(r.cased(id, text).into_owned()));
+                return out.push(here(r.cased(id, text).into_owned(), r.ws(id), false));
             }
             let Some(c) = r.styles.get(&id) else { return };
             if c.disp == Disp::None {
                 return;
             }
             if node.tag == "br" {
-                return out.push(here("\n".into()));
+                return out.push(here("\n".into(), Ws::Preserve, true));
             }
-            let mut seg = here(String::new());
+            let mut seg = here(String::new(), parent.ws, false);
             if let Some(t) = &c.base.text {
                 seg.style.refine(t);
             }
@@ -3571,34 +3557,19 @@ impl Root {
             }
         }
         let mut segments = Vec::new();
-        let root = Segment { text: String::new(), style: TextStyleRefinement::default(), shift: 0.0, boxes: Vec::new() };
+        let root = WordSegment {
+            text: String::new(),
+            style: TextStyleRefinement::default(),
+            shift: 0.0,
+            boxes: Vec::new(),
+            ws: Ws::Collapse,
+            line_break: false,
+        };
         for &id in ids {
             walk(self, id, &root, &mut segments);
         }
-        // Words with the space after them; `None` ends the row (`<br>`).
-        let mut words: Vec<Option<Segment>> = Vec::new();
-        for seg in segments {
-            if seg.text == "\n" {
-                words.push(None);
-                continue;
-            }
-            let after_word = matches!(words.last(), Some(Some(w)) if !w.text.ends_with(' '));
-            if seg.text.starts_with(char::is_whitespace) && after_word {
-                match words.last_mut() {
-                    // Within the same spans, the space ends the word before; past a span's end, it
-                    // is outside the span's box.
-                    Some(Some(w)) if w.boxes == seg.boxes => w.text.push(' '),
-                    _ => words.push(Some(Segment { text: " ".into(), style: seg.style.clone(), shift: 0.0, boxes: Vec::new() })),
-                }
-            }
-            let ends_spaced = seg.text.ends_with(char::is_whitespace);
-            let mut parts = seg.text.split_whitespace().peekable();
-            while let Some(word) = parts.next() {
-                let spaced = parts.peek().is_some() || ends_spaced;
-                let text = if spaced { format!("{word} ") } else { word.to_owned() };
-                words.push(Some(Segment { text, style: seg.style.clone(), shift: seg.shift, boxes: seg.boxes.clone() }));
-            }
-        }
+        // Words with the space after them; `None` ends the row (a hard newline or `<br>`).
+        let words = split_words(segments);
         let (mut first, mut last) = (HashMap::new(), HashMap::new());
         for (i, w) in words.iter().enumerate() {
             for &b in w.iter().flat_map(|w| &w.boxes) {
@@ -3675,6 +3646,35 @@ fn font_at(
     (size, texts.into_iter().find_map(|t| t.font_family.clone()))
 }
 
+/// Whether `id` is in editable content: inside an element whose `contenteditable` is
+/// `true`, empty or `plaintext-only`, with no `false` in between.
+fn editable_at(tree: &Tree, id: u64) -> bool {
+    if tree.editable.is_empty() {
+        return false;
+    }
+    for n in std::iter::successors(Some(id), |&n| tree.nodes.get(&n)?.parent) {
+        if !tree.editable.contains(&n) {
+            continue;
+        }
+        let value = tree.get(n).props.attrs.get("contenteditable").map(|v| v.to_ascii_lowercase());
+        match value.as_deref() {
+            Some("false") => return false,
+            Some("inherit") | None => {}
+            Some(v) => return matches!(v, "" | "true" | "plaintext-only"),
+        }
+    }
+    false
+}
+
+/// Whether `id`'s font size or family differing from its parent's sends its paragraph to
+/// word boxes (see `Root::needs_words`). Inside editable content it never does, for size
+/// any more than family: word boxes don't register text layout positions, so splitting for
+/// a font breaks caret placement and selection, while the runs path only draws the span in
+/// the paragraph's font. Editing capability wins over font fidelity there.
+fn font_needs_words(styles: &IdMap<Rc<Computed>>, tree: &Tree, id: u64) -> bool {
+    !editable_at(tree, id) && inline_font_differs(styles, tree, id)
+}
+
 /// Whether `id` sets a font size or family differing from its parent's (the in-effect ones,
 /// so redeclaring the same value does not count): inline text one gpui paragraph cannot draw
 /// in two fonts at once (see `Root::needs_words`).
@@ -3691,6 +3691,128 @@ fn inline_font_differs(styles: &IdMap<Rc<Computed>>, tree: &Tree, id: u64) -> bo
     let (size, family) = font_at(styles, tree, id);
     let (parent_size, parent_family) = font_at(styles, tree, parent);
     (t.font_size.is_some() && size != parent_size) || (t.font_family.is_some() && family != parent_family)
+}
+
+/// One run of phrasing content for `Root::word_boxes`: text with the style, sub/super shift
+/// and inline boxes (`boxes`, outermost first) it sits in, its element's `white-space`, and
+/// whether it is a `<br>` (a hard line break rather than text).
+struct WordSegment {
+    text: String,
+    style: TextStyleRefinement,
+    shift: f32,
+    boxes: Vec<u64>,
+    ws: Ws,
+    line_break: bool,
+}
+
+/// `segments` split into word boxes with the space after each word; `None` ends a line.
+/// Whitespace follows each segment's `white-space`: collapsed runs become one space (and a
+/// newline is just whitespace) under `Collapse`; newlines are hard breaks with other runs
+/// still collapsed under `Lines` (the space before a newline is trimmed, as paragraphs do);
+/// and under `Preserve` (`pre`/`pre-wrap`) newlines break too, while leading, trailing and
+/// consecutive spaces and tabs are kept verbatim — as indentation boxes at a line's start
+/// and appended to the word before them mid-line. A space past a span's end (different
+/// `boxes`) is its own box outside that span, whatever the mode. A `<br>` always breaks.
+fn split_words(segments: Vec<WordSegment>) -> Vec<Option<WordSegment>> {
+    let mut words: Vec<Option<WordSegment>> = Vec::new();
+    for seg in segments {
+        if seg.line_break {
+            words.push(None);
+            continue;
+        }
+        let mut rest = seg.text.as_str();
+        while !rest.is_empty() {
+            let c = rest.chars().next().unwrap();
+            if seg.ws != Ws::Collapse && (c == '\n' || c == '\r') {
+                if seg.ws == Ws::Lines
+                    && let Some(Some(last)) = words.last_mut()
+                {
+                    let len = last.text.trim_end_matches([' ', '\t']).len();
+                    last.text.truncate(len);
+                }
+                if seg.ws == Ws::Lines && matches!(words.last(), Some(Some(w)) if w.text.is_empty()) {
+                    words.pop();
+                }
+                words.push(None);
+                rest = &rest[c.len_utf8()..];
+                if c == '\r' && rest.starts_with('\n') {
+                    rest = &rest[1..];
+                }
+                continue;
+            }
+            if c.is_whitespace() {
+                // A run of whitespace, stopping at a hard newline in the keeping modes.
+                let end = rest
+                    .char_indices()
+                    .find(|&(_, ch)| {
+                        !ch.is_whitespace() || (seg.ws != Ws::Collapse && (ch == '\n' || ch == '\r'))
+                    })
+                    .map_or(rest.len(), |(i, _)| i);
+                let run = &rest[..end];
+                let at_line_start = matches!(words.last(), None | Some(None));
+                match seg.ws {
+                    Ws::Preserve if at_line_start => words.push(Some(WordSegment {
+                        text: run.to_owned(),
+                        style: seg.style.clone(),
+                        shift: seg.shift,
+                        boxes: seg.boxes.clone(),
+                        ws: seg.ws,
+                        line_break: false,
+                    })),
+                    // Within the same spans, the spaces end the word before; past a span's
+                    // end, they are outside the span's box.
+                    Ws::Preserve if matches!(words.last(), Some(Some(w)) if w.boxes == seg.boxes) => {
+                        if let Some(Some(w)) = words.last_mut() {
+                            w.text.push_str(run);
+                        }
+                    }
+                    Ws::Preserve => words.push(Some(WordSegment {
+                        text: run.to_owned(),
+                        style: seg.style.clone(),
+                        shift: 0.0,
+                        boxes: Vec::new(),
+                        ws: seg.ws,
+                        line_break: false,
+                    })),
+                    // Collapse and Lines: one space for the run, none at all at a line's
+                    // start or right after a collapsed space in the word before.
+                    _ if !at_line_start && matches!(words.last(), Some(Some(w)) if !w.text.ends_with(' ')) => {
+                        if matches!(words.last(), Some(Some(w)) if w.boxes == seg.boxes) {
+                            if let Some(Some(w)) = words.last_mut() {
+                                w.text.push(' ');
+                            }
+                        } else {
+                            words.push(Some(WordSegment {
+                                text: " ".into(),
+                                style: seg.style.clone(),
+                                shift: 0.0,
+                                boxes: Vec::new(),
+                                ws: seg.ws,
+                                line_break: false,
+                            }));
+                        }
+                    }
+                    _ => {}
+                }
+                rest = &rest[end..];
+                continue;
+            }
+            let end = rest
+                .char_indices()
+                .find(|&(_, ch)| ch.is_whitespace())
+                .map_or(rest.len(), |(i, _)| i);
+            words.push(Some(WordSegment {
+                text: rest[..end].to_owned(),
+                style: seg.style.clone(),
+                shift: seg.shift,
+                boxes: seg.boxes.clone(),
+                ws: seg.ws,
+                line_break: false,
+            }));
+            rest = &rest[end..];
+        }
+    }
+    words
 }
 
 /// Typing into editable content: the IME reads the caret's text node, and what it inserts goes to
@@ -4341,7 +4463,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FontClaim, FontFace, Paragraph, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, finish_font_face, fixed_order, font_bytes, inline_font_differs, layer_z, place_table_cells, reported_padding, sfnt_bytes, table_group_ends, valid_sfnt, z_priority};
+    use super::{FontClaim, FontFace, Paragraph, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, place_table_cells, reported_padding, sfnt_bytes, split_words, table_group_ends, valid_sfnt, z_priority};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
 
@@ -4381,6 +4503,87 @@ mod tests {
         assert!(differs(6), "another size");
         assert!(!differs(4), "Alpha redeclared inside Alpha");
         assert!(!differs(7), "no font change");
+    }
+
+    #[test]
+    fn editable_text_never_splits_for_a_font_difference() {
+        use crate::protocol::{Op, Props};
+        use crate::tree::{BODY, Tree};
+        let css = ".p { font-family: Alpha } .other { font-family: Beta } .sized { font-size: 32px }";
+        let sheet = crate::css::Stylesheet::parse(css).unwrap();
+        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false };
+        // A `contenteditable` host (3) holding a different-family span (4) and a
+        // different-size span (5); a `contenteditable=false` one (6) holding another (7).
+        let build = |editable_host: bool| {
+            let mut tree = Tree::default();
+            let el = |tree: &mut Tree, id, parent, class: &str, editable: Option<&str>| {
+                let attrs = editable
+                    .map(|v| [("contenteditable".to_string(), v.to_string())].into())
+                    .unwrap_or_default();
+                tree.apply(Op::El(id, "span".into(), Props { class: class.into(), attrs, ..Default::default() }));
+                tree.apply(Op::Append(parent, id));
+            };
+            el(&mut tree, 2, BODY, "p", None);
+            el(&mut tree, 3, 2, "", editable_host.then_some("true"));
+            el(&mut tree, 4, 3, "other", None);
+            el(&mut tree, 5, 3, "sized", None);
+            el(&mut tree, 6, 3, "", Some("false"));
+            el(&mut tree, 7, 6, "other", None);
+            let styles = crate::css::cascade::compute(&tree, &sheet, &env, &|_| Some(0.5));
+            (tree, styles)
+        };
+        let (tree, styles) = build(true);
+        assert!(editable_at(&tree, 4) && editable_at(&tree, 5), "inside the editable host");
+        assert!(!editable_at(&tree, 7), "a `false` in between ends it");
+        assert!(inline_font_differs(&styles, &tree, 4) && inline_font_differs(&styles, &tree, 5), "the fonts do differ");
+        assert!(!font_needs_words(&styles, &tree, 4), "editable: family diff stays on the runs path");
+        assert!(!font_needs_words(&styles, &tree, 5), "editable: size diff stays on the runs path");
+        assert!(font_needs_words(&styles, &tree, 7), "not editable: the span splits as words");
+        let (tree, styles) = build(false);
+        assert!(!editable_at(&tree, 4));
+        assert!(font_needs_words(&styles, &tree, 4) && font_needs_words(&styles, &tree, 5), "plain text splits for either");
+    }
+
+    #[test]
+    fn word_boxes_split_respects_white_space() {
+        let seg = |text: &str, ws: Ws, boxes: &[u64]| WordSegment {
+            text: text.into(),
+            style: Default::default(),
+            shift: 0.0,
+            boxes: boxes.to_vec(),
+            ws,
+            line_break: false,
+        };
+        let texts = |segs: Vec<WordSegment>| split_words(segs).into_iter().map(|w| w.map(|s| s.text)).collect::<Vec<_>>();
+        // pre: newlines break, leading/trailing/consecutive spaces and tabs survive.
+        assert_eq!(
+            texts(vec![seg("  a \n\tb  c\n", Ws::Preserve, &[])]),
+            [Some("  "), Some("a "), None, Some("\t"), Some("b  "), Some("c"), None].map(|o| o.map(str::to_owned))
+        );
+        // pre-line: newlines break and the space before one is trimmed; the rest collapses.
+        assert_eq!(
+            texts(vec![seg(" a \n b ", Ws::Lines, &[])]),
+            [Some("a"), None, Some("b ")].map(|o| o.map(str::to_owned))
+        );
+        // Normal: a newline is only whitespace, and a lone one is nothing at all.
+        assert_eq!(
+            texts(vec![seg(" a\n  b ", Ws::Collapse, &[])]),
+            [Some("a "), Some("b ")].map(|o| o.map(str::to_owned))
+        );
+        assert_eq!(texts(vec![seg("\n", Ws::Collapse, &[])]), Vec::<Option<String>>::new());
+        // A `<br>` breaks whatever the white-space.
+        let br = WordSegment { text: "\n".into(), style: Default::default(), shift: 0.0, boxes: Vec::new(), ws: Ws::Collapse, line_break: true };
+        assert_eq!(
+            texts(vec![seg("a", Ws::Collapse, &[]), br, seg("b", Ws::Collapse, &[])]),
+            [Some("a"), None, Some("b")].map(|o| o.map(str::to_owned))
+        );
+        // Mixed fonts under `pre`: the new span's leading spaces sit outside the old span's
+        // box, and the indentation after the newline sits inside the new span's.
+        let words = split_words(vec![seg("a", Ws::Preserve, &[1]), seg("  b\n c", Ws::Preserve, &[2])]);
+        let texts: Vec<Option<String>> = words.iter().map(|w| w.as_ref().map(|s| s.text.clone())).collect();
+        assert_eq!(texts, [Some("a"), Some("  "), Some("b"), None, Some(" "), Some("c")].map(|o| o.map(str::to_owned)));
+        assert_eq!(words[1].as_ref().unwrap().boxes, Vec::<u64>::new(), "the cross-span space is outside both boxes");
+        assert_eq!(words[4].as_ref().unwrap().boxes, vec![2], "the indent is inside the new span");
     }
 
     #[test]

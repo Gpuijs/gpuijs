@@ -2147,6 +2147,54 @@ fn a_gradient_hint_expands_to_stops_with_the_midpoint_at_the_hint() {
 }
 
 #[test]
+fn a_px_stop_elsewhere_does_not_drop_a_percent_hint() {
+    use super::props::{Lp, RawGradientItem, expand_hints};
+    let red: Hsla = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }.into();
+    let blue: Hsla = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }.into();
+    let lime: Hsla = Rgba { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }.into();
+    // The hint sits between two percent stops; the px stops after them must not drop it.
+    // (Off the segment's midpoint, where the curve needs no sampled stops.)
+    let stops = expand_hints(vec![
+        RawGradientItem::Color(red, Some(Lp::Fraction(0.0))),
+        RawGradientItem::Hint(Some(Lp::Fraction(0.125))),
+        RawGradientItem::Color(blue, Some(Lp::Fraction(0.5))),
+        RawGradientItem::Color(lime, Some(Lp::Px(100.0))),
+        RawGradientItem::Color(red, Some(Lp::Px(200.0))),
+    ]);
+    // Five stops sampled into the hinted segment, plus the written stops around it.
+    assert_eq!(stops.len(), 4 + 5, "{stops:?}");
+    assert!(
+        stops.iter().any(|s| s.1 == Some(Lp::Fraction(0.125))),
+        "the midpoint lands at the hint: {stops:?}"
+    );
+    assert_eq!(stops[7].1, Some(Lp::Px(100.0)), "px stops keep their unit");
+    assert_eq!(stops[8].1, Some(Lp::Px(200.0)));
+    // And the mirror: a px hint between px stops survives a percent stop elsewhere.
+    let stops = expand_hints(vec![
+        RawGradientItem::Color(red, Some(Lp::Fraction(0.0))),
+        RawGradientItem::Color(blue, Some(Lp::Px(0.0))),
+        RawGradientItem::Hint(Some(Lp::Px(25.0))),
+        RawGradientItem::Color(lime, Some(Lp::Px(100.0))),
+    ]);
+    assert_eq!(stops.len(), 3 + 5, "{stops:?}");
+    assert!(stops.iter().any(|s| s.1 == Some(Lp::Px(25.0))), "the midpoint lands at the hint: {stops:?}");
+}
+
+#[test]
+fn a_hint_between_stops_of_different_units_is_dropped() {
+    use super::props::{Lp, RawGradientItem, expand_hints};
+    let red: Hsla = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }.into();
+    let blue: Hsla = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }.into();
+    // The hint's midpoint needs the line's length to place between a percent and a px stop.
+    let stops = expand_hints(vec![
+        RawGradientItem::Color(red, Some(Lp::Fraction(0.0))),
+        RawGradientItem::Hint(Some(Lp::Fraction(0.25))),
+        RawGradientItem::Color(blue, Some(Lp::Px(100.0))),
+    ]);
+    assert_eq!(stops, vec![(red, Some(Lp::Fraction(0.0))), (blue, Some(Lp::Px(100.0)))]);
+}
+
+#[test]
 fn hinted_and_ten_stop_gradients_are_drawn() {
     use super::props::Lp;
     // Layers a `Fill` cannot draw (`conic`, repeating) keep theirs in `bg_layers`, expanded.
@@ -2174,6 +2222,27 @@ fn hinted_and_ten_stop_gradients_are_drawn() {
     );
     assert!(c.bg_layers.is_empty());
     assert!(matches!(c.base.background, Some(gpui::Fill::Color(_))));
+}
+
+#[test]
+fn a_single_fill_gradient_composites_over_the_elements_own_background_color() {
+    // Ten semi-transparent blue stops over the element's red: flattened over the red (what
+    // `background-image` paints over), not over the parent backdrop (white here).
+    let gradient = "linear-gradient(90deg, rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5), rgba(0,0,255,.5))";
+    for css in [
+        format!(".c {{ background-color: red; background-image: {gradient} }}"),
+        format!(".c {{ background-image: {gradient}; background-color: red }}"),
+    ] {
+        let c = inner(&css, "c");
+        assert!(c.bg_layers.is_empty(), "one Fill: {css}");
+        let Some(gpui::Fill::Color(bg)) = c.base.background else { panic!("no gradient: {css}") };
+        let stops = bg.gradient_stop_list().expect("gradient stops");
+        assert_eq!(stops.len(), 10, "{css}");
+        assert!(
+            stops.iter().all(|s| close(Some(s.color), Rgba { r: 0.5, g: 0.0, b: 0.5, a: 1.0 }.into())),
+            "half-transparent blue over red, in both declaration orders: {stops:?}"
+        );
+    }
 }
 
 #[test]

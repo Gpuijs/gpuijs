@@ -857,10 +857,14 @@ impl LinearColorStop {
 
 /// gpuijs patch: `stops` fitted to `MAX_GRADIENT_STOPS` by repeatedly removing the interior
 /// stop whose removal changes the gradient least (the color at its position, interpolated
-/// between its neighbors, is nearest its own). The first and last stops stay exact, and a
-/// hard (double-position) stop survives: removing either side of one changes its color by
-/// the whole jump there, so it is removed last. Approximate: a removed stop's segment is
-/// straight between its neighbors from then on, in the shaders' sRGB mixing.
+/// between its neighbors, is nearest its own). The first and last stops stay exact. A hard
+/// (double-position) stop — two stops at the same position — is always kept while any other
+/// stop can go instead, whatever its colors: removing either side changes the color there
+/// by the whole jump, which is small exactly when the jump's colors are close, and the hard
+/// edge is then lost for a ramp however small the color error reads. Only when every
+/// interior stop is part of a hard stop (more hard edges than the budget holds) does the
+/// least-error removal fall back to them. Approximate: a removed stop's segment is straight
+/// between its neighbors from then on, in the shaders' sRGB mixing.
 fn resampled_stops(stops: &[LinearColorStop]) -> Vec<LinearColorStop> {
     if stops.len() <= MAX_GRADIENT_STOPS {
         return stops.to_vec();
@@ -869,6 +873,8 @@ fn resampled_stops(stops: &[LinearColorStop]) -> Vec<LinearColorStop> {
     while kept.len() > MAX_GRADIENT_STOPS {
         let mut remove = 1;
         let mut least = f32::INFINITY;
+        let mut least_hard = f32::INFINITY;
+        let mut remove_hard = 1;
         for i in 1..kept.len() - 1 {
             let (prev, stop, next) = (kept[i - 1], kept[i], kept[i + 1]);
             let span = next.percentage - prev.percentage;
@@ -882,12 +888,18 @@ fn resampled_stops(stops: &[LinearColorStop]) -> Vec<LinearColorStop> {
             let (a, b, c) = (Rgba::from(prev.color), Rgba::from(stop.color), Rgba::from(next.color));
             let error = |x: f32, y: f32, z: f32| (x + (y - x) * t - z).powi(2);
             let err = error(a.r, b.r, c.r) + error(a.g, b.g, c.g) + error(a.b, b.b, c.b) + error(a.a, b.a, c.a);
-            if err < least {
+            let hard = stop.percentage == prev.percentage || stop.percentage == next.percentage;
+            if hard {
+                if err < least_hard {
+                    least_hard = err;
+                    remove_hard = i;
+                }
+            } else if err < least {
                 least = err;
                 remove = i;
             }
         }
-        kept.remove(remove);
+        kept.remove(if least.is_finite() { remove } else { remove_hard });
     }
     kept
 }
@@ -1107,5 +1119,51 @@ mod tests {
         assert!(kept.contains(&red), "the hard stop's near side survives");
         assert!(kept.contains(&blue), "and its far side");
         assert!(kept.windows(2).all(|w| w[0].percentage <= w[1].percentage));
+    }
+
+    #[test]
+    fn resampling_keeps_a_hard_stop_whose_colors_are_close() {
+        // Every other stop is a black/white zigzag (removing one costs the whole jump), so
+        // least-error resampling alone would drop this hard pair first — its colors are
+        // close — turning the hard edge into a ramp.
+        let zigzag = |i: u32| {
+            linear_color_stop(
+                if i % 2 == 0 { rgba(0x000000ff) } else { rgba(0xffffffff) },
+                i as f32 / 18.0,
+            )
+        };
+        let gray = |v: u32| linear_color_stop(rgba((v << 24) | (v << 16) | (v << 8) | 0xff), 0.5);
+        let (near, far) = (gray(128), gray(140));
+        let mut stops: Vec<_> = (0..=18).map(zigzag).collect();
+        stops.insert(10, far);
+        stops.insert(10, near);
+        assert_eq!(stops.len(), 21);
+        let background = linear_gradient_stops(90.0, &stops);
+        let kept = background.stops();
+        assert_eq!(kept.len(), MAX_GRADIENT_STOPS);
+        assert_eq!(kept[0], stops[0], "the first stop stays exact");
+        assert_eq!(kept[kept.len() - 1], stops[stops.len() - 1], "and so does the last");
+        assert!(
+            kept.windows(2).any(|w| w[0] == near && w[1] == far),
+            "both sides of the hard stop survive, adjacent: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn resampling_falls_back_when_only_hard_stops_can_go() {
+        // Eighteen stops in nine hard pairs: every interior stop is part of a hard stop, so
+        // fitting sixteen must still drop two (the least-error ones) rather than stall.
+        let mut stops = Vec::new();
+        for pair in 0..9u32 {
+            let at = pair as f32 / 8.0;
+            let v = pair * 28;
+            stops.push(linear_color_stop(rgba((v << 24) | (v << 16) | (v << 8) | 0xff), at));
+            stops.push(linear_color_stop(rgba(((v + 14) << 24) | ((v + 14) << 16) | ((v + 14) << 8) | 0xff), at));
+        }
+        let background = linear_gradient_stops(90.0, &stops);
+        let kept = background.stops();
+        assert_eq!(kept.len(), MAX_GRADIENT_STOPS);
+        assert_eq!(kept[0], stops[0]);
+        assert_eq!(kept[kept.len() - 1], stops[stops.len() - 1]);
     }
 }

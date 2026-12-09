@@ -2516,8 +2516,12 @@ impl<'f> Builder<'f> {
     /// A gradient's stops for one gpui `Fill`, at the positions CSS gives them. gpui interpolates
     /// straight alpha, so a faint stop (`from-primary/5`) would gray the middle; browsers
     /// premultiply. Composited over what is behind, the stops are opaque and both agree.
+    /// What is behind the gradient is the element's own `background-color` (background images
+    /// paint over it) over the backdrop — compositing over the backdrop alone would lose the
+    /// color showing through transparent stops to the parent's.
     // shortcut: assumes the backdrop is one color; see-through to an image differs.
     fn flat_stops(&self, stops: &[(Hsla, Option<Lp>)]) -> Vec<LinearColorStop> {
+        let under = self.bg.map_or(self.ctx.backdrop, |bg| over(bg, self.ctx.backdrop));
         let mut stops: Vec<(Hsla, Option<f32>)> = stops
             .iter()
             .map(|&(c, at)| {
@@ -2526,7 +2530,7 @@ impl<'f> Builder<'f> {
                     // px positions need the gradient line's length: `bg_layers` paints those.
                     _ => None,
                 };
-                (over(c, self.ctx.backdrop), at)
+                (over(c, under), at)
             })
             .collect();
         if let [only] = stops[..] {
@@ -2597,7 +2601,25 @@ impl<'f> Builder<'f> {
                 }
         };
         let images = self.bg_url.is_some() as usize + layers.len();
-        if layers.is_empty() || (images == 1 && one_fill(&layers[0])) {
+        if layers.is_empty() {
+            return Vec::new();
+        }
+        if images == 1 && one_fill(&layers[0]) {
+            // Rebuild the one `Fill` here, once every declaration is in: `background_image`'s
+            // eager fill flattened the stops over the backdrop before a `background-color`
+            // written after `background-image` was seen (and that color's handler would have
+            // overwritten the fill outright). Flattening now, over the element's own color,
+            // keeps transparent stops showing it instead of the parent's backdrop.
+            let layer = &layers[0];
+            let stops = self.flat_stops(&layer.stops);
+            if let (Some(first), Some(last)) = (stops.first(), stops.last()) {
+                self.gradient_mid = Some(midpoint(first.color, last.color));
+            }
+            self.s.background = match layer.shape {
+                BgShape::Linear(angle) => Some(linear_gradient_stops(angle, &stops).color_space(layer.space).into()),
+                BgShape::Radial { circle, .. } => Some(radial_gradient(circle, &stops).color_space(layer.space).into()),
+                BgShape::Conic { .. } => self.s.background.take(),
+            };
             return Vec::new();
         }
         self.s.background = self.bg.map(Fill::from);
@@ -3167,52 +3189,73 @@ pub(crate) fn fill_positions(at: &mut [Option<f32>]) {
     }
 }
 
-/// `fill_positions` for px stops: the first defaults to 0, none comes before an earlier one,
-/// missing ones spread between their neighbors, and a missing last stays missing (its 100%
-/// is the gradient line's length, which only the painter knows).
-fn fill_px_positions(at: &mut [Option<f32>]) {
-    let n = at.len();
-    if n == 0 {
-        return;
-    }
-    at[0].get_or_insert(0.0);
-    let mut max = f32::MIN;
-    for p in at.iter_mut().flatten() {
-        *p = p.max(max);
-        max = *p;
-    }
-    let mut known = 0;
-    for i in 1..n {
-        if let Some(b) = at[i] {
-            let a = at[known].unwrap_or(0.0);
-            for k in known + 1..i {
-                at[k] = Some(a + (b - a) * (k - known) as f32 / (i - known) as f32);
-            }
-            known = i;
-        }
-    }
-}
-
-/// Stop positions in one unit (`pick` extracts it), if every stop is that unit or missing and
-/// every resolvable hint is that unit too.
-fn domain_positions(
+/// Each stop's position in one unit (`pick` extracts it), resolved as CSS fixes positions up
+/// within each run of stops that are that unit or missing: the first stop of the gradient
+/// defaults to 0 (and, for fractions, the last to 1), none comes before an earlier one, and
+/// missing ones spread between their neighbors. A stop in the other unit bounds a run: a
+/// missing position next to it cannot be resolved in this unit (that needs the gradient
+/// line's length), so it — and any run bound it leaves open — stays `None`. Resolving per
+/// run, rather than per gradient, keeps a hint expandable between two percent stops even
+/// when a px stop sits elsewhere in the same gradient.
+fn resolved_positions(
     stops: &[(Hsla, Option<Lp>)],
-    hints: &[Option<Option<Lp>>],
     pick: fn(Lp) -> Option<f32>,
-) -> Option<Vec<Option<f32>>> {
-    let mut at = Vec::with_capacity(stops.len());
-    for &(_, p) in stops {
-        at.push(match p {
-            None => None,
-            Some(lp) => Some(pick(lp)?),
-        });
-    }
-    for hint in hints.iter().flatten() {
-        if let Some(lp) = hint {
-            pick(*lp)?;
+    fraction: bool,
+) -> Vec<Option<f32>> {
+    let n = stops.len();
+    // Per stop: outer `None` is the other unit (a barrier), `Some(None)` a missing position,
+    // `Some(Some(v))` an explicit one in this unit.
+    let raw: Vec<Option<Option<f32>>> = stops
+        .iter()
+        .map(|&(_, p)| match p {
+            None => Some(None),
+            Some(lp) => pick(lp).map(Some),
+        })
+        .collect();
+    let mut out = vec![None; n];
+    let mut run_start = 0;
+    while run_start < n {
+        if raw[run_start].is_none() {
+            run_start += 1;
+            continue;
         }
+        let mut run_end = run_start;
+        while run_end + 1 < n && raw[run_end + 1].is_some() {
+            run_end += 1;
+        }
+        // Anchors: explicit positions (clamped to never go backwards, and past the 0 a
+        // leading missing first stop defaults to), plus that default at the gradient's
+        // start and, for fractions, the 1 its last stop defaults to.
+        let mut anchors: Vec<(usize, f32)> = Vec::new();
+        let starts_default = run_start == 0 && !matches!(raw[0], Some(Some(_)));
+        if starts_default {
+            anchors.push((0, 0.0));
+        }
+        let mut max = if starts_default { 0.0 } else { f32::MIN };
+        for k in run_start..=run_end {
+            if let Some(Some(v)) = raw[k] {
+                max = max.max(v);
+                anchors.push((k, max));
+            }
+        }
+        if fraction && run_end == n - 1 && anchors.last().is_none_or(|&(k, _)| k < run_end) {
+            // The default 1, clamped like every position to never go backwards.
+            let at_one = anchors.last().map_or(1.0, |&(_, v)| v.max(1.0));
+            anchors.push((run_end, at_one));
+        }
+        for w in anchors.windows(2) {
+            let (a, va) = w[0];
+            let (b, vb) = w[1];
+            for k in a..=b {
+                out[k] = Some(va + (vb - va) * (k - a) as f32 / (b - a).max(1) as f32);
+            }
+        }
+        if let Some(&(k, v)) = anchors.first().filter(|&&(k, _)| k == run_start) {
+            out[k] = Some(v);
+        }
+        run_start = run_end + 1;
     }
-    Some(at)
+    out
 }
 
 /// Premultiplied sRGB mix of two colors (as CSS interpolates), `t` from `a` to `b`.
@@ -3261,40 +3304,48 @@ pub(crate) fn expand_hints(items: Vec<RawGradientItem>) -> Vec<(Hsla, Option<Lp>
     if stops.len() < 2 || hints.iter().all(Option::is_none) {
         return stops;
     }
-    let fraction = domain_positions(&stops, &hints, |lp| match lp {
-        Lp::Fraction(f) => Some(f),
-        Lp::Px(_) => None,
-    })
-    .map(|mut at| {
-        fill_positions(&mut at);
-        at.into_iter().map(|a| a.unwrap_or(0.0)).collect::<Vec<_>>()
-    });
-    let px = domain_positions(&stops, &hints, |lp| match lp {
-        Lp::Px(p) => Some(p),
-        Lp::Fraction(_) => None,
-    })
-    .map(|mut at| {
-        fill_px_positions(&mut at);
-        at
-    });
+    // Each segment resolves in its hint's unit when both bounding stops resolve there
+    // (`resolved_positions`): a px stop elsewhere no longer drops a percent hint, and a
+    // hint between stops of different units still drops (its midpoint in px needs the
+    // gradient line's length, which only the painter knows).
+    let fraction_at = resolved_positions(
+        &stops,
+        |lp| match lp {
+            Lp::Fraction(f) => Some(f),
+            Lp::Px(_) => None,
+        },
+        true,
+    );
+    let px_at = resolved_positions(
+        &stops,
+        |lp| match lp {
+            Lp::Px(p) => Some(p),
+            Lp::Fraction(_) => None,
+        },
+        false,
+    );
     let mut segments: Vec<Option<Segment>> = Vec::new();
     segments.resize_with(stops.len(), || None);
     let (mut use_fraction, mut use_px) = (false, false);
     for i in 0..stops.len() - 1 {
         let Some(Some(hint)) = hints[i] else { continue };
-        if let (Lp::Fraction(h), Some(at)) = (hint, &fraction)
-            && at[i + 1] > at[i]
-        {
-            segments[i] = Some(Segment { from: at[i], to: at[i + 1], hint: h, fraction: true });
-            use_fraction = true;
-            continue;
-        }
-        if let (Lp::Px(h), Some(at)) = (hint, &px)
-            && let (Some(from), Some(to)) = (at[i], at[i + 1])
-            && to > from
-        {
-            segments[i] = Some(Segment { from, to, hint: h, fraction: false });
-            use_px = true;
+        match hint {
+            Lp::Fraction(h) => {
+                if let (Some(from), Some(to)) = (fraction_at[i], fraction_at[i + 1])
+                    && to > from
+                {
+                    segments[i] = Some(Segment { from, to, hint: h, fraction: true });
+                    use_fraction = true;
+                }
+            }
+            Lp::Px(h) => {
+                if let (Some(from), Some(to)) = (px_at[i], px_at[i + 1])
+                    && to > from
+                {
+                    segments[i] = Some(Segment { from, to, hint: h, fraction: false });
+                    use_px = true;
+                }
+            }
         }
     }
     if !use_fraction && !use_px {
@@ -3302,17 +3353,16 @@ pub(crate) fn expand_hints(items: Vec<RawGradientItem>) -> Vec<(Hsla, Option<Lp>
     }
     // Materialize the resolved positions of the stops themselves: `fill_positions` counts
     // stops, so a missing position left missing would be respread among the inserted ones.
-    if use_fraction
-        && let Some(at) = &fraction
-    {
-        for (stop, at) in stops.iter_mut().zip(at) {
-            stop.1 = Some(Lp::Fraction(*at));
+    // Only stops resolved in a used unit are materialized; the rest keep theirs as written.
+    if use_fraction {
+        for (stop, at) in stops.iter_mut().zip(&fraction_at) {
+            if let Some(at) = at {
+                stop.1 = Some(Lp::Fraction(*at));
+            }
         }
     }
-    if use_px
-        && let Some(at) = &px
-    {
-        for (stop, at) in stops.iter_mut().zip(at) {
+    if use_px {
+        for (stop, at) in stops.iter_mut().zip(&px_at) {
             if let Some(at) = at {
                 stop.1 = Some(Lp::Px(*at));
             }
