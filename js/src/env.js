@@ -905,9 +905,16 @@ for (const type of "input change click keydown keyup focus blur submit selection
     const raw = typeof input === "string" ? input : input?.url;
     if (!raw || !process.env.GPUIJS_PUBLIC) return null;
     const url = new URL(resolve(raw), g.location.href);
-    if (url.origin !== g.location.origin) return null;
-    const file = path.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
-    return existsSync(file) && statSync(file).isFile() ? file : null;
+    // Same-origin page URLs, plus `file:` URLs a shell mount may invent
+    // (`file:///__desktop_app__/static/x.png`): the public dir is the web root,
+    // so drop leading pathname segments until the path hits a file under it.
+    if (url.origin !== g.location.origin && url.protocol !== "file:") return null;
+    const parts = decodeURIComponent(url.pathname).split("/").filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+      const file = path.join(process.env.GPUIJS_PUBLIC, ...parts.slice(i));
+      if (existsSync(file) && statSync(file).isFile()) return file;
+    }
+    return null;
   };
   if (nativeFetch) {
     g.fetch = (input, init) => {

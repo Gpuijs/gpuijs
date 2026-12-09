@@ -67,6 +67,8 @@ const EVENT_ENTRIES = Object.entries(EVENTS);
 // names the same handler (an `onsubmit = fn` assignment registers a DOM listener instead,
 // which `dispatchSubmit`'s DOM dispatch already runs).
 HANDLERS.submit = ["onSubmit", "onsubmit"];
+// `reset` is synthesized the same way, from a reset button's click or `form.reset()`.
+HANDLERS.reset = ["onReset", "onreset"];
 // Nor is `invalid`: synthesized by constraint validation, which never runs native code here.
 HANDLERS.invalid = ["onInvalid"];
 // Editable content's `input` (see editing.js); a field's onInput comes with its `change`.
@@ -284,10 +286,23 @@ export function assetPath(src) {
     const file = cached(src);
     return existsSync(file) ? file : src;
   }
+  if (!process.env.GPUIJS_PUBLIC) return src;
   // Resolved against the page's URL, as a browser does: `./images/a.png` on `/profile` is `/images/a.png`.
   const url = new URL(src, globalThis.location?.href ?? "http://localhost/");
-  const pub = process.env.GPUIJS_PUBLIC && path.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
-  return pub && url.protocol.startsWith("http") && existsSync(pub) ? pub : src;
+  const pathname = decodeURIComponent(url.pathname);
+  // A `file:` (or absolute-path) URL naming a real file stays as it is.
+  if ((url.protocol === "file:" || src.startsWith("/")) && existsSync(pathname)) return src;
+  if (!url.protocol.startsWith("http") && url.protocol !== "file:") return src;
+  // The public dir is the web root. A shell may serve the app under a mount the
+  // page URL doesn't know (`file:///__desktop_app__/static/x.png` for a wry
+  // custom-protocol root): drop leading segments until the path hits a file
+  // under public/, as that mount would have served it.
+  const parts = pathname.split("/").filter(Boolean);
+  for (let i = 0; i < parts.length; i++) {
+    const pub = path.join(process.env.GPUIJS_PUBLIC, ...parts.slice(i));
+    if (existsSync(pub)) return pub;
+  }
+  return src;
 }
 
 const isCapture = (options) => options === true || options?.capture === true;
@@ -1717,6 +1732,11 @@ export function createRenderer(send, sheets) {
       if (!validateForm(inst)) return;
       dispatchSubmit(inst);
     };
+    // `form.reset()`: dispatch `reset` (cancelable), then restore every control's default
+    // value, as a reset button's click does.
+    inst.reset = () => {
+      if (!dispatchReset(inst).defaultPrevented) resetFormControls(inst);
+    };
   };
   // Every invalid control hears `invalid` and the first takes focus; submission stops there.
   const validateForm = (form) => {
@@ -2215,8 +2235,9 @@ export function createRenderer(send, sheets) {
     for (const [domType, hostType] of Object.entries(WIRE_FOR_DOM)) {
       if (globalThis.__gpuiDocumentEvents?.has(domType) && hostType && !out.events.includes(hostType)) out.events.push(hostType);
     }
-    // Submit buttons need their clicks reported even without a handler: submitting is the default action.
-    if (inst.tag === "button" && String(props.type ?? "submit").trim().toLowerCase() === "submit" && !out.events.includes("click")) out.events.push("click");
+    // Submit and reset buttons need their clicks reported even without a handler: submitting
+    // (or resetting) is the default action.
+    if (inst.tag === "button" && ["submit", "reset"].includes(String(props.type ?? "submit").trim().toLowerCase()) && !out.events.includes("click")) out.events.push("click");
     // Checkable controls and labels have click activation behavior even when the page listens only
     // for `change` (controlled radio groups do). Wire their clicks instead of relying on the
     // document fallback's hit-target reconstruction.
@@ -3329,15 +3350,54 @@ export function createRenderer(send, sheets) {
     return fire(form, "submit", {}, domSubmitted.defaultPrevented);
   }
 
-  // The browser's default actions that submit a form: clicking a submit button, or Enter in a text field.
+  // One reset dispatch, mirroring `dispatchSubmit`: DOM listeners first, then the React
+  // `onReset` handlers (and the lowercase `onreset` spelling).
+  function dispatchReset(form) {
+    const domReset = domEvent("reset", form, {}, true);
+    return fire(form, "reset", {}, domReset.defaultPrevented);
+  }
+
+  // A reset's other half: every control of the form goes back to its default value (its
+  // `defaultValue`/`defaultChecked`, a select's `defaultSelected` option or its first).
+  function resetFormControls(form) {
+    for (const c of formControls(form)) {
+      if (c.tag === "button") continue;
+      if (c.tag === "select") {
+        const options = [];
+        const walk = (n) => {
+          for (const k of n.kids ?? []) (k.tag === "option" ? options.push(k) : walk(k));
+        };
+        walk(c);
+        const chosen = options.find((o) => o.props?.defaultSelected ?? o.props?.selected) ?? options[0];
+        c.value = chosen ? String(chosen.props?.value ?? chosen.getAttribute?.("value") ?? (chosen.kids ?? []).map((k) => k.text ?? "").join("")) : "";
+      } else if (controlType(c) === "checkbox" || controlType(c) === "radio") {
+        c.checked = Boolean(c.props?.defaultChecked ?? (c.getAttribute?.("checked") != null && c.getAttribute?.("checked") !== "false"));
+        if (c.props?.checked != null) c._restoreChecked = true;
+      } else {
+        c.value = String(c.props?.defaultValue ?? c.getAttribute?.("value") ?? "");
+      }
+      emitProps(c);
+    }
+    flush();
+  }
+
+  // The browser's default actions for form buttons: clicking a submit button submits its
+  // form, clicking a reset button resets it, and Enter in a text field submits.
   function submitFrom(target, msg) {
     let source = null;
     if (msg.type === "click") {
-      for (let n = target; n && !source; n = n.parent) if (n.tag === "button") source = n;
+      for (let n = target; n && !source; n = n.parent)
+        if (n.tag === "button" || (n.tag === "input" && ["submit", "reset"].includes(String(n.props?.type ?? n.getAttribute?.("type") ?? "").trim().toLowerCase()))) source = n;
       // A button's type is ASCII case-insensitive, and `disabled` is a presence attribute:
       // `disabled=""` (or any value) disables, so "" must not read as false here.
       const buttonType = String(source?.props?.type ?? source?.getAttribute?.("type") ?? "submit").trim().toLowerCase();
-      if (source && (buttonType !== "submit" || on(source.props?.disabled) || source.hasAttribute?.("disabled"))) return;
+      if (source && (on(source.props?.disabled) || source.hasAttribute?.("disabled"))) return;
+      if (source && buttonType === "reset") {
+        const form = ownerForm(source);
+        if (form && !dispatchReset(form).defaultPrevented) resetFormControls(form);
+        return;
+      }
+      if (source && buttonType !== "submit") return;
     } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
       source = target;
     }

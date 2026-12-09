@@ -1965,8 +1965,16 @@ impl Root {
         } else if let Some(layer) = select_chevron(c, node.props.disabled) {
             el = el.child(layer);
         }
-        let mut el = el.child(StyledText::new(chosen));
-        // A select's own box lays out its label like a browser does: at the start, not as flex content.
+        // The chosen label sits at the start, vertically centered in the box, as a browser
+        // lays out a select's value (the box's own flex/block alignment would leave it at
+        // the top when the box is taller than the text).
+        let label = div()
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .child(StyledText::new(chosen));
+        let mut el = el.child(label);
         el.style().justify_content = Some(gpui::JustifyContent::FlexStart);
         // The popup wrapper below is `top: 100%` of this box: keep this box a containing
         // block for it even when CSS `position: static` dropped the style's position.
@@ -5139,9 +5147,9 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FontClaim, FontFace, Paragraph, WheelPending, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, deepest, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_font_differs, layer_z, modifiers_json, place_table_cells, reported_padding, selection_applies_now, sfnt_bytes, split_words, table_group_ends, type_is, valid_sfnt, wheel_answer, with_hit, z_priority, dark_appearance};
+    use super::{FontClaim, FontFace, Paragraph, WheelPending, WordSegment, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, deepest, editable_at, file_url_path, finish_font_face, fixed_order, font_bytes, font_needs_words, inline_box, inline_font_differs, layer_z, modifiers_json, place_table_cells, reported_padding, selection_applies_now, sfnt_bytes, split_words, table_group_ends, type_is, valid_sfnt, wheel_answer, with_hit, z_priority, dark_appearance};
     use crate::css::props::Ws;
-    use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, Modifiers, px};
+    use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, Length, Modifiers, StyleRefinement, px, rems};
 
     #[test]
     fn input_types_read_case_insensitively_and_selections_wait_for_a_synced_field() {
@@ -5374,6 +5382,34 @@ mod tests {
         assert_eq!(texts, [Some("a"), Some("  "), Some("b"), None, Some(" "), Some("c")].map(|o| o.map(str::to_owned)));
         assert_eq!(words[1].as_ref().unwrap().boxes, Vec::<u64>::new(), "the cross-span space is outside both boxes");
         assert_eq!(words[4].as_ref().unwrap().boxes, vec![2], "the indent is inside the new span");
+    }
+
+    #[test]
+    fn inline_margin_makes_a_box_so_the_word_path_places_it() {
+        // A plain span draws no box, but a start/end margin moves its text: it
+        // must take the word-boxes path, which applies the margins, instead of
+        // the paragraph path, which would drop them.
+        let plain = StyleRefinement::default();
+        assert!(!inline_box(&plain));
+
+        let definite = |d: DefiniteLength| Some(Length::Definite(d));
+
+        let mut left = StyleRefinement::default();
+        left.margin.left = definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(30.0))));
+        assert!(inline_box(&left));
+
+        let mut right = StyleRefinement::default();
+        right.margin.right = definite(DefiniteLength::Absolute(AbsoluteLength::Rems(rems(2.0))));
+        assert!(inline_box(&right));
+
+        let mut zero = StyleRefinement::default();
+        zero.margin.left = definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(0.0))));
+        zero.margin.right = definite(DefiniteLength::Fraction(0.0));
+        assert!(!inline_box(&zero));
+
+        let mut fraction = StyleRefinement::default();
+        fraction.margin.left = definite(DefiniteLength::Fraction(0.1));
+        assert!(inline_box(&fraction));
     }
 
     #[test]
@@ -6660,11 +6696,28 @@ impl Paragraph {
     }
 }
 
-/// An inline element that draws a box around its text: a background, padding or border.
+/// Whether an inline element's start or end margin must be honored: a margin
+/// moves the text it precedes/follows, so the plain paragraph path (which
+/// carries only font styles) would silently drop it; the word-boxes path
+/// applies `margin.left`/`margin.right` to the first/last word.
+fn inline_margins(s: &StyleRefinement) -> bool {
+    let nonzero = |l: &Option<Length>| match l {
+        Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Pixels(p)))) => *p != px(0.0),
+        Some(Length::Definite(DefiniteLength::Absolute(AbsoluteLength::Rems(r)))) => r.0 != 0.0,
+        Some(Length::Definite(DefiniteLength::Fraction(f))) => *f != 0.0,
+        Some(Length::Definite(DefiniteLength::Calc(f, p))) => *f != 0.0 || *p != px(0.0),
+        Some(Length::Definite(DefiniteLength::Expr(_))) => true,
+        _ => false,
+    };
+    nonzero(&s.margin.left) || nonzero(&s.margin.right)
+}
+
+/// An inline element that draws a box around its text: a background, padding or
+/// border, or a start/end margin the word-boxes path has to place.
 fn inline_box(s: &StyleRefinement) -> bool {
     let (p, b) = box_edges(s);
     let painted = s.background.as_ref().is_some_and(|f| f.color().is_none_or(|c| !c.is_transparent()));
-    painted || p.iter().chain(&b).any(|&e| e > 0.0)
+    painted || p.iter().chain(&b).any(|&e| e > 0.0) || inline_margins(s)
 }
 
 /// `-l`, for a padding that must not move the line.

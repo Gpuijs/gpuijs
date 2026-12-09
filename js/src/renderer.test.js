@@ -416,6 +416,67 @@ test("submit buttons and Enter submit their form", async () => {
   expect(submits).toEqual(["form", "form", "form", "plain", "form"]);
 });
 
+test("reset buttons and form.reset() dispatch reset and restore defaults", async () => {
+  const calls = [];
+  let form, input, checkbox, select, cancel, disabledCancel, outside;
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h(
+        "form",
+        { ref: (n) => (form = n), onReset: (e) => calls.push(["reset", e.target === form]) },
+        h("input", { ref: (n) => (input = n), defaultValue: "initial" }),
+        h("input", { ref: (n) => (checkbox = n), type: "checkbox", defaultChecked: true }),
+        h(
+          "select",
+          { ref: (n) => (select = n) },
+          h("option", { value: "a" }, "A"),
+          h("option", { value: "b", defaultSelected: true }, "B"),
+        ),
+        h("button", { type: "reset", ref: (n) => (cancel = n), onClick: () => calls.push(["click"]) }, h("span", null, "Cancel")),
+        h("button", { type: "reset", disabled: true, ref: (n) => (disabledCancel = n) }, "Nope"),
+      ),
+      h("button", { type: "reset", form: "missing", ref: (n) => (outside = n) }, "Orphan"),
+    ),
+  );
+  await tick();
+  const dirty = () => {
+    input.value = "typed";
+    checkbox.checked = false;
+    select.value = "a";
+  };
+  dirty();
+  // A targeted click on the button's label resets the form (after the click handlers).
+  r.dispatch({ t: "event", type: "click", id: cancel.kids[0].hid });
+  expect(calls).toEqual([["click"], ["reset", true]]);
+  expect(input.value).toBe("initial");
+  expect(checkbox.checked).toBe(true);
+  expect(select.value).toBe("b");
+
+  // A document-bundle click released on the button resets too (the bundle reaches DOM
+  // listeners and the form default, not the button's React onClick).
+  dirty();
+  r.dispatch({ t: "event", type: "document", id: 0, target: cancel.hid, hit: cancel.hid, events: ["pointerup", "mouseup", "click"] });
+  expect(calls).toEqual([["click"], ["reset", true], ["reset", true]]);
+  expect(input.value).toBe("initial");
+
+  // A canceled reset (a DOM listener preventing the default) leaves controls untouched,
+  // and `form.reset()` takes the same path.
+  form.addEventListener("reset", (e) => e.preventDefault());
+  dirty();
+  form.reset();
+  expect(calls).toEqual([["click"], ["reset", true], ["reset", true], ["reset", true]]);
+  expect(input.value).toBe("typed");
+  expect(checkbox.checked).toBe(false);
+  expect(select.value).toBe("a");
+
+  // A disabled reset button and one naming no form do nothing.
+  r.dispatch({ t: "event", type: "click", id: disabledCancel.hid });
+  r.dispatch({ t: "event", type: "click", id: outside.hid });
+  expect(calls).toHaveLength(4);
+});
+
 test("a document click released off a submit button does not submit", async () => {
   const submits = [];
   const targets = [];
@@ -1273,6 +1334,15 @@ test("relative image URLs resolve against the page's URL into public/, as a brow
     expect(assetPath("./images/user/owner.png")).toBe(owner);
     expect(assetPath("/images/user/owner.png")).toBe(owner);
     expect(assetPath("./missing.png")).toBe("./missing.png");
+    // A shell serving the app under its own mount (`file:///__desktop_app__/…`):
+    // the public dir is still the web root, so segments drop until the file hits.
+    mkdirSync(`${process.env.GPUIJS_PUBLIC}/static`, { recursive: true });
+    writeFileSync(`${process.env.GPUIJS_PUBLIC}/static/ghd_light.svg`, "");
+    const swatch = `${process.env.GPUIJS_PUBLIC}/static/ghd_light.svg`;
+    expect(assetPath("file:///__desktop_app__/static/ghd_light.svg")).toBe(swatch);
+    expect(assetPath("file:///__desktop_app__/static/missing.svg")).toBe("file:///__desktop_app__/static/missing.svg");
+    // A file: URL naming a real file passes through untouched.
+    expect(assetPath(`file://${owner}`)).toBe(`file://${owner}`);
   } finally {
     globalThis.location = location;
     rmSync(process.env.GPUIJS_PUBLIC, { recursive: true });
