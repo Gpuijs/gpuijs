@@ -206,6 +206,7 @@ const pages: Record<string, ReactNode> = {
       <Cell name="sub / sup">H<sub>2</sub>O and x<sup>2</sup></Cell>
       <Cell name="inline bg + padding"><div className="lorem">a <span style={{ background: '#fde68a', padding: '2px 6px', borderRadius: 4 }}>highlighted span</span> in text that wraps along</div></Cell>
       <Cell name="mixed sizes inline"><div>small <span style={{ fontSize: 22 }}>BIG</span> small</div></Cell>
+      <Cell name="inline font-family"><div>plain <span style={{ fontFamily: 'ui-monospace, monospace' }}>mono</span> plain</div><div><span style={{ fontFamily: 'Georgia, serif' }}>serif only</span></div></Cell>
       <Cell name="inline bold/color/link"><div className="lorem">plain <b>bold</b> <span style={{ color: '#dc2626' }}>red</span> <a href="#x">a link</a></div></Cell>
       <Cell name="word-break: break-all"><div style={{ wordBreak: 'break-all', fontSize: 12 }}>Supercalifragilisticexpialidocious</div></Cell>
       <Cell name="overflow-wrap: anywhere"><div style={{ overflowWrap: 'anywhere', fontSize: 12, width: 90 }}>https://example.com/a/very/long/path</div></Cell>
@@ -315,6 +316,8 @@ const pages: Record<string, ReactNode> = {
       <Cell name="linear to right" s={{ background: 'linear-gradient(to right, #ef4444, #3b82f6)' }} />
       <Cell name="linear 45deg" s={{ background: 'linear-gradient(45deg, #f59e0b, #10b981)' }} />
       <Cell name="linear 5 stops" s={{ background: 'linear-gradient(90deg, red, orange, yellow, green, blue)' }} />
+      <Cell name="linear 10 stops" s={{ background: 'linear-gradient(90deg, #ef4444, #f97316, #f59e0b, #84cc16, #22c55e, #14b8a6, #06b6d4, #3b82f6, #8b5cf6, #ec4899)' }} />
+      <Cell name="gradient hint 25%" s={{ background: 'linear-gradient(90deg, #ef4444, 25%, #2563eb)' }} />
       <Cell name="hard stops" s={{ background: 'linear-gradient(90deg, #111 0 33%, #fff 33% 66%, #dc2626 66%)' }} />
       <Cell name="to bottom right" s={{ background: 'linear-gradient(to bottom right, #a855f7, #ec4899)' }} />
       <Cell name="transparent fade" s={{ background: 'linear-gradient(to right, #2563eb, transparent)' }} />

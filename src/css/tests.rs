@@ -2115,6 +2115,95 @@ fn three_stop_and_radial_gradients_are_drawn() {
 }
 
 #[test]
+fn a_gradient_hint_expands_to_stops_with_the_midpoint_at_the_hint() {
+    use super::props::{Lp, RawGradientItem, expand_hints};
+    let red: Hsla = Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }.into();
+    let blue: Hsla = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }.into();
+    let stops = expand_hints(vec![
+        RawGradientItem::Color(red, None),
+        RawGradientItem::Hint(Some(Lp::Fraction(0.25))),
+        RawGradientItem::Color(blue, None),
+    ]);
+    // Three sampled stops to the hint, three past it, plus the two written stops.
+    assert_eq!(stops.len(), 7);
+    assert_eq!(stops[0], (red, Some(Lp::Fraction(0.0))));
+    assert_eq!(stops[6], (blue, Some(Lp::Fraction(1.0))));
+    let at = |want: f32| {
+        stops
+            .iter()
+            .find(|s| matches!(s.1, Some(Lp::Fraction(f)) if (f - want).abs() < 1e-6))
+            .map(|s| Rgba::from(s.0))
+    };
+    let mid = at(0.25).expect("a stop at the hint");
+    assert!((mid.r - 0.5).abs() < 1e-4 && (mid.g).abs() < 1e-4 && (mid.b - 0.5).abs() < 1e-4 && (mid.a - 1.0).abs() < 1e-4, "{mid:?}");
+    // The curve reaches the midpoint early: by the hint the mix is half, before it less.
+    assert!(at(0.25 / 3.0).unwrap().r > 0.5, "still reddish early");
+    let mut last = f32::MIN;
+    for s in &stops {
+        let Some(Lp::Fraction(f)) = s.1 else { panic!("fraction stop") };
+        assert!(f >= last, "stops stay in order");
+        last = f;
+    }
+}
+
+#[test]
+fn hinted_and_ten_stop_gradients_are_drawn() {
+    use super::props::Lp;
+    // Layers a `Fill` cannot draw (`conic`, repeating) keep theirs in `bg_layers`, expanded.
+    let midpoint_at_hint = |c: &Computed| {
+        c.bg_layers.first().is_some_and(|l| {
+            l.stops.iter().any(|(color, at)| {
+                *at == Some(Lp::Fraction(0.25)) && (Rgba::from(*color).r - 0.5).abs() < 0.01
+            })
+        })
+    };
+    let c = inner(".c { background-image: conic-gradient(red, 25%, blue) }", "c");
+    assert!(midpoint_at_hint(&c), "conic hint: {:?}", c.bg_layers.first().map(|l| &l.stops));
+    let c = inner(".c { background-image: repeating-linear-gradient(red, 25%, blue) }", "c");
+    assert!(midpoint_at_hint(&c), "repeating hint: {:?}", c.bg_layers.first().map(|l| &l.stops));
+    // A plain hinted linear gradient is one `Fill` (its expanded stops fit the sixteen).
+    let c = inner(".c { background-image: linear-gradient(red, 25%, blue) }", "c");
+    assert!(c.bg_layers.is_empty());
+    let Some(gpui::Fill::Color(bg)) = c.base.background else { panic!("no gradient") };
+    let [from, to] = bg.gradient_stops().unwrap();
+    assert_eq!((from.percentage, to.percentage), (0.0, 1.0));
+    // Ten stops are one `Fill` too, where eight was the limit.
+    let c = inner(
+        ".c { background-image: linear-gradient(90deg, red, orange, yellow, green, blue, purple, pink, brown, cyan, magenta) }",
+        "c",
+    );
+    assert!(c.bg_layers.is_empty());
+    assert!(matches!(c.base.background, Some(gpui::Fill::Color(_))));
+}
+
+#[test]
+fn more_than_sixteen_gradient_stops_resample_keeping_ends_and_hard_stops() {
+    use gpui::{LinearColorStop, linear_color_stop, linear_gradient_stops};
+    // The struct sizes the WGSL and Metal `Background`s must match (see color.rs in gpui).
+    assert_eq!(std::mem::size_of::<LinearColorStop>(), 20);
+    assert_eq!(std::mem::size_of::<gpui::Background>(), 356);
+    let gray = |i: u32| {
+        let v = i * 255 / 18;
+        linear_color_stop(
+            Rgba { r: v as f32 / 255.0, g: v as f32 / 255.0, b: v as f32 / 255.0, a: 1.0 },
+            i as f32 / 18.0,
+        )
+    };
+    let (red, blue) = (linear_color_stop(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, 0.5), linear_color_stop(Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }, 0.5));
+    let mut stops: Vec<_> = (0..=18).map(gray).collect();
+    stops.insert(10, blue);
+    stops.insert(10, red);
+    // Ten stops are kept exactly; twenty-one are resampled to sixteen.
+    assert_eq!(linear_gradient_stops(90.0, &stops[..10]).gradient_stop_list(), Some(&stops[..10]));
+    let background = linear_gradient_stops(90.0, &stops);
+    let kept = background.gradient_stop_list().unwrap();
+    assert_eq!(kept.len(), gpui::MAX_GRADIENT_STOPS);
+    assert_eq!(kept[0], stops[0]);
+    assert_eq!(kept[kept.len() - 1], stops[stops.len() - 1]);
+    assert!(kept.contains(&red) && kept.contains(&blue), "hard stop survives: {kept:?}");
+}
+
+#[test]
 fn filters_compose_into_one_color_matrix() {
     use super::props::compose;
     let f = |css: &str| inner(css, "c").base.filter.unwrap();

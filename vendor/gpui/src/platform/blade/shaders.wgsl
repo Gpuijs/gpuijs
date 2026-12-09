@@ -118,7 +118,7 @@ struct Background {
     color_space: u32,
     solid: Hsla,
     gradient_angle_or_pattern_height: f32,
-    colors: array<LinearColorStop, 8>,
+    colors: array<LinearColorStop, 16>,
     stop_count: u32,
     repeat: f32,
 }
@@ -428,7 +428,7 @@ fn prepare_gradient_color(tag: u32, color_space: u32,
 // gradient's stops, interpolated in its color space. Mirrors `gradient_color_at` in the metal shader.
 fn gradient_color_at(background: Background, t0: f32) -> vec4<f32> {
     var t = t0;
-    let n = clamp(background.stop_count, 2u, 8u);
+    let n = clamp(background.stop_count, 2u, 16u);
     if (background.repeat > 0.0) {
         t = fract(t / background.repeat);
     }

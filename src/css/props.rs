@@ -5,7 +5,7 @@ use gpui::{
     DefiniteLength, Display, Fill, Filter as GpuiFilter, FlexDirection, FontFeatures, GridAutoFlow, FlexWrap, FontStyle, FontWeight, GridLocation,
     GridPlacement, GridTrack, Hsla, JustifyContent, Length, ObjectFit, Overflow, Point, Position, Rgba,
     SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
-    LinearColorStop, TextStyleRefinement, UnderlineStyle, Visibility, WhiteSpace, WordBreak,
+    LinearColorStop, MAX_GRADIENT_STOPS, TextStyleRefinement, UnderlineStyle, Visibility, WhiteSpace, WordBreak,
     linear_color_stop, linear_gradient_stops, point, px, radial_gradient,
 };
 use lightningcss::properties::Property;
@@ -52,6 +52,7 @@ use lightningcss::properties::transform::{Rotate, Scale, Transform, Translate};
 use lightningcss::properties::ui::{ColorOrAuto, CursorKeyword};
 use lightningcss::stylesheet::PrinterOptions;
 use lightningcss::traits::{Parse, ToCss};
+use lightningcss::values::angle::Angle;
 use lightningcss::values::calc::{Calc, MathFunction};
 use lightningcss::values::color::CssColor;
 use lightningcss::values::easing::EasingFunction;
@@ -501,7 +502,8 @@ impl CalcTree {
 pub struct BgLayer {
     pub shape: BgShape,
     /// Colors (straight alpha) at fractions of the gradient line or px along it (`None`: spread
-    /// between their neighbors).
+    /// between their neighbors). Interpolation hints are already expanded into stops here
+    /// (see `expand_hints`).
     pub stops: Vec<(Hsla, Option<Lp>)>,
     pub repeating: bool,
     /// `background-size` (`None`: auto, the box), `-position` (of the room left), `-repeat`.
@@ -529,6 +531,14 @@ pub enum RadialSize {
     FarthestCorner,
     /// Radii along x and y (a circle's both the first).
     Radii([Lp; 2]),
+}
+
+/// A gradient color stop or interpolation hint as written, before `expand_hints` turns hints
+/// into computed stops (`None` position: the hint's could not be resolved).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum RawGradientItem {
+    Color(Hsla, Option<Lp>),
+    Hint(Option<Lp>),
 }
 
 /// `display: list-item` and the list properties set on the element (`None`: inherited).
@@ -2420,15 +2430,18 @@ impl<'f> Builder<'f> {
             ]
         };
         let lp_stops = |items: &[GradientItem<LengthPercentage>]| {
-            items
-                .iter()
-                .filter_map(|item| match item {
-                    GradientItem::ColorStop(s) => {
-                        Some((self.color(&s.color)?, s.position.as_ref().and_then(|p| self.lp(p))))
-                    }
-                    GradientItem::Hint(_) => None,
-                })
-                .collect::<Vec<_>>()
+            expand_hints(
+                items
+                    .iter()
+                    .filter_map(|item| match item {
+                        GradientItem::ColorStop(s) => Some(RawGradientItem::Color(
+                            self.color(&s.color)?,
+                            s.position.as_ref().and_then(|p| self.lp(p)),
+                        )),
+                        GradientItem::Hint(h) => Some(RawGradientItem::Hint(self.lp(h))),
+                    })
+                    .collect(),
+            )
         };
         let (shape, stops, repeating) = match g {
             Gradient::Linear(lg) | Gradient::RepeatingLinear(lg) => (
@@ -2461,21 +2474,23 @@ impl<'f> Builder<'f> {
                 )
             }
             Gradient::Conic(cg) | Gradient::RepeatingConic(cg) => {
-                let stops = cg
-                    .items
-                    .iter()
-                    .filter_map(|item| match item {
-                        GradientItem::ColorStop(s) => Some((
-                            self.color(&s.color)?,
-                            s.position.as_ref().and_then(|p| match p {
-                                DimensionPercentage::Dimension(a) => Some(Lp::Fraction(a.to_degrees() / 360.0)),
-                                DimensionPercentage::Percentage(p) => Some(Lp::Fraction(p.0)),
-                                DimensionPercentage::Calc(_) => None,
-                            }),
-                        )),
-                        GradientItem::Hint(_) => None,
-                    })
-                    .collect();
+                let at = |p: &DimensionPercentage<Angle>| match p {
+                    DimensionPercentage::Dimension(a) => Some(Lp::Fraction(a.to_degrees() / 360.0)),
+                    DimensionPercentage::Percentage(p) => Some(Lp::Fraction(p.0)),
+                    DimensionPercentage::Calc(_) => None,
+                };
+                let stops = expand_hints(
+                    cg.items
+                        .iter()
+                        .filter_map(|item| match item {
+                            GradientItem::ColorStop(s) => Some(RawGradientItem::Color(
+                                self.color(&s.color)?,
+                                s.position.as_ref().and_then(at),
+                            )),
+                            GradientItem::Hint(h) => Some(RawGradientItem::Hint(at(h))),
+                        })
+                        .collect(),
+                );
                 (
                     BgShape::Conic { from: cg.angle.to_degrees(), center: center(&cg.position) },
                     stops,
@@ -2571,7 +2586,7 @@ impl<'f> Builder<'f> {
         let one_fill = |l: &BgLayer| {
             !l.repeating
                 && l.size.into_iter().all(whole)
-                && l.stops.len() <= 8
+                && l.stops.len() <= MAX_GRADIENT_STOPS
                 && l.stops.iter().all(|s| !matches!(s.1, Some(Lp::Px(_))))
                 && match l.shape {
                     BgShape::Linear(_) => true,
@@ -3150,6 +3165,183 @@ pub(crate) fn fill_positions(at: &mut [Option<f32>]) {
             known = i;
         }
     }
+}
+
+/// `fill_positions` for px stops: the first defaults to 0, none comes before an earlier one,
+/// missing ones spread between their neighbors, and a missing last stays missing (its 100%
+/// is the gradient line's length, which only the painter knows).
+fn fill_px_positions(at: &mut [Option<f32>]) {
+    let n = at.len();
+    if n == 0 {
+        return;
+    }
+    at[0].get_or_insert(0.0);
+    let mut max = f32::MIN;
+    for p in at.iter_mut().flatten() {
+        *p = p.max(max);
+        max = *p;
+    }
+    let mut known = 0;
+    for i in 1..n {
+        if let Some(b) = at[i] {
+            let a = at[known].unwrap_or(0.0);
+            for k in known + 1..i {
+                at[k] = Some(a + (b - a) * (k - known) as f32 / (i - known) as f32);
+            }
+            known = i;
+        }
+    }
+}
+
+/// Stop positions in one unit (`pick` extracts it), if every stop is that unit or missing and
+/// every resolvable hint is that unit too.
+fn domain_positions(
+    stops: &[(Hsla, Option<Lp>)],
+    hints: &[Option<Option<Lp>>],
+    pick: fn(Lp) -> Option<f32>,
+) -> Option<Vec<Option<f32>>> {
+    let mut at = Vec::with_capacity(stops.len());
+    for &(_, p) in stops {
+        at.push(match p {
+            None => None,
+            Some(lp) => Some(pick(lp)?),
+        });
+    }
+    for hint in hints.iter().flatten() {
+        if let Some(lp) = hint {
+            pick(*lp)?;
+        }
+    }
+    Some(at)
+}
+
+/// Premultiplied sRGB mix of two colors (as CSS interpolates), `t` from `a` to `b`.
+fn mix_premultiplied(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    let alpha = a.a + (b.a - a.a) * t;
+    if alpha <= 1e-6 {
+        return Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 };
+    }
+    let channel = |x: f32, y: f32| (x * a.a + (y * b.a - x * a.a) * t) / alpha;
+    Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: alpha }.into()
+}
+
+/// A gradient's stops with its interpolation hints expanded into stops. A hint between stops
+/// A and B puts the 50% mix at the hint H: CSS Images defines the interpolation between them
+/// by the exponent `ln(1/2) / ln(h)` (`h` = H's fraction from A to B), so at fraction `t` the
+/// mix is `t^exp`. gpui interpolates straight between the stops it is given, so sample that
+/// curve — three steps to the hint, three past it, exact at H — and insert stops. Hints at a
+/// hard stop, outside their segment, or between stops whose units differ (their midpoint
+/// needs the line's length, which only the painter knows) are dropped. The mix is
+/// premultiplied sRGB whatever the gradient's interpolation space, which the inserted stops
+/// then approximate in that space.
+pub(crate) fn expand_hints(items: Vec<RawGradientItem>) -> Vec<(Hsla, Option<Lp>)> {
+    struct Segment {
+        from: f32,
+        to: f32,
+        hint: f32,
+        fraction: bool,
+    }
+    let mut stops: Vec<(Hsla, Option<Lp>)> = Vec::new();
+    // The first hint after each stop: `hints[i]` is the segment from stop `i` to stop `i + 1`.
+    let mut hints: Vec<Option<Option<Lp>>> = Vec::new();
+    for item in items {
+        match item {
+            RawGradientItem::Color(color, at) => {
+                stops.push((color, at));
+                hints.push(None);
+            }
+            RawGradientItem::Hint(at) => {
+                if let Some(hint) = hints.last_mut().filter(|h| h.is_none()) {
+                    *hint = Some(at);
+                }
+            }
+        }
+    }
+    if stops.len() < 2 || hints.iter().all(Option::is_none) {
+        return stops;
+    }
+    let fraction = domain_positions(&stops, &hints, |lp| match lp {
+        Lp::Fraction(f) => Some(f),
+        Lp::Px(_) => None,
+    })
+    .map(|mut at| {
+        fill_positions(&mut at);
+        at.into_iter().map(|a| a.unwrap_or(0.0)).collect::<Vec<_>>()
+    });
+    let px = domain_positions(&stops, &hints, |lp| match lp {
+        Lp::Px(p) => Some(p),
+        Lp::Fraction(_) => None,
+    })
+    .map(|mut at| {
+        fill_px_positions(&mut at);
+        at
+    });
+    let mut segments: Vec<Option<Segment>> = Vec::new();
+    segments.resize_with(stops.len(), || None);
+    let (mut use_fraction, mut use_px) = (false, false);
+    for i in 0..stops.len() - 1 {
+        let Some(Some(hint)) = hints[i] else { continue };
+        if let (Lp::Fraction(h), Some(at)) = (hint, &fraction)
+            && at[i + 1] > at[i]
+        {
+            segments[i] = Some(Segment { from: at[i], to: at[i + 1], hint: h, fraction: true });
+            use_fraction = true;
+            continue;
+        }
+        if let (Lp::Px(h), Some(at)) = (hint, &px)
+            && let (Some(from), Some(to)) = (at[i], at[i + 1])
+            && to > from
+        {
+            segments[i] = Some(Segment { from, to, hint: h, fraction: false });
+            use_px = true;
+        }
+    }
+    if !use_fraction && !use_px {
+        return stops;
+    }
+    // Materialize the resolved positions of the stops themselves: `fill_positions` counts
+    // stops, so a missing position left missing would be respread among the inserted ones.
+    if use_fraction
+        && let Some(at) = &fraction
+    {
+        for (stop, at) in stops.iter_mut().zip(at) {
+            stop.1 = Some(Lp::Fraction(*at));
+        }
+    }
+    if use_px
+        && let Some(at) = &px
+    {
+        for (stop, at) in stops.iter_mut().zip(at) {
+            if let Some(at) = at {
+                stop.1 = Some(Lp::Px(*at));
+            }
+        }
+    }
+    let mut out: Vec<(Hsla, Option<Lp>)> = Vec::new();
+    for i in 0..stops.len() {
+        out.push(stops[i]);
+        let Some(seg) = &segments[i] else { continue };
+        let width = seg.to - seg.from;
+        let h = (seg.hint - seg.from) / width;
+        // At the midpoint the curve is the straight line gpui already draws.
+        if !(0.0..1.0).contains(&h) || (h - 0.5).abs() < 1e-6 {
+            continue;
+        }
+        let exp = (0.5f64).ln() / f64::from(h.ln());
+        let mut ts: Vec<f32> = (1..3).map(|k| h * k as f32 / 3.0).collect();
+        ts.push(h);
+        ts.extend((1..3).map(|k| h + (1.0 - h) * k as f32 / 3.0));
+        for t in ts {
+            let mix = (f64::from(t).powf(exp) as f32).clamp(0.0, 1.0);
+            let at = seg.from + t * width;
+            out.push((
+                mix_premultiplied(stops[i].0, stops[i + 1].0, mix),
+                Some(if seg.fraction { Lp::Fraction(at) } else { Lp::Px(at) }),
+            ));
+        }
+    }
+    out
 }
 
 /// A linear gradient's direction as an angle, clockwise from "to top".

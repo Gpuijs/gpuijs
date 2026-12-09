@@ -107,7 +107,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | Property | Notes |
 | --- | --- |
 | `color` | Yes |
-| `font-family` | Installed fonts. `system-ui`, `-apple-system` and `BlinkMacSystemFont` map to the system UI font. |
+| `font-family` | Installed fonts, including on an inline span inside a paragraph (it lays out as its own inline boxes, as a span of another size does). `system-ui`, `-apple-system` and `BlinkMacSystemFont` map to the system UI font. |
 | `font-size`, `font-weight`, `font-style` | Yes |
 | `line-height` | Numbers, lengths and percentages |
 | `text-align` | `left`, `right`, `center`, `start`, `end`. `justify` aligns left. |
@@ -127,7 +127,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | Property | Notes |
 | --- | --- |
 | `background-color` | Yes |
-| `background-image` | `url()` of a local file, `linear-gradient()` with up to eight stops (any angle or corner direction), `radial-gradient()`, `conic-gradient()`, and repeating gradients. Radial gradients draw from the center at `farthest-corner` size; other positions or sizes draw at the center |
+| `background-image` | `url()` of a local file, `linear-gradient()` (any angle or corner direction; up to sixteen stops, more resampled to sixteen keeping the first, the last and hard stops), `radial-gradient()`, `conic-gradient()`, and repeating gradients. Interpolation hints between stops are approximated with extra stops. Radial gradients draw from the center at `farthest-corner` size; other positions or sizes draw at the center |
 | `background-size` | `cover`, `contain`, `100% 100%`, `auto` |
 | `background-position` | Keywords, lengths, percentages |
 | `box-shadow` | Multiple shadows, `inset` shadows, spread, blur. Animatable. |
@@ -192,8 +192,6 @@ These parse without a warning but change nothing. Most have no effect in gpuijs,
 
 The main things missing, in rough order of how often apps hit them:
 
-1. Changing font size or family within a paragraph's inline text.
-2. Real 3D transforms and singular `matrix()` transforms.
-3. Gradients with more than eight stops, and color interpolation hints.
-4. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
-5. `::placeholder`, `::selection` and scrollbar styling.
+1. Real 3D transforms and singular `matrix()` transforms.
+2. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
+3. `::placeholder`, `::selection` and scrollbar styling.

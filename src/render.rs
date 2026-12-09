@@ -3218,12 +3218,11 @@ impl Root {
                 }
                 _ => p.into_any_element(),
             };
-            // gpui's runs share one font size, the block's; a line that is one span of its own size
-            // (the 404 page's `text-[10rem]` digits) takes the span's.
-            // shortcut: a span of another size among other text still shows at the block's size.
+            // gpui's runs share one font size and family, the block's; a line that is one span of
+            // its own size (the 404 page's `text-[10rem]` digits) or family takes the span's.
             if let [only] = ids
                 && let Some(text) = self.styles.get(only).and_then(|c| c.base.text.clone())
-                && text.font_size.is_some()
+                && (text.font_size.is_some() || text.font_family.is_some())
             {
                 let mut line = div().child(p);
                 line.style().text = Some(text);
@@ -3454,12 +3453,6 @@ impl Root {
         if node.tag == "br" {
             return p.line_break(Some(id));
         }
-        if let (Some(t), Some(parent)) = (&c.base.text, node.parent)
-            && t.font_family.is_some()
-            && self.font_of(id).1 != self.font_of(parent).1
-        {
-            warn_once("font-family on inline text inside a paragraph");
-        }
         let style = c
             .base
             .text
@@ -3491,12 +3484,13 @@ impl Root {
         Some((marker.label(value.unwrap_or(start + before))?, inside))
     }
 
-    /// Inline text in `id` that one gpui text can't draw: another font size, raised or lowered
-    /// (`sub`, `super`), or in a span with a box of its own (a background, padding or border).
+    /// Inline text in `id` that one gpui text can't draw: another font size or family, raised
+    /// or lowered (`sub`, `super`), or in a span with a box of its own (a background, padding
+    /// or border).
     fn needs_words(&self, id: u64) -> bool {
         use crate::css::props::VAlign;
         let node = self.tree.get(id);
-        let (Some(c), Some(parent)) = (self.styles.get(&id), node.parent) else {
+        let Some(c) = self.styles.get(&id) else {
             return false;
         };
         if node.is_text() || c.disp == Disp::None {
@@ -3504,8 +3498,7 @@ impl Root {
         }
         matches!(c.table.valign, Some(VAlign::Sub | VAlign::Super))
             || inline_box(&c.base)
-            || (c.base.text.as_ref().is_some_and(|t| t.font_size.is_some())
-                && self.font_of(id).0 != self.font_of(parent).0)
+            || inline_font_differs(&self.styles, &self.tree, id)
             || self.kids(id).into_iter().any(|k| self.needs_words(k))
     }
 
@@ -3641,11 +3634,38 @@ impl Root {
 
     /// The font size and family in effect at `id`: the nearest ones set at or above it.
     fn font_of(&self, id: u64) -> (Option<AbsoluteLength>, Option<SharedString>) {
-        let texts = std::iter::successors(Some(id), |&n| self.tree.get(n).parent)
-            .filter_map(|n| self.styles.get(&n)?.base.text.as_ref());
-        let size = texts.clone().find_map(|t| t.font_size);
-        (size, texts.into_iter().find_map(|t| t.font_family.clone()))
+        font_at(&self.styles, &self.tree, id)
     }
+}
+
+/// The font size and family in effect at `id`: the nearest ones set at or above it.
+fn font_at(
+    styles: &IdMap<Rc<Computed>>,
+    tree: &Tree,
+    id: u64,
+) -> (Option<AbsoluteLength>, Option<SharedString>) {
+    let texts = std::iter::successors(Some(id), |&n| tree.get(n).parent)
+        .filter_map(|n| styles.get(&n)?.base.text.as_ref());
+    let size = texts.clone().find_map(|t| t.font_size);
+    (size, texts.into_iter().find_map(|t| t.font_family.clone()))
+}
+
+/// Whether `id` sets a font size or family differing from its parent's (the in-effect ones,
+/// so redeclaring the same value does not count): inline text one gpui paragraph cannot draw
+/// in two fonts at once (see `Root::needs_words`).
+fn inline_font_differs(styles: &IdMap<Rc<Computed>>, tree: &Tree, id: u64) -> bool {
+    let Some(t) = styles.get(&id).and_then(|c| c.base.text.as_ref()) else {
+        return false;
+    };
+    if t.font_size.is_none() && t.font_family.is_none() {
+        return false;
+    }
+    let Some(parent) = tree.get(id).parent else {
+        return false;
+    };
+    let (size, family) = font_at(styles, tree, id);
+    let (parent_size, parent_family) = font_at(styles, tree, parent);
+    (t.font_size.is_some() && size != parent_size) || (t.font_family.is_some() && family != parent_family)
 }
 
 /// Typing into editable content: the IME reads the caret's text node, and what it inserts goes to
@@ -4296,7 +4316,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, finish_font_face, fixed_order, font_bytes, layer_z, place_table_cells, reported_padding, sfnt_bytes, table_group_ends, valid_sfnt, z_priority};
+    use super::{Paragraph, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, finish_font_face, fixed_order, font_bytes, inline_font_differs, layer_z, place_table_cells, reported_padding, sfnt_bytes, table_group_ends, valid_sfnt, z_priority};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
 
@@ -4307,6 +4327,35 @@ mod tests {
         assert_eq!(reported_padding(Some(DefiniteLength::Calc(0.0, px(0.5))), 1.0), 0.5);
         assert_eq!(reported_padding(Some(DefiniteLength::Fraction(0.1)), 12.0), 12.0);
         assert_eq!(reported_padding(None, 3.0), 3.0);
+    }
+
+    #[test]
+    fn a_span_with_another_font_family_or_size_needs_its_own_word_boxes() {
+        use crate::protocol::{Op, Props};
+        use crate::tree::{BODY, Tree};
+        // Every family name is "installed" here, so Alpha/Beta/Gamma resolve as written.
+        let css = ".p { font-family: Alpha } .other { font-family: Beta } .again { font-family: Alpha }
+                   .deep { font-family: Gamma } .sized { font-size: 32px } .plain { color: red }";
+        let sheet = crate::css::Stylesheet::parse(css).unwrap();
+        let mut tree = Tree::default();
+        let mut el = |id, parent, class: &str| {
+            tree.apply(Op::El(id, "span".into(), Props { class: class.into(), ..Default::default() }));
+            tree.apply(Op::Append(parent, id));
+        };
+        el(2, BODY, "p");
+        el(3, 2, "other");
+        el(4, 2, "again");
+        el(5, 3, "deep");
+        el(6, 2, "sized");
+        el(7, 2, "plain");
+        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false };
+        let styles = crate::css::cascade::compute(&tree, &sheet, &env, &|_| Some(0.5));
+        let differs = |id| inline_font_differs(&styles, &tree, id);
+        assert!(differs(3), "Beta inside Alpha");
+        assert!(differs(5), "Gamma inside Beta");
+        assert!(differs(6), "another size");
+        assert!(!differs(4), "Alpha redeclared inside Alpha");
+        assert!(!differs(7), "no font change");
     }
 
     #[test]
