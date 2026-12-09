@@ -195,9 +195,8 @@ The main things missing, in rough order of how often apps hit them:
 1. `@font-face` web fonts.
 2. `position: sticky`.
 3. Changing font size or family within a paragraph's inline text.
-4. Multi-line `<textarea>`.
-5. `rowspan` in tables.
-6. Real 3D transforms and singular `matrix()` transforms.
-7. Gradients with more than eight stops, and color interpolation hints.
-8. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
-9. `::placeholder`, `::selection` and scrollbar styling.
+4. `rowspan` in tables.
+5. Real 3D transforms and singular `matrix()` transforms.
+6. Gradients with more than eight stops, and color interpolation hints.
+7. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
+8. `::placeholder`, `::selection` and scrollbar styling.

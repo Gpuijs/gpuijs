@@ -20,7 +20,7 @@ function Search() {
 
 In Vue, `v-model` works on text fields, checkboxes, radios and `<select>`. In Solid, pair `value` with `onInput`.
 
-Every `<input>` that isn't a checkbox or radio, and every `<textarea>`, becomes a native single-line text field.
+Every `<input>` that isn't a checkbox or radio becomes a native single-line text field, and every `<textarea>` becomes a native multiline one.
 
 ### Typing never waits on JavaScript
 
@@ -52,7 +52,7 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 ### Limitations
 
-- **Single line only.** `<textarea>` is the same single-line field for now.
+- **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. The resize-handle grip is missing.
 - **No masking.** `type="password"` isn't masked yet, and no input type gets special behaviour (`number`, `date`, `range`, `file` and `color` are plain text fields).
 - **`::placeholder` rules don't apply.** The placeholder color comes from the field's `color`.
 - `selectionStart`, `setSelectionRange()` and `select()` aren't available.

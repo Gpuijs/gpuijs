@@ -68,7 +68,7 @@ A video is letterboxed in its box (`object-fit: contain`) and is 300×150 until 
 | --- | --- |
 | `<input>` (text-like types) | A native single-line text field. Typing is handled natively and reported with `onChange`. |
 | `<input type="checkbox">`, `<input type="radio">` | A styleable box. A click toggles it and fires `onChange`, as in a browser. `:checked` matches. |
-| `<textarea>` | The same native field as `<input>`, so it's single-line for now. |
+| `<textarea>` | A native multiline text field. Lines wrap, Enter inserts a newline, and `rows`/`cols` size it. |
 | `<select>` + `<option>` / `<optgroup>` | Shows the chosen option. A click opens an option list over the window, and picking one fires `onChange`. |
 | `<button>` | A box. Submit buttons submit their form. |
 | `<label>` | Clicking it toggles its checkbox or radio, or focuses its text field. |
