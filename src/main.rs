@@ -433,8 +433,10 @@ fn open_window(
     .with_context(|| format!("opening window {id}"))
 }
 
-/// A packaged app (`gpuijs build`): the host is `Contents/MacOS/<name>`, and the compiled JS sidecar
-/// and the files it reads are in `Contents/Resources`. The app keeps its data in the user's Library.
+/// A packaged app (`gpuijs build`): the host is `Contents/MacOS/<name>` in a macOS bundle or
+/// `bin/<name>` in a Linux package, and the compiled JS sidecar and the files it reads are in
+/// `Contents/Resources` or `<pkg>/Resources` — either way the parent of the executable's parent.
+/// The app keeps its data in the user's Library or the XDG directories.
 fn packaged() -> Result<(Command, Option<AppInfo>)> {
     let exe = std::env::current_exe()?;
     let resources = exe
@@ -452,12 +454,32 @@ fn packaged() -> Result<(Command, Option<AppInfo>)> {
                 info.display()
             )
         })?;
-    let library =
-        PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?).join("Library");
-
-    // Finder starts apps with stdout and stderr on /dev/null: the host's and JS's output goes to a
-    // log instead, replaced each launch. The sidecar inherits both.
-    let logs = library.join("Logs");
+    // The app's data, cache and logs: the user's Library on macOS, the XDG dirs on Linux —
+    // a desktop launcher starts apps with output on /dev/null either way, so host and JS output
+    // goes to a log instead, replaced each launch. The sidecar inherits both.
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .context("HOME is not set")?;
+    let xdg = |var: &str, fallback: &str| -> PathBuf {
+        std::env::var_os(var)
+            .filter(|v| !v.is_empty() && Path::new(v).is_absolute())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(fallback))
+    };
+    let (data, cache, logs) = if cfg!(target_os = "macos") {
+        let library = home.join("Library");
+        (
+            library.join("Application Support").join(&info.id),
+            library.join("Caches").join(&info.id),
+            library.join("Logs"),
+        )
+    } else {
+        (
+            xdg("XDG_DATA_HOME", ".local/share").join(&info.id),
+            xdg("XDG_CACHE_HOME", ".cache").join(&info.id),
+            xdg("XDG_STATE_HOME", ".local/state"),
+        )
+    };
     std::fs::create_dir_all(&logs)?;
     let log = std::fs::File::create(logs.join(format!("{}.log", info.name)))?;
     unsafe extern "C" {
@@ -478,11 +500,8 @@ fn packaged() -> Result<(Command, Option<AppInfo>)> {
         .env("GPUIJS_APP_NAME", &info.name)
         .env("GPUIJS_BUNDLE_ID", &info.id)
         .env("GPUIJS_PUBLIC", resources.join("public"))
-        .env(
-            "GPUIJS_DATA_DIR",
-            library.join("Application Support").join(&info.id),
-        )
-        .env("GPUIJS_CACHE_DIR", library.join("Caches").join(&info.id));
+        .env("GPUIJS_DATA_DIR", data)
+        .env("GPUIJS_CACHE_DIR", cache);
     let css = resources.join("app.css");
     if css.exists() {
         sidecar.env("GPUIJS_CSS", css);

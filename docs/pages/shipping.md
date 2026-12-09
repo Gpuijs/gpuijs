@@ -1,13 +1,13 @@
-# Packaging for macOS
+# Packaging
 
-`gpuijs build` turns an app directory into a self-contained `.app` bundle. The user doesn't need Bun, Node or Rust installed.
+`gpuijs build` turns an app directory into a self-contained package — a `.app` bundle on macOS, a portable directory on Linux. The user doesn't need Bun, Node or Rust installed.
 
 ```sh
 bunx gpuijs build .                                                   # unsigned, for this machine
-bunx gpuijs build . --sign "Developer ID Application: Jane Doe (TEAMID)"
+bunx gpuijs build . --sign "Developer ID Application: Jane Doe (TEAMID)"   # macOS only
 ```
 
-The result is `<app-dir>/.gpuijs/<Name>.app`.
+The result is `<app-dir>/.gpuijs/<Name>.app` on macOS, `<app-dir>/.gpuijs/<Name>-linux-<arch>` on Linux.
 
 ## Name, identifier and version
 
@@ -43,7 +43,24 @@ To add schemes by hand instead, put a `CFBundleURLTypes` array in `Contents/Info
 
 The window's size, minimum size and title bar style come from `new Window(...)` in your code, as in development.
 
-## What's in the bundle
+## What's in the Linux package
+
+```text
+My App-linux-x86_64/
+├── bin/
+│   └── My App            the release host
+├── Resources/
+│   ├── app               the app compiled into a standalone Bun executable
+│   ├── app.css           the compiled stylesheet
+│   ├── public/           a copy of the app's public/ directory
+│   └── gpuijs.json       { "name", "id" }, read by the host at launch
+├── AppRun                double-clickable entry point, execs bin/My App
+└── dev.example.myapp.desktop   desktop entry — copy into ~/.local/share/applications to install
+```
+
+The directory is portable: it runs from wherever the user puts it (`./AppRun` or `bin/My App`). The desktop entry's `Exec` line points at where the package was built, so rewrite it if the package moves; with `gpuijs.protocols` set it also declares the `x-scheme-handler` MimeTypes, and the runtime registration keeps them updated (see [Deep links](api.html#deep-links-app-setasdefaultprotocolclient-and-open-url)). Distribute it as a tarball (`tar czf MyApp.tgz -C .gpuijs "My App-linux-x86_64"`); there is no AppImage or .deb output yet.
+
+## What's in the macOS bundle
 
 ```text
 My App.app/
@@ -62,11 +79,11 @@ At launch, the host finds `gpuijs.json` next to it, starts `Resources/app` as it
 
 ## Where the app keeps things
 
-| What | Where |
-| --- | --- |
-| `localStorage` | `~/Library/Application Support/<id>/localStorage.json` |
-| Downloaded remote images | `~/Library/Caches/<id>/` |
-| Output from the host and the app, errors included | `~/Library/Logs/<Name>.log`, replaced each launch |
+| What | macOS | Linux |
+| --- | --- | --- |
+| `localStorage` | `~/Library/Application Support/<id>/localStorage.json` | `$XDG_DATA_HOME/<id>/` (`~/.local/share/<id>/`) |
+| Downloaded remote images | `~/Library/Caches/<id>/` | `$XDG_CACHE_HOME/<id>/` (`~/.cache/<id>/`) |
+| Output from the host and the app, errors included | `~/Library/Logs/<Name>.log`, replaced each launch | `$XDG_STATE_HOME/<Name>.log` (`~/.local/state/<Name>.log`) |
 
 Apps launched from Finder have no terminal, so `console.log` and uncaught errors go to the log file. Check it first when a packaged app misbehaves:
 
@@ -74,7 +91,7 @@ Apps launched from Finder have no terminal, so `console.log` and uncaught errors
 tail -f ~/Library/Logs/"My App.log"
 ```
 
-## Signing
+## Signing (macOS)
 
 `--sign <identity>` signs the app with the **hardened runtime**, which notarization requires, and the entitlements in `js/bin/entitlements.plist`. Those entitlements allow JIT and unsigned executable memory, which Bun's JavaScriptCore needs. The sidecar (`Resources/app`) is signed first, then the bundle that seals it.
 
@@ -108,7 +125,7 @@ Zip the stapled app (`ditto -c -k --keepParent`) or put it on a disk image (`hdi
 - **App icons.** No `.icns` is generated yet. Add one yourself as `Contents/Resources/AppIcon.icns`, add `CFBundleIconFile` to `Info.plist`, and re-sign.
 - **Universal binaries.** The host is built for the machine's architecture. For Apple silicon and Intel, build on each, or build the host with `--target` and `lipo`, and point `GPUIJS_HOST` at the result.
 - **Auto-update, file associations** and other `Info.plist` keys. Add them by hand after building, and re-sign. (URL schemes are the `gpuijs.protocols` exception above.)
-- **Windows and Linux.**
+- **Windows.**
 
 ## Build options
 

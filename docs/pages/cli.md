@@ -61,14 +61,14 @@ gpuijs build examples/shadcn-demo --sign "Developer ID Application: Jane Doe (TE
 
 `build` runs the same bundling and CSS steps with production builds and minification. It then:
 
-1. Takes the release host: `GPUIJS_HOST` if set, else the installed `@gpuijs/darwin-*` package's. In a gpuijs checkout it runs `cargo build --release` and takes `target/release/gpuijs`.
-2. Creates `.gpuijs/<Name>.app`, with the host as its executable.
-3. Compiles the bundle into a standalone Bun executable at `Contents/Resources/app`, so the user doesn't need Bun installed.
-4. Copies `app.css`, `public/` and a small `gpuijs.json` (name and bundle id) into `Contents/Resources`.
-5. Writes `Info.plist` from `package.json`.
-6. With `--sign`, signs the sidecar and then the bundle with the hardened runtime and the JIT entitlements Bun needs.
+1. Takes the release host: `GPUIJS_HOST` if set, else the installed `@gpuijs/<platform>-*` package's. In a gpuijs checkout it runs `cargo build --release` and takes `target/release/gpuijs`.
+2. Creates the package: `.gpuijs/<Name>.app` on macOS with the host as its executable, `.gpuijs/<Name>-linux-<arch>` on Linux with the host at `bin/<Name>`.
+3. Compiles the bundle into a standalone Bun executable at `Resources/app` (`Contents/Resources/app` on macOS), so the user doesn't need Bun installed.
+4. Copies `app.css`, `public/` and a small `gpuijs.json` (name and bundle id) into the resources.
+5. Writes the platform metadata: `Info.plist` from `package.json` on macOS, an `AppRun` launcher and a `<id>.desktop` entry on Linux.
+6. With `--sign` (macOS only), signs the sidecar and then the bundle with the hardened runtime and the JIT entitlements Bun needs.
 
-The full story, notarization included, is in [Packaging for macOS](shipping.html).
+The full story, notarization included, is in [Packaging](shipping.html).
 
 ## Exit codes and errors
 
