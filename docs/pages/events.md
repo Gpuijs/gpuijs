@@ -128,12 +128,12 @@ Not in v1: dragging out to other apps, custom drag images (no drag preview is re
 
 ### Clipboard events
 
-`copy`, `cut` and `paste` fire in native text fields (`<input>`, `<textarea>`) with their browser semantics, as `ClipboardEvent`s carrying a `clipboardData` DataTransfer:
+`copy`, `cut` and `paste` fire in native text fields (`<input>`, `<textarea>`) and in `contentEditable` content with their browser semantics, as `ClipboardEvent`s carrying a `clipboardData` DataTransfer:
 
 - In a `paste`, `clipboardData` is pre-filled with the clipboard text and read-only, as in a browser. With no listener — or a listener that does not cancel — the text is inserted. `e.preventDefault()` cancels the insertion.
 - In a `copy`/`cut`, `clipboardData` starts empty and writable. With no cancel, the selection is written to the clipboard (and deleted, for a cut). `e.preventDefault()` skips the default; whatever the handler then wrote with `clipboardData.setData("text/plain", ...)` is what reaches the clipboard instead — the standard trick for copying a rewritten selection. Canceling with no `setData` leaves the clipboard untouched.
 
-One deliberate difference from a browser: when any field in the window has a clipboard listener, the field's copy/paste/cut is deferred until the event has been dispatched (a frame or so), and the default then applies to the text as it is at that moment — an edit typed in between is not lost. With no clipboard listeners anywhere there is no deferral at all: the default is immediate.
+In editable content a copy can carry `text/html` beside the plain text: copying a selection writes the plain text to the system clipboard, and a paste back inside the app sees the HTML form again while the clipboard still holds that copy. One deliberate difference from a browser: when any field in the window has a clipboard listener, the field's copy/paste/cut is deferred until the event has been dispatched (a frame or so), and the default then applies to the text as it is at that moment — an edit typed in between is not lost. With no clipboard listeners anywhere there is no deferral at all: the default is immediate.
 
 ### Events on `document`
 

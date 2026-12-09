@@ -6,6 +6,7 @@
 // after `beforeinput`, which editors usually cancel to edit their own model instead.
 
 import { statSync } from "node:fs";
+import { clipboard } from "./native.js";
 
 // The renderer's node primitives and events (see `createEditing`).
 let dom = null;
@@ -790,7 +791,7 @@ function deletion(host, inputType) {
   edit(host, inputType, { ranges: [staticRange(r)] }, () => deleteStep(host, forward, granularity));
 }
 
-// --- Clipboard: the system's, through pbcopy/pbpaste; the app's own HTML kept for pasting back ---
+// --- Clipboard: the system's, through the host; the app's own HTML kept for pasting back ---
 
 // Formats are ASCII-lowercased, with the spec's two legacy aliases (`text`, `url`).
 const dtFormat = (type) => {
@@ -979,17 +980,23 @@ class DataTransfer {
 export { DataTransfer, osFileFromPath };
 
 // What this app last put on the clipboard: its HTML comes back when the text there is still that.
+// The system clipboard is the host's (gpui reads and writes it on every platform); the reads
+// and writes cross as async requests, so a paste inserts a roundtrip after the keypress —
+// keystrokes in between land first, as the paste is not yet there to receive them.
 let copied = null;
-function readClipboard() {
+async function readClipboard() {
   const data = new DataTransfer();
-  const text = Bun.spawnSync(["pbpaste"]).stdout.toString();
+  let text = "";
+  try {
+    text = await clipboard.readText();
+  } catch {}
   data.setData("text/plain", text);
   if (copied?.["text/plain"] === text) for (const [k, v] of Object.entries(copied)) data.setData(k, v);
   return data;
 }
 function writeClipboard(data) {
   const text = data.getData("text/plain");
-  Bun.spawnSync(["pbcopy"], { stdin: Buffer.from(text) });
+  clipboard.writeText(text).catch(() => {});
   copied = Object.fromEntries(data.types.map((t) => [t, data.getData(t)]));
 }
 function selectionHtml() {
@@ -1013,8 +1020,8 @@ function copy(host, cut) {
     writeClipboard(data);
   }
 }
-function paste(host) {
-  const data = readClipboard();
+async function paste(host) {
+  const data = await readClipboard();
   if (!clipboardEvent(host, "paste", data)) return;
   // shortcut: pastes as text, line by line; parse `text/html` when pasted markup must keep its formatting.
   edit(host, "insertFromPaste", { dataTransfer: data }, () => {
