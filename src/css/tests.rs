@@ -2841,3 +2841,32 @@ fn font_face_survives_injection_without_duplicating() {
     assert_eq!(more.fonts.len(), 2);
     assert_eq!(more.fonts[1].family, "Other");
 }
+
+#[test]
+fn webkit_scrollbar_styles_are_read_per_part() {
+    let css = r#"
+        .scroller::-webkit-scrollbar { width: 8px; height: 12px }
+        .scroller::-webkit-scrollbar-thumb { background: #f00; border-radius: 4px }
+        .scroller::-webkit-scrollbar-track { background-color: rgb(0, 255, 0) }
+    "#;
+    let c = inner(css, "scroller");
+    let ws = c.webkit_scrollbar.as_deref().expect("webkit_scrollbar");
+    assert_eq!(ws.width, Some(8.0));
+    assert_eq!(ws.height, Some(12.0));
+    assert_eq!(ws.thumb_radius, Some(4.0));
+    let red: Rgba = ws.thumb.expect("thumb color").into();
+    assert!(red.r > 0.9 && red.g < 0.1 && red.b < 0.1, "red thumb, got {red:?}");
+    let green: Rgba = ws.track.expect("track color").into();
+    assert!(green.g > 0.9 && green.r < 0.1 && green.b < 0.1, "green track, got {green:?}");
+}
+
+#[test]
+fn webkit_scrollbar_is_per_element_and_absent_without_rules() {
+    let css = r#".a::-webkit-scrollbar { width: 4px }"#;
+    let a = inner(css, "a");
+    assert_eq!(a.webkit_scrollbar.as_deref().unwrap().width, Some(4.0));
+    assert_eq!(a.webkit_scrollbar.as_deref().unwrap().thumb, None);
+    // No rule matched: no overrides at all.
+    let none = inner(css, "b");
+    assert!(none.webkit_scrollbar.is_none());
+}

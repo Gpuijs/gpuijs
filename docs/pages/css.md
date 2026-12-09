@@ -87,6 +87,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `overflow`, `overflow-x`, `overflow-y` | `visible`, `hidden`, `clip`, `scroll`, `auto`. Clipping one axis clips both. A box that overflows on a `scroll`/`auto` axis paints an overlay scrollbar thumb on that axis; see [Scrolling](layout.html#scrolling). |
 | `scrollbar-width` | `auto` (a 10px overlay thumb), `thin` (6px), `none` (no thumb painted; scrolling still works). Inherited. |
 | `scrollbar-color` | `auto`, or `<thumb-color> <track-color>`: the thumb takes the first color, and a track in the second is painted behind it (overlay scrollbars normally have none). With `auto` the thumb is a translucent gray that follows the element's used `color-scheme` (a lighter gray in a dark scheme). Inherited. |
+| `::-webkit-scrollbar` | The bar pseudo's `width`/`height` set the overlay thickness per axis (`width: 0` or `display: none` hides the bars), `::-webkit-scrollbar-thumb`'s `background` and `border-radius` style the thumb, `::-webkit-scrollbar-track`'s `background` paints the track. Values they don't set fall back to `scrollbar-width`/`scrollbar-color` and the defaults; buttons, track pieces and corners aren't painted, so their rules do nothing. |
 | `visibility` | `visible`, and `hidden` (`collapse` acts as `hidden`) |
 
 ### Layout
@@ -200,4 +201,4 @@ The main things missing, in rough order of how often apps hit them:
 
 1. Real 3D transforms and singular `matrix()` transforms.
 2. `mask` beyond a linear-gradient `mask-image` (mask images, multiple layers and the shorthand), and `clip-path: url()` shapes.
-3. `::-webkit-scrollbar` styling (the host paints overlay thumbs for scroll containers, and `scrollbar-width`/`scrollbar-color` style them, but the webkit pseudo-element tree still has nothing to style).
+3. `::-webkit-scrollbar-button`/`-track-piece`/`-corner` styling (the bar, thumb and track pseudos do style the host-painted overlay scrollbars).
