@@ -16707,7 +16707,27 @@ for (const type of ["toggle", "cancel", "close", "load"]) {
 }
 HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
-var ATTRS2 = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+var ATTRS2 = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
+var PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor" };
+var PROP_SPELLINGS = {};
+for (const [alias, canonical] of Object.entries(PROP_ALIASES))
+  (PROP_SPELLINGS[canonical] ??= []).push(alias);
+function canonicalProps(props) {
+  if (!props)
+    return props;
+  let out = props;
+  for (const [alias, canonical] of Object.entries(PROP_ALIASES)) {
+    if (!Object.hasOwn(props, alias))
+      continue;
+    if (out === props)
+      out = { ...props };
+    if (!Object.hasOwn(props, canonical))
+      out[canonical] = props[alias];
+    delete out[alias];
+  }
+  return out;
+}
 var noop2 = () => {};
 var SVG_TAGS = new Set("svg g path circle ellipse line polyline polygon rect text tspan defs linearGradient radialGradient stop clipPath mask use symbol pattern title desc foreignObject".split(" "));
 var SVG_SKIP = new Set(["children", "className", "style", "key", "ref", "dangerouslySetInnerHTML", "suppressHydrationWarning"]);
@@ -17319,8 +17339,15 @@ var HostNode = {
     return out;
   },
   getAttribute(name) {
-    const prop = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex" }[name] ?? name;
-    const v = this.props?.[prop];
+    const prop = ATTR_PROPS[name] ?? name;
+    let v = this.props?.[prop];
+    if (v === undefined) {
+      for (const alias of PROP_SPELLINGS[prop] ?? [])
+        if (this.props?.[alias] !== undefined) {
+          v = this.props[alias];
+          break;
+        }
+    }
     const absent = v === false && !/^(data|aria)-/.test(prop);
     return v == null || absent || typeof v === "object" || typeof v === "function" ? null : String(v);
   },
@@ -17349,9 +17376,19 @@ var HostNode = {
     if (name === "style")
       this.style.cssText = value;
     else {
-      const prop = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan" }[name] ?? name;
-      const old = this.props[prop];
-      this.props = { ...this.props, [prop]: String(value) };
+      const prop = ATTR_PROPS[name] ?? name;
+      let old = this.props?.[prop];
+      if (old === undefined) {
+        for (const alias of PROP_SPELLINGS[prop] ?? [])
+          if (this.props?.[alias] !== undefined) {
+            old = this.props[alias];
+            break;
+          }
+      }
+      const props = { ...this.props, [prop]: String(value) };
+      for (const alias of PROP_SPELLINGS[prop] ?? [])
+        delete props[alias];
+      this.props = props;
       this.dom.attributeChanged(this, name, old);
       if (!this.imperative)
         (this.attrWrites ??= new Set).add(prop);
@@ -17364,8 +17401,16 @@ var HostNode = {
   removeAttribute(name) {
     if (name === "style")
       this.style.cssText = "";
-    const { [{ class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan" }[name] ?? name]: old, ...rest } = this.props;
-    this.props = rest;
+    const prop = ATTR_PROPS[name] ?? name;
+    const props = { ...this.props };
+    let old = props[prop];
+    delete props[prop];
+    for (const alias of PROP_SPELLINGS[prop] ?? []) {
+      if (old === undefined)
+        old = props[alias];
+      delete props[alias];
+    }
+    this.props = props;
     if (old !== undefined)
       this.dom.attributeChanged(this, name, old);
     this.dom.touch(this);
@@ -17666,6 +17711,18 @@ function outermostSvg(n) {
 }
 var REFLECTED = ["type", "placeholder", "title", "name", "href", "src", "checked", "disabled", "colSpan", "rowSpan"];
 var BOOLEAN = new Set(["checked", "disabled"]);
+var SPAN_LIMITS = { colSpan: 1000, rowSpan: 65534 };
+function reflectedSpan(n, prop) {
+  const v = Number.parseInt(n.getAttribute(prop.toLowerCase()), 10);
+  if (Number.isNaN(v) || v < 0)
+    return 1;
+  if (v === 0)
+    return prop === "rowSpan" ? 0 : 1;
+  return Math.min(v, SPAN_LIMITS[prop]);
+}
+function setReflectedSpan(n, prop, v) {
+  n.setAttribute(prop.toLowerCase(), typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : v);
+}
 var on = (v) => v === "" || Boolean(v);
 var TextNode = {
   nodeType: 3,
@@ -18009,8 +18066,8 @@ function createRenderer(send, sheets) {
       const inst = node({ hid: nextId++, tag: type, props: {}, fiber: null, parent: null, seq: 0, imperative: true, svg });
       for (const prop of REFLECTED) {
         Object.defineProperty(inst, prop, {
-          get: () => prop === "type" ? inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined) : BOOLEAN.has(prop) ? inst.hasAttribute(prop) : inst.props[prop],
-          set: (v) => typeof v === "boolean" ? v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop) : inst.setAttribute(prop, v)
+          get: () => prop === "type" ? inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined) : BOOLEAN.has(prop) ? inst.hasAttribute(prop) : SPAN_LIMITS[prop] ? reflectedSpan(inst, prop) : inst.props[prop],
+          set: (v) => SPAN_LIMITS[prop] ? setReflectedSpan(inst, prop, v) : typeof v === "boolean" ? v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop) : inst.setAttribute(prop, v)
         });
       }
       if (["button", "input", "select", "textarea"].includes(type))
@@ -18460,9 +18517,12 @@ function createRenderer(send, sheets) {
     resetAfterCommit: flush,
     preparePortalMount() {},
     createInstance(type, props, _root, _context, fiber) {
-      const inst = node({ hid: nextId++, tag: type, props, fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
+      const inst = node({ hid: nextId++, tag: type, props: canonicalProps(props), fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
       if (TYPED.has(type))
         Object.defineProperty(inst, "type", { get: () => inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined), set() {}, enumerable: true });
+      if (type === "td" || type === "th")
+        for (const prop of ["colSpan", "rowSpan"])
+          Object.defineProperty(inst, prop, { get: () => reflectedSpan(inst, prop), set: (v) => setReflectedSpan(inst, prop, v) });
       if (["button", "input", "select", "textarea"].includes(type))
         Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
       if (type === "form")
@@ -18495,15 +18555,17 @@ function createRenderer(send, sheets) {
         inst.written = undefined;
       if (inst.attrWrites) {
         const kept = {};
+        const seen = canonicalProps(oldProps);
+        const incoming = canonicalProps(newProps);
         for (const k of inst.attrWrites) {
-          if (oldProps[k] === newProps[k])
+          if (seen[k] === incoming[k])
             kept[k] = inst.props[k];
           else
             inst.attrWrites.delete(k);
         }
         newProps = { ...newProps, ...kept };
       }
-      inst.props = newProps;
+      inst.props = canonicalProps(newProps);
       if (!INPUTS.has(type) && sameProps(oldProps, newProps))
         return syncStyle(inst);
       emitProps(inst);

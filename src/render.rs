@@ -1722,14 +1722,8 @@ impl Root {
                 .parent
                 .filter(|&p| p != id && role(p) == Some(TableRole::RowGroup))
         };
-        let mut group_ends = vec![rows.len(); rows.len()];
-        for r in 0..rows.len() {
-            let mut end = r + 1;
-            while end < rows.len() && group(rows[end]) == group(rows[r]) {
-                end += 1;
-            }
-            group_ends[r] = end;
-        }
+        let groups: Vec<Option<u64>> = rows.iter().map(|&row| group(row)).collect();
+        let group_ends = table_group_ends(&groups);
         // Each cell's row and column, past the cells spanning down from rows above.
         let cells = place_table_cells(&rows, &rows_cells, &group_ends);
         let cols = cells.iter().map(|&(_, _, _, col, cs, _)| col + cs).max().unwrap_or(1).max(1);
@@ -4102,6 +4096,16 @@ impl Render for Root {
     }
 }
 
+/// The end of each row's group, in one linear pass: `ends[r]` is just past the run of rows
+/// sharing `groups[r]`. (Scanning forward from every row made a 10k-row group quadratic.)
+fn table_group_ends(groups: &[Option<u64>]) -> Vec<usize> {
+    let mut ends = vec![0; groups.len()];
+    for r in (0..groups.len()).rev() {
+        ends[r] = if r + 1 < groups.len() && groups[r + 1] == groups[r] { ends[r + 1] } else { r + 1 };
+    }
+    ends
+}
+
 /// Each cell's (cell, row node, row, column, colspan, rowspan), past the cells spanning down
 /// from rows above. `group_ends[r]` is the end of `r`'s row group: a `rowspan` of 0 spans to
 /// there, and any rowspan is clipped there, as browsers clip spans at the group boundary.
@@ -4292,7 +4296,7 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, finish_font_face, fixed_order, font_bytes, layer_z, place_table_cells, reported_padding, sfnt_bytes, valid_sfnt, z_priority};
+    use super::{Paragraph, appended, box_outline, claim_font_src, clip_svg_markup, counter_value, data_image, decode_base64, file_url_path, finish_font_face, fixed_order, font_bytes, layer_z, place_table_cells, reported_padding, sfnt_bytes, table_group_ends, valid_sfnt, z_priority};
     use crate::css::props::Ws;
     use gpui::{AbsoluteLength, DefiniteLength, HighlightStyle, px};
 
@@ -4676,6 +4680,20 @@ mod tests {
             place_table_cells(&[10], &cells, &[1]),
             [(1, 10, 0, 0, 1, 1), (2, 10, 0, 1, 1, 1)]
         );
+    }
+
+    #[test]
+    fn table_group_ends_are_the_end_of_each_rows_group_run() {
+        assert_eq!(table_group_ends(&[]), Vec::<usize>::new());
+        assert_eq!(table_group_ends(&[None]), [1]);
+        // Runs share their end; a group that resumes after another is a new run.
+        assert_eq!(
+            table_group_ends(&[Some(1), Some(1), None, None, Some(2), Some(1)]),
+            [2, 2, 4, 4, 5, 6]
+        );
+        // One large group: every row ends at the same place (and this stays a single pass).
+        let groups = vec![Some(7); 10_000];
+        assert!(table_group_ends(&groups).iter().all(|&end| end == 10_000));
     }
 
     #[test]

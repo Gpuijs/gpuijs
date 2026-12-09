@@ -962,6 +962,90 @@ test("rowspan/colspan written as markup or attributes reach the host", async () 
   expect(td.getAttribute("rowspan")).toBe("3");
 });
 
+test("colSpan/rowSpan reflect as numbers (default 1, clamped), not attribute strings", async () => {
+  const { r } = setup(h("div", null));
+  await tick();
+  const td = r.createElement("td");
+  expect([td.colSpan, td.rowSpan]).toEqual([1, 1]);
+  td.setAttribute("colspan", "2");
+  td.setAttribute("rowspan", "0");
+  expect([td.colSpan, td.rowSpan]).toEqual([2, 0]);
+  td.colSpan += 1;
+  expect(td.colSpan).toBe(3);
+  expect(td.getAttribute("colspan")).toBe("3");
+  td.rowSpan = 4;
+  expect(td.getAttribute("rowspan")).toBe("4");
+  td.setAttribute("colspan", "0");
+  expect(td.colSpan).toBe(1);
+  td.setAttribute("colspan", "nope");
+  expect(td.colSpan).toBe(1);
+  td.setAttribute("colspan", "2000");
+  expect(td.colSpan).toBe(1000);
+  td.setAttribute("rowspan", "70000");
+  expect(td.rowSpan).toBe(65534);
+});
+
+test("a React cell's colSpan/rowSpan are numbers too", async () => {
+  let el;
+  setup(h("td", { rowSpan: 2, colSpan: 3, ref: (n) => (el = n) }));
+  await tick();
+  expect([el.colSpan, el.rowSpan]).toEqual([3, 2]);
+  el.colSpan += 1;
+  expect(el.colSpan).toBe(4);
+  expect(el.getAttribute("colspan")).toBe("4");
+});
+
+test("lowercase rowspan/colspan props are the rowspan/colspan attributes", async () => {
+  let box, el;
+  const { sent } = setup(
+    h("div", { ref: (n) => (box = n) }, h("td", { rowspan: 2, colspan: 3, ref: (n) => (el = n) })),
+  );
+  await tick();
+  expect(el.getAttribute("rowspan")).toBe("2");
+  expect(el.getAttribute("colspan")).toBe("3");
+  expect(box.querySelector('td[rowspan="2"]')).toBe(el);
+  expect(el.matches('[colspan="3"]')).toBe(true);
+  const tdAttrs = sent
+    .flatMap((m) => m.ops ?? [])
+    .filter((op) => op.el?.[1] === "td")
+    .map((op) => op.el[2].attrs ?? {});
+  expect(tdAttrs.some((a) => a.rowspan === "2" && a.colspan === "3")).toBe(true);
+  el.removeAttribute("rowspan");
+  expect(el.getAttribute("rowspan")).toBeNull();
+  expect(el.hasAttribute("rowspan")).toBe(false);
+  expect(el.props.rowspan).toBeUndefined();
+  expect(el.props.rowSpan).toBeUndefined();
+  expect(el.matches('[rowspan="2"]')).toBe(false);
+  expect(el.getAttribute("colspan")).toBe("3");
+});
+
+test("React's autoPlay is the autoplay attribute (the same alias mechanism)", async () => {
+  let el;
+  setup(h("video", { autoPlay: true, ref: (n) => (el = n) }));
+  await tick();
+  expect(el.hasAttribute("autoplay")).toBe(true);
+  expect(el.autoplay).toBe(true);
+  expect(el.matches("[autoplay]")).toBe(true);
+  el.removeAttribute("autoplay");
+  expect(el.hasAttribute("autoplay")).toBe(false);
+  expect(el.autoplay).toBe(false);
+  expect(el.props.autoPlay).toBeUndefined();
+});
+
+test("a lowercase tabindex prop and the tabIndex property share one attribute", async () => {
+  let el;
+  setup(h("li", { tabindex: -1, ref: (n) => (el = n) }));
+  await tick();
+  expect(el.getAttribute("tabindex")).toBe("-1");
+  expect(el.tabIndex).toBe(-1);
+  el.tabIndex = 5;
+  expect(el.tabIndex).toBe(5);
+  expect(el.getAttribute("tabindex")).toBe("5");
+  el.removeAttribute("tabindex");
+  expect(el.getAttribute("tabindex")).toBeNull();
+  expect(el.tabIndex).toBe(-1);
+});
+
 test("a window key reaches the focused element's handlers, then document", async () => {
   const heard = [];
   const doc = new EventTarget();
