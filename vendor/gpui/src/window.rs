@@ -3,7 +3,8 @@ use crate::Inspector;
 use crate::{
     AbsoluteLength, Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App,
     AppContext, Arena, Asset, AsyncWindowContext, AvailableSpace, Background, BorderStyle, Bounds,
-    BoxShadow, Capslock, Context, Corners, CursorStyle, Decorations, DefiniteLength, DevicePixels,
+    BlendMode, BoxShadow, Capslock, ClipPath, ClipRadius, Context, Corners, CursorStyle,
+    Decorations, DefiniteLength, DevicePixels,
     DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
     EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId, GlyphId, GpuSpecs,
     Filter, GroupEffect, Hsla, InputHandler, IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent,
@@ -20,6 +21,7 @@ use crate::{
     WindowBounds, WindowControls, WindowDecorations, WindowOptions, WindowParams, WindowTextSystem,
     point, prelude::*, px, rems, size, transparent_black,
 };
+use crate::scene::{GroupClip, GroupMask, GroupMaskStop};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{FxHashMap, FxHashSet};
 #[cfg(target_os = "macos")]
@@ -2687,10 +2689,24 @@ impl Window {
         let opacity = style.opacity;
         let transform = self.css_transform(style, bounds);
         let filter = style.filter.filter(|f| *f != Filter::IDENTITY);
+        // gpuijs patch: `clip-path`, `mask-image` and `mix-blend-mode` are group effects too:
+        // they change even a box alone (its edges, its fade, its blend with what is behind).
+        let scale = self.scale_factor();
+        let rem_size = self.rem_size();
+        let clip = style
+            .clip_path
+            .as_ref()
+            .and_then(|c| resolve_clip_path(c, bounds, rem_size, scale));
+        let mask = style
+            .mask_gradient
+            .as_ref()
+            .and_then(|m| resolve_mask_gradient(m, bounds, rem_size, scale));
+        let blend = style.mix_blend_mode.unwrap_or_default();
+        let shaped = clip.is_some() || mask.is_some() || blend != BlendMode::Normal;
         // Fully transparent paints nothing either way, without an offscreen pass. A filter
         // changes even a box alone, an image's pixels.
-        let group = (has_children || filter.is_some() || transform.is_some())
-            && (opacity.is_some_and(|o| o < 1.0) || transform.is_some() || filter.is_some())
+        let group = (has_children || filter.is_some() || transform.is_some() || shaped)
+            && (opacity.is_some_and(|o| o < 1.0) || transform.is_some() || filter.is_some() || shaped)
             && opacity.is_none_or(|o| o > 0.0);
         if !group {
             return self.with_element_opacity(opacity, f);
@@ -2720,6 +2736,9 @@ impl Window {
             transform: transform.unwrap_or_else(TransformationMatrix::unit),
             filter,
             content_mask: self.content_mask().scale(scale),
+            clip,
+            mask,
+            blend,
         };
         self.next_frame
             .scene
@@ -5702,6 +5721,176 @@ fn hitbox_contains(hitbox: &Hitbox, position: Point<Pixels>) -> bool {
 /// gpuijs patch: the device-pixel transform that CSS `rotate`, `scale` and `translate_after` give
 /// a box at `bounds`, about its `transform_origin` (default the center): p -> O + A(p - O) + A·after,
 /// with A = rotate·skew·scale. `None` when they leave the box in place.
+/// gpuijs patch: a `clip-path` length against `basis` (logical px), scaled to device pixels.
+fn clip_len(length: DefiniteLength, basis: f32, rem_size: Pixels, scale: f32) -> f32 {
+    f32::from(length.to_pixels(AbsoluteLength::Pixels(Pixels(basis)), rem_size)) * scale
+}
+
+/// gpuijs patch: resolves a `clip-path` against the element's border box, in device pixels.
+fn resolve_clip_path(
+    clip: &ClipPath,
+    bounds: Bounds<Pixels>,
+    rem_size: Pixels,
+    scale: f32,
+) -> Option<GroupClip> {
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let center = |c: Point<DefiniteLength>| {
+        (
+            (ox + f32::from(c.x.to_pixels(AbsoluteLength::Pixels(bounds.size.width), rem_size)))
+                * scale,
+            (oy + f32::from(c.y.to_pixels(AbsoluteLength::Pixels(bounds.size.height), rem_size)))
+                * scale,
+        )
+    };
+    match clip {
+        ClipPath::Circle { center: c, radius } => {
+            let (cx, cy) = center(*c);
+            let basis = ((w * w + h * h) / 2.).sqrt();
+            let near = [cx - ox * scale, ox * scale + w * scale - cx];
+            let far = [cy - oy * scale, oy * scale + h * scale - cy];
+            let r = match radius {
+                ClipRadius::Length(l) => clip_len(*l, basis, rem_size, scale),
+                ClipRadius::ClosestSide => near
+                    .iter()
+                    .chain(far.iter())
+                    .copied()
+                    .fold(f32::INFINITY, f32::min)
+                    .max(0.),
+                ClipRadius::FarthestSide => near
+                    .iter()
+                    .chain(far.iter())
+                    .copied()
+                    .fold(0f32, f32::max),
+            };
+            Some(GroupClip::Ellipse {
+                center: [cx, cy],
+                radii: [r, r],
+            })
+        }
+        ClipPath::Ellipse {
+            center: c,
+            radius_x,
+            radius_y,
+        } => {
+            let (cx, cy) = center(*c);
+            let side = |r: &ClipRadius, basis_len: f32, here: f32, lo: f32, hi: f32| match r {
+                ClipRadius::Length(l) => clip_len(*l, basis_len, rem_size, scale),
+                ClipRadius::ClosestSide => (here - lo).min(hi - here).max(0.),
+                ClipRadius::FarthestSide => (here - lo).max(hi - here),
+            };
+            Some(GroupClip::Ellipse {
+                center: [cx, cy],
+                radii: [
+                    side(radius_x, w, cx, ox * scale, (ox + w) * scale),
+                    side(radius_y, h, cy, oy * scale, (oy + h) * scale),
+                ],
+            })
+        }
+        ClipPath::Polygon { points, evenodd } => {
+            if points.len() < 3 {
+                return None;
+            }
+            // shortcut: the composite shader tests a fixed-size array (see MAX_CLIP_POLYGON_POINTS).
+            let points = points
+                .iter()
+                .take(crate::MAX_CLIP_POLYGON_POINTS)
+                .map(|p| {
+                    [
+                        (ox + f32::from(
+                            p.x.to_pixels(AbsoluteLength::Pixels(bounds.size.width), rem_size),
+                        )) * scale,
+                        (oy + f32::from(
+                            p.y.to_pixels(AbsoluteLength::Pixels(bounds.size.height), rem_size),
+                        )) * scale,
+                    ]
+                })
+                .collect();
+            Some(GroupClip::Polygon {
+                points,
+                evenodd: *evenodd,
+            })
+        }
+        ClipPath::Inset {
+            top,
+            right,
+            bottom,
+            left,
+            radii,
+        } => {
+            let l = clip_len(*left, w, rem_size, scale);
+            let t = clip_len(*top, h, rem_size, scale);
+            let r = clip_len(*right, w, rem_size, scale);
+            let b = clip_len(*bottom, h, rem_size, scale);
+            let origin = point(
+                ScaledPixels(ox * scale + l),
+                ScaledPixels(oy * scale + t),
+            );
+            let size = size(
+                ScaledPixels((w * scale - l - r).max(0.)),
+                ScaledPixels((h * scale - t - b).max(0.)),
+            );
+            let radii = Corners {
+                top_left: ScaledPixels(clip_len(radii[0], w, rem_size, scale)),
+                top_right: ScaledPixels(clip_len(radii[1], w, rem_size, scale)),
+                bottom_right: ScaledPixels(clip_len(radii[2], w, rem_size, scale)),
+                bottom_left: ScaledPixels(clip_len(radii[3], w, rem_size, scale)),
+            };
+            Some(GroupClip::Inset {
+                bounds: Bounds::new(origin, size),
+                radii,
+            })
+        }
+    }
+}
+
+/// gpuijs patch: resolves a `mask-image` linear gradient against the element's border box,
+/// in device pixels: stops over the gradient line, more than the shader's array resampled.
+fn resolve_mask_gradient(
+    mask: &crate::MaskGradient,
+    bounds: Bounds<Pixels>,
+    rem_size: Pixels,
+    scale: f32,
+) -> Option<GroupMask> {
+    if mask.stops.len() < 2 || bounds.size.width <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+        return None;
+    }
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let radians = mask.angle.to_radians();
+    let (dx, dy) = (radians.sin(), -radians.cos());
+    let line = (w * dx).abs() + (h * dy).abs();
+    if line <= 0. {
+        return None;
+    }
+    let stop = |s: &crate::MaskGradientStop| {
+        let at = match s.at {
+            DefiniteLength::Fraction(f) => f,
+            DefiniteLength::Absolute(a) => f32::from(a.to_pixels(rem_size)) / line,
+            DefiniteLength::Calc(f, p) => f + f32::from(p) / line,
+            DefiniteLength::Expr(e) => e.eval(line) / line,
+        };
+        let c = crate::Rgba::from(s.color);
+        GroupMaskStop {
+            at,
+            color: [c.r, c.g, c.b, c.a],
+        }
+    };
+    let mut stops: Vec<GroupMaskStop> = mask.stops.iter().map(stop).collect();
+    if stops.len() > crate::MAX_MASK_STOPS {
+        // Keep the first, the last, and evenly spaced stops between.
+        let last = stops.len() - 1;
+        stops = (0..crate::MAX_MASK_STOPS)
+            .map(|i| stops[i * last / (crate::MAX_MASK_STOPS - 1)])
+            .collect();
+    }
+    Some(GroupMask {
+        bounds: bounds.scale(scale),
+        angle: mask.angle,
+        stops,
+        luminance: mask.luminance,
+    })
+}
+
 fn css_transform(
     style: &Style,
     bounds: Bounds<Pixels>,
@@ -5828,6 +6017,98 @@ mod tests {
         let local = point(px(3.), px(4.));
         let window = point(px(11.), px(18.));
         assert_eq!(inverse.apply(window), local);
+    }
+
+    #[test]
+    fn clip_circle_percentage_resolves_against_the_diagonal_basis() {
+        // `circle(50%)` of a 100x50 box: the percentage is of sqrt((w²+h²)/2), as CSS defines.
+        let clip = ClipPath::Circle {
+            center: point(DefiniteLength::Fraction(0.5), DefiniteLength::Fraction(0.5)),
+            radius: ClipRadius::Length(DefiniteLength::Fraction(0.5)),
+        };
+        let resolved = resolve_clip_path(&clip, bounds(10., 20., 100., 50.), px(16.), 2.)
+            .expect("circle resolves");
+        let GroupClip::Ellipse { center, radii } = resolved else {
+            panic!("ellipse");
+        };
+        assert_eq!(center, [120., 90.]); // box center (60, 45) at scale 2
+        let want = ((100f32 * 100. + 50. * 50.) / 2.).sqrt() * 0.5 * 2.;
+        assert!((radii[0] - want).abs() < 0.01 && (radii[1] - want).abs() < 0.01, "{radii:?} vs {want}");
+    }
+
+    #[test]
+    fn clip_ellipse_closest_side_and_polygon_scale() {
+        let clip = ClipPath::Ellipse {
+            center: point(px(10.).into(), DefiniteLength::Fraction(0.5)),
+            radius_x: ClipRadius::ClosestSide,
+            radius_y: ClipRadius::FarthestSide,
+        };
+        let GroupClip::Ellipse { center, radii } =
+            resolve_clip_path(&clip, bounds(0., 0., 100., 50.), px(16.), 1.).unwrap()
+        else {
+            panic!("ellipse");
+        };
+        assert_eq!(center, [10., 25.]);
+        assert_eq!(radii, [10., 25.]); // closest x side, farthest y side
+        let clip = ClipPath::Polygon {
+            points: vec![
+                point(DefiniteLength::Fraction(0.5), px(0.).into()),
+                point(px(100.).into(), DefiniteLength::Fraction(1.0)),
+                point(DefiniteLength::Fraction(0.0), DefiniteLength::Fraction(1.0)),
+            ],
+            evenodd: true,
+        };
+        let GroupClip::Polygon { points, evenodd } =
+            resolve_clip_path(&clip, bounds(10., 20., 100., 50.), px(16.), 2.).unwrap()
+        else {
+            panic!("polygon");
+        };
+        assert!(evenodd);
+        assert_eq!(points, [[120., 40.], [220., 140.], [20., 140.]]);
+    }
+
+    #[test]
+    fn mask_gradient_resolves_stops_against_the_line_and_caps_them() {
+        let stop = |at: DefiniteLength| crate::MaskGradientStop {
+            at,
+            color: crate::Hsla {
+                h: 0.,
+                s: 0.,
+                l: 0.,
+                a: 1.,
+            },
+        };
+        let mask = crate::MaskGradient {
+            angle: 90., // to right: the line is the box width
+            stops: (0..10)
+                .map(|i| stop(DefiniteLength::Fraction(i as f32 / 9.)))
+                .collect(),
+            luminance: false,
+        };
+        let resolved = resolve_mask_gradient(&mask, bounds(0., 0., 200., 50.), px(16.), 1.)
+            .expect("mask resolves");
+        assert_eq!(resolved.stops.len(), crate::MAX_MASK_STOPS);
+        assert_eq!(resolved.stops.first().unwrap().at, 0.0);
+        assert_eq!(resolved.stops.last().unwrap().at, 1.0);
+        // A px stop is over the line's length (the width, here).
+        let mask = crate::MaskGradient {
+            angle: 90.,
+            stops: vec![
+                stop(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(50.)))),
+                stop(DefiniteLength::Fraction(1.0)),
+            ],
+            luminance: true,
+        };
+        let resolved = resolve_mask_gradient(&mask, bounds(0., 0., 200., 50.), px(16.), 1.).unwrap();
+        assert_eq!(resolved.stops[0].at, 0.25);
+        assert!(resolved.luminance);
+        // Fewer than two stops is no mask (an explicit `mask-image: none`).
+        let mask = crate::MaskGradient {
+            angle: 180.,
+            stops: Vec::new(),
+            luminance: false,
+        };
+        assert!(resolve_mask_gradient(&mask, bounds(0., 0., 10., 10.), px(16.), 1.).is_none());
     }
 
     #[test]

@@ -339,6 +339,18 @@ pub struct Style {
     /// Only the Metal renderer filters (gpuijs patch).
     pub filter: Option<Filter>,
 
+    /// gpuijs patch: CSS `clip-path`: the box and its children are drawn as one group and
+    /// clipped to this shape as the group composites.
+    pub clip_path: Option<ClipPath>,
+
+    /// gpuijs patch: CSS `mask-image: linear-gradient(...)`: the box is drawn as one group
+    /// and its alpha multiplied by the gradient as the group composites.
+    pub mask_gradient: Option<MaskGradient>,
+
+    /// gpuijs patch: CSS `mix-blend-mode`: the box is drawn as one group and blended with
+    /// what is behind it (inside its nearest isolated group) as it composites.
+    pub mix_blend_mode: Option<BlendMode>,
+
     /// Whether to draw a red debugging outline around this element
     #[cfg(debug_assertions)]
     pub debug: bool,
@@ -395,6 +407,151 @@ impl Filter {
         blur: Pixels::ZERO,
         drop_shadow: None,
     };
+}
+
+/// gpuijs patch: CSS `mix-blend-mode`. The group composite shader's blend ids follow this
+/// order (1..16); `Normal` composites over, as before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum BlendMode {
+    /// Composite over, as usual.
+    #[default]
+    Normal,
+    /// Source times backdrop.
+    Multiply,
+    /// One minus the product of the complements.
+    Screen,
+    /// Multiply or screen, by the backdrop.
+    Overlay,
+    /// The darker of source and backdrop.
+    Darken,
+    /// The lighter of source and backdrop.
+    Lighten,
+    /// Brightens the backdrop toward the source.
+    ColorDodge,
+    /// Darkens the backdrop toward the source.
+    ColorBurn,
+    /// Multiply or screen, by the source.
+    HardLight,
+    /// Darkens or lightens gently, by the source.
+    SoftLight,
+    /// The absolute difference.
+    Difference,
+    /// Difference with lower contrast.
+    Exclusion,
+    /// Source hue with backdrop saturation and luminosity.
+    Hue,
+    /// Source saturation with backdrop hue and luminosity.
+    Saturation,
+    /// Source hue and saturation with backdrop luminosity.
+    Color,
+    /// Source luminosity with backdrop hue and saturation.
+    Luminosity,
+}
+
+impl BlendMode {
+    /// The id the group shaders switch on.
+    pub(crate) fn id(self) -> f32 {
+        match self {
+            BlendMode::Normal => 0.,
+            BlendMode::Multiply => 1.,
+            BlendMode::Screen => 2.,
+            BlendMode::Overlay => 3.,
+            BlendMode::Darken => 4.,
+            BlendMode::Lighten => 5.,
+            BlendMode::ColorDodge => 6.,
+            BlendMode::ColorBurn => 7.,
+            BlendMode::HardLight => 8.,
+            BlendMode::SoftLight => 9.,
+            BlendMode::Difference => 10.,
+            BlendMode::Exclusion => 11.,
+            BlendMode::Hue => 12.,
+            BlendMode::Saturation => 13.,
+            BlendMode::Color => 14.,
+            BlendMode::Luminosity => 15.,
+        }
+    }
+}
+
+/// gpuijs patch: how many polygon points a group composite can test (its uniform array).
+pub const MAX_CLIP_POLYGON_POINTS: usize = 32;
+/// gpuijs patch: how many mask-gradient stops a group composite can evaluate.
+pub const MAX_MASK_STOPS: usize = 8;
+
+/// gpuijs patch: a `circle()`/`ellipse()` radius: a length, or CSS's side-relative keywords.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum ClipRadius {
+    /// An explicit length or percentage.
+    Length(DefiniteLength),
+    /// The distance from the center to the closest side.
+    ClosestSide,
+    /// The distance from the center to the farthest side.
+    FarthestSide,
+}
+
+/// gpuijs patch: CSS `clip-path` basic shapes, resolved against the element's border box
+/// when the group is pushed (percentages of its width or height, a circle's percentage of
+/// `sqrt((w²+h²)/2)` as CSS specifies).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub enum ClipPath {
+    /// `circle(<radius> at <center>)`.
+    Circle {
+        /// The center, against the border box.
+        center: Point<DefiniteLength>,
+        /// The radius.
+        radius: ClipRadius,
+    },
+    /// `ellipse(<radius-x> <radius-y> at <center>)`.
+    Ellipse {
+        /// The center, against the border box.
+        center: Point<DefiniteLength>,
+        /// The horizontal radius.
+        radius_x: ClipRadius,
+        /// The vertical radius.
+        radius_y: ClipRadius,
+    },
+    /// `polygon([evenodd,] <point>...)`.
+    Polygon {
+        /// The vertices, against the border box.
+        points: Vec<Point<DefiniteLength>>,
+        /// The `evenodd` fill rule, where set.
+        evenodd: bool,
+    },
+    /// `inset(<top> <right> <bottom> <left> round <radii>)`.
+    Inset {
+        /// The top inset.
+        top: DefiniteLength,
+        /// The right inset.
+        right: DefiniteLength,
+        /// The bottom inset.
+        bottom: DefiniteLength,
+        /// The left inset.
+        left: DefiniteLength,
+        /// `round <border-radius>` (top left, top right, bottom right, bottom left),
+        /// percentages of the inset box's width, clamped to it.
+        radii: [DefiniteLength; 4],
+    },
+}
+
+/// gpuijs patch: one stop of a `mask-image` linear gradient. `at` is a fraction of the
+/// gradient line (or a length along it, resolved when the group is pushed).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MaskGradientStop {
+    /// The position along the gradient line.
+    pub at: DefiniteLength,
+    /// The stop color (only its alpha, or its luminance times alpha, masks).
+    pub color: Hsla,
+}
+
+/// gpuijs patch: CSS `mask-image: linear-gradient(...)` (alpha by default, as `match-source`
+/// on a CSS image, or luminance with `mask-mode: luminance`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MaskGradient {
+    /// The gradient angle, clockwise from "to top" (180 is `to bottom`, the default).
+    pub angle: f32,
+    /// The color stops, in order.
+    pub stops: Vec<MaskGradientStop>,
+    /// `mask-mode: luminance`, where set; otherwise the gradient's alpha masks.
+    pub luminance: bool,
 }
 
 /// gpuijs patch: CSS `grid-auto-flow`.
@@ -964,6 +1121,9 @@ impl Default for Style {
             skew: None,
             backdrop_blur: None,
             filter: None,
+            clip_path: None,
+            mask_gradient: None,
+            mix_blend_mode: None,
 
             #[cfg(debug_assertions)]
             debug: false,

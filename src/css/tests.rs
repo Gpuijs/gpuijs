@@ -1729,6 +1729,94 @@ fn sr_only_clip_hides() {
 }
 
 #[test]
+fn clip_path_shapes_resolve_to_gpui_shapes() {
+    let pxd = |v: f32| DefiniteLength::Absolute(AbsoluteLength::Pixels(px(v)));
+    let c = inner(".x { clip-path: circle(40%) }", "x");
+    assert_eq!(
+        c.base.clip_path,
+        Some(gpui::ClipPath::Circle {
+            center: gpui::point(DefiniteLength::Fraction(0.5), DefiniteLength::Fraction(0.5)),
+            radius: gpui::ClipRadius::Length(DefiniteLength::Fraction(0.4)),
+        })
+    );
+    let e = inner(".x { clip-path: ellipse(50% 30% at 25% 75%) }", "x");
+    assert_eq!(
+        e.base.clip_path,
+        Some(gpui::ClipPath::Ellipse {
+            center: gpui::point(DefiniteLength::Fraction(0.25), DefiniteLength::Fraction(0.75)),
+            radius_x: gpui::ClipRadius::Length(DefiniteLength::Fraction(0.5)),
+            radius_y: gpui::ClipRadius::Length(DefiniteLength::Fraction(0.3)),
+        })
+    );
+    let p = inner(".x { clip-path: polygon(50% 0, 100px 100%, 0 100%) }", "x");
+    let gpui::ClipPath::Polygon { points, evenodd } = p.base.clip_path.clone().unwrap() else {
+        panic!("polygon clip-path");
+    };
+    assert!(!evenodd);
+    assert_eq!(points.len(), 3);
+    assert_eq!(points[0], gpui::point(DefiniteLength::Fraction(0.5), pxd(0.0)));
+    assert_eq!(points[1], gpui::point(pxd(100.0), DefiniteLength::Fraction(1.0)));
+    // A px point is not a percentage polygon for the SVG-image baking path.
+    assert_eq!(p.clip_polygon, None);
+    let i = inner(".x { clip-path: inset(8px 16px round 10px) }", "x");
+    assert_eq!(
+        i.base.clip_path,
+        Some(gpui::ClipPath::Inset {
+            top: pxd(8.0),
+            right: pxd(16.0),
+            bottom: pxd(8.0),
+            left: pxd(16.0),
+            radii: [pxd(10.0); 4],
+        })
+    );
+    // `none` stays set (as a full-box inset), so it can clear a base shape.
+    assert!(inner(".x { clip-path: none }", "x").base.clip_path.is_some());
+}
+
+#[test]
+fn mix_blend_mode_maps_to_gpui_blend() {
+    for (css, want) in [
+        ("multiply", gpui::BlendMode::Multiply),
+        ("screen", gpui::BlendMode::Screen),
+        ("overlay", gpui::BlendMode::Overlay),
+        ("difference", gpui::BlendMode::Difference),
+        ("normal", gpui::BlendMode::Normal),
+    ] {
+        let c = inner(&format!(".x {{ mix-blend-mode: {css} }}"), "x");
+        assert_eq!(c.base.mix_blend_mode, Some(want), "{css}");
+    }
+}
+
+#[test]
+fn mask_image_linear_gradient_is_a_group_mask_not_an_icon() {
+    let c = inner(
+        ".x { background-color: #111827; mask-image: linear-gradient(to right, #000, transparent) }",
+        "x",
+    );
+    // Not the icon path: the element's own background stays for the mask to fade.
+    assert!(c.mask_image.is_none());
+    assert!(c.base.background.is_some());
+    let m = c.base.mask_gradient.clone().expect("gradient mask");
+    assert_eq!(m.angle, 90.0);
+    assert_eq!(m.stops.len(), 2);
+    assert_eq!(m.stops[0].at, DefiniteLength::Fraction(0.0));
+    assert_eq!(m.stops[1].at, DefiniteLength::Fraction(1.0));
+    assert_eq!(m.stops[1].color.a, 0.0);
+    assert!(!m.luminance);
+    // The default direction is to the bottom, and `mask-mode` composes in either order.
+    let c = inner(
+        ".x { mask-mode: luminance; mask-image: linear-gradient(#000, #fff) }",
+        "x",
+    );
+    let m = c.base.mask_gradient.clone().expect("gradient mask");
+    assert_eq!(m.angle, 180.0);
+    assert!(m.luminance);
+    // `none` stays set (stop-less), so it can clear a base mask.
+    let c = inner(".x { mask-image: none }", "x");
+    assert!(c.base.mask_gradient.is_some_and(|m| m.stops.is_empty()));
+}
+
+#[test]
 fn tw_animate_css_minified_enter_animation() {
     // Verbatim from tw-animate-css as Tailwind emits it: `var()`s back to back, no spaces.
     let css = "

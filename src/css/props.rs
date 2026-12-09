@@ -1,9 +1,9 @@
 //! Resolved CSS longhands -> gpui `StyleRefinement`.
 
 use gpui::{
-    AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, BoxShadow, CursorStyle,
-    DefiniteLength, Display, Fill, Filter as GpuiFilter, FlexDirection, FontFeatures, GridAutoFlow, FlexWrap, FontStyle, FontWeight, GridLocation,
-    GridPlacement, GridTrack, Hsla, JustifyContent, Length, ObjectFit, Overflow, Point, Position, Rgba,
+    AbsoluteLength, AlignContent, AlignItems, AlignSelf, BlendMode as GpuiBlendMode, BorderStyle, BoxShadow, ClipPath as GpuiClipPath, ClipRadius,
+    CursorStyle, DefiniteLength, Display, Fill, Filter as GpuiFilter, FlexDirection, FontFeatures, GridAutoFlow, FlexWrap, FontStyle, FontWeight, GridLocation,
+    GridPlacement, GridTrack, Hsla, JustifyContent, Length, MaskGradient, MaskGradientStop, ObjectFit, Overflow, Point, Position, Rgba,
     SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
     LinearColorStop, MAX_GRADIENT_STOPS, TextStyleRefinement, UnderlineStyle, Visibility, WhiteSpace, WordBreak,
     linear_color_stop, linear_gradient_stops, point, px, radial_gradient,
@@ -25,7 +25,9 @@ use lightningcss::properties::display::{
     Display as CssDisplay, DisplayInside, DisplayKeyword, DisplayOutside,
     Visibility as CssVisibility,
 };
-use lightningcss::properties::effects::{Filter, FilterList};
+use lightningcss::properties::effects::{BlendMode as CssBlendMode, Filter, FilterList};
+use lightningcss::properties::masking::{ClipPath as CssClipPath, GeometryBox, MaskMode as CssMaskMode};
+use lightningcss::values::shape::{BasicShape, FillRule, ShapeRadius};
 use lightningcss::properties::flex::{FlexDirection as CssFlexDirection, FlexWrap as CssFlexWrap};
 use lightningcss::properties::font::{
     AbsoluteFontSize, AbsoluteFontWeight, FontFamily, FontSize, FontStyle as CssFontStyle,
@@ -298,6 +300,11 @@ pub struct Builder<'f> {
     split_border: bool,
     /// `mask-image: url()` for simple icon masks, with the element background as their paint.
     pub mask_url: Option<String>,
+    /// `mask-image: linear-gradient(...)`, composited by gpui; an empty stop list is an
+    /// explicit `none`, kept so it can clear a base mask in a state style.
+    mask_gradient: Option<MaskGradient>,
+    /// `mask-mode: luminance`, wherever it fell among the declarations.
+    mask_luminance: bool,
     /// `background-image: url()`, and its `background-size` and `-position`.
     pub bg_url: Option<String>,
     pub bg_place: Placement,
@@ -792,6 +799,8 @@ impl<'f> Builder<'f> {
             text_shadow: None,
             split_border: false,
             mask_url: None,
+            mask_gradient: None,
+            mask_luminance: false,
             bg_url: None,
             // shortcut: `auto` draws the image once at its size; backgrounds don't repeat.
             bg_place: Placement { fit: ObjectFit::None, at: (0.0, 0.0) },
@@ -1074,6 +1083,11 @@ impl<'f> Builder<'f> {
         if self.split_border {
             self.s.border_color = Some(gpui::transparent_black());
         }
+        // `mask-mode` and `mask-image` compose wherever they fell, as with transforms.
+        self.s.mask_gradient = self.mask_gradient.take().map(|mut m| {
+            m.luminance = self.mask_luminance;
+            m
+        });
         for (i, w) in self.widths.iter().enumerate() {
             let w = if self.border_none[i] {
                 w.map(|_| 0.0)
@@ -1270,10 +1284,33 @@ impl<'f> Builder<'f> {
             }
             P::BackgroundImage(images) => self.background_image(images),
             P::MaskImage(images, _) => {
-                self.mask_url = images.iter().find_map(|image| match image {
-                    Image::Url(url) => Some(url.url.to_string()),
-                    _ => None,
-                })
+                self.mask_url = None;
+                self.mask_gradient = None;
+                if images.len() > 1 {
+                    warn_once("multiple mask-image layers (using the first)");
+                }
+                match images.first() {
+                    // Icon masks: the element's background, cut by the image (see cascade).
+                    Some(Image::Url(url)) => self.mask_url = Some(url.url.to_string()),
+                    // Gradient masks: the element's own rendering, faded by the gradient.
+                    Some(Image::Gradient(g)) => self.mask_gradient = self.mask_gradient_of(g),
+                    Some(Image::None) => {
+                        // An explicit `none`, kept (stop-less) so it clears a base mask.
+                        self.mask_gradient = Some(MaskGradient {
+                            angle: 180.0,
+                            stops: Vec::new(),
+                            luminance: false,
+                        });
+                    }
+                    Some(_) => warn_once("mask-image other than url() or linear-gradient()"),
+                    None => {}
+                }
+            }
+            P::MaskMode(modes) => {
+                self.mask_luminance = matches!(modes.first(), Some(CssMaskMode::Luminance));
+            }
+            P::Mask(..) => {
+                warn_once("mask shorthand (use mask-image)");
             }
             P::MaskRepeat(repeats, _) => {
                 // Mask layers are drawn once, centered and contained. That is exactly
@@ -1550,22 +1587,57 @@ impl<'f> Builder<'f> {
                 };
             }
             // `inset(50%)` or more clips the whole box away (Tailwind's sr-only): as if hidden.
-            // Percentage polygons are kept for replaced SVG images, which the renderer can clip
-            // by rewriting the SVG markup; other shapes are not composited by gpui.
-            P::ClipPath(..) => {
+            // Other shapes ride the element's gpui group, clipped as it composites.
+            P::ClipPath(shape, _) => {
                 let text = super::value_text(p);
                 let fully_inset = text
                     .strip_prefix("inset(")
                     .and_then(|r| r.trim_end_matches(')').trim().strip_suffix('%'))
                     .and_then(|n| n.parse::<f32>().ok())
                     .is_some_and(|n| n >= 50.0);
+                self.s.clip_path = None;
+                self.clip_polygon = None;
                 if fully_inset {
                     self.s.visibility = Some(Visibility::Hidden);
-                } else if let Some(points) = clip_polygon(&text) {
-                    self.clip_polygon = Some(points);
+                } else if matches!(shape, CssClipPath::None) {
+                    // Kept as a full-box inset, so it clears a base shape in a state style
+                    // (the way `filter: none` keeps an identity filter).
+                    self.s.clip_path = Some(GpuiClipPath::Inset {
+                        top: DefiniteLength::Fraction(0.0),
+                        right: DefiniteLength::Fraction(0.0),
+                        bottom: DefiniteLength::Fraction(0.0),
+                        left: DefiniteLength::Fraction(0.0),
+                        radii: [DefiniteLength::Fraction(0.0); 4],
+                    });
+                } else if let Some(shape) = self.clip_path(shape, &text) {
+                    self.s.clip_path = Some(shape);
                 } else if text != "none" {
                     warn_once("clip-path");
                 }
+            }
+            P::MixBlendMode(mode) => {
+                self.s.mix_blend_mode = Some(match mode {
+                    CssBlendMode::Normal => GpuiBlendMode::Normal,
+                    CssBlendMode::Multiply => GpuiBlendMode::Multiply,
+                    CssBlendMode::Screen => GpuiBlendMode::Screen,
+                    CssBlendMode::Overlay => GpuiBlendMode::Overlay,
+                    CssBlendMode::Darken => GpuiBlendMode::Darken,
+                    CssBlendMode::Lighten => GpuiBlendMode::Lighten,
+                    CssBlendMode::ColorDodge => GpuiBlendMode::ColorDodge,
+                    CssBlendMode::ColorBurn => GpuiBlendMode::ColorBurn,
+                    CssBlendMode::HardLight => GpuiBlendMode::HardLight,
+                    CssBlendMode::SoftLight => GpuiBlendMode::SoftLight,
+                    CssBlendMode::Difference => GpuiBlendMode::Difference,
+                    CssBlendMode::Exclusion => GpuiBlendMode::Exclusion,
+                    CssBlendMode::Hue => GpuiBlendMode::Hue,
+                    CssBlendMode::Saturation => GpuiBlendMode::Saturation,
+                    CssBlendMode::Color => GpuiBlendMode::Color,
+                    CssBlendMode::Luminosity => GpuiBlendMode::Luminosity,
+                    CssBlendMode::PlusDarker | CssBlendMode::PlusLighter => {
+                        warn_once("mix-blend-mode: plus-darker/plus-lighter");
+                        GpuiBlendMode::Normal
+                    }
+                });
             }
             P::OverflowWrap(w) | P::WordWrap(w) => {
                 self.text().word_break = Some(match w {
@@ -2423,6 +2495,196 @@ impl<'f> Builder<'f> {
             _ if !self.border_none[side] => self.s.border_style = Some(BorderStyle::Solid),
             _ => {}
         }
+    }
+
+    /// A written `clip-path` token (`50%`, `10px`, `1rem`, `2em`, `0`) as a definite length.
+    /// `calc()` tokens are left unsupported: they need the same mixed-unit evaluation as
+    /// elsewhere, which a printed token cannot give back.
+    fn clip_token(&self, word: &str) -> Option<DefiniteLength> {
+        let word = word.trim();
+        let px_of = |n: f32| DefiniteLength::Absolute(AbsoluteLength::Pixels(px(n)));
+        if let Some(p) = word.strip_suffix('%') {
+            return p.trim().parse::<f32>().ok().map(|n| DefiniteLength::Fraction(n / 100.0));
+        }
+        if word == "0" {
+            return Some(px_of(0.0));
+        }
+        if let Some(n) = word.strip_suffix("rem") {
+            return n.trim().parse::<f32>().ok().map(|n| px_of(n * REM));
+        }
+        if let Some(n) = word.strip_suffix("em") {
+            return n.trim().parse::<f32>().ok().map(|n| px_of(n * self.ctx.font_px));
+        }
+        if let Some(n) = word.strip_suffix("px") {
+            return n.trim().parse::<f32>().ok().map(px_of);
+        }
+        None
+    }
+
+    /// A `clip-path` shape's center (`<position>`), as transform origins resolve it.
+    fn clip_center(&self, p: &CssPositionValue) -> Option<Point<DefiniteLength>> {
+        let to_definite = |lp: Lp| match lp {
+            Lp::Fraction(f) => DefiniteLength::Fraction(f),
+            Lp::Px(v) => DefiniteLength::Absolute(AbsoluteLength::Pixels(px(v))),
+        };
+        Some(point(
+            to_definite(origin_axis(self, &p.x, |k| *k == HorizontalPositionKeyword::Right)?),
+            to_definite(origin_axis(self, &p.y, |k| *k == VerticalPositionKeyword::Bottom)?),
+        ))
+    }
+
+    fn clip_radius(&self, r: &ShapeRadius) -> Option<ClipRadius> {
+        match r {
+            ShapeRadius::LengthPercentage(l) => self.definite(l).map(ClipRadius::Length),
+            ShapeRadius::ClosestSide => Some(ClipRadius::ClosestSide),
+            ShapeRadius::FarthestSide => Some(ClipRadius::FarthestSide),
+        }
+    }
+
+    /// A `polygon(...)`'s points from its printed text (lightningcss keeps them private).
+    fn clip_polygon_points(&self, text: &str) -> Option<Vec<Point<DefiniteLength>>> {
+        let inner = text.trim().strip_prefix("polygon(")?.strip_suffix(')')?.trim();
+        let inner = ["nonzero,", "evenodd,"]
+            .iter()
+            .find_map(|rule| inner.strip_prefix(rule).map(str::trim))
+            .unwrap_or(inner);
+        if inner.is_empty() {
+            return None;
+        }
+        inner
+            .split(',')
+            .map(|pt| {
+                let words = top_level_words(pt.trim());
+                if words.len() != 2 {
+                    return None;
+                }
+                Some(point(self.clip_token(words[0])?, self.clip_token(words[1])?))
+            })
+            .collect()
+    }
+
+    /// An `inset(... round <radii>)`'s radii from its printed text (likewise private);
+    /// elliptical `/` radii use the horizontal ones, the group shader's are circular.
+    fn clip_inset_radii(&self, text: &str) -> Option<[DefiniteLength; 4]> {
+        let zero = DefiniteLength::Absolute(AbsoluteLength::Pixels(px(0.0)));
+        let Some((_, radii)) = text.split_once(" round ") else {
+            return Some([zero; 4]);
+        };
+        let radii = radii.trim().trim_end_matches(')').trim();
+        let radii = match radii.split_once('/') {
+            Some((x, _)) => {
+                warn_once("clip-path inset() elliptical round radii (using horizontal)");
+                x.trim()
+            }
+            None => radii,
+        };
+        let values: Option<Vec<DefiniteLength>> =
+            top_level_words(radii).iter().map(|w| self.clip_token(w)).collect();
+        let expanded = match values?.as_slice() {
+            [a] => [*a; 4],
+            [a, b] => [*a, *b, *a, *b],
+            [a, b, c] => [*a, *b, *c, *b],
+            [a, b, c, d] => [*a, *b, *c, *d],
+            _ => return None,
+        };
+        Some(expanded)
+    }
+
+    /// A `clip-path` basic shape. Percentage polygons are also kept in `clip_polygon`
+    /// for replaced SVG images, whose markup the renderer can clip before rasterizing.
+    fn clip_path(&mut self, shape: &CssClipPath, text: &str) -> Option<GpuiClipPath> {
+        match shape {
+            CssClipPath::None => None,
+            CssClipPath::Url(_) => {
+                warn_once("clip-path: url()");
+                None
+            }
+            CssClipPath::Box(b) => {
+                if *b != GeometryBox::BorderBox {
+                    warn_once("clip-path reference box");
+                }
+                None
+            }
+            CssClipPath::Shape { shape, reference_box } => {
+                if *reference_box != GeometryBox::BorderBox {
+                    warn_once("clip-path reference box (using border-box)");
+                }
+                match &**shape {
+                    BasicShape::Inset(rect) => Some(GpuiClipPath::Inset {
+                        top: self.definite(&rect.rect.0)?,
+                        right: self.definite(&rect.rect.1)?,
+                        bottom: self.definite(&rect.rect.2)?,
+                        left: self.definite(&rect.rect.3)?,
+                        radii: self.clip_inset_radii(text)?,
+                    }),
+                    BasicShape::Circle(c) => Some(GpuiClipPath::Circle {
+                        center: self.clip_center(&c.position)?,
+                        radius: self.clip_radius(&c.radius)?,
+                    }),
+                    BasicShape::Ellipse(e) => Some(GpuiClipPath::Ellipse {
+                        center: self.clip_center(&e.position)?,
+                        radius_x: self.clip_radius(&e.radius_x)?,
+                        radius_y: self.clip_radius(&e.radius_y)?,
+                    }),
+                    BasicShape::Polygon(poly) => {
+                        self.clip_polygon = clip_polygon(text);
+                        let points = self.clip_polygon_points(text)?;
+                        if points.len() > gpui::MAX_CLIP_POLYGON_POINTS {
+                            warn_once("clip-path polygon with more than 32 points (truncated)");
+                        }
+                        Some(GpuiClipPath::Polygon {
+                            points,
+                            evenodd: poly.fill_rule == FillRule::Evenodd,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// A `mask-image` linear gradient as gpui's mask. Length stops need the gradient
+    /// line's length, which only the painter knows in px already resolved here: they are
+    /// skipped with a warning, as are non-linear and repeating gradients.
+    fn mask_gradient_of(&self, g: &Gradient) -> Option<MaskGradient> {
+        let layer = self.gradient_layer(g)?;
+        let angle = match layer.shape {
+            BgShape::Linear(angle) => angle,
+            _ => {
+                warn_once("mask-image gradient other than linear-gradient()");
+                return None;
+            }
+        };
+        if layer.repeating {
+            warn_once("mask-image repeating gradient");
+            return None;
+        }
+        if layer.stops.iter().any(|s| matches!(s.1, Some(Lp::Px(_)))) {
+            warn_once("mask-image gradient with length stops");
+            return None;
+        }
+        let mut at: Vec<Option<f32>> = layer
+            .stops
+            .iter()
+            .map(|s| match s.1 {
+                Some(Lp::Fraction(f)) => Some(f),
+                _ => None,
+            })
+            .collect();
+        fill_positions(&mut at);
+        let stops = layer
+            .stops
+            .iter()
+            .zip(at)
+            .map(|(&(color, _), at)| MaskGradientStop {
+                at: DefiniteLength::Fraction(at.unwrap_or(0.0)),
+                color,
+            })
+            .collect();
+        Some(MaskGradient {
+            angle,
+            stops,
+            luminance: false,
+        })
     }
 
     fn radius(&self, l: &LengthPercentage) -> Option<AbsoluteLength> {
