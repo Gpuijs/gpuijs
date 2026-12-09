@@ -34,6 +34,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | `location`, `history` | An in-memory history. See below. |
 | `navigator.language` | `"en-US"` unless something set it |
 | `Image` | An `<img>` element: loads its `src`, fires `load` or `error`, and reports `naturalWidth`/`naturalHeight` |
+| `Notification` | Desktop notifications. See [API reference: Notification](api.html#notification) for the differences from browsers (permission is always granted; Linux only so far) |
 | `WebGLRenderingContext`, `WebGL2RenderingContext` | And the `WebGL*` object classes, for `instanceof` checks. See [Elements: canvas](elements.html#canvas). |
 
 ### `matchMedia`
@@ -127,5 +128,6 @@ Libraries test values with `instanceof`, so the environment defines these classe
 ## What isn't there
 
 - Bun already provides `fetch`, `URL`, `TextEncoder`, `crypto`, timers, `EventTarget`, `Event`, `AbortController`, `structuredClone`, `WebSocket`, `Worker` and `BroadcastChannel`, so the environment leaves them alone.
-- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter), `sessionStorage`, `navigator.clipboard`, or `Notification`. `IntersectionObserver` exists, but only the window is supported as its root and root margins/thresholds are approximate.
+- There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter), `sessionStorage`, or `navigator.clipboard`. `IntersectionObserver` exists, but only the window is supported as its root and root margins/thresholds are approximate.
+- `Notification` exists, backed by the desktop on Linux (see [API reference: Notification](api.html#notification)). Its permission is always `"granted"` — there is no prompt to show — and on platforms without a notification service wired up (macOS today) showing one fires the instance's `error` event.
 - Bun's `alert()`, `confirm()` and `prompt()` read from the terminal, not the window. Use [`dialog.showMessageBox`](dialogs.html#showmessagebox) instead.

@@ -131,6 +131,27 @@ pub enum Call {
         #[serde(default)]
         options: Value,
     },
+    /// `new Notification(title, options)` (`show`, answered with `req`) or `close()`
+    /// (`close`, fire-and-forget). See `notify`.
+    Notification {
+        #[serde(default)]
+        req: Option<u64>,
+        op: String,
+        #[serde(default)]
+        nid: u64,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        icon: String,
+        #[serde(default)]
+        tag: String,
+        #[serde(default)]
+        silent: bool,
+        #[serde(default, rename = "appName")]
+        app_name: String,
+    },
 }
 
 /// A menu item JS made: JS runs its `click`.
@@ -267,6 +288,39 @@ pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: 
         Call::Dialog { req, kind, options } => {
             dialog(req, &kind, &options, window, bridge, cx);
         }
+        Call::Notification {
+            req,
+            op,
+            nid,
+            title,
+            body,
+            icon,
+            tag,
+            silent,
+            app_name,
+        } => match op.as_str() {
+            "show" => crate::notify::show(
+                req.unwrap_or(0),
+                nid,
+                crate::notify::Spec {
+                    app_name: if app_name.is_empty() {
+                        "gpuijs".into()
+                    } else {
+                        app_name
+                    },
+                    title,
+                    body,
+                    icon,
+                    tag,
+                    silent,
+                },
+                window,
+                bridge,
+                cx,
+            ),
+            "close" => crate::notify::close(nid),
+            _ => eprintln!("[gpuijs] unknown notification call: {op}"),
+        },
     }
 }
 
