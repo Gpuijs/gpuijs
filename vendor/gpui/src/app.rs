@@ -37,7 +37,8 @@ use crate::{
     Action, ActionBuildError, ActionRegistry, Any, AnyView, AnyWindowHandle, AppContext, Asset,
     AssetSource, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DispatchPhase, DisplayId,
     EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext,
-    Keymap, Keystroke, LayoutId, Menu, MenuItem, NewPathPromptOptions, OwnedMenu, PathPromptOptions,
+    KeyUpEvent, Keymap, Keystroke, LayoutId, Menu, MenuItem, NewPathPromptOptions, OwnedMenu,
+    PathPromptOptions,
     Pixels, Platform,
     PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PromptBuilder,
     PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle,
@@ -234,6 +235,8 @@ type Handler = Box<dyn FnMut(&mut App) -> bool + 'static>;
 type Listener = Box<dyn FnMut(&dyn Any, &mut App) -> bool + 'static>;
 pub(crate) type KeystrokeObserver =
     Box<dyn FnMut(&KeystrokeEvent, &mut Window, &mut App) -> bool + 'static>;
+/// gpuijs patch: key-up observers, the release-time mirror of `KeystrokeObserver`.
+pub(crate) type KeyUpObserver = Box<dyn FnMut(&KeyUpEvent, &mut Window, &mut App) -> bool + 'static>;
 type QuitHandler = Box<dyn FnOnce(&mut App) -> LocalBoxFuture<'static, ()> + 'static>;
 type WindowClosedHandler = Box<dyn FnMut(&mut App)>;
 type ReleaseListener = Box<dyn FnOnce(&mut dyn Any, &mut App) + 'static>;
@@ -570,6 +573,8 @@ pub struct App {
     pub(crate) event_listeners: SubscriberSet<EntityId, (TypeId, Listener)>,
     pub(crate) keystroke_observers: SubscriberSet<(), KeystrokeObserver>,
     pub(crate) keystroke_interceptors: SubscriberSet<(), KeystrokeObserver>,
+    // gpuijs patch: observers for physical key releases, in any window.
+    pub(crate) key_up_observers: SubscriberSet<(), KeyUpObserver>,
     pub(crate) keyboard_layout_observers: SubscriberSet<(), Handler>,
     pub(crate) release_listeners: SubscriberSet<EntityId, ReleaseListener>,
     pub(crate) global_observers: SubscriberSet<TypeId, Handler>,
@@ -647,6 +652,7 @@ impl App {
                 release_listeners: SubscriberSet::new(),
                 keystroke_observers: SubscriberSet::new(),
                 keystroke_interceptors: SubscriberSet::new(),
+                key_up_observers: SubscriberSet::new(),
                 keyboard_layout_observers: SubscriberSet::new(),
                 global_observers: SubscriberSet::new(),
                 quit_observers: SubscriberSet::new(),
@@ -1669,6 +1675,32 @@ impl App {
 
         inner(
             &self.keystroke_observers,
+            Box::new(move |event, window, cx| {
+                f(event, window, cx);
+                true
+            }),
+        )
+    }
+
+    /// gpuijs patch: register a callback invoked when a key is physically released in any
+    /// window, after element key-up listeners have run (and not when propagation is stopped).
+    /// Key-downs have no release-time counterpart in gpui's observer API — `observe_keystrokes`
+    /// sees presses only — so hosts that must report releases (a DOM `keyup`) observe these.
+    pub fn observe_key_ups(
+        &mut self,
+        mut f: impl FnMut(&KeyUpEvent, &mut Window, &mut App) + 'static,
+    ) -> Subscription {
+        fn inner(
+            key_up_observers: &SubscriberSet<(), KeyUpObserver>,
+            handler: KeyUpObserver,
+        ) -> Subscription {
+            let (subscription, activate) = key_up_observers.insert((), handler);
+            activate();
+            subscription
+        }
+
+        inner(
+            &self.key_up_observers,
             Box::new(move |event, window, cx| {
                 f(event, window, cx);
                 true

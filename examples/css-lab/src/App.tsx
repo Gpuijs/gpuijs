@@ -498,7 +498,7 @@ const pages: Record<string, ReactNode> = {
       <Cell name=":not(.skip)"><div className="notx lorem"><div>a</div><div className="skip">skip</div><div>c</div></div></Cell>
       <Cell name="counters"><div className="counted lorem"><div>first</div><div>second</div><div>third</div></div></Cell>
       <Cell name="[attr] [attr^=]"><div className="attr lorem"><div data-state="on">state on</div><div data-kind="prefix">prefix kind</div></div></Cell>
-      <Cell name="::placeholder color"><input className="placeholder" placeholder="placeholder" style={{ width: 110 }} /></Cell>
+      <Cell name="::placeholder color/opacity/font"><input className="placeholder" placeholder="placeholder" style={{ width: 110 }} /></Cell>
       <Cell name="checkbox / radio checked"><span><input type="checkbox" defaultChecked /><input type="checkbox" /><input type="radio" defaultChecked /><input type="radio" /></span></Cell>
       <Cell name="progress / meter"><span style={{ display: 'grid', gap: 4 }}><progress value={70} max={100}>70 %</progress><meter value={0.3} /><meter min={0} max={100} low={30} high={70} optimum={90} value={20} /></span></Cell>
       <Cell name="input text"><input defaultValue="value" style={{ width: 110 }} /></Cell>
@@ -508,7 +508,8 @@ const pages: Record<string, ReactNode> = {
       <Cell name="select"><select defaultValue="b"><option value="a">Alpha</option><option value="b">Bravo</option></select></Cell>
       <Cell name="button default"><button>Button</button> <button disabled>Disabled</button></Cell>
       <Cell name="checkbox / radio"><input type="checkbox" defaultChecked /> <input type="checkbox" /> <input type="radio" name="r" defaultChecked /> <input type="radio" name="r" /></Cell>
-      <Cell name="range"><input type="range" defaultValue={30} style={{ width: 110 }} /></Cell>
+      <Cell name="range / stepped range"><input type="range" defaultValue={30} style={{ width: 110 }} /> <input className="range-probe" type="range" min={10} max={90} step={5} defaultValue={30} style={{ width: 110 }} /></Cell>
+      <Cell name="password (masked)"><input className="password-probe" type="password" defaultValue="secret" placeholder="password" style={{ width: 110 }} /></Cell>
       <Cell name="progress / meter"><progress value={40} max={100} /> <meter value={0.6} /></Cell>
       <Cell name="styled input"><input defaultValue="rounded" style={{ width: 110, border: '2px solid #2563eb', borderRadius: 8, padding: '4px 8px', background: '#eff6ff' }} /></Cell>
       <Cell name="styled button"><button style={{ background: '#111827', color: '#fff', border: 0, borderRadius: 6, padding: '6px 12px', fontWeight: 600 }}>Styled</button></Cell>

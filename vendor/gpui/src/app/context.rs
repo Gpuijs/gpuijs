@@ -1,7 +1,7 @@
 use crate::{
     AnyView, AnyWindowHandle, AppContext, AsyncApp, DispatchPhase, Effect, EntityId, EventEmitter,
-    FocusHandle, FocusOutEvent, Focusable, Global, KeystrokeObserver, Reservation, SubscriberSet,
-    Subscription, Task, WeakEntity, WeakFocusHandle, Window, WindowHandle,
+    FocusHandle, FocusOutEvent, Focusable, Global, KeyUpEvent, KeystrokeObserver, Reservation,
+    SubscriberSet, Subscription, Task, WeakEntity, WeakFocusHandle, Window, WindowHandle,
 };
 use anyhow::Result;
 use futures::FutureExt;
@@ -14,7 +14,7 @@ use std::{
 };
 use util::Deferred;
 
-use super::{App, AsyncWindowContext, Entity, KeystrokeEvent};
+use super::{App, AsyncWindowContext, Entity, KeyUpObserver, KeystrokeEvent};
 
 /// The app context, with specialized behavior for the given entity.
 pub struct Context<'a, T> {
@@ -537,6 +537,36 @@ impl<'a, T: 'static> Context<'a, T> {
         let view = self.weak_entity();
         inner(
             &self.keystroke_observers,
+            Box::new(move |event, window, cx| {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |view, cx| f(view, event, window, cx));
+                    true
+                } else {
+                    false
+                }
+            }),
+        )
+    }
+
+    /// gpuijs patch: register a callback invoked when a key is physically released in any
+    /// window, after element key-up listeners have run. The release-time mirror of
+    /// [`Context::observe_keystrokes`], which sees presses only.
+    pub fn observe_key_ups(
+        &mut self,
+        mut f: impl FnMut(&mut T, &KeyUpEvent, &mut Window, &mut Context<T>) + 'static,
+    ) -> Subscription {
+        fn inner(
+            key_up_observers: &SubscriberSet<(), KeyUpObserver>,
+            handler: KeyUpObserver,
+        ) -> Subscription {
+            let (subscription, activate) = key_up_observers.insert((), handler);
+            activate();
+            subscription
+        }
+
+        let view = self.weak_entity();
+        inner(
+            &self.key_up_observers,
             Box::new(move |event, window, cx| {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |view, cx| f(view, event, window, cx));

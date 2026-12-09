@@ -20,6 +20,14 @@ pub enum Msg {
     Sync,
     /// JS has done all it does for the input events it was sent (their commits came before this).
     Settled,
+    /// JS's answer for a wheel event it was sent (`seq` as the host sent it): `prevented` is
+    /// whether any handler called `preventDefault()`, so the host's scrolling for it is undone.
+    /// Sent before the `Settled` for the same event, so the undo lands before the draw it gates.
+    Wheel {
+        seq: u64,
+        #[serde(default)]
+        prevented: bool,
+    },
     /// JS has `requestAnimationFrame` callbacks: it hears `frame` as the display's next frame begins.
     Frame,
     /// A benchmark request answered (see `bench`): a queried element's rect, or, without one,
@@ -44,6 +52,15 @@ pub enum Msg {
     },
     /// The caret and selected text in the focused editing host, which the host draws (see `editing`).
     Selection(crate::editing::Selection),
+    /// JS set a text field's selection (`setSelectionRange`/`select()`): UTF-16 offsets into
+    /// the field's value, with the active end at the start when `backward`.
+    SetSelection {
+        id: u64,
+        start: usize,
+        end: usize,
+        #[serde(default)]
+        backward: bool,
+    },
     /// A `<canvas>`'s pixels, after JS drew on it.
     #[serde(skip)]
     Pixels {
@@ -256,6 +273,24 @@ mod tests {
         };
         assert_eq!(tag, "div");
         assert!(props.listens("click"));
+    }
+
+    #[test]
+    fn parses_a_wheel_cancel_answer() {
+        // JS's answer for a wheel event (`seq` as the host sent it), before its `settled`.
+        let msg: Msg = serde_json::from_str(r#"{"t":"wheel","seq":7,"prevented":true}"#).unwrap();
+        assert!(matches!(msg, Msg::Wheel { seq: 7, prevented: true }));
+        let msg: Msg = serde_json::from_str(r#"{"t":"wheel","seq":8}"#).unwrap();
+        assert!(matches!(msg, Msg::Wheel { seq: 8, prevented: false }));
+    }
+
+    #[test]
+    fn parses_a_set_selection_message() {
+        let msg: Msg = serde_json::from_str(r#"{"t":"setselection","id":3,"start":1,"end":4,"backward":true}"#).unwrap();
+        assert!(matches!(msg, Msg::SetSelection { id: 3, start: 1, end: 4, backward: true }));
+        // A forward selection (`select()`) sends no `backward` field at all.
+        let msg: Msg = serde_json::from_str(r#"{"t":"setselection","id":3,"start":0,"end":4}"#).unwrap();
+        assert!(matches!(msg, Msg::SetSelection { backward: false, .. }));
     }
 
     #[test]

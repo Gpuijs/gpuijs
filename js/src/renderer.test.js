@@ -416,6 +416,73 @@ test("submit buttons and Enter submit their form", async () => {
   expect(submits).toEqual(["form", "form", "form", "plain", "form"]);
 });
 
+test("a document click released off a submit button does not submit", async () => {
+  const submits = [];
+  const targets = [];
+  let form, button, span, outside;
+  const { r } = setup(
+    h(
+      "form",
+      { ref: (n) => (form = n), onSubmit: (e) => (e.preventDefault(), submits.push("submit")) },
+      h("button", { ref: (n) => (button = n) }, h("span", { ref: (n) => (span = n) }, "Save")),
+      h("div", { ref: (n) => (outside = n) }, "Elsewhere"),
+    ),
+  );
+  await tick();
+  form.addEventListener("click", (e) => targets.push(e.target === button ? "button" : e.target === outside ? "outside" : e.target === form ? "form" : e.target.tag));
+  // The host's document bundle: `target` is the press box, `hit` where the release landed.
+  const release = (target, hit) =>
+    r.dispatch({ t: "event", type: "document", id: 0, target: target.hid, ...(hit ? { hit: hit.hid } : {}), events: ["pointerup", "mouseup", "click"] });
+
+  // Dragged off the button onto a sibling in the form: the click targets their common
+  // ancestor (the form), so the button neither submits nor is the click's target.
+  release(button, outside);
+  expect(submits).toEqual([]);
+  expect(targets).toEqual(["form"]);
+
+  // Released on the button itself, or on its padding from a press on its span: submits.
+  release(button, button);
+  release(span, button);
+  expect(submits).toEqual(["submit", "submit"]);
+
+  // No recorded release (an older host bundle): the press box stays the click target.
+  release(button, null);
+  expect(submits).toEqual(["submit", "submit", "submit"]);
+});
+
+test("a submit button with disabled=\"\" does not submit", async () => {
+  const submits = [];
+  let button, setDisabled;
+  function App() {
+    const [d, setD] = useState("");
+    setDisabled = setD;
+    return h(
+      "form",
+      { onSubmit: (e) => (e.preventDefault(), submits.push("submit")) },
+      h("button", { disabled: d, ref: (n) => (button = n) }, "Go"),
+    );
+  }
+  const { r } = setup(h(App));
+  await tick();
+  expect(button.hasAttribute("disabled")).toBe(true);
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  r.dispatch({ t: "document", id: 0, type: "document", target: button.hid, events: ["click"] });
+  expect(submits).toEqual([], "disabled=\"\" is disabled: neither a reported nor a document-fallback click submits");
+
+  setDisabled(false);
+  await tick();
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  expect(submits).toEqual(["submit"]);
+
+  // A script writing the attribute disables it the same way.
+  button.setAttribute("disabled", "");
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  expect(submits).toEqual(["submit"]);
+  button.removeAttribute("disabled");
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  expect(submits).toEqual(["submit", "submit"]);
+});
+
 
 test("forms validate their controls before submitting", async () => {
   const events = [];
@@ -1692,6 +1759,7 @@ test("DOM listeners hear typing, focus, keys and toggles; boolean props read bac
   r.dispatch({ t: "event", type: "focus", id: field.hid });
   r.dispatch({ t: "event", type: "change", id: field.hid, value: "hi", seq: 1 });
   r.dispatch({ t: "event", type: "keydown", id: field.hid, key: "Enter" });
+  r.dispatch({ t: "event", type: "keyup", id: field.hid, key: "Enter" });
   r.dispatch({ t: "event", type: "click", id: check.hid });
   expect(heard).toEqual(["focusin:", "input:hi", "keydown:Enter", "keyup:Enter", "change:true"]);
   check.disabled = true;
@@ -1711,8 +1779,8 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   );
   await tick();
   const [id, , wired] = sent[0].ops.find((op) => op.el?.[1] === "div").el;
-  expect(wired.events.sort()).toEqual(["dblclick", "keydown", "scroll", "wheel"]);
-  for (const msg of [{ type: "dblclick" }, { type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 }, { type: "keydown", key: "a" }, { type: "scroll", scrollLeft: 0, scrollTop: 0, init: true }, { type: "scroll", scrollLeft: 0, scrollTop: 40 }])
+  expect(wired.events.sort()).toEqual(["dblclick", "keyup", "scroll", "wheel"]);
+  for (const msg of [{ type: "dblclick" }, { type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 }, { type: "keyup", key: "a" }, { type: "scroll", scrollLeft: 0, scrollTop: 0, init: true }, { type: "scroll", scrollLeft: 0, scrollTop: 40 }])
     r.dispatch({ t: "event", id, ...msg });
   expect(seen).toEqual(["dbl", "wheel -2 3 1", "up a", "scroll"]);
   const node = r.body.kids[0];
@@ -1725,6 +1793,47 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   await tick();
   expect(node.scrollTop).toBe(0);
   expect(sent.flatMap((m) => m.ops ?? [])).toEqual([{ scroll: [id, 0, 0] }]);
+});
+
+test("a held key repeats as keydowns until the host's real keyup", async () => {
+  const seen = [];
+  let box;
+  const { r } = setup(
+    h("div", {
+      ref: (n) => (box = n),
+      onKeyDown: (e) => seen.push(`down ${e.key} ${e.repeat}`),
+      onKeyUp: (e) => seen.push(`up ${e.key} ${e.repeat}`),
+    }),
+  );
+  await tick();
+  r.dispatch({ t: "event", type: "focus", id: box.hid });
+  // Window-level reports (id 0) are what the host sends for every key; repeats are
+  // keydowns only, and the release arrives as its own keyup.
+  for (const type of ["keydown", "keydown", "keydown", "keyup", "keydown"])
+    r.dispatch({ t: "event", id: 0, type, key: "a" });
+  expect(seen).toEqual(["down a false", "down a true", "down a true", "up a false", "down a false"]);
+});
+
+test("a canceled wheel answers the host before settled, so its scrolling is undone", async () => {
+  const seen = [];
+  let zoom = false;
+  const { r, sent } = setup(h("div", { onWheel: (e) => (seen.push(e.deltaY), zoom && e.preventDefault()) }));
+  await tick();
+  const [id] = sent[0].ops.find((op) => op.el?.[1] === "div").el;
+  sent.length = 0;
+  r.dispatch({ t: "event", id, type: "wheel", seq: 11, deltaY: 100 });
+  zoom = true;
+  r.dispatch({ t: "event", id, type: "wheel", seq: 12, deltaY: -50 });
+  expect(seen).toEqual([100, -50]);
+  expect(sent.filter((m) => m.t === "wheel")).toEqual([
+    { t: "wheel", seq: 11, prevented: false },
+    { t: "wheel", seq: 12, prevented: true },
+  ]);
+  // A DOM listener canceling counts too (the chart/map libraries' own code, not React's).
+  const node = r.body.kids[0];
+  node.addEventListener("wheel", (e) => e.preventDefault());
+  r.dispatch({ t: "event", id, type: "wheel", seq: 13, deltaY: 5 });
+  expect(sent.filter((m) => m.t === "wheel").at(-1)).toEqual({ t: "wheel", seq: 13, prevented: true });
 });
 
 test("scrollIntoView scrolls the nearest reported container into place", async () => {
@@ -1929,4 +2038,387 @@ test("detached template DOM adopts the renderer of the window it is inserted int
   expect(ops).toContainEqual({ append: [div, span] });
   expect(ops).toContainEqual({ append: [span, text] });
   expect(ops).toContainEqual({ append: [b.body.hid, div] });
+});
+
+test("selectionStart/End/direction reflect and drive the native selection", async () => {
+  let input;
+  const { r, sent } = setup(h("input", { ref: (n) => (input = n), defaultValue: "hello" }));
+  await tick();
+  const id = input.hid;
+  sent.length = 0;
+  expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([0, 0, "none"]);
+
+  input.setSelectionRange(1, 3);
+  expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 3, "forward"]);
+  expect(sent.filter((m) => m.t === "setselection")).toEqual([{ t: "setselection", id, start: 1, end: 3, backward: false }]);
+
+  input.selectionStart = 2;
+  expect(input.selectionEnd).toBe(3);
+  input.selectionEnd = 1;
+  expect([input.selectionStart, input.selectionEnd]).toEqual([1, 1], "an end before the start pulls the start to it");
+
+  input.setSelectionRange(1, 3, "backward");
+  expect(input.selectionDirection).toBe("backward");
+  expect(sent.filter((m) => m.t === "setselection").at(-1)).toMatchObject({ start: 1, end: 3, backward: true });
+
+  input.select();
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 5]);
+
+  // The host reports caret moves it made itself (clicks, keys), and reads follow.
+  r.dispatch({ t: "event", id, type: "selection", selStart: 2, selEnd: 4, selDirection: "forward" });
+  expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([2, 4, "forward"]);
+  // …including the selection riding along with an edit's `change`.
+  r.dispatch({ t: "event", id, type: "change", value: "hello!", seq: 1, selStart: 6, selEnd: 6, selDirection: "none" });
+  expect([input.value, input.selectionStart]).toEqual(["hello!", 6]);
+
+  input.setSelectionRange(3, 99);
+  expect(input.selectionEnd).toBe(6, "clamped to the value's length");
+  expect(() => input.setSelectionRange(0, 1, "sideways")).toThrow();
+});
+
+test("selection APIs work on a textarea and count UTF-16 units", async () => {
+  let area;
+  const { sent } = setup(h("textarea", { ref: (n) => (area = n), defaultValue: "a😀b" }));
+  await tick();
+  sent.length = 0;
+  area.select();
+  // "a😀b" is 4 UTF-16 units (the emoji is a surrogate pair), as JS lengths count.
+  expect(area.selectionEnd).toBe(4);
+  expect(sent.filter((m) => m.t === "setselection").at(-1)).toMatchObject({ start: 0, end: 4 });
+  area.setRangeText("é", 1, 3);
+  expect(area.value).toBe("aéb");
+});
+
+test("setRangeText replaces the selection or a range, per selectMode, and drives the host", async () => {
+  let input;
+  const { sent } = setup(h("input", { ref: (n) => (input = n), defaultValue: "hello world" }));
+  await tick();
+  sent.length = 0;
+
+  input.setSelectionRange(6, 11);
+  input.setRangeText("there");
+  expect(input.value).toBe("hello there");
+  expect([input.selectionStart, input.selectionEnd]).toEqual([6, 11], "preserve keeps the (shifted) selection");
+
+  input.setRangeText("all", 0, 5, "end");
+  expect(input.value).toBe("all there");
+  expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([3, 3, "none"]);
+
+  input.setRangeText("X\nY", 0, 1, "start");
+  expect(input.value).toBe("XYll there", "newlines are stripped in a single-line field");
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 0]);
+
+  // The value commit reaches the host before the selection that goes with it.
+  const flat = sent.flat();
+  const valueAt = flat.findIndex((m) => m.ops?.some((o) => o.set?.[0] === input.hid && o.set[1].value === "XYll there"));
+  const selAt = flat.findIndex((m) => m.t === "setselection" && m.start === 0 && m.end === 0);
+  expect(valueAt).toBeGreaterThanOrEqual(0);
+  expect(selAt).toBeGreaterThan(valueAt);
+
+  // Modes and defaults: select selects the inserted text; an omitted range is the selection.
+  input.setSelectionRange(0, 2);
+  input.setRangeText("we");
+  expect(input.value).toBe("well there");
+  expect(input.selectionEnd).toBe(2);
+  input.setRangeText("YOU", 5, 9, "select");
+  expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["well YOUe", 5, 8]);
+  expect(() => input.setRangeText("x", 3, 1)).toThrow();
+});
+
+test("setRangeText truncates to maxLength and refuses readonly/disabled fields", async () => {
+  let capped, locked;
+  setup(
+    h(
+      "div",
+      null,
+      h("input", { ref: (n) => (capped = n), defaultValue: "abc", maxLength: 5 }),
+      h("input", { ref: (n) => (locked = n), defaultValue: "abc", readOnly: true }),
+    ),
+  );
+  await tick();
+  capped.setRangeText("defgh", 3, 3);
+  expect(capped.value).toBe("abcde");
+  let error;
+  try {
+    locked.setRangeText("x");
+  } catch (e) {
+    error = e;
+  }
+  expect(error?.name).toBe("InvalidStateError");
+});
+
+test("a selection set on a freshly mounted field rides after its mount commit", async () => {
+  let input;
+  const { sent } = setup(h("input", { ref: (n) => (input = n), defaultValue: "hello" }));
+  await tick();
+  const flat = sent.flat();
+  const mountAt = flat.findIndex((m) => m.ops?.some((o) => o.el?.[0] === input.hid));
+  expect(mountAt).toBeGreaterThanOrEqual(0);
+  sent.length = 0;
+  input.setRangeText("HELLO", 0, 5, "select");
+  // The value commit precedes the selection write on the wire (the host defers a write
+  // whose entity has not synced that commit yet, rather than clamping it to stale text).
+  const after = sent.flat();
+  const valueAt = after.findIndex((m) => m.ops?.some((o) => o.set?.[0] === input.hid && o.set[1].value === "HELLO"));
+  const selAt = after.findIndex((m) => m.t === "setselection" && m.start === 0 && m.end === 5);
+  expect(valueAt).toBeGreaterThanOrEqual(0);
+  expect(selAt).toBeGreaterThan(valueAt);
+  expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["HELLO", 0, 5]);
+});
+
+test("a mixed-case Range input is a slider on both sides of the wire", async () => {
+  let input;
+  const { r, sent } = setup(h("input", { type: "Range", value: "30", min: "0", max: "100", ref: (n) => (input = n) }));
+  await tick();
+  expect(input.value).toBe("30");
+  expect(input.selectionStart).toBeNull();
+  sent.length = 0;
+  r.dispatch({ t: "event", id: input.hid, type: "change", value: "42", seq: 1 });
+  expect(input.value).toBe("42");
+  await tick();
+  // A range host step is written back as the field's value (as for lowercase `range`).
+  expect(sent.flatMap((m) => m.ops ?? []).some((op) => op.set?.[0] === input.hid && op.set[1].value === "42")).toBe(true);
+});
+
+test("mixed-case SUBMIT and Checkbox types keep their behavior", async () => {
+  const submits = [];
+  const changes = [];
+  let button, box;
+  const { r } = setup(
+    h(
+      "form",
+      { onSubmit: (e) => (e.preventDefault(), submits.push("submit")) },
+      h("button", { type: "SUBMIT", ref: (n) => (button = n) }, "Go"),
+      h("input", { type: "Checkbox", ref: (n) => (box = n), onChange: (e) => changes.push(e.target.checked) }),
+    ),
+  );
+  await tick();
+  expect(button.wired.events).toContain("click");
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  expect(submits).toEqual(["submit"]);
+  r.dispatch({ t: "event", id: box.hid, type: "click" });
+  expect(box.checked).toBe(true);
+  expect(changes).toEqual([true]);
+});
+
+test("a range's value sanitizes (clamp, snap, midpoint) and host steps fire onInput and onChange", async () => {
+  let input;
+  const seen = [];
+  const domSeen = [];
+  const { r, sent } = setup(
+    h("input", {
+      ref: (n) => (input = n),
+      type: "range",
+      min: 0,
+      max: 10,
+      step: 3,
+      defaultValue: 7,
+      onChange: (e) => seen.push(["change", e.target.value]),
+      onInput: (e) => seen.push(["input", e.target.value]),
+    }),
+  );
+  await tick();
+  expect(input.value).toBe("6", "7 snaps to the step grid");
+  input.value = "200";
+  expect(input.value).toBe("10", "clamped to max");
+  input.value = "abc";
+  expect(input.value).toBe("6", "an unparsable value is the snapped midpoint");
+  expect(input.selectionStart).toBe(null, "a range has no text selection");
+  expect(() => input.setSelectionRange(0, 1)).toThrow();
+
+  input.addEventListener("input", (e) => domSeen.push(e.target.value));
+  r.dispatch({ t: "event", id: input.hid, type: "change", value: "9", seq: 1 });
+  expect(input.value).toBe("9");
+  expect(seen).toEqual([
+    ["change", "9"],
+    ["input", "9"],
+  ]);
+  expect(domSeen).toEqual(["9"], "DOM input listeners (Vue's v-model, Solid's onInput) hear the step");
+  await tick();
+  const sets = sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === input.hid && op.set[1].value != null);
+  expect(sets.at(-1).set[1].value).toBe("9", "the stepped value is what the host is sent back");
+});
+
+test("a range with no value reads the snapped midpoint; step=any does not snap", async () => {
+  let plain, any;
+  setup(
+    h(
+      "div",
+      null,
+      h("input", { ref: (n) => (plain = n), type: "range", min: 10, max: 90, step: 5 }),
+      h("input", { ref: (n) => (any = n), type: "range", min: 0, max: 10, step: "any" }),
+    ),
+  );
+  await tick();
+  expect(plain.value).toBe("50");
+  any.value = "7.5";
+  expect(any.value).toBe("7.5");
+  any.value = "99";
+  expect(any.value).toBe("10");
+});
+
+test("a password field's value and selection are the real text in JS (the host masks)", async () => {
+  let input;
+  const { sent } = setup(h("input", { ref: (n) => (input = n), type: "password", defaultValue: "secret" }));
+  await tick();
+  expect(input.value).toBe("secret");
+  const [el] = sent.flatMap((m) => m.ops ?? []).filter((op) => op.el?.[1] === "input").map((op) => op.el);
+  expect(el[2].attrs.type).toBe("password");
+  expect(el[2].value).toBe("secret", "the host receives the real value and masks only its display");
+  input.setSelectionRange(0, 6);
+  expect([input.selectionStart, input.selectionEnd]).toEqual([0, 6]);
+});
+
+test("Vue-style submit listeners fire on a submit-button click and on Enter", async () => {
+  // What Vue's `@submit` compiles to: an invoker added with `addEventListener` on the form.
+  const { r } = setup(h("div", null));
+  await tick();
+  const form = r.createElement("form");
+  const field = r.createElement("input");
+  const button = r.createElement("button");
+  form.appendChild(field);
+  form.appendChild(button);
+  r.body.appendChild(form);
+  const calls = [];
+  form.addEventListener("submit", (e) => (calls.push(["vue", e.target === form]), e.preventDefault()));
+  await tick();
+
+  r.dispatch({ t: "event", id: button.hid, type: "click" });
+  expect(calls).toEqual([["vue", true]]);
+  r.dispatch({ t: "event", id: field.hid, type: "keydown", key: "Enter" });
+  expect(calls).toEqual([
+    ["vue", true],
+    ["vue", true],
+  ]);
+
+  // `form.requestSubmit()` dispatches the same way.
+  calls.length = 0;
+  form.requestSubmit();
+  expect(calls).toEqual([["vue", true]]);
+});
+
+test("Solid-style submit handlers fire: $$submit delegation, the compiled listener, and onsubmit", async () => {
+  // Solid's compiled `onSubmit` is an `addEventListener` (submit is not delegated); a
+  // `$$submit` assignment is its delegated form. Both — and `onsubmit` — must fire.
+  const { r } = setup(h("div", null));
+  await tick();
+  const calls = [];
+  const make = (wire) => {
+    const form = r.createElement("form");
+    const field = r.createElement("input");
+    const button = r.createElement("button");
+    form.appendChild(field);
+    form.appendChild(button);
+    r.body.appendChild(form);
+    wire(form);
+    return { form, field, button };
+  };
+  const delegated = make((form) => (form.$$submit = (e) => calls.push("delegated")));
+  const compiled = make((form) => form.addEventListener("submit", () => calls.push("compiled")));
+  const property = make((form) => (form.onsubmit = () => calls.push("property")));
+  await tick();
+
+  for (const { field, button } of [delegated, compiled, property]) {
+    r.dispatch({ t: "event", id: button.hid, type: "click" });
+    r.dispatch({ t: "event", id: field.hid, type: "keydown", key: "Enter" });
+  }
+  expect(calls).toEqual(["delegated", "delegated", "compiled", "compiled", "property", "property"]);
+
+  // A click the host reports as a document bundle (no element reported it) submits too.
+  calls.length = 0;
+  r.dispatch({ t: "document", id: 0, type: "document", target: delegated.button.hid, events: ["click"] });
+  expect(calls).toEqual(["delegated"]);
+
+  // And a script-dispatched submit reaches every form of handler.
+  calls.length = 0;
+  delegated.form.dispatchEvent(new Event("submit"));
+  expect(calls).toEqual(["delegated"]);
+});
+
+test("a React-rendered form runs an assigned onsubmit and the lowercase onsubmit prop", async () => {
+  const calls = [];
+  let assigned, propForm, assignedButton, propButton;
+  const assignedFn = (e) => (calls.push(["assigned", e.target === assigned, e.defaultPrevented]), false);
+  const { r } = setup(
+    h(
+      "div",
+      null,
+      h(
+        "form",
+        {
+          ref: (n) => (assigned = n),
+          onSubmit: (e) => calls.push(["react", e.defaultPrevented]),
+        },
+        h("button", { ref: (n) => (assignedButton = n) }, "Go"),
+      ),
+      h(
+        "form",
+        {
+          ref: (n) => (propForm = n),
+          onsubmit: (e) => calls.push(["prop", e.target === propForm]),
+        },
+        h("button", { ref: (n) => (propButton = n) }, "Go"),
+      ),
+    ),
+  );
+  await tick();
+  assigned.onsubmit = assignedFn;
+  expect(assigned.onsubmit).toBe(assignedFn);
+
+  // The assigned IDL handler runs (returning false cancels, seeded into the React handler).
+  r.dispatch({ t: "event", id: assignedButton.hid, type: "click" });
+  expect(calls).toEqual([["assigned", true, false], ["react", true]]);
+
+  // The lowercase prop spelling (non-React JSX) names the same handler, on click and
+  // through a script-dispatched submit.
+  calls.length = 0;
+  r.dispatch({ t: "event", id: propButton.hid, type: "click" });
+  propForm.dispatchEvent(new Event("submit"));
+  expect(calls).toEqual([["prop", true], ["prop", true]]);
+});
+
+test("a real Vue app's @submit fires on click and Enter", async () => {
+  const { r } = setup(h("div", null));
+  await tick();
+  const saved = { document: globalThis.document, window: globalThis.window, SVGElement: globalThis.SVGElement, Element: globalThis.Element };
+  const doc = Object.assign(new EventTarget(), {
+    createElement: (t) => r.createElement(t),
+    createElementNS: (_ns, t) => r.createElement(t),
+    createTextNode: (t) => r.createTextNode(t),
+    createComment: (t) => r.createComment(t),
+    createDocumentFragment: () => r.createDocumentFragment(),
+    get body() {
+      return r.body;
+    },
+    get documentElement() {
+      return r.body.parent;
+    },
+    activeElement: r.body,
+  });
+  globalThis.document = doc;
+  globalThis.window = globalThis;
+  globalThis.SVGElement ??= class {};
+  globalThis.Element ??= class {};
+  try {
+    const { createApp, h: vh } = await import("vue");
+    const calls = [];
+    const app = createApp({
+      setup: () => () =>
+        vh("form", { onSubmit: (e) => (calls.push(e.target.tag), e.preventDefault()) }, [
+          vh("input", null),
+          vh("button", null, "Save"),
+        ]),
+    });
+    app.mount(r.body);
+    await tick();
+    const find = (n, tag) => (n.tag === tag ? n : (n.kids ?? []).map((k) => find(k, tag)).find(Boolean));
+    const button = find(r.body, "button");
+    const field = find(r.body, "input");
+    r.dispatch({ t: "event", id: button.hid, type: "click" });
+    r.dispatch({ t: "event", id: field.hid, type: "keydown", key: "Enter" });
+    expect(calls).toEqual(["form", "form"]);
+    app.unmount();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) v === undefined ? delete globalThis[k] : (globalThis[k] = v);
+  }
 });

@@ -238,6 +238,7 @@ fn main() -> Result<()> {
     });
     application.run(move |cx| {
         cx.bind_keys(input::bindings());
+        cx.bind_keys(input::range_bindings());
         native::init(&bridge, cx);
         // `GPUIJS_WINDOW_SIZE=1440x900`, as a browser window's viewport is sized.
         let fixed_size = std::env::var("GPUIJS_WINDOW_SIZE").ok().and_then(|s| {

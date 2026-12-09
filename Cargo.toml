@@ -64,7 +64,10 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   with the scroll limit so percent padding and borders don't leave the end of the
 #   content unreachable, and deciding scrollability from the unrounded layout extents
 #   so device-pixel rounding of the snapped widths at a fractional scale doesn't give
-#   an exactly-fitting panel a phantom scroll limit (elements/div.rs, window.rs, taffy.rs);
+#   an exactly-fitting panel a phantom scroll limit, and wheel scrolling as a default action
+#   that does not stop `on_scroll_wheel` handlers on the scroller or its ancestors (a
+#   per-dispatch claim plus the gesture latch keep one scroller per event/gesture)
+#   (elements/div.rs, window.rs, taffy.rs);
 #   CSS `backdrop-filter: blur()` on macOS: what is behind a box is downsampled, blurred and drawn
 #   back under its background (style.rs, scene.rs, window.rs, elements/div.rs,
 #   platform/mac/metal_renderer.rs, shaders.metal); window visibility (`is_window_visible`,

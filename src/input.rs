@@ -5,20 +5,22 @@
 //! increasing `seq`; a `value` prop from JS is applied only when it changed and is not older than
 //! the last edit we sent, which keeps controlled inputs from losing keystrokes or the cursor.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent,
+    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, KeyDownEvent,
+    KeyUpEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    actions, div, fill, point, prelude::*, px, relative, size,
+    Refineable, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use serde_json::json;
 use unicode_segmentation::*;
 
+use crate::css::cascade::PlaceholderStyle;
 use crate::editing::{clamp_offset_to_text, clamp_range_to_text};
 use crate::protocol::Props;
 use crate::render::Bridge;
@@ -44,7 +46,36 @@ actions!(
     ]
 );
 
+actions!(
+    range_input,
+    [
+        RangeStepBack,
+        RangeStepForward,
+        RangeHome,
+        RangeEnd,
+        RangePageBack,
+        RangePageForward,
+    ]
+);
+
 const CONTEXT: &str = "TextInput";
+const RANGE_CONTEXT: &str = "RangeInput";
+
+/// Keys for a native `<input type=range>`: arrows step, Home/End jump to the ends, and the
+/// page keys step by ten, as browsers' sliders do.
+pub fn range_bindings() -> Vec<KeyBinding> {
+    let ctx = Some(RANGE_CONTEXT);
+    vec![
+        KeyBinding::new("left", RangeStepBack, ctx),
+        KeyBinding::new("down", RangeStepBack, ctx),
+        KeyBinding::new("right", RangeStepForward, ctx),
+        KeyBinding::new("up", RangeStepForward, ctx),
+        KeyBinding::new("home", RangeHome, ctx),
+        KeyBinding::new("end", RangeEnd, ctx),
+        KeyBinding::new("pageup", RangePageForward, ctx),
+        KeyBinding::new("pagedown", RangePageBack, ctx),
+    ]
+}
 
 pub fn bindings() -> Vec<KeyBinding> {
     let ctx = Some(CONTEXT);
@@ -101,8 +132,8 @@ pub struct TextInput {
     redo_stack: Vec<EditSnapshot>,
     /// `pointer-events: none`, set by the root as it builds the field's box: presses pass through.
     pub inert: Rc<Cell<bool>>,
-    /// The `::placeholder` color, set by the root as it builds the field's box.
-    pub placeholder_color: Rc<Cell<Option<gpui::Hsla>>>,
+    /// The `::placeholder` style, set by the root as it builds the field's box.
+    pub placeholder_style: Rc<RefCell<Option<PlaceholderStyle>>>,
     /// The `::selection` (text color, background), set likewise.
     pub selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
     /// `field-sizing: content`, set likewise.
@@ -128,10 +159,15 @@ impl TextInput {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             inert: Rc::default(),
-            placeholder_color: Rc::default(),
+            placeholder_style: Rc::default(),
             selection_style: Rc::default(),
             grows: Rc::default(),
         }
+    }
+
+    /// The props this entity was last synced from (see `selection_applies_now` in render.rs).
+    pub fn props(&self) -> &Props {
+        &self.props
     }
 
     pub fn set_props(&mut self, props: Props, cx: &mut Context<Self>) {
@@ -144,6 +180,7 @@ impl TextInput {
             self.marked_range = None;
             self.undo_stack.clear();
             self.redo_stack.clear();
+            self.report_selection();
             cx.notify();
         }
         self.props = props;
@@ -195,10 +232,24 @@ impl TextInput {
 
     fn edited(&mut self) {
         self.seq += 1;
+        let range = clamp_range_to_text(&self.content, self.selected_range.clone());
+        let direction = if range.is_empty() {
+            "none"
+        } else if self.selection_reversed {
+            "backward"
+        } else {
+            "forward"
+        };
         self.bridge.event(
             self.id,
             "change",
-            json!({ "value": self.content.as_ref(), "seq": self.seq }),
+            json!({
+                "value": self.content.as_ref(),
+                "seq": self.seq,
+                "selStart": self.offset_to_utf16(range.start),
+                "selEnd": self.offset_to_utf16(range.end),
+                "selDirection": direction,
+            }),
         );
     }
 
@@ -210,9 +261,9 @@ impl TextInput {
                 // A row up or down, at the same x.
                 "up" | "down" => {
                     if let Some(layout) = &self.last_layout {
-                        let at = layout.position(self.cursor_offset());
+                        let at = layout.position(self.display_offset(self.cursor_offset()));
                         let dy = if k.key == "up" { -0.5 } else { 1.5 } * layout.line_height;
-                        let ix = layout.index(point(at.x, at.y + dy));
+                        let ix = self.content_offset(layout.index(point(at.x, at.y + dy)));
                         if k.modifiers.shift { self.select_to(ix, cx) } else { self.move_to(ix, cx) }
                     }
                 }
@@ -234,6 +285,26 @@ impl TextInput {
         self.bridge.event(
             self.id,
             "keydown",
+            json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
+        );
+    }
+
+    /// The physical release of a key `on_key_down` reports: the same subset, on release, so
+    /// a field's `onKeyUp` and DOM `keyup` listeners hear the real timing (auto-repeat
+    /// pairs never reach here — the platform layer filters them).
+    fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        let key = match event.keystroke.key.as_str() {
+            "enter" => "Enter",
+            "escape" => "Escape",
+            "tab" => "Tab",
+            "up" => "ArrowUp",
+            "down" => "ArrowDown",
+            _ => return,
+        };
+        let m = &event.keystroke.modifiers;
+        self.bridge.event(
+            self.id,
+            "keyup",
             json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
         );
     }
@@ -334,6 +405,11 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        // A password field copies nothing, as in a browser: the real text never reaches the
+        // clipboard (and no bullets either).
+        if self.is_masked() {
+            return;
+        }
         let range = clamp_range_to_text(&self.content, self.selected_range.clone());
         if !range.is_empty() {
             // Editing copy/cut ignore the result, as before: no JS promise to reject.
@@ -342,6 +418,10 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        // Suppressed entirely with copy (see above): no clipboard write, no deletion.
+        if self.is_masked() {
+            return;
+        }
         let range = clamp_range_to_text(&self.content, self.selected_range.clone());
         if !range.is_empty() {
             let _ = cx.write_to_clipboard(ClipboardItem::new_string(self.content[range].to_string()));
@@ -352,6 +432,8 @@ impl TextInput {
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         let offset = clamp_offset_to_text(&self.content, offset);
         self.selected_range = offset..offset;
+        self.selection_reversed = false;
+        self.report_selection();
         cx.notify()
     }
 
@@ -378,7 +460,14 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        layout.index(position - bounds.origin).min(self.content.len())
+        // The layout measures the displayed text (bullets for a password); map its offset
+        // back to the value's.
+        let display_len = if self.is_masked() {
+            self.content.chars().count() * MASK_CHAR.len_utf8()
+        } else {
+            self.content.len()
+        };
+        self.content_offset(layout.index(position - bounds.origin).min(display_len))
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -392,7 +481,93 @@ impl TextInput {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
         }
+        self.report_selection();
         cx.notify()
+    }
+
+    /// Whether this field masks its text (`type=password`, see `is_password`).
+    fn is_masked(&self) -> bool {
+        is_password(&self.props, self.multiline)
+    }
+
+    /// The offset a platform text-input range names, in content bytes: for a masked field the
+    /// platform sees bullets (one UTF-16 unit per character), so its offsets count characters.
+    fn platform_offset_to_byte(&self, offset: usize) -> usize {
+        if self.is_masked() {
+            byte_offset_of_char(&self.content, offset)
+        } else {
+            self.offset_from_utf16(offset)
+        }
+    }
+
+    /// The platform offset a content byte offset names (see `platform_offset_to_byte`).
+    fn byte_to_platform_offset(&self, offset: usize) -> usize {
+        if self.is_masked() {
+            char_index_of_byte(&self.content, offset)
+        } else {
+            self.offset_to_utf16(offset)
+        }
+    }
+
+    fn range_from_platform(&self, range: &Range<usize>) -> Range<usize> {
+        self.platform_offset_to_byte(range.start)..self.platform_offset_to_byte(range.end)
+    }
+
+    fn range_to_platform(&self, range: &Range<usize>) -> Range<usize> {
+        self.byte_to_platform_offset(range.start)..self.byte_to_platform_offset(range.end)
+    }
+
+    /// Where a content offset sits in the displayed text: under masking it is the bullet
+    /// offset, otherwise the offset itself.
+    fn display_offset(&self, offset: usize) -> usize {
+        if self.is_masked() {
+            display_offset_for_content(&self.content, offset)
+        } else {
+            offset
+        }
+    }
+
+    /// The content offset a displayed-text offset names (the inverse of `display_offset`).
+    fn content_offset(&self, display: usize) -> usize {
+        if self.is_masked() {
+            content_offset_for_display(&self.content, display)
+        } else {
+            display
+        }
+    }
+
+    /// Reports the selection to JS, in JS string (UTF-16) offsets into the real value, so
+    /// `selectionStart`/`selectionEnd`/`selectionDirection` read what the field shows.
+    fn report_selection(&self) {
+        let range = clamp_range_to_text(&self.content, self.selected_range.clone());
+        let direction = if range.is_empty() {
+            "none"
+        } else if self.selection_reversed {
+            "backward"
+        } else {
+            "forward"
+        };
+        self.bridge.event(
+            self.id,
+            "selection",
+            json!({
+                "selStart": self.offset_to_utf16(range.start),
+                "selEnd": self.offset_to_utf16(range.end),
+                "selDirection": direction,
+            }),
+        );
+    }
+
+    /// Sets the selection from JS (`setSelectionRange`/`select()`), in UTF-16 offsets into
+    /// the real value; `backward` puts the caret at the start. Reported back like any move.
+    pub fn set_selection_utf16(&mut self, start: usize, end: usize, backward: bool, cx: &mut Context<Self>) {
+        let a = clamp_offset_to_text(&self.content, self.offset_from_utf16(start));
+        let b = clamp_offset_to_text(&self.content, self.offset_from_utf16(end));
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        self.selected_range = lo..hi;
+        self.selection_reversed = backward && lo != hi;
+        self.report_selection();
+        cx.notify();
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -410,14 +585,6 @@ impl TextInput {
             utf16_offset += ch.len_utf16();
         }
         utf16_offset
-    }
-
-    fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
-    }
-
-    fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -451,11 +618,137 @@ fn utf8_offset_for_utf16(text: &str, offset: usize) -> usize {
     utf8_offset
 }
 
+/// The bullet a password field draws for each character (U+2022), as browsers draw.
+pub const MASK_CHAR: char = '\u{2022}';
+
+/// Whether these props are a masked (password) field: a single-line `<input type=password>`.
+/// Read from the live props, so toggling `type` between `password` and `text` masks and
+/// unmasks the same field, as in a browser.
+fn is_password(props: &Props, multiline: bool) -> bool {
+    !multiline
+        && props
+            .attrs
+            .get("type")
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
+}
+
+/// A password's display text: one bullet per character, so the character count (and with it
+/// caret and selection positions by character) is the value's own; only byte offsets differ,
+/// which `display_offset_for_content` maps between.
+fn masked_text(content: &str) -> String {
+    content.chars().map(|_| MASK_CHAR).collect()
+}
+
+/// The byte offset in the masked display text a content byte offset names: one bullet
+/// (3 bytes) per character before it, a mid-char offset rounding down to its char's bullet.
+fn display_offset_for_content(content: &str, offset: usize) -> usize {
+    let at = clamp_offset_to_text(content, offset);
+    content[..at].chars().count() * MASK_CHAR.len_utf8()
+}
+
+/// The content byte offset a masked display byte offset names (see `display_offset_for_content`).
+fn content_offset_for_display(content: &str, display: usize) -> usize {
+    byte_offset_of_char(content, display / MASK_CHAR.len_utf8())
+}
+
+/// The char index a content byte offset names (mid-char rounds down to its char).
+fn char_index_of_byte(content: &str, offset: usize) -> usize {
+    let at = clamp_offset_to_text(content, offset);
+    content[..at].chars().count()
+}
+
+/// The byte offset of the `n`th character of `content` (past the end is its length).
+fn byte_offset_of_char(content: &str, n: usize) -> usize {
+    content.char_indices().nth(n).map_or(content.len(), |(at, _)| at)
+}
+
+/// A range's limits and step: browsers' defaults (0, 100, 1), an unparsable or non-positive
+/// step is 1, and `step="any"` disables snapping (`None`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeSpec {
+    pub min: f64,
+    pub max: f64,
+    pub step: Option<f64>,
+}
+
+fn range_spec(props: &Props) -> RangeSpec {
+    let num = |k: &str| props.attrs.get(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    let min = num("min").unwrap_or(0.0);
+    let max = num("max").filter(|m| *m >= min).unwrap_or_else(|| if num("max").is_some() { min } else { 100.0 }.max(min));
+    let step = match props.attrs.get("step").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("any") => None,
+        Some(raw) => raw.parse::<f64>().ok().filter(|s| *s > 0.0 && s.is_finite()).or(Some(1.0)),
+        None => Some(1.0),
+    };
+    RangeSpec { min, max, step }
+}
+
+/// A range value clamped to [min, max] and snapped to the step grid anchored at min, as a
+/// browser's value sanitization does (the maximum itself is always allowed, step or not).
+fn sanitize_range(spec: RangeSpec, value: f64) -> f64 {
+    let value = if value.is_finite() { value } else { (spec.min + spec.max) / 2.0 };
+    let clamped = value.clamp(spec.min, spec.max);
+    // The limits themselves are always allowed values (a slider at the far end reads max,
+    // step or not); anything between snaps to the nearest grid point within them.
+    if clamped == spec.min || clamped == spec.max {
+        return clamped;
+    }
+    match spec.step {
+        Some(step) if step > 0.0 => (spec.min + ((clamped - spec.min) / step).round() * step).clamp(spec.min, spec.max),
+        _ => clamped,
+    }
+}
+
+/// The sanitized value a range field shows for a raw `value` prop: an unparsable value is the
+/// midpoint (snapped), as in a browser.
+fn sanitize_range_value(props: &Props, raw: Option<&str>) -> f64 {
+    let spec = range_spec(props);
+    let parsed = raw.and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    sanitize_range(spec, parsed.unwrap_or((spec.min + spec.max) / 2.0))
+}
+
+/// A range value as its string form: an integer when whole, otherwise the shortest decimal
+/// (step arithmetic dust like 0.30000000000004 is rounded away at 10 decimal places).
+fn format_range_value(value: f64) -> String {
+    let rounded = (value * 1e10).round() / 1e10;
+    if rounded == 0.0 {
+        return "0".into();
+    }
+    if rounded == rounded.trunc() && rounded.abs() < 9e15 {
+        return format!("{}", rounded as i64);
+    }
+    let fixed = format!("{rounded:.10}");
+    fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 /// Whether a `value` prop from JS should overwrite the native text.
 fn accepts_value(old: &Props, new: &Props, sent_seq: u64, content: &str) -> bool {
     new.value != old.value
         && new.seq.unwrap_or(0) >= sent_seq
         && new.value.as_deref().unwrap_or("") != content
+}
+
+/// The value a slider shows after new props arrive: a fresh JS value overtakes the shown one
+/// (the `accepts_value` rule), and a limits/step change re-derives the shown value from that
+/// same (unchanged) controlled value under the new limits. Re-sanitizing the shown value
+/// instead would lose it: tightened limits clamp the thumb, and relaxed limits would then
+/// leave it clamped while JS's value getter — which sanitizes the controlled value under the
+/// current limits on every read — reports the original. A render older than the last step
+/// reported (`seq` behind) is stale and never re-derives, so a drag awaiting JS is kept
+/// (re-sanitized, as before). With no value at all and nothing reported yet, the shown value
+/// is the midpoint, which likewise re-derives under the new limits.
+fn range_value_after_props(old: &Props, new: &Props, sent_seq: u64, shown: f64) -> f64 {
+    if accepts_value(old, new, sent_seq, &format_range_value(shown)) {
+        return sanitize_range_value(new, new.value.as_deref());
+    }
+    if new.seq.unwrap_or(0) >= sent_seq && range_spec(old) != range_spec(new) {
+        match &new.value {
+            Some(_) => return sanitize_range_value(new, new.value.as_deref()),
+            None if sent_seq == 0 => return sanitize_range_value(new, None),
+            None => {}
+        }
+    }
+    sanitize_range(range_spec(new), shown)
 }
 
 impl EntityInputHandler for TextInput {
@@ -466,9 +759,14 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = clamp_range_to_text(&self.content, self.range_from_utf16(&range_utf16));
-        actual_range.replace(self.range_to_utf16(&range));
-        Some(self.content[range].to_string())
+        let range = clamp_range_to_text(&self.content, self.range_from_platform(&range_utf16));
+        actual_range.replace(self.range_to_platform(&range));
+        // A masked field reports bullets to the platform, never its text.
+        Some(if self.is_masked() {
+            MASK_CHAR.to_string().repeat(self.content[range].chars().count())
+        } else {
+            self.content[range].to_string()
+        })
     }
 
     fn selected_text_range(
@@ -478,7 +776,7 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.range_to_utf16(&self.selected_range),
+            range: self.range_to_platform(&self.selected_range),
             reversed: self.selection_reversed,
         })
     }
@@ -490,7 +788,7 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Range<usize>> {
         self.marked_range
             .as_ref()
-            .map(|range| self.range_to_utf16(range))
+            .map(|range| self.range_to_platform(range))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -511,7 +809,7 @@ impl EntityInputHandler for TextInput {
             &self.content,
             range_utf16
                 .as_ref()
-                .map(|range_utf16| self.range_from_utf16(range_utf16))
+                .map(|range_utf16| self.range_from_platform(range_utf16))
                 .or(self.marked_range.clone())
                 .unwrap_or(self.selected_range.clone()),
         );
@@ -541,7 +839,7 @@ impl EntityInputHandler for TextInput {
             &self.content,
             range_utf16
                 .as_ref()
-                .map(|range_utf16| self.range_from_utf16(range_utf16))
+                .map(|range_utf16| self.range_from_platform(range_utf16))
                 .or(self.marked_range.clone())
                 .unwrap_or(self.selected_range.clone()),
         );
@@ -582,8 +880,12 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
-        let range = clamp_range_to_text(&self.content, self.range_from_utf16(&range_utf16));
-        let (start, end) = (layout.position(range.start), layout.position(range.end));
+        let range = clamp_range_to_text(&self.content, self.range_from_platform(&range_utf16));
+        // The layout measures the displayed text, so positions are display offsets.
+        let (start, end) = (
+            layout.position(self.display_offset(range.start)),
+            layout.position(self.display_offset(range.end)),
+        );
         Some(Bounds::from_corners(
             bounds.origin + start,
             bounds.origin + point(end.x, end.y + layout.line_height),
@@ -597,8 +899,8 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let local = self.last_bounds?.localize(&point)?;
-        let utf8_index = self.last_layout.as_ref()?.index(local).min(self.content.len());
-        Some(self.offset_to_utf16(utf8_index))
+        let display_index = self.last_layout.as_ref()?.index(local);
+        Some(self.byte_to_platform_offset(self.content_offset(display_index)))
     }
 }
 
@@ -733,23 +1035,46 @@ impl Element for TextElement {
         let cursor = input.cursor_offset();
         let style = window.text_style();
 
-        // Without a ::placeholder color, the text color at half opacity.
-        let (display_text, text_color) = if content.is_empty() {
+        // The shown text and its style: placeholder text (in its `::placeholder` style when a
+        // rule sets one, else the field color at half opacity), bullets for a password field
+        // (the value keeps the real text; only this display is masked, and offsets into it are
+        // mapped by `display_offset_for_content`), else the value itself.
+        let masked = input.is_masked();
+        let (display_text, text_color, shown) = if content.is_empty() {
             let placeholder = input.props.placeholder.clone().unwrap_or_default();
-            let color = input.placeholder_color.get().unwrap_or(style.color.opacity(0.5));
-            (SharedString::from(placeholder), color)
+            let mut shown = style.clone();
+            let mut color = style.color.opacity(0.5);
+            if let Some(ph) = input.placeholder_style.borrow().clone() {
+                if let Some(r) = &ph.text {
+                    shown.refine(r);
+                }
+                color = ph.color.opacity(ph.opacity.unwrap_or(1.0));
+            }
+            (SharedString::from(placeholder), color, shown)
+        } else if masked {
+            (SharedString::from(masked_text(&content)), style.color, style.clone())
         } else {
-            (content, style.color)
+            (content.clone(), style.color, style.clone())
         };
+        // The marked/selected ranges in displayed-text offsets, for the runs and outlines below.
+        let in_display = |r: &Range<usize>| {
+            if masked {
+                display_offset_for_content(&content, r.start)..display_offset_for_content(&content, r.end)
+            } else {
+                r.clone()
+            }
+        };
+        let dselected = in_display(&selected_range);
+        let dmarked = marked_range.as_ref().map(in_display);
 
         let run = TextRun {
             len: display_text.len(),
-            font: style.font(),
+            font: shown.font(),
             color: text_color,
             background_color: None,
             underline: None,
             strikethrough: None,
-            letter_spacing: style.letter_spacing,
+            letter_spacing: shown.letter_spacing,
             break_words: false,
         };
         // Runs break at the marked (composing) and selected ranges: marked text is underlined,
@@ -757,13 +1082,13 @@ impl Element for TextElement {
         let (sel_color, sel_bg) = input.selection_style.get().unwrap_or((None, None));
         let len = display_text.len();
         let mut cuts = vec![0, len];
-        if let Some(m) = &marked_range {
+        if let Some(m) = &dmarked {
             cuts.push(m.start.min(len));
             cuts.push(m.end.min(len));
         }
-        if !selected_range.is_empty() {
-            cuts.push(selected_range.start.min(len));
-            cuts.push(selected_range.end.min(len));
+        if !dselected.is_empty() {
+            cuts.push(dselected.start.min(len));
+            cuts.push(dselected.end.min(len));
         }
         cuts.sort_unstable();
         cuts.dedup();
@@ -774,10 +1099,10 @@ impl Element for TextElement {
                 if a >= b {
                     return None;
                 }
-                let in_marked = marked_range.as_ref().is_some_and(|m| a >= m.start && b <= m.end);
-                let in_selected = !selected_range.is_empty()
-                    && a >= selected_range.start
-                    && b <= selected_range.end;
+                let in_marked = dmarked.as_ref().is_some_and(|m| a >= m.start && b <= m.end);
+                let in_selected = !dselected.is_empty()
+                    && a >= dselected.start
+                    && b <= dselected.end;
                 let color = if in_selected {
                     sel_color.unwrap_or(text_color)
                 } else {
@@ -798,7 +1123,7 @@ impl Element for TextElement {
             .collect();
         let runs = if runs.is_empty() { vec![run] } else { runs };
 
-        let font_size = style.font_size.to_pixels(window.rem_size());
+        let font_size = shown.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
         // An `<input>` is one line: a newline in its value shows as a space (same byte length).
         let (text, wrap) = match input.multiline {
@@ -819,10 +1144,10 @@ impl Element for TextElement {
 
         let at = |ix: usize| bounds.origin + layout.position(ix);
         let (selection, cursor) = if selected_range.is_empty() {
-            let caret = Bounds::new(at(cursor), size(px(1.), line_height));
+            let caret = Bounds::new(at(in_display(&(cursor..cursor)).start), size(px(1.), line_height));
             (Vec::new(), Some(fill(caret, style.color)))
         } else {
-            let (a, b) = (at(selected_range.start), at(selected_range.end));
+            let (a, b) = (at(dselected.start), at(dselected.end));
             let highlight: gpui::Hsla = sel_bg.unwrap_or_else(|| gpui::rgba(0x3b82f640).into());
             let row = |y: Pixels, from: Pixels, to: Pixels| {
                 fill(Bounds::from_corners(point(from, y), point(to, y + line_height)), highlight)
@@ -911,7 +1236,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
-            .on_key_down(cx.listener(Self::on_key_down));
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up));
         if self.inert.get() {
             return el.child(TextElement { input: cx.entity() });
         }
@@ -927,6 +1253,253 @@ impl Render for TextInput {
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// The thumb's width in px: its center travels the track less this much, as in Chrome's slider.
+const RANGE_THUMB: f32 = 14.5;
+
+/// A native `<input type=range>`: a slider the host paints and moves itself, so dragging and
+/// the arrow keys never wait on JS (a stepped `change`, with the new value and seq, is all JS
+/// hears). State is persistent across rebuilds: a controlled slider re-rendering mid-drag
+/// keeps its drag, which closures rebuilt per frame would lose.
+pub struct RangeInput {
+    id: u64,
+    bridge: Bridge,
+    props: Props,
+    seq: u64,
+    focus: FocusHandle,
+    /// The sanitized value shown (see `sanitize_range`); the string form is what JS reads.
+    value: f64,
+    dragging: bool,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// `accent-color`, set by the root as it builds the field's box.
+    pub accent: Rc<Cell<Option<Hsla>>>,
+    /// `pointer-events: none`, set likewise.
+    pub inert: Rc<Cell<bool>>,
+}
+
+impl RangeInput {
+    pub fn new(id: u64, props: Props, bridge: Bridge, cx: &mut Context<Self>) -> Self {
+        let value = sanitize_range_value(&props, props.value.as_deref());
+        RangeInput {
+            id,
+            bridge,
+            value,
+            props,
+            seq: 0,
+            focus: cx.focus_handle(),
+            dragging: false,
+            bounds: Rc::default(),
+            accent: Rc::default(),
+            inert: Rc::default(),
+        }
+    }
+
+    pub fn set_props(&mut self, props: Props, cx: &mut Context<Self>) {
+        // See `range_value_after_props`: fresh values and limits changes track the controlled
+        // value under the current limits; only a stale render keeps (re-sanitized) shown value.
+        let next = range_value_after_props(&self.props, &props, self.seq, self.value);
+        if next != self.value {
+            self.value = next;
+            cx.notify();
+        }
+        self.props = props;
+    }
+
+    fn spec(&self) -> RangeSpec {
+        range_spec(&self.props)
+    }
+
+    fn readonly(&self) -> bool {
+        self.props.attrs.get("readonly").is_some_and(|v| !v.trim().eq_ignore_ascii_case("false"))
+    }
+
+    /// Whether a press or key may change the value: not disabled (unfocusable), not readonly
+    /// (focusable, but arrows and drags do nothing).
+    fn interactive(&self) -> bool {
+        !self.props.disabled && !self.readonly()
+    }
+
+    fn edited(&mut self) {
+        self.seq += 1;
+        self.bridge.event(
+            self.id,
+            "change",
+            json!({ "value": format_range_value(self.value), "seq": self.seq }),
+        );
+    }
+
+    fn set_value(&mut self, value: f64, cx: &mut Context<Self>) {
+        if !self.interactive() {
+            return;
+        }
+        let value = sanitize_range(self.spec(), value);
+        if value != self.value {
+            self.value = value;
+            self.edited();
+            cx.notify();
+        }
+    }
+
+    fn step(&mut self, steps: f64, cx: &mut Context<Self>) {
+        // With `step="any"` the arrows still move by 1, as in a browser.
+        let by = self.spec().step.unwrap_or(1.0);
+        self.set_value(self.value + steps * by, cx);
+    }
+
+    fn step_back(&mut self, _: &RangeStepBack, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1.0, cx)
+    }
+
+    fn step_forward(&mut self, _: &RangeStepForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1.0, cx)
+    }
+
+    fn page_back(&mut self, _: &RangePageBack, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-10.0, cx)
+    }
+
+    fn page_forward(&mut self, _: &RangePageForward, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(10.0, cx)
+    }
+
+    fn home(&mut self, _: &RangeHome, _: &mut Window, cx: &mut Context<Self>) {
+        let min = self.spec().min;
+        self.set_value(min, cx)
+    }
+
+    fn end(&mut self, _: &RangeEnd, _: &mut Window, cx: &mut Context<Self>) {
+        let max = self.spec().max;
+        self.set_value(max, cx)
+    }
+
+    /// The value at window x: the thumb's center travels the track less its own width.
+    fn value_at(&self, x: Pixels) -> Option<f64> {
+        let bounds = self.bounds.get()?;
+        let spec = self.spec();
+        let f = ((x - bounds.left() - px(RANGE_THUMB) / 2.0) / (bounds.size.width - px(RANGE_THUMB)).max(px(1.0)))
+            .clamp(0.0, 1.0);
+        Some(spec.min + f64::from(f) * (spec.max - spec.min))
+    }
+
+    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        if !self.interactive() {
+            return;
+        }
+        self.dragging = true;
+        if let Some(value) = self.value_at(event.position.x) {
+            self.set_value(value, cx);
+        }
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging
+            && let Some(value) = self.value_at(event.position.x)
+        {
+            self.set_value(value, cx);
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.dragging = false;
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let key = match k.key.as_str() {
+            "left" => "ArrowLeft",
+            "right" => "ArrowRight",
+            "up" => "ArrowUp",
+            "down" => "ArrowDown",
+            "home" => "Home",
+            "end" => "End",
+            "pageup" => "PageUp",
+            "pagedown" => "PageDown",
+            _ => return,
+        };
+        let m = &k.modifiers;
+        self.bridge.event(
+            self.id,
+            "keydown",
+            json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
+        );
+    }
+}
+
+impl Render for RangeInput {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let spec = self.spec();
+        let at = if spec.max > spec.min {
+            ((self.value - spec.min) / (spec.max - spec.min)).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let disabled = self.props.disabled;
+        let ink: Hsla = if disabled {
+            gpui::rgb(0xbdbdbd).into()
+        } else {
+            self.accent.get().unwrap_or_else(|| gpui::rgb(0x0075ff).into())
+        };
+        let thumb = px(RANGE_THUMB);
+        let track = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(relative((1.0 - 0.47) / 2.0))
+            .h(relative(0.47))
+            .rounded_full()
+            .overflow_hidden()
+            .bg(gpui::rgb(0xefefef))
+            .border(px(0.5))
+            .border_color(gpui::rgb(0xb2b2b2))
+            .child(div().h_full().w(relative(at)).bg(ink));
+        let knob = div()
+            .absolute()
+            .top(relative(0.5))
+            .mt(-thumb / 2.0)
+            .left(relative(at))
+            .ml(-thumb * at)
+            .size(thumb)
+            .rounded_full()
+            .bg(ink)
+            .border(px(0.5))
+            .border_color(gpui::rgba(0x00000033));
+        let bounds = self.bounds.clone();
+        let drawn = div()
+            .relative()
+            .size_full()
+            .child(track)
+            .child(knob)
+            .child(gpui::canvas(move |b, _, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().size_full());
+        if disabled || self.inert.get() {
+            // Disabled (or inert): painted only, no focus, keys or pointer of its own.
+            return div().size_full().child(drawn);
+        }
+        div()
+            .size_full()
+            .key_context(RANGE_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::step_back))
+            .on_action(cx.listener(Self::step_forward))
+            .on_action(cx.listener(Self::page_back))
+            .on_action(cx.listener(Self::page_forward))
+            .on_action(cx.listener(Self::home))
+            .on_action(cx.listener(Self::end))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .cursor(CursorStyle::PointingHand)
+            .child(drawn)
+    }
+}
+
+impl Focusable for RangeInput {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -977,6 +1550,129 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn password_masking_maps_offsets_by_character() {
+        // "hé😀": h (1 byte), é (2 bytes, 1 UTF-16 unit), 😀 (4 bytes, 2 units).
+        let content = "hé😀";
+        assert_eq!(masked_text(content), "•••");
+        assert_eq!(masked_text(""), "");
+        // Display offsets are one bullet (3 bytes) per character.
+        assert_eq!(display_offset_for_content(content, 0), 0);
+        assert_eq!(display_offset_for_content(content, 1), 3);
+        assert_eq!(display_offset_for_content(content, 3), 6);
+        assert_eq!(display_offset_for_content(content, 7), 9);
+        assert_eq!(display_offset_for_content(content, 99), 9, "past the end is the end");
+        assert_eq!(display_offset_for_content(content, 2), 3, "mid-char rounds down to its char");
+        // And back: a mid-bullet display offset belongs to that bullet's character.
+        assert_eq!(content_offset_for_display(content, 0), 0);
+        assert_eq!(content_offset_for_display(content, 4), 1);
+        assert_eq!(content_offset_for_display(content, 6), 3);
+        assert_eq!(content_offset_for_display(content, 99), 7);
+        for at in [0usize, 1, 3, 7] {
+            assert_eq!(content_offset_for_display(content, display_offset_for_content(content, at)), at);
+        }
+        assert_eq!(char_index_of_byte(content, 7), 3);
+        assert_eq!(byte_offset_of_char(content, 2), 3);
+        assert_eq!(byte_offset_of_char(content, 99), 7);
+    }
+
+    #[test]
+    fn password_type_detection() {
+        let with_type = |t: &str| Props {
+            attrs: [( "type".to_string(), t.to_string())].into(),
+            ..Default::default()
+        };
+        assert!(is_password(&with_type("password"), false));
+        assert!(is_password(&with_type("Password"), false), "the type enumerated value is case-insensitive");
+        assert!(!is_password(&with_type("text"), false));
+        assert!(!is_password(&with_type("password"), true), "a textarea never masks");
+        assert!(!is_password(&Props::default(), false));
+    }
+
+    #[test]
+    fn range_values_sanitize_and_format() {
+        let spec = |min: f64, max: f64, step: Option<f64>| RangeSpec { min, max, step };
+        // Defaults and midpoint.
+        let plain = Props::default();
+        assert_eq!(sanitize_range_value(&plain, None), 50.0);
+        assert_eq!(sanitize_range_value(&plain, Some("abc")), 50.0);
+        assert_eq!(sanitize_range_value(&plain, Some("250")), 100.0, "clamped to max");
+        assert_eq!(sanitize_range_value(&plain, Some("-5")), 0.0, "clamped to min");
+        // Snapping to a step grid anchored at min; the maximum itself is always allowed.
+        assert_eq!(sanitize_range(spec(0.0, 100.0, Some(3.0)), 10.0), 9.0);
+        assert_eq!(sanitize_range(spec(0.0, 10.0, Some(6.0)), 10.0), 10.0, "max beats the grid");
+        assert_eq!(sanitize_range(spec(0.0, 10.0, Some(3.0)), 10.0), 10.0, "max itself is allowed");
+        assert_eq!(sanitize_range(spec(0.0, 10.0, Some(3.0)), 250.0), 10.0, "past max clamps to max, unsnapped");
+        assert_eq!(sanitize_range(spec(10.0, 90.0, Some(5.0)), 32.0), 30.0);
+        assert_eq!(sanitize_range(spec(0.0, 1.0, None), 0.37), 0.37, "step=any does not snap");
+        // Attrs drive the spec: step=any, a bad step is 1, max below min collapses to min.
+        let attrs = |pairs: &[(&str, &str)]| Props {
+            attrs: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..Default::default()
+        };
+        assert_eq!(range_spec(&attrs(&[("step", "any")])).step, None);
+        assert_eq!(range_spec(&attrs(&[("step", "0")])).step, Some(1.0));
+        assert_eq!(range_spec(&attrs(&[("step", "x")])).step, Some(1.0));
+        assert_eq!(range_spec(&attrs(&[("min", "50"), ("max", "10")])).max, 50.0);
+        assert_eq!(sanitize_range_value(&attrs(&[("min", "10"), ("max", "90"), ("step", "5")]), Some("32")), 30.0);
+        // String forms: integers bare, fractions without float dust.
+        assert_eq!(format_range_value(50.0), "50");
+        assert_eq!(format_range_value(-0.0), "0");
+        assert_eq!(format_range_value(0.30000000000000004), "0.3");
+        assert_eq!(format_range_value(2.5), "2.5");
+        assert_eq!(format_range_value(sanitize_range(spec(0.0, 1.0, Some(0.1)), 0.37)), "0.4");
+    }
+
+    #[test]
+    fn slider_limits_tighten_then_relax_track_the_controlled_value() {
+        // A controlled slider at 80 under max=100: tightening max to 50 clamps the shown
+        // value, but relaxing it again must restore the controlled value — the thumb tracks
+        // what JS's value getter (sanitizing the controlled value under current limits)
+        // reports, in both directions.
+        let slider = |value: Option<&str>, max: f64, step: Option<f64>, seq: u64| {
+            let mut attrs: Vec<(String, String)> = vec![
+                ("type".into(), "range".into()),
+                ("max".into(), max.to_string()),
+            ];
+            if let Some(step) = step {
+                attrs.push(("step".into(), step.to_string()));
+            }
+            Props {
+                attrs: attrs.into_iter().collect(),
+                value: value.map(Into::into),
+                seq: Some(seq),
+                ..Default::default()
+            }
+        };
+        let wide = slider(Some("80"), 100.0, None, 0);
+        let shown = sanitize_range_value(&wide, wide.value.as_deref());
+        assert_eq!(shown, 80.0);
+        let tight = slider(Some("80"), 50.0, None, 0);
+        let shown = range_value_after_props(&wide, &tight, 0, shown);
+        assert_eq!(shown, 50.0, "tightened limits clamp the thumb");
+        let relaxed = slider(Some("80"), 100.0, None, 0);
+        assert_eq!(
+            range_value_after_props(&tight, &relaxed, 0, shown),
+            80.0,
+            "relaxed limits restore the controlled value, not the clamped thumb position"
+        );
+        // A step change re-snaps the controlled value under the new grid.
+        let stepped = slider(Some("83"), 100.0, Some(10.0), 0);
+        assert_eq!(range_value_after_props(&wide, &stepped, 0, 83.0), 80.0);
+        // A stale render (its seq is behind the last step reported) never re-derives: a
+        // drag awaiting JS keeps its value, only re-sanitized under the new limits.
+        assert_eq!(range_value_after_props(&tight, &relaxed, 3, 60.0), 60.0);
+        assert_eq!(range_value_after_props(&wide, &tight, 3, 60.0), 50.0);
+        // No controlled value and nothing reported yet: the midpoint tracks the limits.
+        let none_wide = slider(None, 100.0, None, 0);
+        let none_tight = slider(None, 50.0, None, 0);
+        let mid = range_value_after_props(&none_wide, &none_tight, 0, 50.0);
+        assert_eq!(mid, 25.0);
+        assert_eq!(range_value_after_props(&none_tight, &none_wide, 0, mid), 50.0);
+        // No controlled value after the user moved it: the native value stays authoritative.
+        assert_eq!(range_value_after_props(&slider(None, 50.0, None, 2), &slider(None, 100.0, None, 2), 2, 25.0), 25.0);
     }
 
     #[test]

@@ -50,7 +50,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `:dir()` | Always `ltr` for now |
 | `:visited`, `:target`, `:invalid`, `:required` and other states | Never match |
 | `::before`, `::after` | Yes, with string `content` |
-| `::placeholder` | Yes: its `color`, for an empty text field's placeholder text |
+| `::placeholder` | Yes: its `color`, `opacity` and font properties, for an empty text field's placeholder text. With no color it inherits the field's color at half opacity |
 | `::selection` | Yes: its `color` and `background-color`, for selected text in text fields and `contenteditable` content. Inherited like `color`, so a rule on an ancestor styles selected text below it. Other properties (such as `text-shadow`) aren't applied |
 | Other pseudo-elements (`::marker`, `::-webkit-scrollbar`) | Skipped. `::backdrop` styles a modal dialog's backdrop; see [Elements](elements.html#dialog) |
 

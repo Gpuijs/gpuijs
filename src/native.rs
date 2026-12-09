@@ -246,6 +246,7 @@ pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: 
             // The new menu's accelerators replace the old one's.
             cx.clear_key_bindings();
             cx.bind_keys(input::bindings());
+            cx.bind_keys(input::range_bindings());
             cx.bind_keys(keys);
             cx.set_menus(menus);
         }

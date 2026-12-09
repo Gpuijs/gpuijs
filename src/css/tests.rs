@@ -2015,6 +2015,43 @@ fn container_queries_read_the_named_containers_size() {
 }
 
 #[test]
+fn placeholder_cascade_carries_color_opacity_and_font() {
+    use gpui::{FontStyle, FontWeight};
+    // A rule setting color, opacity and font: all three reach the placeholder style, and the
+    // font refinement carries only what the rule set.
+    let out = styles(
+        ".t { color: rgb(255, 0, 0) } .t::placeholder { color: rgb(0, 0, 255); opacity: .25; font-size: 20px; font-weight: bold; font-style: italic }",
+        "",
+        "t",
+        None,
+        WIDE,
+    );
+    let ph = out[&3].placeholder.clone().expect("a ::placeholder rule");
+    assert_eq!(ph.color, rgb(0.0, 0.0, 1.0).unwrap());
+    assert_eq!(ph.opacity, Some(0.25));
+    let text = ph.text.expect("the rule sets font properties");
+    assert_eq!(text.font_size, Some(AbsoluteLength::Pixels(px(20.0))));
+    assert_eq!(text.font_weight, Some(FontWeight::BOLD));
+    assert_eq!(text.font_style, Some(FontStyle::Italic));
+    assert_eq!(text.color, Some(rgb(0.0, 0.0, 1.0).unwrap()));
+
+    // A rule setting only a font: the color is the field's, dimmed to half opacity.
+    let out = styles(".t { color: rgb(255, 0, 0) } .t::placeholder { font-size: 9px }", "", "t", None, WIDE);
+    let ph = out[&3].placeholder.clone().expect("a ::placeholder rule");
+    assert_eq!(ph.color, rgb(1.0, 0.0, 0.0).unwrap(), "inherits the field's color");
+    assert_eq!(ph.opacity, Some(0.5), "dimmed by default, as browsers draw it");
+
+    // A rule setting only opacity: that opacity over the field's color, no extra dimming.
+    let out = styles(".t { color: rgb(255, 0, 0) } .t::placeholder { opacity: .1 }", "", "t", None, WIDE);
+    let ph = out[&3].placeholder.clone().expect("a ::placeholder rule");
+    assert_eq!((ph.color, ph.opacity), (rgb(1.0, 0.0, 0.0).unwrap(), Some(0.1)));
+
+    // No rule: no placeholder style (the host's own default applies).
+    let out = styles(".t { color: red }", "", "t", None, WIDE);
+    assert_eq!(out[&3].placeholder, None);
+}
+
+#[test]
 fn before_and_after_boxes_cascade_from_their_element() {
     use super::Pseudo;
     use super::cascade::pseudo_id;
@@ -2031,7 +2068,8 @@ fn before_and_after_boxes_cascade_from_their_element() {
     "#;
     let out = styles(css, "o", "t", None, WIDE);
     let after = &out[&pseudo_id(3, Pseudo::After)];
-    assert_eq!(out[&3].placeholder, Some(rgb(0.0, 0.0, 1.0).unwrap()));
+    assert_eq!(out[&3].placeholder.as_ref().map(|p| p.color), Some(rgb(0.0, 0.0, 1.0).unwrap()));
+    assert_eq!(out[&3].placeholder.as_ref().and_then(|p| p.opacity), None, "a rule that sets a color is not dimmed");
     assert_eq!(out[&1].placeholder, None);
     assert_eq!(after.content.as_deref(), Some(""));
     assert_eq!(after.base.position, Some(gpui::Position::Absolute));

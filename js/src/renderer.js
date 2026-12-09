@@ -55,12 +55,15 @@ const HANDLERS = {};
 for (const [prop, type] of Object.entries(EVENTS)) (HANDLERS[type] ??= []).push(prop);
 // Capture-phase props make the host report the event too.
 for (const [prop, type] of Object.entries(EVENTS)) if (!NON_BUBBLING_TYPES.includes(type)) EVENTS[prop + "Capture"] = type;
-// Key-ups come with each key-down (see `DOM_EVENTS.keydown`), so onKeyUp asks for key-downs.
-EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keydown";
+// Key-ups are real: the host reports the physical release (see `DOM_EVENTS.keyup`).
+EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keyup";
 HANDLERS.keyup = ["onKeyUp"];
 const EVENT_ENTRIES = Object.entries(EVENTS);
-// Not reported by the host: synthesized here when a button or Enter submits a form.
-HANDLERS.submit = ["onSubmit"];
+// Not reported by the host: synthesized here when a button or Enter submits a form. The
+// lowercase spelling is read too: non-React JSX/`h()` props arrive as `onsubmit`, and it
+// names the same handler (an `onsubmit = fn` assignment registers a DOM listener instead,
+// which `dispatchSubmit`'s DOM dispatch already runs).
+HANDLERS.submit = ["onSubmit", "onsubmit"];
 // Nor is `invalid`: synthesized by constraint validation, which never runs native code here.
 HANDLERS.invalid = ["onInvalid"];
 // Editable content's `input` (see editing.js); a field's onInput comes with its `change`.
@@ -95,8 +98,9 @@ const WIRE_FOR_DOM = { keydown: "keydown" };
 for (const [wire, types] of Object.entries(DOM_EVENTS)) for (const [type] of types) WIRE_FOR_DOM[type] = wire;
 // Fields report these unasked, so they need no wiring. Typing is `input` (a <select> adds `change`):
 // Vue's v-model and Solid's onInput listen for it.
-// shortcut: keyup follows keydown at once; ask the host for real key-ups if timing matters.
-WIRE_FOR_DOM.keyup = "keydown";
+// A DOM `keyup` listener asks the host for real key-ups (the host reports them unasked,
+// like keydowns, so this wiring only matters for Solid's delegated `$$keyup` handlers).
+WIRE_FOR_DOM.keyup = "keyup";
 // Drag events are synthesized in JS from pointer events (dnd.js); a listener for one
 // asks the host for the pointer event that drives it: presses for a source, moves
 // while over a target, the release for the drop.
@@ -106,7 +110,8 @@ Object.assign(DOM_EVENTS, {
   animationend: [["animationend", true]],
   transitionend: [["transitionend", true]],
   scroll: [["scroll", false]],
-  keydown: [["keydown", true], ["keyup", true]],
+  keydown: [["keydown", true]],
+  keyup: [["keyup", true]],
   change: [["input", true]],
   focus: [["focus", false], ["focusin", true]],
   blur: [["blur", false], ["focusout", true]],
@@ -376,6 +381,52 @@ function propagate(event, target, outerCaptured = false) {
   at(event, null, 0);
 }
 
+// Text selection (`selectionStart`/`setSelectionRange()`/…) and range-value sanitization,
+// shared by the control accessors on `HostNode` below. Offsets are JS string (UTF-16) units,
+// as the DOM's are; the host converts to and from its byte offsets.
+function inputTypeOf(n) {
+  // HTML input types are ASCII case-insensitive (`type="Range"` is a slider); the host
+  // trims too, so normalize the same way everywhere a type is checked.
+  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
+}
+const SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
+function selectionSupported(n) {
+  return n.tag === "textarea" || (n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n)));
+}
+const isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
+function rangeSpecOf(n) {
+  const num = (k, d) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    if (raw == null || raw === "") return d;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : d;
+  };
+  const min = num("min", 0);
+  let max = num("max", 100);
+  if (max < min) max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
+  return { min, max, step };
+}
+function sanitizeRange(n, raw) {
+  const { min, max, step } = rangeSpecOf(n);
+  const text = raw == null ? "" : String(raw).trim();
+  let v = text === "" ? NaN : Number(text);
+  if (!Number.isFinite(v)) v = (min + max) / 2;
+  v = Math.min(max, Math.max(min, v));
+  // The limits themselves are always allowed (see the host's sanitization).
+  if (step != null && v !== min && v !== max) v = Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step));
+  const r = Math.round(v * 1e10) / 1e10;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+function clampSelectionIndex(v, len) {
+  const n = Number(v);
+  if (Number.isNaN(n)) return 0;
+  const t = Math.trunc(n);
+  return t < 0 || t > len ? len : t;
+}
+const selectionError = (message, name = "InvalidStateError") => new DOMException(message, name);
+
 // What a ref to a host element exposes. Libraries like Radix call DOM methods on refs in effects;
 // gpuijs has no DOM, so these answer from the tree where they can and do nothing otherwise.
 const HostNode = {
@@ -416,30 +467,123 @@ const HostNode = {
       const current = String(this._value);
       return options.some((o) => optionValue(o) === current) ? current : "";
     }
+    // A range's value is always sanitized (clamped, snapped, the midpoint when unset), as in
+    // a browser: `el.value` never reads back what was set out of range.
+    if (isRangeInput(this)) return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
     return this._value ?? (field ? "" : undefined);
   },
   set value(v) {
-    this._value = this.written = String(v);
+    this._value = this.written = isRangeInput(this) ? sanitizeRange(this, v) : String(v);
     this.dom.touch(this);
   },
+  // The native selection: reads are what the host last reported (typed, clicked or set here),
+  // writes drive the host's caret at once. Types with no selection (range, number, …) read
+  // null and throw on write, as in a browser.
   get selectionStart() {
-    return this._selectionStart ?? 0;
+    if (this.tag !== "input" && this.tag !== "textarea") return undefined;
+    if (!selectionSupported(this)) return null;
+    return Math.min(this._selectionStart ?? 0, String(this.value ?? "").length);
   },
   set selectionStart(v) {
-    this._selectionStart = Number(v) || 0;
+    if (this.tag !== "input" && this.tag !== "textarea") return;
+    if (!selectionSupported(this)) throw selectionError("Failed to set the 'selectionStart' property on 'HTMLInputElement': This input element does not support selection.");
+    const len = String(this.value ?? "").length;
+    const s = clampSelectionIndex(v, len);
+    let e = clampSelectionIndex(this._selectionEnd ?? s, len);
+    if (s > e) e = s;
+    this._selectionStart = s;
+    this._selectionEnd = e;
+    if (s === e) this._selectionDirection = "none";
+    this.dom?.setSelection?.(this, s, e, this._selectionDirection === "backward");
   },
   get selectionEnd() {
-    return this._selectionEnd ?? 0;
+    if (this.tag !== "input" && this.tag !== "textarea") return undefined;
+    if (!selectionSupported(this)) return null;
+    return Math.min(this._selectionEnd ?? 0, String(this.value ?? "").length);
   },
   set selectionEnd(v) {
-    this._selectionEnd = Number(v) || 0;
+    if (this.tag !== "input" && this.tag !== "textarea") return;
+    if (!selectionSupported(this)) throw selectionError("Failed to set the 'selectionEnd' property on 'HTMLInputElement': This input element does not support selection.");
+    const len = String(this.value ?? "").length;
+    const e = clampSelectionIndex(v, len);
+    let s = clampSelectionIndex(this._selectionStart ?? e, len);
+    if (e < s) s = e;
+    this._selectionStart = s;
+    this._selectionEnd = e;
+    if (s === e) this._selectionDirection = "none";
+    this.dom?.setSelection?.(this, s, e, this._selectionDirection === "backward");
   },
-  setSelectionRange(start, end) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
+  get selectionDirection() {
+    if (this.tag !== "input" && this.tag !== "textarea") return undefined;
+    if (!selectionSupported(this)) return null;
+    return this.selectionStart === this.selectionEnd ? "none" : this._selectionDirection === "backward" ? "backward" : "forward";
+  },
+  setSelectionRange(start, end, direction) {
+    if (this.tag !== "input" && this.tag !== "textarea") return;
+    if (!selectionSupported(this)) throw selectionError("Failed to execute 'setSelectionRange' on 'HTMLInputElement': This input element does not support selection.");
+    if (direction !== undefined && !["forward", "backward", "none"].includes(direction)) throw selectionError(`Failed to execute 'setSelectionRange' on 'HTMLInputElement': The direction '${direction}' is not one of 'forward', 'backward' or 'none'.`, "SyntaxError");
+    const len = String(this.value ?? "").length;
+    const s = clampSelectionIndex(start, len);
+    const e = Math.max(s, clampSelectionIndex(end, len));
+    this._selectionStart = s;
+    this._selectionEnd = e;
+    this._selectionDirection = s === e ? "none" : direction === "backward" ? "backward" : "forward";
+    this.dom?.setSelection?.(this, s, e, direction === "backward" && s !== e);
+  },
+  setRangeText(replacement, start, end, selectMode) {
+    if (this.tag !== "input" && this.tag !== "textarea") return;
+    if (!selectionSupported(this)) throw selectionError("Failed to execute 'setRangeText' on 'HTMLInputElement': This input element does not support selection.");
+    if (on(this.props?.disabled) || this.hasAttribute?.("disabled")) throw selectionError("Failed to execute 'setRangeText' on 'HTMLInputElement': This input element is disabled.");
+    const ro = this.props?.readOnly ?? this.props?.readonly ?? this.getAttribute?.("readonly");
+    if (ro != null && ro !== false && String(ro).toLowerCase() !== "false") throw selectionError("Failed to execute 'setRangeText' on 'HTMLInputElement': This input element is readonly.");
+    const mode = selectMode ?? "preserve";
+    if (!["preserve", "select", "start", "end"].includes(mode)) throw selectionError(`Failed to execute 'setRangeText' on 'HTMLInputElement': The selectMode '${mode}' is not one of 'preserve', 'select', 'start' or 'end'.`, "SyntaxError");
+    const value = String(this.value ?? "");
+    const len = value.length;
+    const s = start === undefined ? this.selectionStart : clampSelectionIndex(start, len);
+    const e = end === undefined ? (start === undefined ? this.selectionEnd : s) : clampSelectionIndex(end, len);
+    if (e < s) throw selectionError("Failed to execute 'setRangeText' on 'HTMLInputElement': The end index is before the start index.", "IndexSizeError");
+    let text = String(replacement ?? "");
+    // A single-line field's value cannot hold newlines (the host shows them as spaces when
+    // typed; a script-written value strips them, as a browser's does).
+    if (this.tag === "input") text = text.replace(/[\r\n]/g, "");
+    const mlRaw = this.props?.maxLength ?? this.getAttribute?.("maxlength");
+    const ml = Number(mlRaw);
+    if (mlRaw != null && Number.isFinite(ml) && ml >= 0) text = text.slice(0, Math.max(0, ml - (len - (e - s))));
+    const newValue = value.slice(0, s) + text + value.slice(e);
+    let ns, ne, direction;
+    if (mode === "select") {
+      ns = s;
+      ne = s + text.length;
+      direction = ne > ns ? "forward" : "none";
+    } else if (mode === "start") {
+      ns = ne = s;
+      direction = "none";
+    } else if (mode === "end") {
+      ns = ne = s + text.length;
+      direction = "none";
+    } else {
+      // "preserve": offsets before the replaced range stay, after it shift by the length
+      // change, and one inside it lands after the inserted text.
+      const adj = (o) => (o <= s ? o : o >= e ? o + (text.length - (e - s)) : s + text.length);
+      ns = Math.min(adj(this.selectionStart), newValue.length);
+      ne = Math.min(adj(this.selectionEnd), newValue.length);
+      if (ne < ns) ne = ns;
+      direction = ns === ne ? "none" : this._selectionDirection === "backward" ? "backward" : "forward";
+    }
+    this.value = newValue;
+    this._selectionStart = ns;
+    this._selectionEnd = ne;
+    this._selectionDirection = direction;
+    this.dom?.setSelection?.(this, ns, ne, direction === "backward");
   },
   select() {
-    this.setSelectionRange(0, String(this.value ?? "").length);
+    if (!selectionSupported(this)) return;
+    const len = String(this.value ?? "").length;
+    this._selectionStart = 0;
+    this._selectionEnd = len;
+    this._selectionDirection = len ? "forward" : "none";
+    this.dom?.setSelection?.(this, 0, len, false);
   },
   get options() {
     return this.tag === "select" ? (this.kids ?? []).filter((k) => k.tag === "option") : undefined;
@@ -484,7 +628,12 @@ const HostNode = {
     // non-bubbling compatibility event. Browser delegation still reaches the
     // form's React submit handler for that pattern, so mirror it before the
     // DOM propagation shortcut below.
-    if (event?.type === "submit" && this.tag === "form") this.fireSubmit?.(event.defaultPrevented);
+    if (event?.type === "submit" && this.tag === "form") {
+      this.fireSubmit?.(event.defaultPrevented);
+      propagate(event, this);
+      this.fireDelegatedSubmit?.(event);
+      return !event.defaultPrevented;
+    }
     propagate(event, this);
     return !event.defaultPrevented;
   },
@@ -1146,12 +1295,12 @@ function matchComplex(node, steps, i = steps.length - 1) {
 
 const PRESSES = new Set(["mousedown", "mouseup", "click"]);
 // Host events that aren't input; the rest get a `settled` once handled (`NOT_INPUT` in src/render.rs).
-const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol"]);
+const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
 const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
 const LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
-const checkable = (n) => n.tag === "input" && (n.props.type === "checkbox" || n.props.type === "radio");
+const checkable = (n) => n.tag === "input" && (inputTypeOf(n) === "checkbox" || inputTypeOf(n) === "radio");
 const POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "mouseenter", "mouseleave"]);
 const HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
 const subtree = (n) => [n, ...(n.kids ?? []).filter((k) => k.tag).flatMap(subtree)];
@@ -1390,6 +1539,10 @@ export function createRenderer(send, sheets) {
   let buttons = 0;
   // The node holding pointer capture (`setPointerCapture`), until the release.
   let captured = null;
+  // Keys physically down, from the window-level key reports (the one copy of every press):
+  // a keydown for one already here is an auto-repeat. Key-ups are real releases now, so
+  // this set is exact whenever the host delivers both halves.
+  const downKeys = new Set();
   const instances = new Map();
   const ownerForm = (source) => {
     const id = source.props?.form;
@@ -1403,7 +1556,7 @@ export function createRenderer(send, sheets) {
   const LISTED = new Set(["input", "select", "textarea", "button"]);
   // Types barred from constraint validation in a browser.
   const NONVALIDATING = new Set(["hidden", "submit", "button", "reset"]);
-  const controlType = (inst) => (inst.tag === "input" ? String(inst.props?.type ?? "text").toLowerCase() : inst.tag);
+  const controlType = (inst) => (inst.tag === "input" ? inputTypeOf(inst) : inst.tag);
   const propOrAttr = (inst, prop, attr = prop.toLowerCase()) => inst.props?.[prop] ?? (inst.hasAttribute(attr) ? inst.getAttribute(attr) : undefined);
   const controlValid = (inst) => {
     const flags = {
@@ -1556,8 +1709,7 @@ export function createRenderer(send, sheets) {
     // `form.requestSubmit()`: validate like a submit button would, then dispatch `submit`.
     inst.requestSubmit = () => {
       if (!validateForm(inst)) return;
-      const domSubmitted = domEvent("submit", inst, {}, true);
-      fire(inst, "submit", {}, domSubmitted.defaultPrevented);
+      dispatchSubmit(inst);
     };
   };
   // Every invalid control hears `invalid` and the first takes focus; submission stops there.
@@ -1720,6 +1872,13 @@ export function createRenderer(send, sheets) {
       ops.push({ scroll: [n.hid, x, y] });
       later();
     },
+    // A field's selection set from JS: pending commits (a `setRangeText` value) go first, so
+    // the host clamps against the new text, then the selection itself.
+    setSelection(n, start, end, backward) {
+      if (!instances.has(n.hid)) return;
+      flushStyleWrites();
+      send({ t: "setselection", id: n.hid, start, end, backward: Boolean(backward) });
+    },
     setText(n, text) {
       const old = n.text;
       n.text = text;
@@ -1742,6 +1901,7 @@ export function createRenderer(send, sheets) {
       if (["button", "input", "select", "textarea"].includes(type)) addControlApi(inst);
       if (type === "form") {
         inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        inst.fireDelegatedSubmit = (event) => delegatedSubmit(inst, event);
         addFormApi(inst);
       }
       instances.set(inst.hid, inst);
@@ -1859,6 +2019,18 @@ export function createRenderer(send, sheets) {
       },
     });
   }
+  // Solid delegates most events but not `submit`, which is synthesized here from a button
+  // click or Enter instead of reported by the host, so it has no `WIRE_FOR_DOM` entry; a
+  // `$$submit` handler (Solid's delegated form) is invoked by `delegatedSubmit` below.
+  Object.defineProperty(Shared, "$$submit", {
+    get() {
+      return this.delegated?.submit;
+    },
+    set(fn) {
+      (this.delegated ??= {}).submit = fn;
+      this.dom.touch(this);
+    },
+  });
   const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, img: ImageNode };
   for (const [type, api] of Object.entries(kinds)) kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
   const node = (fields) => Object.assign(Object.create(kinds[fields.tag] ?? Shared), fields);
@@ -2038,7 +2210,7 @@ export function createRenderer(send, sheets) {
       if (globalThis.__gpuiDocumentEvents?.has(domType) && hostType && !out.events.includes(hostType)) out.events.push(hostType);
     }
     // Submit buttons need their clicks reported even without a handler: submitting is the default action.
-    if (inst.tag === "button" && (props.type ?? "submit") === "submit" && !out.events.includes("click")) out.events.push("click");
+    if (inst.tag === "button" && String(props.type ?? "submit").trim().toLowerCase() === "submit" && !out.events.includes("click")) out.events.push("click");
     // Checkable controls and labels have click activation behavior even when the page listens only
     // for `change` (controlled radio groups do). Wire their clicks instead of relying on the
     // document fallback's hit-target reconstruction.
@@ -2216,6 +2388,7 @@ export function createRenderer(send, sheets) {
       if (["button", "input", "select", "textarea"].includes(type)) addControlApi(inst);
       if (type === "form") {
         inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        inst.fireDelegatedSubmit = (event) => delegatedSubmit(inst, event);
         addFormApi(inst);
       }
       instances.set(inst.hid, inst);
@@ -2432,6 +2605,14 @@ export function createRenderer(send, sheets) {
       send({ t: "settled" });
     }, 0);
   }
+  // `selectionchange` on `document`, once for any number of caret moves in a task.
+  let selectionNotice = null;
+  function notifySelection() {
+    selectionNotice ??= setTimeout(() => {
+      selectionNotice = null;
+      globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
+    }, 0);
+  }
   function setHidden(next) {
     if (hidden === next) return;
     hidden = next;
@@ -2621,6 +2802,15 @@ export function createRenderer(send, sheets) {
     if (msg.type !== "mousemove") captured = null;
   }
 
+  // The nearest common inclusive ancestor of two nodes (the press and release boxes): a
+  // browser's click target when the press and the release land on different elements.
+  function commonAncestor(a, b) {
+    const ancestors = new Set();
+    for (let n = a; n; n = n.parent) ancestors.add(n);
+    for (let n = b; n; n = n.parent) if (ancestors.has(n)) return n;
+    return a;
+  }
+
   function dispatchTo(msg) {
     let target = instances.get(msg.id);
     if (!target) return;
@@ -2664,8 +2854,22 @@ export function createRenderer(send, sheets) {
       target.seq = msg.seq;
       // The host already shows what was typed; only library-built inputs keep it as an attribute,
       // and a range, which the host draws from the value it is sent.
-      if (target.imperative || target.props?.type === "range") target.value = msg.value;
+      if (target.imperative || isRangeInput(target)) target.value = msg.value;
       else target._value = msg.value;
+      if (msg.selStart != null) {
+        target._selectionStart = msg.selStart;
+        target._selectionEnd = msg.selEnd;
+        target._selectionDirection = msg.selDirection ?? "none";
+        notifySelection();
+      }
+    }
+    // A caret/selection move in a native field (no edit): fields read back what the host shows.
+    if (msg.type === "selection") {
+      target._selectionStart = msg.selStart ?? 0;
+      target._selectionEnd = msg.selEnd ?? 0;
+      target._selectionDirection = msg.selDirection ?? "none";
+      notifySelection();
+      return;
     }
     // A native input gained or lost focus; skip echoes of focus JS already applied.
     if (msg.type === "focus") {
@@ -2688,14 +2892,24 @@ export function createRenderer(send, sheets) {
         // Pointer events no element reported bubble from the innermost box the host saw under the
         // pointer (else <body>) to `document`.
         const from = (msg.target != null && instances.get(msg.target)) || body;
+        // The host also reports where the release landed (`hit`, the deepest box under it).
+        // A browser's click targets the nearest common ancestor of the press and release
+        // boxes, so a press on a submit button released outside it clicks their shared
+        // ancestor (the form), not the button: it must not submit or activate the button.
+        // No recorded release keeps the press box as the click target, as before.
+        const hit = msg.hit != null ? instances.get(msg.hit) : null;
+        const clickTarget = hit ? commonAncestor(from, hit) : from;
         const seen = [];
         for (const type of msg.events) {
           // A click bundled into a drag's release (or following an Escape-cancelled
           // drag as this bundle) must not fire, though its release still does.
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick())) continue;
-          const event = domEvent(type, from, msg, true);
+          const event = domEvent(type, type === "click" ? clickTarget : from, msg, true);
           seen.push(event);
-          if (type === "click" && !event.defaultPrevented) activate(from);
+          if (type === "click" && !event.defaultPrevented) {
+            submitFrom(clickTarget, { type: "click" });
+            activate(clickTarget);
+          }
         }
         // A press no element reported can still start a drag (its innermost box is
         // the stamp): pending like any other, unless a listener canceled it.
@@ -2706,24 +2920,29 @@ export function createRenderer(send, sheets) {
         // Window-level keys go to the app's `document` listeners (Escape to dismiss, shortcuts),
         // from the element JS focused, as a browser targets the active element: MUI's menus close
         // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
+        // `keyup` arrives here on the physical release (the host's root listener), never with
+        // its keydown: held-key repeats are keydowns with `repeat` set and no keyup between.
+        if (msg.type === "keydown" || msg.type === "keyup") {
+          const kid = msg.key?.length === 1 ? msg.key.toLowerCase() : msg.key;
+          msg.repeat = msg.type === "keydown" && kid != null && downKeys.has(kid);
+          if (kid != null) msg.type === "keydown" ? downKeys.add(kid) : downKeys.delete(kid);
+        }
         const { t, id, type, ...init } = msg;
         const dom = makeDomEvent(type, { bubbles: true, cancelable: true }, init);
         const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.tag) ? focused : null;
         if (!el) {
           propagate(dom, body);
-          return void keyDefault(msg, dom.defaultPrevented);
+        } else {
+          captureOutside(dom);
+          const event = fire(el, type, msg, dom.defaultPrevented);
+          if (event.defaultPrevented) dom.preventDefault();
+          if (!event.isPropagationStopped()) bubbleDomEvent(dom, el);
         }
-        captureOutside(dom);
-        const event = fire(el, type, msg, dom.defaultPrevented);
-        if (event.defaultPrevented) dom.preventDefault();
-        if (!event.isPropagationStopped()) bubbleDomEvent(dom, el);
-        // The key's release, at once (see `DOM_EVENTS.keydown`).
-        if (type === "keydown") {
-          const up = makeDomEvent("keyup", { bubbles: true, cancelable: true }, init);
-          captureOutside(up);
-          if (!fire(el, "keyup", msg).isPropagationStopped()) bubbleDomEvent(up, el);
-        }
-        return void keyDefault(msg, dom.defaultPrevented);
+        // A window-level wheel (rare: the host reports wheels from the wired element) is
+        // answered like any other, so canceling it stops the host's scrolling too.
+        if (type === "wheel" && msg.seq != null) send({ t: "wheel", seq: msg.seq, prevented: dom.defaultPrevented });
+        if (type === "keydown") keyDefault(msg, dom.defaultPrevented);
+        return;
       }
       // Browser order: `document`'s capture listeners, React's handlers, then DOM listeners bubbling
       // up to `document`, all before any effect React runs for it (Radix registers outside-press
@@ -2733,8 +2952,14 @@ export function createRenderer(send, sheets) {
       const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
       for (const e of dom) captureOutside(e);
       const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
-      if (msg.type === "keydown") fire(target, "keyup", msg);
       for (const e of dom) bubbleDomEvent(e, target);
+      // Cancelable wheel: the host applied gpui's scrolling for this event synchronously,
+      // before JS saw it, and undoes exactly that delta when this answer says a handler
+      // canceled. Sent now — before the `settled` this dispatch's start scheduled — so the
+      // undo lands before the settled draw presents the scrolled frame.
+      if (msg.type === "wheel" && msg.seq != null) {
+        send({ t: "wheel", seq: msg.seq, prevented: event.defaultPrevented || dom.some((e) => e.defaultPrevented) });
+      }
       if (!event.defaultPrevented) submitFrom(target, msg);
       if (msg.type === "keydown") {
         const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
@@ -2818,7 +3043,7 @@ export function createRenderer(send, sheets) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "" };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
@@ -2856,6 +3081,7 @@ export function createRenderer(send, sheets) {
     const event = {
       type,
       key,
+      repeat: Boolean(msg.repeat),
       clientX,
       clientY,
       pageX: clientX,
@@ -2931,7 +3157,7 @@ export function createRenderer(send, sheets) {
     }
   }
   function toggle(input) {
-    const radio = input.props.type === "radio";
+    const radio = inputTypeOf(input) === "radio";
     if (on(input.props.disabled) || (radio && input.checked)) return;
     // Uncontrolled radios in the group give up their check; React re-renders controlled ones.
     if (radio && input.props.name != null)
@@ -3027,12 +3253,40 @@ export function createRenderer(send, sheets) {
     next?.focus();
   }
 
+  // Delegated `$$submit` handlers (Solid's form) on the form and its ancestors, innermost
+  // first, as Solid's document handler would run them. Skipped when Solid registered its own
+  // document delegation for submit, which runs them during `domEvent`'s bubble instead.
+  function delegatedSubmit(form, event) {
+    if (globalThis.document?.["_$DX_DELEGATE"]?.has?.("submit")) return;
+    for (let n = form; n && !event[STOPPED]; n = n.parent) {
+      const fn = n.delegated?.submit;
+      if (!fn) continue;
+      at(event, n, 3);
+      typeof fn === "function" ? fn.call(n, event) : fn.handleEvent?.(event);
+    }
+    at(event, null, 0);
+  }
+
+  // One submit dispatch for every framework: the DOM event (Vue's and Solid's `addEventListener`
+  // handlers, a react-dom app's root listener, and an assigned `form.onsubmit`, whose setter
+  // registers it as a DOM listener), delegated `$$submit` handlers, then the React `onSubmit`
+  // handlers (and the lowercase `onsubmit` prop spelling), seeded with whether the DOM side
+  // prevented it.
+  function dispatchSubmit(form) {
+    const domSubmitted = domEvent("submit", form, {}, true);
+    delegatedSubmit(form, domSubmitted);
+    return fire(form, "submit", {}, domSubmitted.defaultPrevented);
+  }
+
   // The browser's default actions that submit a form: clicking a submit button, or Enter in a text field.
   function submitFrom(target, msg) {
     let source = null;
     if (msg.type === "click") {
       for (let n = target; n && !source; n = n.parent) if (n.tag === "button") source = n;
-      if (source && ((source.props.type ?? "submit") !== "submit" || source.props.disabled)) return;
+      // A button's type is ASCII case-insensitive, and `disabled` is a presence attribute:
+      // `disabled=""` (or any value) disables, so "" must not read as false here.
+      const buttonType = String(source?.props?.type ?? source?.getAttribute?.("type") ?? "submit").trim().toLowerCase();
+      if (source && (buttonType !== "submit" || on(source.props?.disabled) || source.hasAttribute?.("disabled"))) return;
     } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
       source = target;
     }
@@ -3046,10 +3300,7 @@ export function createRenderer(send, sheets) {
     // control blocks the submit event itself.
     const noValidate = form.props?.noValidate || form.hasAttribute("novalidate") || source.props?.formNoValidate || source.hasAttribute?.("formnovalidate");
     if (!noValidate && !validateForm(form)) return;
-    // Dispatch the DOM event as well as gpuijs's React handlers: a react-dom app (rather than
-    // gpuijs's own reconciler) listens for `submit` through its root listener.
-    const domSubmitted = domEvent("submit", form, {}, true);
-    const submitted = fire(form, "submit", {}, domSubmitted.defaultPrevented);
+    const submitted = dispatchSubmit(form);
     // `<form method="dialog">` closes its dialog instead, returning the submit button's value.
     if (submitted.defaultPrevented || String(form.props.method ?? "").toLowerCase() !== "dialog") return;
     let dialog = form.parent;
