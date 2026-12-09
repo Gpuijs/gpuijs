@@ -416,48 +416,41 @@ impl Look {
     }
 }
 
-/// Lengths of the same kind interpolate; a missing side is zero of the other's kind. A px value
-/// and a percentage can't be mixed without the box's size, so that jumps to the end.
+/// Translation lengths interpolate component-wise as fractions of the box and px; a mix of the
+/// two is exactly what `calc(<percentage> + <length>)` represents. Missing sides start at zero.
 fn mix_translate(
     a: Option<Point<DefiniteLength>>,
     b: Option<Point<DefiniteLength>>,
     t: f32,
 ) -> Option<Point<DefiniteLength>> {
-    let zero_like = |l: DefiniteLength| match l {
-        DefiniteLength::Fraction(_) => DefiniteLength::Fraction(0.0),
-        _ => DefiniteLength::Absolute(AbsoluteLength::Pixels(gpui::px(0.0))),
+    let parts = |l: DefiniteLength| match l {
+        DefiniteLength::Fraction(f) => (f, 0.0),
+        DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => (0.0, f32::from(p)),
+        DefiniteLength::Absolute(AbsoluteLength::Rems(r)) => (0.0, r.0 * 16.0),
+        DefiniteLength::Calc(f, p) => (f, f32::from(p)),
+        DefiniteLength::Expr(_) => (0.0, 0.0),
     };
+    let zero = point(
+        DefiniteLength::Absolute(AbsoluteLength::Pixels(gpui::px(0.0))),
+        DefiniteLength::Absolute(AbsoluteLength::Pixels(gpui::px(0.0))),
+    );
     let (a, b) = match (a, b) {
         (Some(a), Some(b)) => (a, b),
-        (Some(a), None) => (a, point(zero_like(a.x), zero_like(a.y))),
-        (None, Some(b)) => (point(zero_like(b.x), zero_like(b.y)), b),
+        (Some(a), None) => (a, zero),
+        (None, Some(b)) => (zero, b),
         (None, None) => return None,
     };
-    let axis = |a: DefiniteLength, b: DefiniteLength| match (a, b) {
-        (DefiniteLength::Fraction(a), DefiniteLength::Fraction(b)) => {
-            DefiniteLength::Fraction(a + (b - a) * t)
+    let length = |(f, p): (f32, f32)| match (f != 0.0, p != 0.0) {
+        (true, true) => DefiniteLength::Calc(f, gpui::px(p)),
+        (true, false) => DefiniteLength::Fraction(f),
+        _ => DefiniteLength::Absolute(AbsoluteLength::Pixels(gpui::px(p))),
+    };
+    let axis = |a: DefiniteLength, b: DefiniteLength| {
+        if matches!(a, DefiniteLength::Expr(_)) || matches!(b, DefiniteLength::Expr(_)) {
+            return b;
         }
-        (
-            DefiniteLength::Absolute(AbsoluteLength::Pixels(a)),
-            DefiniteLength::Absolute(AbsoluteLength::Pixels(b)),
-        ) => DefiniteLength::Absolute(AbsoluteLength::Pixels(a + (b - a) * t)),
-        // A zero on one side takes the other side's kind.
-        (DefiniteLength::Absolute(AbsoluteLength::Pixels(z)), DefiniteLength::Fraction(b))
-            if z == gpui::px(0.0) =>
-        {
-            DefiniteLength::Fraction(b * t)
-        }
-        (DefiniteLength::Fraction(a), DefiniteLength::Absolute(AbsoluteLength::Pixels(z)))
-            if z == gpui::px(0.0) && a == 0.0 =>
-        {
-            DefiniteLength::Absolute(AbsoluteLength::Pixels(z))
-        }
-        (DefiniteLength::Fraction(a), DefiniteLength::Absolute(AbsoluteLength::Pixels(z)))
-            if z == gpui::px(0.0) =>
-        {
-            DefiniteLength::Fraction(a * (1.0 - t))
-        }
-        (_, b) => b,
+        let ((af, ap), (bf, bp)) = (parts(a), parts(b));
+        length((af + (bf - af) * t, ap + (bp - ap) * t))
     };
     Some(point(axis(a.x, b.x), axis(a.y, b.y)))
 }
@@ -489,6 +482,44 @@ fn mix_color(a: Option<Hsla>, b: Option<Hsla>, t: f32) -> Option<Hsla> {
         }
         .into(),
     )
+}
+
+#[cfg(test)]
+mod calc_translate_mixing_tests {
+    use super::*;
+    use gpui::px;
+
+    #[test]
+    fn mixed_translation_units_interpolate_as_calc() {
+        let a = Look {
+            translate: Some(point(
+                DefiniteLength::Fraction(0.5),
+                DefiniteLength::Absolute(AbsoluteLength::Pixels(px(0.0))),
+            )),
+            ..Default::default()
+        };
+        let b = Look {
+            translate: Some(point(
+                DefiniteLength::Absolute(AbsoluteLength::Pixels(px(10.0))),
+                DefiniteLength::Calc(-0.5, px(-2.0)),
+            )),
+            ..Default::default()
+        };
+        let transition = Transition {
+            properties: vec!["transform".into()],
+            duration: 1.0,
+            delay: 0.0,
+            easing: Easing::CubicBezier(0.0, 0.0, 1.0, 1.0),
+        };
+        let half = Look::mix(&a, &b, 0.5, &transition);
+        assert_eq!(
+            half.translate,
+            Some(point(
+                DefiniteLength::Calc(0.25, px(5.0)),
+                DefiniteLength::Calc(-0.25, px(-1.0)),
+            ))
+        );
+    }
 }
 
 #[cfg(test)]

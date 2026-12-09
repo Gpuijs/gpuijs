@@ -20,7 +20,7 @@ use lightningcss::rules::keyframes::{KeyframeSelector, KeyframesName};
 use lightningcss::rules::supports::SupportsCondition;
 use lightningcss::rules::{CssRule, CssRuleList};
 use lightningcss::selector::{Component, PseudoElement, Selector};
-use lightningcss::stylesheet::{MinifyOptions, ParserOptions, PrinterOptions, StyleSheet};
+use lightningcss::stylesheet::{ParserOptions, PrinterOptions, StyleSheet};
 use lightningcss::targets::{Features, Targets};
 use lightningcss::traits::ToCss;
 use lightningcss::values::length::LengthValue;
@@ -367,17 +367,14 @@ fn parser_options<'i>() -> ParserOptions<'i> {
 /// Lowers nesting and media range syntax so the cascade only ever sees flat rules.
 fn flatten(text: &str) -> Result<String> {
     let text = &dense_flow(text);
-    let mut sheet = StyleSheet::parse(text, parser_options()).map_err(|e| anyhow!("css: {e}"))?;
+    let sheet = StyleSheet::parse(text, parser_options()).map_err(|e| anyhow!("css: {e}"))?;
     let targets = Targets {
         include: Features::Nesting | Features::MediaRangeSyntax | Features::MediaIntervalSyntax,
         ..Default::default()
     };
-    sheet
-        .minify(MinifyOptions {
-            targets,
-            ..Default::default()
-        })
-        .map_err(|e| anyhow!("css: {e}"))?;
+    // Deliberately no `minify`: lightningcss's transform handler incorrectly treats `transform`
+    // as resetting or reordering the independent `translate`/`rotate`/`scale` properties. Lowering
+    // still happens in `to_css` for the parser targets we support.
     let out = sheet
         .to_css(PrinterOptions {
             targets,

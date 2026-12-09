@@ -904,7 +904,7 @@ fn translate_from_property_and_transform() {
 fn translate_after_rotate_moves_along_the_rotated_axes() {
     // sonner's spinner bars: the % translate needs the box size, so the renderer resolves it.
     let bar = inner(".b { transform: rotate(30deg) translate(146%) }", "b");
-    assert_eq!(bar.base.rotate, Some(30.0));
+    assert!((bar.base.rotate.unwrap() - 30.0).abs() < 1e-4);
     assert_eq!(bar.base.translate, None);
     let after = bar.base.translate_after.expect("kept for the renderer");
     assert_eq!(
@@ -926,6 +926,241 @@ fn translate_after_rotate_moves_along_the_rotated_axes() {
         panic!("px translate, got {t:?}");
     };
     assert!((f32::from(x) - 2.0).abs() < 1e-4 && (f32::from(y) - 10.0).abs() < 1e-4);
+}
+
+#[test]
+fn matrix_transforms_decompose_to_the_renderer_transform() {
+    let px_len = |l: DefiniteLength| match l {
+        DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => f32::from(p),
+        other => panic!("px length, got {other:?}"),
+    };
+    let t = inner(".m { transform: matrix(1, 0, 0, 1, 10, 20) }", "m");
+    let translate = t.base.translate.expect("matrix translation");
+    assert_eq!((px_len(translate.x), px_len(translate.y)), (10.0, 20.0));
+    assert_eq!(t.base.translate_after, None);
+
+    // rotate(30deg) and translate(10px, 0) as one matrix: the translation is the matrix's final
+    // 10px offset, untransformed by its rotation.
+    let r30 = 30.0_f32.to_radians();
+    let (cos, sin) = (r30.cos(), r30.sin());
+    let css = format!(".m {{ transform: matrix({cos}, {sin}, {}, {cos}, 10, 0) }}", -sin);
+    let m = inner(&css, "m");
+    assert!((m.base.rotate.unwrap() - 30.0).abs() < 1e-4);
+    let translate = m.base.translate.expect("matrix translation");
+    assert!((px_len(translate.x) - 10.0).abs() < 1e-4);
+    assert!(px_len(translate.y).abs() < 1e-4);
+    assert_eq!(m.base.translate_after, None);
+
+    // Transform-list order decides whether a matrix's translation is scaled.
+    let before = inner(".m { transform: matrix(1, 0, 0, 1, 10, 0) scale(2) }", "m");
+    assert!((px_len(before.base.translate.unwrap().x) - 10.0).abs() < 1e-4);
+    let after_scale = inner(".m { transform: scale(2) matrix(1, 0, 0, 1, 10, 0) }", "m");
+    assert!((px_len(after_scale.base.translate.unwrap().x) - 20.0).abs() < 1e-4);
+
+    // An arbitrary invertible matrix reconstructs its four linear coefficients from rotate,
+    // skewX and scale in the renderer's order (rotate · skew · scale).
+    let m = inner(".m { transform: matrix(2, 0.5, 1, 1.5, 0, 0) }", "m");
+    let deg = m.base.rotate.unwrap().to_radians();
+    let (sin, cos) = deg.sin_cos();
+    let kx = m.base.skew.unwrap().x.to_radians().tan();
+    let s = m.base.scale.unwrap();
+    let a = [(cos) * s.x, (cos * kx - sin) * s.y, (sin) * s.x, (sin * kx + cos) * s.y];
+    let want = [2.0, 1.0, 0.5, 1.5];
+    for (got, want) in a.into_iter().zip(want) {
+        assert!((got - want).abs() < 1e-4, "{got} != {want}");
+    }
+}
+
+
+#[test]
+fn a_keyframed_full_turn_keeps_its_winding() {
+    let c = inner(
+        "@keyframes spin { to { transform: rotate(360deg) } } .s { animation: spin 1s linear infinite }",
+        "s",
+    );
+    let a = c.animation.expect("animation");
+    let mut halfway = StyleRefinement::default();
+    a.sample(&Look::of(&halfway), 0.5).unwrap().apply(&mut halfway);
+    assert!((halfway.rotate.unwrap() - 180.0).abs() < 1e-3, "got {:?}", halfway.rotate);
+}
+
+
+
+#[test]
+fn independent_rotation_turns_transform_translations() {
+    let px_len = |l: DefiniteLength| match l {
+        DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => f32::from(p),
+        _ => f32::NAN,
+    };
+    for css in [
+        ".a { rotate: 90deg; transform: translate(10px, 0) }",
+        ".a { transform: translate(10px, 0); rotate: 90deg }",
+    ] {
+        let c = inner(css, "a");
+        let t = c.base.translate.expect("translation");
+        assert!(px_len(t.x).abs() < 1e-4, "x in {css}");
+        assert!((px_len(t.y) - 10.0).abs() < 1e-4, "y in {css}");
+    }
+
+    // A percentage at the end stays in the rotated local axes for the renderer to resolve.
+    let percent = inner(".a { rotate: 90deg; transform: translate(100%, 0) }", "a");
+    assert_eq!(percent.base.translate, None);
+    assert_eq!(
+        percent.base.translate_after,
+        Some(gpui::point(DefiniteLength::Fraction(1.0), pxd(0.0).unwrap()))
+    );
+}
+
+
+#[test]
+fn singular_independent_scale_collapses() {
+    // scale: 0 must collapse the element even though the matrix has no exact decomposition.
+    let zero = inner(".a { scale: 0 }", "a");
+    assert_eq!(zero.base.scale, Some(gpui::point(0.0, 0.0)));
+    let partial = inner(".a { rotate: 90deg; scale: 0 1 }", "a");
+    assert_eq!(partial.base.scale, Some(gpui::point(0.0, 1.0)));
+    assert!((partial.base.rotate.unwrap() - 90.0).abs() < 1e-4);
+}
+
+#[test]
+fn independent_scale_folds_leading_percentage_translation() {
+    // scale(2,1) before a leading translate(100%,0): the x percentage doubles exactly.
+    let c = inner(".a { scale: 2 1; transform: translate(100%, 0) }", "a");
+    assert_eq!(
+        c.base.translate,
+        Some(gpui::point(DefiniteLength::Fraction(2.0), pxd(0.0).unwrap()))
+    );
+    assert_eq!(c.base.translate_after, None);
+}
+
+#[test]
+fn independent_full_turn_keeps_winding_with_scale() {
+    // rotate: 360deg with a constant non-uniform scale must still spin halfway.
+    let c = inner(
+        "@keyframes rs { to { rotate: 360deg; scale: 2 1 } } .s { animation: rs 1s linear infinite }",
+        "s",
+    );
+    let a = c.animation.expect("animation");
+    let mut halfway = StyleRefinement::default();
+    a.sample(&Look::of(&halfway), 0.5).unwrap().apply(&mut halfway);
+    assert!(
+        (halfway.rotate.unwrap_or(0.0) - 180.0).abs() < 1e-3,
+        "got {:?}",
+        halfway.rotate
+    );
+}
+
+
+#[test]
+fn negative_scale_reflects_over_the_right_axis() {
+    // rotate: 30deg with scale: -1 1: recompose the renderer's rotate·skewX·scale and compare
+    // with R30 · S(-1, 1); a wrongly restored angle reflects over the other axis.
+    let c = inner(".a { rotate: 30deg; scale: -1 1 }", "a");
+    let deg = c.base.rotate.unwrap_or(0.0).to_radians();
+    let kx = c.base.skew.unwrap_or_default().x.to_radians().tan();
+    let sc = c.base.scale.unwrap_or(gpui::point(1.0, 1.0));
+    let (sin, cos) = deg.sin_cos();
+    let got = [
+        [cos * sc.x, (cos * kx - sin) * sc.y],
+        [sin * sc.x, (sin * kx + cos) * sc.y],
+    ];
+    let r30 = 30f32.to_radians();
+    let (s30, c30) = r30.sin_cos();
+    let want = [[-c30, -s30], [-s30, c30]];
+    for (got, want) in got.into_iter().flatten().zip(want.into_iter().flatten()) {
+        assert!((got - want).abs() < 1e-4, "{got} != {want}");
+    }
+}
+
+
+
+#[test]
+fn keyframe_none_resets_rotation_and_scale() {
+    // A translation-only matrix with `rotate: none; scale: none`: the frame overrides the base
+    // transform's rotation and scale, interpolating them to zero and one.
+    let c = inner(
+        "@keyframes out { to { transform: matrix(1, 0, 0, 1, 10, 0); rotate: none; scale: none } } .a { transform: rotate(45deg) scale(2); animation: out 1s linear forwards }",
+        "a",
+    );
+    let a = c.animation.expect("animation");
+    let mut end = StyleRefinement::default();
+    a.sample(&Look::of(&c.base), 1.0).unwrap().apply(&mut end);
+    assert_eq!(end.rotate, Some(0.0));
+    assert_eq!(end.scale, Some(gpui::point(1.0, 1.0)));
+}
+
+#[test]
+fn rotate_and_scale_none_are_no_transform_at_all() {
+    // `none` is the absence of a transform: no value, so no fixed containing block either.
+    // A cascade overwriting a real value with `none` clears it, while an explicit zero or one
+    // is a real (identity) transform.
+    let none = inner(".a { rotate: none; scale: none }", "a");
+    assert_eq!((none.base.rotate, none.base.scale), (None, None));
+    let cleared = inner(".a { rotate: 30deg; rotate: none; scale: 2; scale: none }", "a");
+    assert_eq!((cleared.base.rotate, cleared.base.scale), (None, None));
+    let identity = inner(".a { rotate: 0deg; scale: 1 }", "a");
+    assert_eq!(identity.base.rotate, Some(0.0));
+    assert_eq!(identity.base.scale, Some(gpui::point(1.0, 1.0)));
+}
+
+#[test]
+fn keyframes_can_return_rotate_and_scale_to_zero_and_one() {
+    let c = inner(
+        "@keyframes back { to { rotate: 0deg; scale: 1 } } .a { rotate: 45deg; scale: 2; animation: back 1s linear forwards }",
+        "a",
+    );
+    let a = c.animation.expect("animation");
+    let mut end = StyleRefinement::default();
+    a.sample(&Look::of(&c.base), 1.0).unwrap().apply(&mut end);
+    assert_eq!(end.rotate, Some(0.0));
+    assert_eq!(end.scale, Some(gpui::point(1.0, 1.0)));
+}
+
+#[test]
+fn winding_survives_a_nonuniform_transform_scale() {
+    let c = inner(
+        "@keyframes r { to { rotate: 360deg; transform: scale(2, 1) } } .s { animation: r 1s linear infinite }",
+        "s",
+    );
+    let a = c.animation.expect("animation");
+    let mut halfway = StyleRefinement::default();
+    a.sample(&Look::of(&halfway), 0.5).unwrap().apply(&mut halfway);
+    assert!(
+        (halfway.rotate.unwrap_or(0.0) - 180.0).abs() < 1e-3,
+        "got {:?}",
+        halfway.rotate
+    );
+}
+
+#[test]
+fn independent_rotate_scale_and_transform_compose() {
+    let scaled = inner(".a { transform: scale(2); scale: 3 }", "a");
+    assert_eq!(scaled.base.scale, Some(gpui::point(6.0, 6.0)));
+    let rotated = inner(".a { transform: rotate(20deg); rotate: 30deg }", "a");
+    assert!((rotated.base.rotate.unwrap() - 50.0).abs() < 1e-4);
+
+    // Composition is multiplicative, not last-wins, including when a matrix carries the transform's side.
+    let matrix = inner(".a { scale: 3 2; transform: matrix(2, 0, 0, 4, 0, 0) }", "a");
+    assert_eq!(matrix.base.scale, Some(gpui::point(6.0, 8.0)));
+
+    // A full independent turn also keeps its winding for keyframes.
+    let wound = inner(".a { rotate: 360deg }", "a");
+    assert!((wound.base.rotate.unwrap() - 360.0).abs() < 1e-4);
+}
+
+#[test]
+fn a_keyframe_can_animate_translate_to_zero() {
+    let c = inner(
+        "@keyframes out { to { translate: 0 0 } } .a { translate: 100px 0; animation: out 1s linear forwards }",
+        "a",
+    );
+    let a = c.animation.expect("animation");
+    let mut end = StyleRefinement::default();
+    a.sample(&Look::of(&c.base), 1.0).unwrap().apply(&mut end);
+    assert_eq!(
+        end.translate,
+        Some(gpui::point(pxd(0.0).unwrap(), pxd(0.0).unwrap()))
+    );
 }
 
 #[test]
@@ -1289,12 +1524,25 @@ fn rotate_scale_z_index_and_svg_paint() {
     let canvas = inner(".s { background-color: Canvas; color: CanvasText }", "s");
     assert_eq!((fill_color(&canvas.base.background), canvas.color), (Some(gpui::white()), gpui::black()));
     let k = inner(".k { transform: skew(10deg, 5deg) skewX(5deg) }", "k");
-    assert_eq!(k.base.skew, Some(gpui::point(15.0, 5.0)));
+    // Combined skews don't add as angles: recompose the renderer's rotate·skewX·scale and
+    // compare it with the two CSS skew matrices multiplied in transform-list order.
+    let deg = k.base.rotate.unwrap_or(0.0).to_radians();
+    let kx = k.base.skew.unwrap_or_default().x.to_radians().tan();
+    let sc = k.base.scale.unwrap_or(gpui::point(1.0, 1.0));
+    let (sin, cos) = deg.sin_cos();
+    let got = [
+        [cos * sc.x, (cos * kx - sin) * sc.y],
+        [sin * sc.x, (sin * kx + cos) * sc.y],
+    ];
+    let (x1, y1, x2) = (10f32.to_radians().tan(), 5f32.to_radians().tan(), 5f32.to_radians().tan());
+    let want = [[1.0, x1 + x2], [y1, y1 * x2 + 1.0]];
+    for (got, want) in got.into_iter().flatten().zip(want.into_iter().flatten()) {
+        assert!((got - want).abs() < 1e-4, "{got} != {want}");
+    }
     let t = inner(".t { transform: rotate(45deg) scale(2) }", "t");
-    assert_eq!(
-        (t.base.rotate, t.base.scale),
-        (Some(45.0), Some(gpui::point(2.0, 2.0)))
-    );
+    assert!((t.base.rotate.unwrap() - 45.0).abs() < 1e-4);
+    let scale = t.base.scale.unwrap();
+    assert!((scale.x - 2.0).abs() < 1e-4 && (scale.y - 2.0).abs() < 1e-4);
 }
 
 #[test]
@@ -1382,12 +1630,60 @@ fn dir_follows_the_nearest_dir_attribute_and_defaults_to_ltr() {
 }
 
 #[test]
+fn translate_property_and_transform_translations_compose() {
+    let both = inner(".a { translate: -50% 4px; transform: translateX(10px) translateY(2px) }", "a");
+    assert_eq!(
+        both.base.translate,
+        Some(gpui::point(
+            DefiniteLength::Calc(-0.5, px(10.0)),
+            pxd(6.0).unwrap(),
+        ))
+    );
+    assert_eq!(both.base.translate_px, None);
+
+    // Declaration order does not matter: these are different properties, which CSS composes.
+    let reverse = inner(".a { transform: translateX(10px) translateY(2px); translate: -50% 4px }", "a");
+    assert_eq!(reverse.base.translate, both.base.translate);
+
+    // A matrix's translation composes with the independent property too.
+    let matrix = inner(".a { translate: 5px 6px; transform: matrix(1, 0, 0, 1, 10, 20) }", "a");
+    assert_eq!(
+        matrix.base.translate,
+        Some(gpui::point(pxd(15.0).unwrap(), pxd(26.0).unwrap()))
+    );
+
+    // Cancelling parts are an explicit zero, which a keyframe can animate towards.
+    let cancel = inner(".a { translate: 50% 10px; transform: translate(-50%, -10px) }", "a");
+    assert_eq!(
+        cancel.base.translate,
+        Some(gpui::point(pxd(0.0).unwrap(), pxd(0.0).unwrap()))
+    );
+
+    // A rotated percentage translation remains separate: it is along the rotated axes, while the
+    // independent translate stays final and axis-aligned.
+    let rotated = inner(".a { translate: -50% 4px; transform: rotate(30deg) translate(146%) }", "a");
+    assert_eq!(
+        rotated.base.translate,
+        Some(gpui::point(DefiniteLength::Fraction(-0.5), pxd(4.0).unwrap()))
+    );
+    assert_eq!(
+        rotated.base.translate_after,
+        Some(gpui::point(DefiniteLength::Fraction(1.46), pxd(0.0).unwrap()))
+    );
+}
+
+#[test]
 fn mixed_calc_translate_keeps_both_parts() {
     // shadcn's tooltip arrow: `translate-y-[calc(-50%-2px)]`.
     let c = inner(".a { translate: 0 calc(-50% - 2px) }", "a");
-    let f = DefiniteLength::Fraction;
-    assert_eq!(c.base.translate, Some(gpui::point(f(0.0), f(-0.5))));
-    assert_eq!(c.base.translate_px, Some(gpui::point(px(0.0), px(-2.0))));
+    assert_eq!(
+        c.base.translate,
+        Some(gpui::point(
+            pxd(0.0).unwrap(),
+            DefiniteLength::Calc(-0.5, px(-2.0)),
+        ))
+    );
+    assert_eq!(c.base.translate_px, None);
     let plain = inner(".a { translate: 4px 50% }", "a");
     assert_eq!(plain.base.translate_px, None);
 }

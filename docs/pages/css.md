@@ -149,7 +149,7 @@ Conic and repeating gradients aren't drawn. Radial gradients at other positions 
 
 | Property | Notes |
 | --- | --- |
-| `transform` | `translate*()`, `rotate()`/`rotateZ()`, `scale*()` and lists of them. Translations in `px`, `%` or mixed `calc()`. `translate3d()` and `scale3d()` keep their 2D part, and `translateZ()`/`perspective()` are ignored. `rotateX()`/`rotateY()`, `skew()` and `matrix()` aren't supported. |
+| `transform` | `translate*()`, `rotate()`/`rotateZ()`, `scale*()`, `skew*()` and invertible 2D `matrix()`, including lists of them. Translations in `px`, `%` or mixed `calc()`. `translate3d()` and `scale3d()` keep their 2D part, and `translateZ()`/`perspective()` are ignored. `rotateX()`/`rotateY()` and real 3D matrices aren't supported. |
 | `translate`, `rotate`, `scale` | Yes, composed with `transform` as CSS composes them |
 | `transform-origin` | Keywords, lengths and percentages |
 
@@ -197,7 +197,7 @@ The main things missing, in rough order of how often apps hit them:
 3. Changing font size or family within a paragraph's inline text.
 4. Multi-line `<textarea>`.
 5. `rowspan` in tables.
-6. `skew()`, `matrix()` and real 3D transforms.
+6. Real 3D transforms and singular `matrix()` transforms.
 7. Conic and repeating gradients, and gradients with more than four stops.
 8. `mix-blend-mode`, `mask` and arbitrary `clip-path` shapes.
 9. `::placeholder`, `::selection` and scrollbar styling.
