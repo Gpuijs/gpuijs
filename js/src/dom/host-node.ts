@@ -13,7 +13,7 @@ import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
 import { domRect } from "./resize-observer.ts";
 import { matchComplex, parseSelector, querySelectorTree } from "./selectors.ts";
 import { styleToCss, type StyleDecl } from "./style.ts";
-import { layoutRect } from "./layout-rect.ts";
+import { domRectList, layoutRect } from "./layout-rect.ts";
 import { offsetBox, offsetPosition, type OffsetBox } from "./offsets.ts";
 import { SVG_TAGS } from "./wire-props.ts";
 import { detachedDocumentFor, documentRootFor, isWindowRoot } from "./document-owner.ts";
@@ -941,6 +941,7 @@ export const HostNode = {
     const svg = this.tag !== "svg" && this.closestSvg();
     if (svg) {
       const at = svg.getBoundingClientRect();
+      if (svg.rect?.hasBox === false) return domRect();
       const [k, ox, oy] = viewBoxScale(svg, at);
       const b = rootBox(this as unknown as SvgNode) ?? { x: 0, y: 0, width: 0, height: 0 };
       return domRect({ x: at.x + (b.x - ox) * k, y: at.y + (b.y - oy) * k, width: b.width * k, height: b.height * k });
@@ -955,7 +956,7 @@ export const HostNode = {
     // Tabbable/focus-trap probes treat zero client rects as hidden. Force the same synchronous
     // layout getBoundingClientRect uses before answering for a node that has just mounted.
     const rect = this.laidOut();
-    return this.rect ? [domRect(rect)] : [];
+    return domRectList(this.rect && this.rect.hasBox !== false ? [domRect(rect)] : []);
   },
   get offsetWidth() {
     return this.laidOut().width ?? 0;

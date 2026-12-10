@@ -16,6 +16,10 @@ interface ScrollReport {
 const scrollReports = new WeakMap<HostElement, ScrollReport>();
 const snapshots = new WeakMap<object, { frame?: number; scrolls: ScrollSample[] }>();
 
+export function domRectList<RectValue>(rects: RectValue[]) {
+  return Object.assign(rects, { item: (index: number) => rects[index >>> 0] ?? null });
+}
+
 export function reportScroll(node: HostElement, [left, top]: ScrollOffset, init?: boolean, frame?: number) {
   const last = scrollReports.get(node);
   if (last?.frame != null && frame != null && frame < last.frame) return false;
@@ -46,7 +50,7 @@ export function reportLayoutRect(node: HostElement, rect: Rect, instance: (id: n
       const ancestor = instance(id);
       if (ancestor) scrolls.push([ancestor, x, y]);
     }
-  } else {
+  } else if (rect.hasBox !== false) {
     // Older hosts send window coordinates without a scroll snapshot.
     for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
       const offset = scrollReports.get(ancestor);
@@ -60,6 +64,7 @@ export function reportLayoutRect(node: HostElement, rect: Rect, instance: (id: n
 
 export function layoutRect<R extends Rect>(node: { rect?: R | null }): R | undefined {
   const rect = node.rect;
+  if (rect?.hasBox === false) return undefined;
   if (rect?.x == null || rect.y == null) return rect ?? undefined;
   const snapshot = snapshots.get(node);
   if (!snapshot) return rect;

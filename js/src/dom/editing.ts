@@ -6,6 +6,7 @@
 // after `beforeinput`, which editors usually cancel to edit their own model instead.
 
 import type { RangePart, RangeRect } from "../protocol/messages.ts";
+import { domRectList } from "./layout-rect.ts";
 import { adjustRange, attachRangeSubtree, detachRangeSubtree, hasRangesAt, hasRangesIn, rangesAt, rangesIn, setLiveBoundaries, trackRange, type TrackedRange } from "./live-ranges.ts";
 import { hasMutationObservers, recordMutation } from "./mutation-observer.ts";
 import { domRect } from "./resize-observer.ts";
@@ -474,7 +475,7 @@ export class Range {
         }
       }
     }
-    return Object.assign(rects, { item: (index: number) => rects[index >>> 0] ?? null });
+    return domRectList(rects);
   }
   createContextualFragment(markup: string) {
     const t = operationsFor(this.startContainer ?? this.#root).createElement("template");

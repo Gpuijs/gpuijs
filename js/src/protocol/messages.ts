@@ -98,7 +98,8 @@ export type AppFrame = { window?: number } & (
 // Input and layout are reported by the Rust renderer. Some reports carry only the
 // envelope and a small subset of these fields, depending on the host event type.
 type SelectionDirection = "none" | "forward" | "backward";
-type LayoutBox = Pick<LayoutRect, "x" | "y" | "width" | "height"> & Partial<LayoutRect>;
+type BoxlessLayout = { hasBox: false; layoutFrame: number };
+type LayoutBox = (Pick<LayoutRect, "x" | "y" | "width" | "height"> & Partial<LayoutRect>) | BoxlessLayout;
 
 type MediaEventName = "loadedmetadata" | "play" | "pause" | "timeupdate" | "seeked"
   | "ended" | "error" | "volumechange" | "ratechange";
@@ -197,7 +198,7 @@ export type HostMessage =
   | ({ t: "metrics" } & FontMetrics);
 
 export interface LayoutAnswer {
-  rects: Record<string, LayoutRect>;
+  rects: Record<string, LayoutRect | BoxlessLayout>;
   hit?: NodeId | null;
   hits?: readonly NodeId[];
   deferredPresent?: true;
@@ -206,6 +207,7 @@ export interface LayoutAnswer {
 type Edges = readonly [top: number, right: number, bottom: number, left: number];
 
 export interface LayoutRect {
+  hasBox?: false;
   x: number;
   y: number;
   width: number;

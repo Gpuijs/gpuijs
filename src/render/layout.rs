@@ -36,6 +36,7 @@ struct LayoutRect {
 pub(super) struct LayoutRects {
     latest: IdMap<LayoutRect>,
     pending: IdSet,
+    pub(super) check_box: IdSet,
 }
 
 impl LayoutRects {
@@ -50,12 +51,46 @@ impl LayoutRects {
     pub(super) fn forget(&mut self, id: u64) {
         self.latest.remove(&id);
         self.pending.remove(&id);
+        self.check_box.remove(&id);
     }
 
     pub(super) fn take_pending(&mut self) -> serde_json::Value {
         let pending = std::mem::take(&mut self.pending);
         let changed: IdMap<_> = pending.into_iter().map(|id| (id, &self.latest[&id])).collect();
         json!(changed)
+    }
+}
+
+impl Root {
+    /// A node skipped by the renderer cannot run its layout probe to clear its last box.
+    pub(super) fn report_boxless_layout(&self, recheck: bool) {
+        let mut rects = self.rects.borrow_mut();
+        let mut candidates = std::mem::take(&mut rects.check_box);
+        if recheck {
+            candidates.extend(rects.latest.iter().filter_map(|(&id, rect)| {
+                (rect.geometry.get("hasBox").is_none()).then_some(id)
+            }));
+        }
+        let has_no_box = |id| {
+            self.styles.get(&id).is_none_or(|style| {
+                style.disp == Disp::None || self.target(id, style).display == Some(gpui::Display::None)
+            })
+        };
+        let mut measured = self.measured.borrow_mut();
+        for id in candidates {
+            if !self.tree.nodes.get(&id).is_some_and(|node| node.props.measure) {
+                continue;
+            }
+            let contents = self.styles.get(&id).is_some_and(|style| style.disp == Disp::Contents);
+            let hidden = std::iter::successors(Some(id), |&n| self.tree.get(n).parent).any(has_no_box);
+            if contents || hidden {
+                measured.remove(&id);
+                let frame = self.frame.get() + 1;
+                if let Some(rect) = rects.report(id, frame, json!({ "hasBox": false })) {
+                    self.bridge.event(id, "resize", json!({ "rect": rect }));
+                }
+            }
+        }
     }
 }
 

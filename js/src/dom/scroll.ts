@@ -16,6 +16,9 @@ export function scrollGeometry(node: HostElement) {
   // A native scroller can report its limits without measuring every child.
   if (node.rect?.scrollMax && node.dom.treeLayoutPending?.()) node.measureNow?.();
   const rect = node.rect || process.env.GPUIJS_SYNC ? node.laidOut() : undefined;
+  if (node.rect?.hasBox === false) {
+    return { ...scrollport({}), max: [0, 0] as const, behavior: undefined };
+  }
   if (rect?.scrollMax) return { ...scrollport(rect), max: rect.scrollMax, behavior: rect.scrollBehavior };
   // Older hosts lack scroll extents. Untracked overflow boxes (e.g. a collapsed panel)
   // still need content measurements for scrollHeight and scrollWidth.
@@ -36,6 +39,7 @@ export function scrollGeometry(node: HostElement) {
 
 export function scrollNode(node: HostElement, options: ScrollToOptions): [number, number] {
   const { max: [maxX, maxY], behavior } = scrollGeometry(node);
+  if (node.rect?.hasBox === false) return [0, 0];
   const clamp = (value: number | undefined, current: number, max: number) => {
     const number = Number(value);
     return Math.min(Math.round(Math.max(0, Number.isFinite(number) ? number : current)), max);
@@ -63,6 +67,7 @@ export function reveal(node: HostElement, options: boolean | ScrollOptions) {
   for (let parent = node.parent; parent; parent = parent.parent) ancestors.push(parent);
   if (!ancestors.length) return;
   node.laidOut(ancestors);
+  if (node.rect?.hasBox === false) return;
   const target = node.getBoundingClientRect();
   let x = target.left;
   let y = target.top;

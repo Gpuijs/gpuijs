@@ -6,6 +6,7 @@ import type { StyleDecl } from "../dom/style.ts";
 type Bounds = Pick<LayoutRect, "x" | "y" | "width" | "height">;
 
 interface ReportedBox extends Bounds {
+  hasBox?: LayoutRect["hasBox"];
   border?: LayoutRect["border"];
   overflow?: LayoutRect["overflow"];
 }
@@ -171,7 +172,9 @@ export function createIntersectionObserver(env: Environment) {
       // and found boxless) is reported from no rect at all, so the per-frame loop cannot
       // force a synchronous host layout for it every frame. It recovers through the
       // ResizeObserver above when the host reports a box for it again.
-      if (ioHidden(target) || (this.#targets.get(target)?.boxless && !target.rect)) return this.#boxlessEntry(target);
+      if (target.rect?.hasBox === false || ioHidden(target) || (this.#targets.get(target)?.boxless && !target.rect)) {
+        return this.#boxlessEntry(target);
+      }
       const r = target.getBoundingClientRect();
       let [left, top, right, bottom] = [r.x, r.y, r.x + r.width, r.y + r.height];
       let inside = this.#rootEl == null || target === this.#rootEl;
@@ -216,7 +219,7 @@ export function createIntersectionObserver(env: Environment) {
         // measure it again until the host reports a box (the ResizeObserver above pumps
         // then, and this target has a rect). SVG inners measure from attributes and may
         // legitimately have no `rect`, so they are not boxless.
-        const boxless = !target.rect && !target.closestSvg?.();
+        const boxless = target.rect?.hasBox === false || (!target.rect && !target.closestSvg?.());
         if (boxless) entry = this.#boxlessEntry(target);
         const index = this.thresholds.filter((t) => entry.intersectionRatio >= t).length;
         if (!prev || prev.isIntersecting !== entry.isIntersecting || prev.index !== index || prev.boxless !== boxless) {

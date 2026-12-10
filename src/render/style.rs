@@ -88,7 +88,13 @@ impl Root {
             self.changes.all = true;
         }
         let changes = std::mem::take(&mut self.changes);
+        let mut recheck_boxes = false;
         if !changes.is_empty() {
+            // New list rows have no cached rectangles to invalidate. Only moving or
+            // detaching an existing subtree can hide a previously measured descendant.
+            let relocated = changes.attached.iter().chain(&changes.gone).any(|id| {
+                self.styles.contains_key(id) && self.tree.nodes.contains_key(id)
+            });
             // What transitioning elements show now, so a restyle that changes them (a class
             // or attribute flip, the theme) transitions from there, as in a browser. Elements
             // whose props changed too: a transition can arrive with the change it animates
@@ -127,6 +133,13 @@ impl Root {
                     &changes,
                 )
             });
+            recheck_boxes = relocated
+                || restyled.changed.iter().any(|id| {
+                    self.styles.get(id).is_some_and(|style| {
+                        matches!(style.disp, Disp::None | Disp::Contents)
+                            || self.target(*id, style).display == Some(gpui::Display::None)
+                    })
+                });
             let mut cull = self.cull.borrow_mut();
             if changes.all {
                 cull.invalidate_all();
@@ -164,6 +177,7 @@ impl Root {
                 }
             }
         }
+        self.report_boxless_layout(recheck_boxes);
     }
 
     /// The cascade is the app's stylesheet followed by injected ones; a bad one is skipped, not fatal.

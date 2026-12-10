@@ -178,7 +178,14 @@ impl Root {
                                     .collect();
                             continue;
                         }
-                        Op::Set(id, _) => self.changes.props.push(*id),
+                        Op::Set(id, props) => {
+                            if let Some(node) = self.tree.nodes.get(id) {
+                                if props.measure && !node.props.measure {
+                                    self.rects.borrow_mut().check_box.insert(*id);
+                                }
+                            }
+                            self.changes.props.push(*id);
+                        }
                         Op::Append(parent, child) | Op::Insert(parent, child, _) => {
                             self.changes.children.insert(*parent);
                             if moved_from != Some(*parent) {
@@ -207,6 +214,11 @@ impl Root {
                         }
                         // New nodes are styled when attached; text needs no restyle.
                         Op::El(..) | Op::Txt(..) | Op::Settext(..) => {}
+                    }
+                    if let Op::El(id, _, props) = &op
+                        && props.measure
+                    {
+                        self.rects.borrow_mut().check_box.insert(*id);
                     }
                     self.tree.apply_deferred(op);
                 }

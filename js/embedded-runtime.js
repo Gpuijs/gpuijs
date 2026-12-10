@@ -17100,6 +17100,84 @@ class DataTransfer {
   }
 }
 
+// src/dom/layout-rect.ts
+var scrollReports = new WeakMap;
+var snapshots = new WeakMap;
+function domRectList(rects) {
+  return Object.assign(rects, { item: (index) => rects[index >>> 0] ?? null });
+}
+function reportScroll(node, [left, top], init, frame) {
+  const last = scrollReports.get(node);
+  if (last?.frame != null && frame != null && frame < last.frame)
+    return false;
+  const beforeLeft = last?.left ?? node.scrolled?.[0] ?? left;
+  const beforeTop = last?.top ?? node.scrolled?.[1] ?? top;
+  scrollReports.set(node, {
+    left,
+    top,
+    frame,
+    dx: (last?.dx ?? 0) + (init ? 0 : left - beforeLeft),
+    dy: (last?.dy ?? 0) + (init ? 0 : top - beforeTop)
+  });
+  const offset = node.scrolled ??= [0, 0];
+  offset[0] = left;
+  offset[1] = top;
+  return true;
+}
+function reportLayoutRect(node, rect, instance) {
+  const frame = rect.layoutFrame;
+  const previous = snapshots.get(node)?.frame;
+  if (frame != null && previous != null && frame < previous)
+    return false;
+  const scrolls = [];
+  if (rect.scrollAncestors) {
+    for (const [id, x, y] of rect.scrollAncestors) {
+      const ancestor = instance(id);
+      if (ancestor)
+        scrolls.push([ancestor, x, y]);
+    }
+  } else if (rect.hasBox !== false) {
+    for (let ancestor = node.parent;ancestor; ancestor = ancestor.parent) {
+      const offset = scrollReports.get(ancestor);
+      scrolls.push([ancestor, offset?.dx ?? 0, offset?.dy ?? 0]);
+    }
+  }
+  snapshots.set(node, { frame, scrolls });
+  node.rect = rect;
+  return true;
+}
+function layoutRect(node) {
+  const rect = node.rect;
+  if (rect?.hasBox === false)
+    return;
+  if (rect?.x == null || rect.y == null)
+    return rect ?? undefined;
+  const snapshot = snapshots.get(node);
+  if (!snapshot)
+    return rect;
+  let dx = 0;
+  let dy = 0;
+  for (const [ancestor, x, y] of snapshot.scrolls) {
+    const scroll = scrollReports.get(ancestor);
+    if (!scroll)
+      continue;
+    if (snapshot.frame == null) {
+      dx += scroll.dx - x;
+      dy += scroll.dy - y;
+    } else if (scroll.frame != null && scroll.frame > snapshot.frame) {
+      dx += scroll.left - x;
+      dy += scroll.top - y;
+    }
+  }
+  return dx || dy ? { ...rect, x: rect.x - dx, y: rect.y - dy } : rect;
+}
+function forgetLayoutRect(node) {
+  snapshots.delete(node);
+  scrollReports.delete(node);
+  delete node.rect;
+  delete node.scrolled;
+}
+
 // src/dom/live-ranges.ts
 var setLiveBoundaries = Symbol("setLiveBoundaries");
 var references = new WeakMap;
@@ -17828,7 +17906,7 @@ class Range {
         }
       }
     }
-    return Object.assign(rects, { item: (index) => rects[index >>> 0] ?? null });
+    return domRectList(rects);
   }
   createContextualFragment(markup) {
     const t = operationsFor(this.startContainer ?? this.#root).createElement("template");
@@ -21050,79 +21128,6 @@ function isDraggableNode(n) {
   return v === true || v === "" || String(v).toLowerCase() === "true";
 }
 
-// src/dom/layout-rect.ts
-var scrollReports = new WeakMap;
-var snapshots = new WeakMap;
-function reportScroll(node, [left, top], init, frame) {
-  const last = scrollReports.get(node);
-  if (last?.frame != null && frame != null && frame < last.frame)
-    return false;
-  const beforeLeft = last?.left ?? node.scrolled?.[0] ?? left;
-  const beforeTop = last?.top ?? node.scrolled?.[1] ?? top;
-  scrollReports.set(node, {
-    left,
-    top,
-    frame,
-    dx: (last?.dx ?? 0) + (init ? 0 : left - beforeLeft),
-    dy: (last?.dy ?? 0) + (init ? 0 : top - beforeTop)
-  });
-  const offset = node.scrolled ??= [0, 0];
-  offset[0] = left;
-  offset[1] = top;
-  return true;
-}
-function reportLayoutRect(node, rect, instance) {
-  const frame = rect.layoutFrame;
-  const previous = snapshots.get(node)?.frame;
-  if (frame != null && previous != null && frame < previous)
-    return false;
-  const scrolls = [];
-  if (rect.scrollAncestors) {
-    for (const [id, x, y] of rect.scrollAncestors) {
-      const ancestor = instance(id);
-      if (ancestor)
-        scrolls.push([ancestor, x, y]);
-    }
-  } else {
-    for (let ancestor = node.parent;ancestor; ancestor = ancestor.parent) {
-      const offset = scrollReports.get(ancestor);
-      scrolls.push([ancestor, offset?.dx ?? 0, offset?.dy ?? 0]);
-    }
-  }
-  snapshots.set(node, { frame, scrolls });
-  node.rect = rect;
-  return true;
-}
-function layoutRect(node) {
-  const rect = node.rect;
-  if (rect?.x == null || rect.y == null)
-    return rect ?? undefined;
-  const snapshot = snapshots.get(node);
-  if (!snapshot)
-    return rect;
-  let dx = 0;
-  let dy = 0;
-  for (const [ancestor, x, y] of snapshot.scrolls) {
-    const scroll = scrollReports.get(ancestor);
-    if (!scroll)
-      continue;
-    if (snapshot.frame == null) {
-      dx += scroll.dx - x;
-      dy += scroll.dy - y;
-    } else if (scroll.frame != null && scroll.frame > snapshot.frame) {
-      dx += scroll.left - x;
-      dy += scroll.top - y;
-    }
-  }
-  return dx || dy ? { ...rect, x: rect.x - dx, y: rect.y - dy } : rect;
-}
-function forgetLayoutRect(node) {
-  snapshots.delete(node);
-  scrollReports.delete(node);
-  delete node.rect;
-  delete node.scrolled;
-}
-
 // src/dom/wire-props.ts
 var HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
 var noop = () => {};
@@ -22171,6 +22176,9 @@ function scrollGeometry(node) {
   if (node.rect?.scrollMax && node.dom.treeLayoutPending?.())
     node.measureNow?.();
   const rect = node.rect || process.env.GPUIJS_SYNC ? node.laidOut() : undefined;
+  if (node.rect?.hasBox === false) {
+    return { ...scrollport({}), max: [0, 0], behavior: undefined };
+  }
   if (rect?.scrollMax)
     return { ...scrollport(rect), max: rect.scrollMax, behavior: rect.scrollBehavior };
   const children = node.children;
@@ -22191,6 +22199,8 @@ function scrollGeometry(node) {
 }
 function scrollNode(node, options) {
   const { max: [maxX, maxY], behavior } = scrollGeometry(node);
+  if (node.rect?.hasBox === false)
+    return [0, 0];
   const clamp = (value, current, max) => {
     const number = Number(value);
     return Math.min(Math.round(Math.max(0, Number.isFinite(number) ? number : current)), max);
@@ -22213,6 +22223,8 @@ function reveal(node, options) {
   if (!ancestors.length)
     return;
   node.laidOut(ancestors);
+  if (node.rect?.hasBox === false)
+    return;
   const target = node.getBoundingClientRect();
   let x = target.left;
   let y = target.top;
@@ -22998,6 +23010,8 @@ var HostNode = {
     const svg = this.tag !== "svg" && this.closestSvg();
     if (svg) {
       const at = svg.getBoundingClientRect();
+      if (svg.rect?.hasBox === false)
+        return domRect();
       const [k, ox, oy] = viewBoxScale(svg, at);
       const b = rootBox(this) ?? { x: 0, y: 0, width: 0, height: 0 };
       return domRect({ x: at.x + (b.x - ox) * k, y: at.y + (b.y - oy) * k, width: b.width * k, height: b.height * k });
@@ -23012,7 +23026,7 @@ var HostNode = {
   },
   getClientRects() {
     const rect = this.laidOut();
-    return this.rect ? [domRect(rect)] : [];
+    return domRectList(this.rect && this.rect.hasBox !== false ? [domRect(rect)] : []);
   },
   get offsetWidth() {
     return this.laidOut().width ?? 0;
@@ -30270,8 +30284,9 @@ function createIntersectionObserver(env) {
       return { target, time: performance.now(), isIntersecting: false, intersectionRatio: 0, boundingClientRect: zero, intersectionRect: zero, rootBounds: this.#rootBounds(true) };
     }
     #entry(target) {
-      if (ioHidden(target) || this.#targets.get(target)?.boxless && !target.rect)
+      if (target.rect?.hasBox === false || ioHidden(target) || this.#targets.get(target)?.boxless && !target.rect) {
         return this.#boxlessEntry(target);
+      }
       const r = target.getBoundingClientRect();
       let [left, top, right, bottom] = [r.x, r.y, r.x + r.width, r.y + r.height];
       let inside = this.#rootEl == null || target === this.#rootEl;
@@ -30304,7 +30319,7 @@ function createIntersectionObserver(env) {
       for (const target of this.#targets.keys()) {
         const prev = this.#targets.get(target);
         let entry = this.#entry(target);
-        const boxless = !target.rect && !target.closestSvg?.();
+        const boxless = target.rect?.hasBox === false || !target.rect && !target.closestSvg?.();
         if (boxless)
           entry = this.#boxlessEntry(target);
         const index = this.thresholds.filter((t) => entry.intersectionRatio >= t).length;

@@ -1106,6 +1106,82 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         observer.disconnect();
       }
     } },
+    { name: "Layout · CSS box removal clears geometry and notifies observers", async run(signal) {
+      const style = document.createElement("style");
+      style.textContent = ".compat-boxless { display: none } .compat-contents { display: contents }";
+      const panel = document.createElement("div");
+      panel.style.cssText = "position:fixed;left:20px;top:120px;width:160px";
+      panel.innerHTML = '<div style="width:100px;height:34px"><div style="width:30px;height:18px"></div></div>';
+      const box = panel.firstElementChild as HTMLElement;
+      const child = box.firstElementChild as HTMLElement;
+      const sizes: number[][] = [];
+      const intersections: boolean[] = [];
+      const resize = new ResizeObserver(([entry]) => {
+        const size = entry.borderBoxSize[0];
+        sizes.push([size.inlineSize, size.blockSize]);
+      });
+      const intersect = new IntersectionObserver(([entry]) => intersections.push(entry.isIntersecting));
+      document.head.append(style);
+      document.body.append(panel);
+      try {
+        const geometry = (element: HTMLElement) => [
+          element.getBoundingClientRect().width, element.offsetWidth, element.getClientRects().length,
+        ];
+        resize.observe(box, { box: "border-box" });
+        intersect.observe(box);
+        equal(geometry(box), [100, 100, 1]);
+        equal(geometry(child), [30, 30, 1]);
+        while (sizes.length < 1 || intersections.length < 1) await untilFrame(signal);
+        equal(sizes[0], [100, 34]);
+        equal(intersections[0], true);
+
+        panel.classList.add("compat-boxless");
+        equal(geometry(box), [0, 0, 0]);
+        equal(geometry(child), [0, 0, 0]);
+        equal(box.getClientRects().item(0), null);
+        while (sizes.length < 2 || intersections.length < 2) await untilFrame(signal);
+        equal(sizes[1], [0, 0]);
+        equal(intersections[1], false);
+
+        panel.classList.remove("compat-boxless");
+        equal(geometry(box), [100, 100, 1]);
+        while (sizes.length < 3 || intersections.length < 3) await untilFrame(signal);
+        equal(sizes[2], [100, 34]);
+        equal(intersections[2], true);
+
+        box.classList.add("compat-contents");
+        equal(geometry(box), [0, 0, 0]);
+        equal(geometry(child), [30, 30, 1]);
+        equal([box.scrollWidth, box.scrollHeight], [0, 0]);
+        while (sizes.length < 4 || intersections.length < 4) await untilFrame(signal);
+        equal(sizes[3], [0, 0]);
+        equal(intersections[3], false);
+
+        box.classList.remove("compat-contents");
+        box.style.width = "0px";
+        box.style.height = "0px";
+        equal(geometry(box), [0, 0, 1]);
+        equal(box.getClientRects().item(0)?.width, 0);
+
+        const hidden = document.createElement("div");
+        hidden.classList.add("compat-boxless");
+        panel.append(hidden);
+        equal(geometry(hidden), [0, 0, 0]);
+        hidden.append(child);
+        equal(geometry(child), [0, 0, 0]);
+        box.append(child);
+        equal(geometry(child), [30, 30, 1]);
+        child.remove();
+        equal(geometry(child), [0, 0, 0]);
+        box.append(child);
+        equal(geometry(child), [30, 30, 1]);
+      } finally {
+        resize.disconnect();
+        intersect.disconnect();
+        panel.remove();
+        style.remove();
+      }
+    } },
     { name: "CSS · Responsive width, height and query lists", run() {
       const width = innerWidth;
       const height = innerHeight;
