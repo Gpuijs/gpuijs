@@ -24,6 +24,7 @@ export interface EditingNode {
   previousSibling?: EditingNode | null;
   nextSibling?: EditingNode | null;
   outerHTML?: string;
+  cloneNode?(deep?: boolean): EditingNode;
   setAttribute(name: string, value: string): void;
   getBoundingClientRect?(): DOMRect;
   readonly ownerDocument?: Document;
@@ -101,7 +102,7 @@ function treeOrder(a: NodeRef, b: NodeRef) {
   if (a === b) return 0;
   const ca = chain(a);
   const cb = chain(b);
-  if (ca[0] !== cb[0]) return 1;
+  if (ca[0] !== cb[0]) throw domError("boundary points have different roots", "WrongDocumentError");
   let i = 0;
   while (i < ca.length && i < cb.length && ca[i] === cb[i]) i++;
   if (i === ca.length) return -1;
@@ -152,6 +153,13 @@ function shallowClone(n: EditingNode) {
   const copy = operations.createElement(n.tag ?? "", n.svg);
   for (const [k, v] of Object.entries(n.props ?? {})) if (typeof v === "string" && k !== "children") copy.setAttribute(k === "className" ? "class" : k, v);
   return copy;
+}
+
+function afterRemoval(start: NodeRef, offset: number, end: NodeRef): Boundary {
+  if (!start || isInclusiveAncestor(start, end)) return [start, offset];
+  let ref = start;
+  while (ref.parent && !isInclusiveAncestor(ref.parent, end)) ref = ref.parent;
+  return [ref.parent, indexOf(ref) + 1];
 }
 
 export class Range {
@@ -247,6 +255,7 @@ export class Range {
     return chain(node)[0] === chain(this.startContainer)[0] && this.comparePoint(node, offset) === 0;
   }
   intersectsNode(n: EditingNode) {
+    if (chain(n)[0] !== chain(this.startContainer)[0]) return false;
     if (!n.parent) return true;
     const i = indexOf(n);
     return comparePoints(n.parent, i, this.endContainer, this.endOffset) < 0 && comparePoints(n.parent, i + 1, this.startContainer, this.startOffset) > 0;
@@ -275,12 +284,7 @@ export class Range {
       setData(sc, sc.text.slice(0, so) + sc.text.slice(eo));
       return this.setEnd(sc, so);
     }
-    let [node, offset] = [sc, so];
-    if (sc && !isInclusiveAncestor(sc, ec)) {
-      let ref = sc;
-      while (ref.parent && !isInclusiveAncestor(ref.parent, ec)) ref = ref.parent;
-      [node, offset] = [ref.parent, indexOf(ref) + 1];
-    }
+    let [node, offset] = afterRemoval(sc, so, ec);
     const doomed = this.contained();
     if (isText(sc)) setData(sc, sc.text.slice(0, so));
     for (const n of doomed) removeNode(n);
@@ -291,26 +295,51 @@ export class Range {
   }
   // A fragment of copies of what the range covers, its partly covered ancestors cut down to it.
   cloneContents() {
+    return this.copyContents(false);
+  }
+  extractContents() {
+    return this.copyContents(true);
+  }
+  private copyContents(extract: boolean) {
+    const { startContainer: start, startOffset, endContainer: end, endOffset } = this;
     const top = this.commonAncestorContainer;
     const operations = operationsFor(top);
     const frag = operations.createFragment();
+    if (this.collapsed) return frag;
+
+    const contained = extract ? new Set(this.contained()) : null;
+    const writes: (() => void)[] = [];
+    // Moving a node changes sibling indexes and can adjust the live selection. Resolve
+    // the boundaries for all nodes before applying the extraction.
+    const apply = (write: () => void) => { if (extract) writes.push(write); else write(); };
     const copy = (n: EditingNode, into: EditingNode): void => {
-      if (isText(n)) {
-        const [a, b] = [n === this.startContainer ? this.startOffset : 0, n === this.endContainer ? this.endOffset : n.text.length];
-        return void operations.insert(into, operations.createText(n.text.slice(a, b)), null);
+      if (contained?.has(n)) {
+        return apply(() => {
+          removeNode(n);
+          operations.insert(into, n, null);
+        });
       }
-      const c = shallowClone(n);
-      operations.insert(into, c, null);
+      if (isText(n)) {
+        const text = n.text;
+        const from = n === start ? startOffset : 0;
+        const to = n === end ? endOffset : text.length;
+        return apply(() => {
+          operations.insert(into, operations.createText(text.slice(from, to)), null);
+          if (extract) setData(n, text.slice(0, from) + text.slice(to));
+        });
+      }
+      const c = n.cloneNode?.(false) ?? shallowClone(n);
+      apply(() => operations.insert(into, c, null));
       for (const k of kidsOf(n)) if (this.intersectsNode(k)) copy(k, c);
     };
     if (isText(top)) copy(top, frag);
     else for (const k of kidsOf(top)) if (this.intersectsNode(k)) copy(k, frag);
-    return frag;
-  }
-  // shortcut: copies then deletes, so the fragment's nodes aren't the originals; move them if an editor needs identity.
-  extractContents() {
-    const frag = this.cloneContents();
-    this.deleteContents();
+    if (extract) {
+      const [node, offset] = afterRemoval(start, startOffset, end);
+      for (const write of writes) write();
+      this.setStart(node, Math.min(offset, nodeLength(node)));
+      this.collapse(true);
+    }
     return frag;
   }
   insertNode(n: EditingNode) {
@@ -468,7 +497,7 @@ export class Selection {
   }
   containsNode(n: EditingNode, partly = false) {
     const r = this.#range;
-    if (!r || !n.parent) return false;
+    if (!r || !n.parent || chain(n)[0] !== chain(r.startContainer)[0]) return false;
     const i = indexOf(n);
     if (partly) return r.intersectsNode(n);
     return comparePoints(n.parent, i, r.startContainer, r.startOffset) >= 0 && comparePoints(n.parent, i + 1, r.endContainer, r.endOffset) <= 0;

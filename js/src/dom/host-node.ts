@@ -8,7 +8,7 @@ import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
 import { checkable, clampSelectionIndex, isDraggableNode, isRangeInput, on, sanitizeRange, selectionSupported } from "./form-fields.ts";
 import type { createHead } from "./head.ts";
-import { parseMarkup, type MarkupNode } from "./markup.ts";
+import { isRawTextElement, parseMarkup, type MarkupNode } from "./markup.ts";
 import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
 import { domRect } from "./resize-observer.ts";
 import { matchComplex, parseSelector } from "./selectors.ts";
@@ -278,7 +278,11 @@ const escapeText = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 // A node as markup, for `innerHTML`/`outerHTML` reads. React's text nodes are plain `{ text }`s.
 function serialize(n: HostElement): string {
   if (n.nodeType === 8) return `<!--${n.comment}-->`;
-  if (!n.tag) return escapeText(n.text ?? "");
+  if (!n.tag) {
+    const text = n.text ?? "";
+    const parent = n.parent;
+    return parent?.tag && !parent.svg && isRawTextElement(parent.tag) ? text : escapeText(text);
+  }
   if (n.nodeType === 11) return n.childNodes.map(serialize).join("");
   let out = `<${n.tag}`;
   for (const [k, v] of Object.entries(n.props ?? {})) {
@@ -722,7 +726,9 @@ export const HostNode = {
       for (const k of kids) el.appendChild(build(k, el.svg));
       return el;
     };
-    for (const n of parseMarkup(String(markup ?? ""), template)) into.appendChild(build(n, this.svg));
+    for (const n of parseMarkup(String(markup ?? ""), template, this.svg ? undefined : this.tag)) {
+      into.appendChild(build(n, this.svg));
+    }
   },
   get content() {
     return this.tag === "template" ? (this._content ??= this.dom.createFragment()) : undefined;

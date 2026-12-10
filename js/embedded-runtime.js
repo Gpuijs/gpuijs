@@ -17199,7 +17199,7 @@ function treeOrder(a, b) {
   const ca = chain(a);
   const cb = chain(b);
   if (ca[0] !== cb[0])
-    return 1;
+    throw domError("boundary points have different roots", "WrongDocumentError");
   let i = 0;
   while (i < ca.length && i < cb.length && ca[i] === cb[i])
     i++;
@@ -17265,6 +17265,14 @@ function shallowClone(n) {
     if (typeof v === "string" && k !== "children")
       copy.setAttribute(k === "className" ? "class" : k, v);
   return copy;
+}
+function afterRemoval(start, offset, end) {
+  if (!start || isInclusiveAncestor(start, end))
+    return [start, offset];
+  let ref = start;
+  while (ref.parent && !isInclusiveAncestor(ref.parent, end))
+    ref = ref.parent;
+  return [ref.parent, indexOf(ref) + 1];
 }
 
 class Range {
@@ -17360,6 +17368,8 @@ class Range {
     return chain(node)[0] === chain(this.startContainer)[0] && this.comparePoint(node, offset) === 0;
   }
   intersectsNode(n) {
+    if (chain(n)[0] !== chain(this.startContainer)[0])
+      return false;
     if (!n.parent)
       return true;
     const i = indexOf(n);
@@ -17391,13 +17401,7 @@ class Range {
       setData(sc, sc.text.slice(0, so) + sc.text.slice(eo));
       return this.setEnd(sc, so);
     }
-    let [node, offset] = [sc, so];
-    if (sc && !isInclusiveAncestor(sc, ec)) {
-      let ref = sc;
-      while (ref.parent && !isInclusiveAncestor(ref.parent, ec))
-        ref = ref.parent;
-      [node, offset] = [ref.parent, indexOf(ref) + 1];
-    }
+    let [node, offset] = afterRemoval(sc, so, ec);
     const doomed = this.contained();
     if (isText(sc))
       setData(sc, sc.text.slice(0, so));
@@ -17411,16 +17415,45 @@ class Range {
     this.collapse(true);
   }
   cloneContents() {
+    return this.copyContents(false);
+  }
+  extractContents() {
+    return this.copyContents(true);
+  }
+  copyContents(extract) {
+    const { startContainer: start, startOffset, endContainer: end, endOffset } = this;
     const top = this.commonAncestorContainer;
     const operations = operationsFor(top);
     const frag = operations.createFragment();
+    if (this.collapsed)
+      return frag;
+    const contained = extract ? new Set(this.contained()) : null;
+    const writes = [];
+    const apply = (write) => {
+      if (extract)
+        writes.push(write);
+      else
+        write();
+    };
     const copy = (n, into) => {
-      if (isText(n)) {
-        const [a, b] = [n === this.startContainer ? this.startOffset : 0, n === this.endContainer ? this.endOffset : n.text.length];
-        return void operations.insert(into, operations.createText(n.text.slice(a, b)), null);
+      if (contained?.has(n)) {
+        return apply(() => {
+          removeNode(n);
+          operations.insert(into, n, null);
+        });
       }
-      const c = shallowClone(n);
-      operations.insert(into, c, null);
+      if (isText(n)) {
+        const text = n.text;
+        const from = n === start ? startOffset : 0;
+        const to = n === end ? endOffset : text.length;
+        return apply(() => {
+          operations.insert(into, operations.createText(text.slice(from, to)), null);
+          if (extract)
+            setData(n, text.slice(0, from) + text.slice(to));
+        });
+      }
+      const c = n.cloneNode?.(false) ?? shallowClone(n);
+      apply(() => operations.insert(into, c, null));
       for (const k of kidsOf(n))
         if (this.intersectsNode(k))
           copy(k, c);
@@ -17431,11 +17464,13 @@ class Range {
       for (const k of kidsOf(top))
         if (this.intersectsNode(k))
           copy(k, frag);
-    return frag;
-  }
-  extractContents() {
-    const frag = this.cloneContents();
-    this.deleteContents();
+    if (extract) {
+      const [node, offset] = afterRemoval(start, startOffset, end);
+      for (const write of writes)
+        write();
+      this.setStart(node, Math.min(offset, nodeLength(node)));
+      this.collapse(true);
+    }
     return frag;
   }
   insertNode(n) {
@@ -17601,7 +17636,7 @@ class Selection {
   }
   containsNode(n, partly = false) {
     const r = this.#range;
-    if (!r || !n.parent)
+    if (!r || !n.parent || chain(n)[0] !== chain(r.startContainer)[0])
       return false;
     const i = indexOf(n);
     if (partly)
@@ -21431,12 +21466,37 @@ function hitTest(svg, x, y) {
 var TOKEN = /<!--[\s\S]*?-->|<[?!][^>]*>|<\/([^\s>]+)\s*>|<([^\s/>]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|([^<]+)/g;
 var ATTR = /([^\s=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
 var VOID = new Set("area base br col embed hr img input link meta source track wbr".split(" "));
+var RAW_TEXT = new Set(["script", "style", "iframe", "xmp", "noembed", "noframes"]);
+var DECODED_TEXT = new Set(["title", "textarea"]);
 var ENTITY = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\xA0" };
-var decode = (s) => s.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (m, e) => e[0] === "#" ? String.fromCodePoint(parseInt(e.slice(e[1] === "x" ? 2 : 1), e[1] === "x" ? 16 : 10)) : ENTITY[e] ?? m);
-function parseMarkup(markup, exact = false) {
+var decode = (s) => s.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (match, entity) => {
+  if (entity[0] !== "#")
+    return Object.hasOwn(ENTITY, entity) ? ENTITY[entity] : match;
+  const hex = entity[1].toLowerCase() === "x";
+  const point = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+  if (point === 0 || point > 1114111 || point >= 55296 && point <= 57343)
+    return "\uFFFD";
+  return String.fromCodePoint(point);
+});
+function isRawTextElement(tag) {
+  return RAW_TEXT.has(tag);
+}
+function textMode(tag) {
+  if (isRawTextElement(tag))
+    return "raw";
+  if (DECODED_TEXT.has(tag))
+    return "decoded";
+}
+function parseMarkup(markup, exact = false, context = "") {
+  const source = String(markup);
+  const contextMode = textMode(context);
+  if (contextMode)
+    return source ? [contextMode === "decoded" ? decode(source) : source] : [];
   const root = ["", {}, []];
   const open = [root];
-  for (const [token, close, tag, attrs, selfClosing, text] of String(markup).matchAll(TOKEN)) {
+  const tokens = new RegExp(TOKEN);
+  for (let match = tokens.exec(source);match; match = tokens.exec(source)) {
+    const [token, close, tag, attrs, selfClosing, text] = match;
     if (text !== undefined) {
       if (exact || text.trim())
         open[open.length - 1][2].push(decode(text));
@@ -21448,8 +21508,23 @@ function parseMarkup(markup, exact = false) {
         out[name] = decode(dq ?? sq ?? bare ?? "");
       const el = [tag, out, []];
       open[open.length - 1][2].push(el);
-      if (!selfClosing && !VOID.has(tag.toLowerCase()))
+      const lower = tag.toLowerCase();
+      if (selfClosing || VOID.has(lower))
+        continue;
+      const mode = textMode(lower);
+      if (!mode || open.some(([ancestor]) => ancestor.toLowerCase() === "svg")) {
         open.push(el);
+        continue;
+      }
+      const endTag = new RegExp(`</${lower}(?=[\\t\\n\\f\\r />])[^>]*>`, "gi");
+      endTag.lastIndex = tokens.lastIndex;
+      const end = endTag.exec(source);
+      let content = source.slice(tokens.lastIndex, end?.index ?? source.length);
+      if (lower === "textarea")
+        content = content.replace(/^\r?\n/, "");
+      if (content)
+        el[2].push(mode === "decoded" ? decode(content) : content);
+      tokens.lastIndex = end ? endTag.lastIndex : source.length;
     } else if (close) {
       const at = open.findLastIndex((el, i) => i > 0 && el[0].toLowerCase() === close.toLowerCase());
       if (at > 0)
@@ -21779,8 +21854,11 @@ var escapeText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/
 function serialize(n) {
   if (n.nodeType === 8)
     return `<!--${n.comment}-->`;
-  if (!n.tag)
-    return escapeText(n.text ?? "");
+  if (!n.tag) {
+    const text = n.text ?? "";
+    const parent = n.parent;
+    return parent?.tag && !parent.svg && isRawTextElement(parent.tag) ? text : escapeText(text);
+  }
   if (n.nodeType === 11)
     return n.childNodes.map(serialize).join("");
   let out = `<${n.tag}`;
@@ -22250,8 +22328,9 @@ var HostNode = {
         el.appendChild(build(k, el.svg));
       return el;
     };
-    for (const n of parseMarkup(String(markup ?? ""), template))
+    for (const n of parseMarkup(String(markup ?? ""), template, this.svg ? undefined : this.tag)) {
       into.appendChild(build(n, this.svg));
+    }
   },
   get content() {
     return this.tag === "template" ? this._content ??= this.dom.createFragment() : undefined;

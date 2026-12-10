@@ -83,6 +83,54 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       equal(fragment.title, "Implicit");
       equal(fragment.body.innerHTML, "<main>Content</main>");
     } },
+    { name: "DOM · HTML text elements preserve markup as text", run() {
+      const parsed = new DOMParser().parseFromString(
+        '<title>2 < 3 &amp; <b>4</b> &#x110000;</title><style>.notice { content: "<b>&amp;</b>"; }</style><textarea>\nA <b>&amp;</b></textarea>',
+        "text/html",
+      );
+      equal(parsed.title, "2 < 3 & <b>4</b> \uFFFD");
+      equal(parsed.head.querySelector("style")?.textContent, '.notice { content: "<b>&amp;</b>"; }');
+      equal(parsed.head.querySelector("style")?.innerHTML, '.notice { content: "<b>&amp;</b>"; }');
+      equal(parsed.body.querySelector("textarea")?.textContent, "A <b>&</b>");
+      equal(parsed.querySelector("b"), null);
+      const title = parsed.head.querySelector("title")!;
+      title.innerHTML = "New <b>&amp;</b>";
+      equal(title.textContent, "New <b>&</b>");
+    } },
+    { name: "DOM · Extracting a range moves the fully selected nodes", run() {
+      const root = document.createElement("div");
+      root.style.cssText = "position:absolute;top:105px;left:12px;z-index:10;background:white";
+      root.innerHTML = "<span>AB</span><button>Middle</button><em>CD</em>";
+      document.body.append(root);
+      try {
+        const [first, button, last] = [...root.children];
+        const box = button.getBoundingClientRect();
+        equal(document.elementFromPoint(box.left + 2, box.top + 2) === button, true);
+        let heard = 0;
+        button.addEventListener("probe-extract", () => heard++);
+        const range = document.createRange();
+        range.setStart(first.firstChild!, 1);
+        range.setEnd(last.firstChild!, 1);
+        const extracted = range.extractContents();
+        equal(extracted.childNodes[1] === button, true);
+        equal(extracted.textContent, "BMiddleC");
+        equal(extracted.firstChild === first, false);
+        equal(root.innerHTML, "<span>A</span><em>D</em>");
+        equal(range.collapsed && range.startContainer === root && range.startOffset === 1, true);
+        equal(document.elementFromPoint(box.left + 2, box.top + 2) === button, false);
+        button.dispatchEvent(new Event("probe-extract"));
+        equal(heard, 1);
+        equal(range.intersectsNode(button), false);
+        const other = document.createRange();
+        other.selectNode(button);
+        let errorName = "";
+        try { range.compareBoundaryPoints(Range.START_TO_START, other); }
+        catch (error) { errorName = (error as Error).name; }
+        equal(errorName, "WrongDocumentError");
+      } finally {
+        root.remove();
+      }
+    } },
     { name: "DOM · Name lookup uses literal values and stays live", run() {
       const root = document.createElement("div");
       const first = document.createElement("input");
