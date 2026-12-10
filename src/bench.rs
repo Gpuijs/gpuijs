@@ -16,6 +16,7 @@
 //!   `{"id":3,"screenshot":{"path":"/tmp/frame.png","width":1400,"height":1000}}`: the current
 //!   frame rendered offscreen by the host and written as a PNG (no compositor involved, so it
 //!   works while the window is occluded, minimized, or under a headless display server).
+//!   Set `"diagnostics":true` to include the native hit, hover and focus state of that frame.
 //! - `{"id":4,"cmd":"renderstate"}` reports the last layout frame and whether its presentation
 //!   is held. It reads state without requesting a layout or drawing a frame.
 //! - `{"id":5,"cmd":"startup"}` reads native startup milestones. Set `GPUIJS_BENCH_STARTUP`
@@ -78,6 +79,8 @@ pub enum What {
     /// Capture the current frame offscreen (see the module docs).
     Screenshot {
         path: String,
+        #[serde(default)]
+        diagnostics: bool,
     },
 }
 

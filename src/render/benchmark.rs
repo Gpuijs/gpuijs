@@ -169,9 +169,12 @@ impl Root {
         let native_focus = self.inputs.iter().map(|(&id, input)| (id, &input.focus))
             .chain(self.ranges.iter().map(|(&id, range)| (id, &range.focus)))
             .find_map(|(id, focus)| focus.is_focused(window).then_some(id));
+        let pointer = window.mouse_position();
         json!({
             "frame": self.frame.get(),
             "windowActive": window.is_window_active(),
+            "windowHovered": window.is_window_hovered(),
+            "pointer": [f32::from(pointer.x), f32::from(pointer.y)],
             "hit": position.and_then(|position| window.hitbox_tag_at(position)).map(describe),
             "hoverTarget": window.hover_target().map(describe),
             "cssHover": self.css_hover.iter().copied().map(describe).collect::<Vec<_>>(),
@@ -228,17 +231,20 @@ impl Root {
                 let query = json!({ "req": sequence, "selector": selector, "index": index });
                 root.bridge.event(HTML, "benchQuery", query);
             }),
-            bench::What::Screenshot { path } => {
+            bench::What::Screenshot { path, diagnostics } => {
                 // Offscreen capture (see `Window::capture_frame`): redraws the
                 // current scene settled, so it is fresh even if no frame was
                 // presented since the last input.
-                let output = match window.capture_frame(cx) {
+                let mut output = match window.capture_frame(cx) {
                     Some((width, height, rgba)) => match bench::write_png(&path, width, height, &rgba) {
                         Ok(()) => json!({ "screenshot": { "path": path, "width": width, "height": height } }),
                         Err(error) => json!({ "error": error }),
                     },
                     None => json!({ "error": "frame capture is not supported on this platform" }),
                 };
+                if diagnostics {
+                    output["diagnostics"] = root.read(cx).bench_input_state(Some(window.mouse_position()), window);
+                }
                 reply.send(output);
             }
             bench::What::Input { input, acknowledge, diagnostics } => {

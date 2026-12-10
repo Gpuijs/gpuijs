@@ -15,13 +15,19 @@ export interface Fixtures {
   dialog: HTMLDialogElement;
 }
 
-async function capturePixel(bench: Bench, path: string, x: number, y: number) {
-  const reply = await bench.cmd({ cmd: "screenshot", path }, 700);
+async function expectPixel(bench: Bench, path: string, x: number, y: number, expected: number[]) {
+  const reply = await bench.cmd({ cmd: "screenshot", path, diagnostics: true }, 700);
   if (!reply.screenshot) throw new Error(String(reply.error ?? "GPUiJS frame capture failed"));
+  if (!reply.diagnostics) throw new Error("GPUiJS frame capture omitted native diagnostics");
   const frame = decodePng(new Uint8Array(await Bun.file(path).arrayBuffer()));
   const scale = devicePixelRatio;
   const offset = (Math.floor(y * scale) * frame.width + Math.floor(x * scale)) * 4;
-  return Array.from(frame.data.subarray(offset, offset + 4));
+  const actual = Array.from(frame.data.subarray(offset, offset + 4));
+  try {
+    equal(actual, expected);
+  } catch (error) {
+    throw new Error(`${(error as Error).message} at (${x}, ${y}) with native state ${JSON.stringify(reply.diagnostics)}`);
+  }
 }
 
 export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: Fixtures): Probe[] {
@@ -832,7 +838,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal([box.x, box.y, box.width, box.height].map(Math.round), [314, 84, 40, 20]);
         const x = Math.round(box.x + box.width / 2);
         const y = Math.round(box.y + box.height / 2);
-        equal(await capturePixel(bench, png, x, y), [35, 84, 184, 255]);
+        await expectPixel(bench, png, x, y, [35, 84, 184, 255]);
         const input = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x, y } }, 500);
         if (input.injected !== true) throw new Error(String(input.error ?? "Native pointer click was not injected"));
         while (!target) await untilFrame(signal);
@@ -845,7 +851,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         svg.style.transform = "rotate(90deg)";
         const turned = shape.getBoundingClientRect();
         equal([turned.x, turned.y, turned.width, turned.height].map(Math.round), [273, 82, 10, 20]);
-        equal(await capturePixel(bench, png, 240, 145), [17, 138, 93, 255]);
+        await expectPixel(bench, png, 240, 145, [17, 138, 93, 255]);
       } finally {
         bench.close();
         await unlink(png).catch(() => {});
@@ -974,9 +980,9 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         if (bench && png) {
           await move(x, y);
           while (!entered) await untilFrame(signal);
-          equal(await capturePixel(bench, png, x, y), [17, 138, 93, 255]);
+          await expectPixel(bench, png, x, y, [17, 138, 93, 255]);
           await move(2, 2);
-          equal(await capturePixel(bench, png, x, y), [35, 84, 184, 255]);
+          await expectPixel(bench, png, x, y, [35, 84, 184, 255]);
         }
         panel.style.visibility = "hidden";
         equal(document.elementFromPoint(x, y) === panel, false);
@@ -1006,29 +1012,29 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal(reply.injected, true);
         return (reply.diagnostics as { after: { cssHover: { elementId: string | null }[] } }).after.cssHover;
       };
-      const pixel = () => capturePixel(bench, png, point.x, point.y);
+      const pixel = (expected: number[]) => expectPixel(bench, png, point.x, point.y, expected);
       try {
         document.head.append(sheet);
         await inject({ kind: "move", ...point });
         document.body.append(panel);
         equal(document.elementFromPoint(point.x, point.y) === child, true);
-        equal(await pixel(), [17, 138, 93, 255]);
+        await pixel([17, 138, 93, 255]);
 
         document.body.append(cover);
         equal(document.elementFromPoint(point.x, point.y) === cover, true);
-        equal(await pixel(), [169, 55, 81, 255]);
+        await pixel([169, 55, 81, 255]);
         cover.style.backgroundColor = "transparent";
         equal(document.elementFromPoint(point.x, point.y) === cover, true);
-        equal(await pixel(), [35, 84, 184, 255]);
+        await pixel([35, 84, 184, 255]);
         cover.style.pointerEvents = "none";
         equal(document.elementFromPoint(point.x, point.y) === child, true);
-        equal(await pixel(), [17, 138, 93, 255]);
+        await pixel([17, 138, 93, 255]);
 
         equal(await inject({ kind: "leave" }), []);
-        equal(await pixel(), [35, 84, 184, 255]);
+        await pixel([35, 84, 184, 255]);
         const hovered = await inject({ kind: "move", ...point });
         equal(hovered.some(({ elementId }) => elementId === panel.id), true);
-        equal(await pixel(), [17, 138, 93, 255]);
+        await pixel([17, 138, 93, 255]);
       } finally {
         bench.close();
         await unlink(png).catch(() => {});
@@ -1052,9 +1058,9 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal(document.elementFromPoint(x, y) === image, true);
         const move = (x: number, y: number) => bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "move", x, y } }, 600);
         equal((await move(260, 100)).injected, true);
-        equal(await capturePixel(bench, png, x, y), [35, 84, 184, 255]);
+        await expectPixel(bench, png, x, y, [35, 84, 184, 255]);
         equal((await move(x, y)).injected, true);
-        equal(await capturePixel(bench, png, x, y), [17, 138, 93, 255]);
+        await expectPixel(bench, png, x, y, [17, 138, 93, 255]);
       } finally {
         bench.close();
         await unlink(png).catch(() => {});
@@ -1123,14 +1129,9 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
           await untilFrame(signal);
         }
       };
-      const pixel = async () => {
+      const pixel = (expected: number[]) => {
         const box = button.getBoundingClientRect();
-        const reply = await bench.cmd({ cmd: "screenshot", path: png }, 700);
-        if (!reply.screenshot) throw new Error(String(reply.error ?? "GPUiJS frame capture failed"));
-        const frame = decodePng(new Uint8Array(await Bun.file(png).arrayBuffer()));
-        const scale = devicePixelRatio;
-        const offset = (Math.floor((box.top + 6) * scale) * frame.width + Math.floor((box.left + 6) * scale)) * 4;
-        return Array.from(frame.data.subarray(offset, offset + 4));
+        return expectPixel(bench, png, box.left + 6, box.top + 6, expected);
       };
       document.head.append(sheet);
       document.body.append(panel);
@@ -1138,7 +1139,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         await click(button);
         await waitFor(() => pressedFocus.length > 0, "Button did not receive its native pointer press");
         equal(pressedFocus, [false]);
-        equal(await pixel(), [35, 84, 184, 255]);
+        await pixel([35, 84, 184, 255]);
 
         await inject({ kind: "key", text: "j" });
         await waitFor(() => keyboardFocus.length > 0, "Focused button did not receive the native keystroke");
@@ -1147,13 +1148,13 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal(button.matches(":focus"), true);
         equal(panel.querySelector(":focus-visible") === button, true);
         equal(panel.matches(":focus-within"), true);
-        equal(await pixel(), [17, 138, 93, 255]);
+        await pixel([17, 138, 93, 255]);
 
         await click(button);
         await untilFrame(signal);
         equal(button.matches(":focus"), true);
         equal(button.matches(":focus-visible"), false);
-        equal(await pixel(), [35, 84, 184, 255]);
+        await pixel([35, 84, 184, 255]);
 
         await click(outside);
         await waitFor(() => !panel.matches(":focus-within"), "Press outside the button did not blur it");
