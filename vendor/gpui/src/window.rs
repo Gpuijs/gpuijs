@@ -3872,6 +3872,11 @@ impl Window {
             .parent_device_content_size(layout_id)
     }
 
+    /// gpuijs patch: the layout node's own content box in physical pixels.
+    pub fn layout_device_content_size(&self, layout_id: LayoutId) -> (f32, f32) {
+        self.layout_engine.as_ref().unwrap().device_content_size(layout_id)
+    }
+
     /// gpuijs patch: the layout node's size including content it lets overflow visibly.
     pub fn layout_overflow_size(&self, layout_id: LayoutId) -> Size<Pixels> {
         self.layout_engine

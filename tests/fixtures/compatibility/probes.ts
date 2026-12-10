@@ -4,6 +4,8 @@ import { decodePng } from "../../../tools/png.ts";
 import { unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+const transparentImage = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+
 export interface Fixtures {
   idTarget: HTMLElement;
   form: HTMLFormElement;
@@ -854,6 +856,50 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
       equal(document.elementFromPoint(1, innerHeight) === null, true);
     } },
+    { name: "Layout · Images report native border boxes and content sizes", async run(signal) {
+      const image = document.createElement("img");
+      image.src = transparentImage;
+      image.style.cssText = "position:fixed;left:26px;top:84px;width:96px;height:48px;box-sizing:border-box;padding:4px;border:2px solid;transform-origin:0 0;transform:scale(1.5, 2);z-index:30";
+      document.body.append(image);
+      const samples: ResizeObserverEntry[] = [];
+      const observer = new ResizeObserver(([entry]) => { samples.push(entry); });
+      try {
+        const range = document.createRange();
+        range.selectNode(image);
+        const selection = range.getBoundingClientRect();
+        equal([selection.x, selection.y, selection.width, selection.height], [26, 84, 144, 96]);
+        const bounds = () => {
+          const { x, y, width, height } = image.getBoundingClientRect();
+          return [x, y, width, height];
+        };
+        equal(bounds(), [26, 84, 144, 96]);
+        image.style.pointerEvents = "none";
+        equal(document.elementFromPoint(30, 88) === image, false);
+        equal(bounds(), [26, 84, 144, 96]);
+        equal([image.offsetWidth, image.offsetHeight, image.clientWidth, image.clientHeight], [96, 48, 92, 44]);
+        equal([image.clientLeft, image.clientTop, image.getClientRects().length], [2, 2, 1]);
+        observer.observe(image);
+        while (!samples.length) await untilFrame(signal);
+        const { contentRect, borderBoxSize, devicePixelContentBoxSize } = samples[0];
+        equal([contentRect.x, contentRect.y, contentRect.width, contentRect.height], [4, 4, 84, 36]);
+        equal([borderBoxSize[0].inlineSize, borderBoxSize[0].blockSize], [96, 48]);
+        equal(
+          [devicePixelContentBoxSize[0].inlineSize, devicePixelContentBoxSize[0].blockSize],
+          [84 * devicePixelRatio, 36 * devicePixelRatio],
+        );
+        image.removeAttribute("src");
+        image.style.width = "120px";
+        equal(bounds(), [26, 84, 180, 96]);
+        while (samples.length < 2) await untilFrame(signal);
+        equal(samples[1].contentRect.width, 108);
+        image.style.display = "none";
+        equal(bounds(), [0, 0, 0, 0]);
+        equal(image.getClientRects().length, 0);
+      } finally {
+        observer.disconnect();
+        image.remove();
+      }
+    } },
     { name: "Layout · Newly measured fixed panels receive the first native hover", async run(signal) {
       const bench = socket ? await Bench.connect(socket) : undefined;
       const png = socket === undefined ? undefined : join(dirname(socket), "compat-fixed-hover.png");
@@ -948,7 +994,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       sheet.textContent = "#compat-image-hover { background: #2354b8 } #compat-image-hover:hover { background: #118a5d }";
       const image = document.createElement("img");
       image.id = "compat-image-hover";
-      image.src = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+      image.src = transparentImage;
       image.style.cssText = "position:fixed;left:26px;top:84px;width:160px;height:48px;z-index:30";
       try {
         document.head.append(sheet);

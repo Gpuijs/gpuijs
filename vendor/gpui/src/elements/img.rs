@@ -205,12 +205,15 @@ impl StyledImage for Stateful<Img> {
     }
 }
 
+type ImagePrepaint = Box<dyn Fn(Bounds<Pixels>, LayoutId, &Window)>;
+
 /// An image element.
 pub struct Img {
     interactivity: Interactivity,
     source: ImageSource,
     style: ImageStyle,
     image_cache: Option<AnyImageCache>,
+    prepaint_callback: Option<ImagePrepaint>,
 }
 
 /// Create a new image element.
@@ -221,10 +224,17 @@ pub fn img(source: impl Into<ImageSource>) -> Img {
         source: source.into(),
         style: ImageStyle::default(),
         image_cache: None,
+        prepaint_callback: None,
     }
 }
 
 impl Img {
+    /// Observe the image's border box and layout node during prepaint, inside its transform.
+    pub fn on_prepaint(mut self, callback: impl Fn(Bounds<Pixels>, LayoutId, &Window) + 'static) -> Self {
+        self.prepaint_callback = Some(Box::new(callback));
+        self
+    }
+
     /// A list of all format extensions currently supported by this img element
     pub fn extensions() -> &'static [&'static str] {
         // This is the list in [image::ImageFormat::from_extension] + `svg`
@@ -275,6 +285,7 @@ struct ImgState {
 
 /// The image layout state between frames
 pub struct ImgLayoutState {
+    layout_id: LayoutId,
     frame_index: usize,
     replacement: Option<AnyElement>,
 }
@@ -298,11 +309,6 @@ impl Element for Img {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut layout_state = ImgLayoutState {
-            frame_index: 0,
-            replacement: None,
-        };
-
         window.with_optional_element_state(global_id, |state, window| {
             let mut state = state.map(|state| {
                 state.unwrap_or(ImgState {
@@ -313,6 +319,7 @@ impl Element for Img {
             });
 
             let frame_index = state.as_ref().map(|state| state.frame_index).unwrap_or(0);
+            let mut replacement = None;
 
             let layout_id = self.interactivity.request_layout(
                 global_id,
@@ -409,7 +416,7 @@ impl Element for Img {
                             if let Some(fallback) = self.style.fallback.as_ref() {
                                 let mut element = fallback();
                                 replacement_id = Some(element.request_layout(window, cx));
-                                layout_state.replacement = Some(element);
+                                replacement = Some(element);
                             }
                             if let Some(state) = &mut state {
                                 state.started_loading = None;
@@ -423,7 +430,7 @@ impl Element for Img {
                                     {
                                         let mut element = loading();
                                         replacement_id = Some(element.request_layout(window, cx));
-                                        layout_state.replacement = Some(element);
+                                        replacement = Some(element);
                                     }
                                 } else {
                                     let current_view = window.current_view();
@@ -444,9 +451,7 @@ impl Element for Img {
                 },
             );
 
-            layout_state.frame_index = frame_index;
-
-            ((layout_id, layout_state), state)
+            ((layout_id, ImgLayoutState { layout_id, frame_index, replacement }), state)
         })
     }
 
@@ -467,6 +472,9 @@ impl Element for Img {
             window,
             cx,
             |_, _, hitbox, window, cx| {
+                if let Some(callback) = &self.prepaint_callback {
+                    callback(bounds, request_layout.layout_id, window);
+                }
                 if let Some(replacement) = &mut request_layout.replacement {
                     replacement.prepaint(window, cx);
                 }

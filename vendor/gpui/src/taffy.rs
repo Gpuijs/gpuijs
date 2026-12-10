@@ -392,7 +392,11 @@ impl TaffyLayoutEngine {
     /// content edges land rather than by subtracting independently rounded border/padding widths.
     pub fn parent_device_content_size(&self, id: LayoutId) -> Option<(f32, f32)> {
         let parent = self.taffy.parent(id.into())?;
-        let mut at = parent;
+        Some(self.device_content_size(parent.into()))
+    }
+
+    pub fn device_content_size(&self, id: LayoutId) -> (f32, f32) {
+        let mut at = id.into();
         let (mut x, mut y) = (0.0, 0.0);
         loop {
             let layout = self.taffy.unrounded_layout(at);
@@ -403,7 +407,7 @@ impl TaffyLayoutEngine {
                 None => break,
             }
         }
-        let layout = self.taffy.unrounded_layout(parent);
+        let layout = self.taffy.unrounded_layout(id.into());
         let edge = |outside: f32, inside: f32| (outside.round() - inside.round()).max(0.0);
         let width = edge(
             x + layout.size.width - layout.border.right - layout.padding.right,
@@ -413,7 +417,7 @@ impl TaffyLayoutEngine {
             y + layout.size.height - layout.border.bottom - layout.padding.bottom,
             y + layout.border.top + layout.padding.top,
         );
-        Some((width, height))
+        (width, height)
     }
 
     /// gpuijs patch: the node's size grown on each axis where it lets content overflow visibly

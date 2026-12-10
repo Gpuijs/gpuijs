@@ -4,8 +4,8 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, DefiniteLength, Div, IntoElement, ParentElement,
-    Pixels, ScrollHandle, Stateful, StyleRefinement, Styled, WeakEntity, Window, canvas, div,
+    AbsoluteLength, AnyElement, App, Bounds, DefiniteLength, Div, IntoElement, LayoutId,
+    ParentElement, Pixels, ScrollHandle, Stateful, StyleRefinement, Styled, WeakEntity, Window, canvas, div,
     point, px,
 };
 use serde::Serialize;
@@ -38,6 +38,13 @@ struct LayoutRect {
 enum ScrollSample {
     Plain(u64, f32, f32),
     Transformed(u64, f32, f32, [[f32; 2]; 2]),
+}
+
+struct BoxLayout {
+    padding_bounds: Bounds<Pixels>,
+    padding: [f32; 4],
+    border: [f32; 4],
+    device_content_size: Option<(f32, f32)>,
 }
 
 #[derive(Default)]
@@ -754,107 +761,152 @@ impl Root {
             );
             el = el.child(probe.absolute().top_0().left_0().size_full());
         }
-        let range_box = self.range_geometry.box_slot(id);
+        let shown = el.style();
+        let scrollable = own_scroll.is_some();
         let report = self.tree.get(id).props.measure;
-        if report || range_box.is_some() {
-            let frame = self.frame.get();
-            let scrolls = self.layout_scrolls(id);
-            let (bridge, measured, rects, scale) = (
-                self.bridge.clone(),
-                self.measured.clone(),
-                self.rects.clone(),
-                self.scale.clone(),
-            );
-            let shown = el.style();
-            let (_, border) = box_edges(shown);
-            let specified_padding = [
-                shown.padding.top,
-                shown.padding.right,
-                shown.padding.bottom,
-                shown.padding.left,
-            ];
-            // Whether each axis clips (`overflow` other than visible): JS's
-            // IntersectionObserver clips targets by ancestors that clip, per axis.
-            let clips = |v: Option<gpui::Overflow>| v.is_some_and(|v| v != gpui::Overflow::Visible);
-            let overflow = [clips(shown.overflow.x), clips(shown.overflow.y)];
-            let scrollable = own_scroll.is_some();
-            let scroll_behavior = if c.smooth_scroll { "smooth" } else { "auto" };
-            // A full-size absolute probe would contribute the padding box to a scroller's
-            // content, counting its padding twice. Read the scroller's own bounds from its
-            // handle, set during parent prepaint, and let the probe take up no space.
+        if let Some(report_layout) = self.box_layout_reporter(id, c, shown, own_scroll.clone()) {
+            let fallback_edges = box_edges(shown);
+            // A full-size probe would contribute the padding box to the scroller's content.
+            // Read the scroller's own bounds, and let the probe take up no space.
             let probe = canvas(
                 move |bounds, layout, window, _| {
-                    let (layout_padding, layout_border) = window
-                        .layout_parent_edges(layout)
-                        .unwrap_or((specified_padding.map(|l| reported_padding(l, 0.0)), border));
-                    let bounds = match &own_scroll {
+                    let (padding, border) = window.layout_parent_edges(layout).unwrap_or(fallback_edges);
+                    let padding_bounds = match &own_scroll {
                         Some(handle) => {
                             let view = handle.bounds().size;
                             let (width, height) = scrollbar::frame_size(
                                 (f32::from(view.width), f32::from(view.height)),
-                                layout_border,
+                                border,
                             );
-                            gpui::Bounds {
+                            Bounds {
                                 origin: bounds.origin - handle.offset(),
                                 size: gpui::size(px(width), px(height)),
                             }
                         }
                         None => bounds,
                     };
-                    let (o, s) = (bounds.origin, bounds.size);
-                    let [top, right, bottom, left] = layout_border;
-                    if let Some(slot) = &range_box {
-                        let border_box = gpui::Bounds {
-                            origin: point(o.x - px(left), o.y - px(top)),
-                            size: gpui::size(s.width + px(left + right), s.height + px(top + bottom)),
-                        };
-                        slot.set(Some(viewport_bounds(border_box, window.prepaint_transform())));
-                    }
-                    if !report {
-                        return;
-                    }
-                    measured.borrow_mut().insert(id, bounds);
-                    let padding: [f32; 4] = std::array::from_fn(|i| reported_padding(specified_padding[i], layout_padding[i]));
-                    let mut rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "layoutPadding": layout_padding, "layoutBorder": layout_border, "scale": scale.get(), "overflow": overflow });
-                    if let Some(transform) = window.prepaint_transform() {
-                        let [[a, b], [c, d]] = transform.rotation_scale;
-                        let [tx, ty] = transform.translation;
-                        rect["viewportTransform"] = json!([a, b, c, d, tx, ty]);
-                    }
-                    if let Some(handle) = &own_scroll {
-                        let max = handle.max_offset();
-                        rect["scrollMax"] = json!([f32::from(max.width), f32::from(max.height)]);
-                        rect["scrollBehavior"] = json!(scroll_behavior);
-                    }
-                    if let Some((width, height)) = window.layout_parent_device_content_size(layout) {
-                        rect["deviceContentWidth"] = json!(width);
-                        rect["deviceContentHeight"] = json!(height);
-                    }
-                    // Keep the offsets that were already baked into this rect. A synchronous
-                    // reply can arrive before the async scroll report for the same draw.
-                    rect["scrollAncestors"] = json!(scrolls.iter().map(|(id, handle)| {
-                        let offset = handle.offset();
-                        let (x, y) = (-f32::from(offset.x), -f32::from(offset.y));
-                        match handle.viewport_axes() {
-                            Some(axes) => ScrollSample::Transformed(*id, x, y, axes),
-                            None => ScrollSample::Plain(*id, x, y),
-                        }
-                    }).collect::<Vec<_>>());
-                    let mut rects = rects.borrow_mut();
-                    if let Some(rect) = rects.report(id, frame, rect) {
-                        bridge.event(id, "resize", json!({ "rect": rect }));
-                    }
+                    report_layout(BoxLayout {
+                        padding_bounds,
+                        padding,
+                        border,
+                        device_content_size: report.then(|| window.layout_parent_device_content_size(layout)).flatten(),
+                    }, window);
                 },
                 |_, _, _, _| {},
-            );
-            let probe = probe.absolute().top_0().left_0();
-            el = el.child(if scrollable {
-                probe.size_0()
-            } else {
-                probe.size_full()
-            });
+            ).absolute().top_0().left_0();
+            el = el.child(if scrollable { probe.size_0() } else { probe.size_full() });
         }
         el
+    }
+
+    pub(super) fn image_layout_probe(
+        &self, id: u64, c: &Computed, shown: &StyleRefinement,
+    ) -> Option<impl Fn(Bounds<Pixels>, LayoutId, &Window) + 'static + use<>> {
+        let report = self.box_layout_reporter(id, c, shown, None)?;
+        let fallback_edges = box_edges(shown);
+        let measure = self.tree.get(id).props.measure;
+        Some(move |bounds: Bounds<Pixels>, layout, window: &Window| {
+            let (padding, border) = window.layout_edges(layout).unwrap_or(fallback_edges);
+            let [top, right, bottom, left] = border.map(px);
+            // An image is a leaf: its own prepaint bounds are the border box.
+            let padding_bounds = Bounds {
+                origin: bounds.origin + point(left, top),
+                size: gpui::size(
+                    (bounds.size.width - left - right).max(px(0.0)),
+                    (bounds.size.height - top - bottom).max(px(0.0)),
+                ),
+            };
+            report(BoxLayout {
+                padding_bounds,
+                padding,
+                border,
+                device_content_size: measure.then(|| window.layout_device_content_size(layout)),
+            }, window);
+        })
+    }
+
+    fn box_layout_reporter(
+        &self, id: u64, c: &Computed, shown: &StyleRefinement, own_scroll: Option<ScrollHandle>,
+    ) -> Option<impl Fn(BoxLayout, &Window) + 'static + use<>> {
+        let range_box = self.range_geometry.box_slot(id);
+        let report = self.tree.get(id).props.measure;
+        if !report && range_box.is_none() {
+            return None;
+        }
+        let frame = self.frame.get();
+        let scrolls = self.layout_scrolls(id);
+        let (bridge, measured, rects, scale) = (
+            self.bridge.clone(),
+            self.measured.clone(),
+            self.rects.clone(),
+            self.scale.clone(),
+        );
+        let (_, border) = box_edges(shown);
+        let specified_padding = [
+            shown.padding.top,
+            shown.padding.right,
+            shown.padding.bottom,
+            shown.padding.left,
+        ];
+        // IntersectionObserver clips targets by ancestors whose overflow isn't visible.
+        let clips = |value: Option<gpui::Overflow>| value.is_some_and(|v| v != gpui::Overflow::Visible);
+        let overflow = [clips(shown.overflow.x), clips(shown.overflow.y)];
+        let scroll_behavior = if c.smooth_scroll { "smooth" } else { "auto" };
+        Some(move |layout: BoxLayout, window: &Window| {
+            let BoxLayout {
+                padding_bounds, padding: layout_padding, border: layout_border, device_content_size,
+            } = layout;
+            let [top, right, bottom, left] = layout_border.map(px);
+            let border_box = Bounds {
+                origin: padding_bounds.origin - point(left, top),
+                size: gpui::size(
+                    padding_bounds.size.width + left + right,
+                    padding_bounds.size.height + top + bottom,
+                ),
+            };
+            let transform = window.prepaint_transform();
+            if let Some(slot) = &range_box {
+                slot.set(Some(viewport_bounds(border_box, transform)));
+            }
+            if !report {
+                return;
+            }
+            measured.borrow_mut().insert(id, padding_bounds);
+            let padding: [f32; 4] = std::array::from_fn(|i| reported_padding(specified_padding[i], layout_padding[i]));
+            let mut rect = json!({
+                "x": f32::from(border_box.origin.x), "y": f32::from(border_box.origin.y),
+                "width": f32::from(border_box.size.width), "height": f32::from(border_box.size.height),
+                "padding": padding, "border": border, "layoutPadding": layout_padding,
+                "layoutBorder": layout_border, "scale": scale.get(), "overflow": overflow,
+            });
+            if let Some(transform) = transform {
+                let [[a, b], [c, d]] = transform.rotation_scale;
+                let [tx, ty] = transform.translation;
+                rect["viewportTransform"] = json!([a, b, c, d, tx, ty]);
+            }
+            if let Some(handle) = &own_scroll {
+                let max = handle.max_offset();
+                rect["scrollMax"] = json!([f32::from(max.width), f32::from(max.height)]);
+                rect["scrollBehavior"] = json!(scroll_behavior);
+            }
+            if let Some((width, height)) = device_content_size {
+                rect["deviceContentWidth"] = json!(width);
+                rect["deviceContentHeight"] = json!(height);
+            }
+            // A synchronous reply can arrive before the scroll report from this draw.
+            rect["scrollAncestors"] = json!(scrolls.iter().map(|(id, handle)| {
+                let offset = handle.offset();
+                let (x, y) = (-f32::from(offset.x), -f32::from(offset.y));
+                match handle.viewport_axes() {
+                    Some(axes) => ScrollSample::Transformed(*id, x, y, axes),
+                    None => ScrollSample::Plain(*id, x, y),
+                }
+            }).collect::<Vec<_>>());
+            let mut rects = rects.borrow_mut();
+            if let Some(rect) = rects.report(id, frame, rect) {
+                bridge.event(id, "resize", json!({ "rect": rect }));
+            }
+        })
     }
 }
 

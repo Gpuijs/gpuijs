@@ -100,18 +100,22 @@ impl Root {
             return Some(self.table(id, c));
         }
         if node.tag == "img" {
-            let Some(src) = &node.props.src else {
-                return None;
-            };
-            // shortcut: local file paths and data: URLs only; URLs need an http client registered with gpui.
-            let file = file_url_path(src).unwrap_or_else(|| PathBuf::from(src));
-            let mut source = data_image(src).map_or_else(|| file.into(), ImageSource::from);
-            if let Some(points) = &c.clip_polygon {
-                match clipped_svg_image(src, points) {
-                    Some(clipped) => source = clipped,
-                    None => warn_once("clip-path on an image that is not SVG"),
+            let source = match node.props.src.as_deref().filter(|src| !src.is_empty()) {
+                Some(src) => {
+                    // Local files and data URLs. Remote URLs need an HTTP client in gpui.
+                    let file = file_url_path(src).unwrap_or_else(|| PathBuf::from(src));
+                    let mut source = data_image(src).map_or_else(|| file.into(), ImageSource::from);
+                    if let Some(points) = &c.clip_polygon {
+                        match clipped_svg_image(src, points) {
+                            Some(clipped) => source = clipped,
+                            None => warn_once("clip-path on an image that is not SVG"),
+                        }
+                    }
+                    source
                 }
-            }
+                // An image with no source can still have a CSS box.
+                None => ImageSource::from(|_: &mut gpui::Window, _: &mut gpui::App| None),
+            };
             let mut image = img(source)
                 .object_fit(c.image.fit)
                 .object_position(point(c.image.at.0, c.image.at.1));
@@ -135,6 +139,9 @@ impl Root {
                 && parent.base.overflow.x == Some(gpui::Overflow::Hidden)
             {
                 image.style().corner_radii = parent.base.corner_radii.clone();
+            }
+            if let Some(report) = self.image_layout_probe(id, c, image.style()) {
+                image = image.on_prepaint(report);
             }
             return Some(image.into_any_element());
         }
