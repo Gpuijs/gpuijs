@@ -131,6 +131,18 @@ export function createRendererDefaults({
     if (copy !== "window" || prevented || (msg.key != null && editKeydown({ ...msg, key: msg.key }))) return;
     const sig0 = msg.key + (msg.shiftKey ? "+shift" : "");
     if (performance.now() - (suppressedKeys.get(sig0) ?? -1000) < 100) return;
+    const menuKey = msg.key === "ContextMenu" || (msg.key === "F10" && msg.shiftKey);
+    if (menuKey && !msg.repeat && !msg.ctrlKey && !msg.metaKey && !msg.altKey) {
+      const target = state.focused && instances.has(state.focused.hid) ? state.focused : body;
+      const { left, bottom } = target.getBoundingClientRect();
+      const fields = { ...msg, button: 0, buttons: 0, detail: 0, clientX: left, clientY: bottom };
+      const dom = newDomEvent("contextmenu", target, fields, true);
+      captureOutside(dom);
+      const event = fire(target, "contextmenu", fields, dom.defaultPrevented);
+      if (event.defaultPrevented) dom.preventDefault();
+      if (!event.isPropagationStopped()) bubbleDomEvent(dom, target);
+      return;
+    }
     // Enter or Space presses the focused summary, button or link: its click handlers run, then
     // the click's default actions (a summary toggles its details), exactly as a mouse click's.
     if ((msg.key === "Enter" || msg.key === " ") && state.focused && instances.has(state.focused.hid)) {

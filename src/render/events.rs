@@ -251,6 +251,11 @@ pub(super) fn wheel_answer(pending: &mut VecDeque<WheelPending>, seq: u64, preve
 
 /// gpui's key name -> the DOM's `KeyboardEvent.key`.
 pub(super) fn dom_key(key: &str, typed: Option<&str>) -> String {
+    if let Some(number) = key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
+        && (1..=24).contains(&number)
+    {
+        return format!("F{number}");
+    }
     let named = match key {
         "escape" => "Escape",
         "enter" => "Enter",
@@ -266,6 +271,7 @@ pub(super) fn dom_key(key: &str, typed: Option<&str>) -> String {
         "end" => "End",
         "pageup" => "PageUp",
         "pagedown" => "PageDown",
+        "menu" | "contextmenu" => "ContextMenu",
         _ => return typed.filter(|t| !t.is_empty()).unwrap_or(key).to_owned(),
     };
     named.to_owned()

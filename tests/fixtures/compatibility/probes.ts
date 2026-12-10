@@ -1071,6 +1071,59 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         target.remove();
       }
     } }] : []),
+    ...(socket ? [{ name: "DOM · Native keyboard opens context menus at the focused element", async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const button = document.createElement("button");
+      button.style.cssText = "position:fixed;left:26px;top:84px;width:70px;height:60px;z-index:30";
+      const field = document.createElement("input");
+      field.style.cssText = "position:fixed;left:120px;top:84px;width:70px;height:26px;z-index:30";
+      document.body.append(button, field);
+      const keys: string[] = [];
+      const menus: [boolean, number, number, number][] = [];
+      button.addEventListener("keydown", event => {
+        keys.push(event.key);
+        if (keys.length === 5) event.preventDefault();
+      });
+      button.addEventListener("contextmenu", event => {
+        menus.push([event.target === button, event.clientX, event.clientY, event.buttons]);
+      });
+      try {
+        const { left, bottom } = button.getBoundingClientRect();
+        button.focus();
+        equal(document.activeElement === button, true);
+        await untilFrame(signal);
+        const key = async (text: string, shift = false) => {
+          const input = { kind: "key", text, modifiers: { shift } };
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 700);
+          equal(reply.injected, true);
+        };
+        await key("f3");
+        await key("f10");
+        await key("f10", true);
+        await key("menu");
+        await key("f10", true);
+        await untilFrame(signal);
+        await untilFrame(signal);
+        equal(keys, ["F3", "F10", "F10", "ContextMenu", "F10"]);
+        equal(menus, [[true, left, bottom, 0], [true, left, bottom, 0]]);
+        const fieldMenus: EventTarget[] = [];
+        field.addEventListener("contextmenu", event => {
+          if (event.target) fieldMenus.push(event.target);
+        });
+        field.focus();
+        equal(document.activeElement === field, true);
+        await untilFrame(signal);
+        await key("menu");
+        await untilFrame(signal);
+        await untilFrame(signal);
+        equal(fieldMenus.length, 1);
+        equal(fieldMenus[0] === field, true);
+      } finally {
+        button.remove();
+        field.remove();
+        bench.close();
+      }
+    } }] : []),
     { name: "Layout · Hit testing excludes the edge outside the viewport", run() {
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
       equal(document.elementFromPoint(1, innerHeight) === null, true);
