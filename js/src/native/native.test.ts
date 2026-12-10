@@ -1,14 +1,15 @@
+import { isFrame, requestId, requireFrame } from "../../test-validation.ts";
+import type { AppFrame } from "../protocol/messages.ts";
 import {
   nextTurn as tick,
   type TestEvent,
-  type CapturedFrame,
   attachTestHost as attachHost,
   reportHostEvent as hostEvent,
 } from "../../test-fixtures.ts";
 import { expect, test } from "bun:test";
 import { ClipboardItem, Menu, MenuItem, Window, app, argvUrls, clipboard, dialog, wire } from "./native.ts";
 
-const sent: CapturedFrame[] = [];
+const sent: AppFrame[] = [];
 const hostCalls: unknown[] = [];
 let started = false;
 let connects = 0;
@@ -58,7 +59,7 @@ test("clicks run `click`; checkboxes toggle and radio items take their group's c
   ]);
   Menu.setApplicationMenu(menu);
   await tick();
-  const [view] = sent.findLast((m) => m.t === "menu")!.items!;
+  const [view] = requireFrame(sent.findLast(isFrame("menu")), "menu").items;
   const [grid, , small, large] = view.submenu!;
 
   hostEvent({ t: "event", type: "menu", item: grid.id });
@@ -68,7 +69,7 @@ test("clicks run `click`; checkboxes toggle and radio items take their group's c
   expect([items[2].checked, items[3].checked]).toEqual([false, true]);
   // The change goes back to the host, as Electron's live items do.
   await tick();
-  const resent = sent.findLast((m) => m.t === "menu")!.items![0]!.submenu;
+  const resent = requireFrame(sent.findLast(isFrame("menu")), "menu").items[0]!.submenu;
   expect(resent!.map((i) => i.checked)).toEqual([true, false, false, true]);
   expect(small.id).toBe(resent![2].id);
 });
@@ -79,7 +80,7 @@ test("dialogs resolve with the host's answer; window state follows its events", 
   const req = sent.at(-1);
   expect(req).toMatchObject({ t: "dialog", kind: "open", options: { properties: ["openFile", "multiSelections"] } });
   // The host stamps its window on the event; it must not leak into the dialog's answer.
-  hostEvent({ t: "event", type: "dialog", id: 0, req: req!.req, window: 1, canceled: false, filePaths: ["/tmp/a"] });
+  hostEvent({ t: "event", type: "dialog", id: 0, req: requestId(req), window: 1, canceled: false, filePaths: ["/tmp/a"] });
   expect(await answer).toEqual({ canceled: false, filePaths: ["/tmp/a"] });
 
   const seen: unknown[] = [];
@@ -113,7 +114,7 @@ test("dialogs pass Electron's options through verbatim, with or without a window
       filters: [{ name: "Markdown", extensions: ["md"] }],
     },
   });
-  hostEvent({ t: "event", type: "dialog", id: 0, req: sent.at(-1)!.req, canceled: true, filePaths: [] });
+  hostEvent({ t: "event", type: "dialog", id: 0, req: requestId(sent.at(-1)), canceled: true, filePaths: [] });
   expect(await opened).toEqual({ canceled: true, filePaths: [] });
 
   const saved = dialog.showSaveDialog(win, {
@@ -128,7 +129,7 @@ test("dialogs pass Electron's options through verbatim, with or without a window
     window: win.id,
     options: { defaultPath: "notes.md", buttonLabel: "Save", title: "Save note" },
   });
-  hostEvent({ t: "event", type: "dialog", id: 0, req: sent.at(-1)!.req, canceled: false, filePath: "/tmp/notes.md" });
+  hostEvent({ t: "event", type: "dialog", id: 0, req: requestId(sent.at(-1)), canceled: false, filePath: "/tmp/notes.md" });
   expect(await saved).toEqual({ canceled: false, filePath: "/tmp/notes.md" });
 });
 
@@ -149,7 +150,7 @@ test("showMessageBox carries defaultId/cancelId to the host; showErrorBox is an 
     window: win.id,
     options: { type: "warning", message: "Delete this note?", buttons: ["Delete", "Cancel"], defaultId: 1, cancelId: 1, title: "Notes" },
   });
-  hostEvent({ t: "event", type: "dialog", id: 0, req: sent.at(-1)!.req, response: 1, checkboxChecked: false });
+  hostEvent({ t: "event", type: "dialog", id: 0, req: requestId(sent.at(-1)), response: 1, checkboxChecked: false });
   expect(await answer).toEqual({ response: 1, checkboxChecked: false });
 
   const errored = dialog.showErrorBox("Save failed", "The disk is full.");
@@ -160,7 +161,7 @@ test("showMessageBox carries defaultId/cancelId to the host; showErrorBox is an 
     options: { title: "Save failed", message: "The disk is full." },
   });
   // Displayed (a window prompt, the macOS alert, or a spawned zenity/kdialog): no `error`, resolves.
-  hostEvent({ t: "event", type: "dialog", id: 0, req: sent.at(-1)!.req, response: 0, checkboxChecked: false });
+  hostEvent({ t: "event", type: "dialog", id: 0, req: requestId(sent.at(-1)), response: 0, checkboxChecked: false });
   expect(await errored).toBeUndefined();
 
   // Nothing could be shown (windowless Linux/Windows with no zenity/kdialog: the host wrote the
@@ -170,7 +171,7 @@ test("showMessageBox carries defaultId/cancelId to the host; showErrorBox is an 
     t: "event",
     type: "dialog",
     id: 0,
-    req: sent.at(-1)!.req,
+    req: requestId(sent.at(-1)),
     error: "showErrorBox could not be displayed: no open window, and no zenity or kdialog found to show it on; the error was written to stderr instead",
   });
   await expect(unshown).rejects.toThrow("could not be displayed");
@@ -221,17 +222,17 @@ test("app paths, dock calls and popup coordinates use Electron-shaped arguments"
 test("clipboard writes and reads text through the host; items keep an HTML form while the text is theirs", async () => {
   const write = clipboard.writeText("hello");
   expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "hello", window: 0 });
-  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1)!.req });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)) });
   await expect(write).resolves.toBeUndefined();
 
   const read = clipboard.readText();
   expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "read", window: 0 });
-  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1)!.req, text: "hello" });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)), text: "hello" });
   expect(await read).toBe("hello");
 
   // Nothing readable on the clipboard reads as empty text, as in a browser.
   const empty = clipboard.readText();
-  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1)!.req, text: null });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)), text: null });
   expect(await empty).toBe("");
 
   const item = new ClipboardItem({ "text/plain": new Blob(["plain"], { type: "text/plain" }), "text/html": "<b>plain</b>" });
@@ -239,11 +240,11 @@ test("clipboard writes and reads text through the host; items keep an HTML form 
   const writing = clipboard.write([item]);
   await tick();
   expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "plain", window: 0 });
-  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1)!.req });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)) });
   await writing;
 
   const reading = clipboard.read();
-  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1)!.req, text: "plain" });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)), text: "plain" });
   const [back] = await reading;
   expect(back).toBeInstanceOf(ClipboardItem);
   expect(back.types).toEqual(["text/plain", "text/html"]);
@@ -252,38 +253,38 @@ test("clipboard writes and reads text through the host; items keep an HTML form 
 
   // Once the system text is someone else's, the remembered HTML no longer rides along.
   const reread = clipboard.read();
-  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1)!.req, text: "theirs" });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)), text: "theirs" });
   expect((await reread)[0].types).toEqual(["text/plain"]);
 
   const failed = clipboard.readText();
-  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1)!.req, error: "denied" });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)), error: "denied" });
   await expect(failed).rejects.toMatchObject({ name: "NotAllowedError", message: "denied" });
 });
 
 test("clipboard.write with only unsupported types rejects without touching the clipboard; a refused host write rejects too", async () => {
-  const writesBefore = sent.filter((m) => m.t === "clipboard" && m.op === "write").length;
+  const writesBefore = sent.filter((m) => m.t === "clipboard" && "op" in m && m.op === "write").length;
   const imageOnly = new ClipboardItem({ "image/png": new Blob(["png"], { type: "image/png" }) });
   await expect(clipboard.write([imageOnly])).rejects.toMatchObject({ name: "NotAllowedError" });
-  expect(sent.filter((m) => m.t === "clipboard" && m.op === "write").length).toBe(writesBefore);
+  expect(sent.filter((m) => m.t === "clipboard" && "op" in m && m.op === "write").length).toBe(writesBefore);
 
   // The host answering `error` (e.g. a dropped Wayland write) makes the write reject.
   const refused = clipboard.writeText("hello");
   expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "hello", window: 0 });
-  hostEvent({ t: "event", type: "clipboard", req: sent.at(-1)!.req, error: "writing to the clipboard failed" });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)), error: "writing to the clipboard failed" });
   await expect(refused).rejects.toMatchObject({ name: "NotAllowedError", message: "writing to the clipboard failed" });
 });
 
 test("setAsDefaultProtocolClient asks the host to register and resolves from its answer", async () => {
   const registering = app.setAsDefaultProtocolClient("MyApp");
   expect(sent.at(-1)).toMatchObject({ t: "protocol", op: "register", scheme: "MyApp", path: null, args: [], window: 0 });
-  expect(sent.at(-1)!.appName).toEqual(expect.any(String));
-  hostEvent({ t: "event", type: "protocol", req: sent.at(-1)!.req, ok: true });
+  expect(requireFrame(sent.at(-1), "protocol").appName).toEqual(expect.any(String));
+  hostEvent({ t: "event", type: "protocol", req: requestId(sent.at(-1)), ok: true });
   await expect(registering).resolves.toBe(true);
 
   // Electron's executable override rides along; a refused host answer resolves false.
   const refused = app.setAsDefaultProtocolClient("myapp", "/opt/fixture", ["--flag"]);
   expect(sent.at(-1)).toMatchObject({ t: "protocol", scheme: "myapp", path: "/opt/fixture", args: ["--flag"] });
-  hostEvent({ t: "event", type: "protocol", req: sent.at(-1)!.req, ok: false, error: "no xdg-mime" });
+  hostEvent({ t: "event", type: "protocol", req: requestId(sent.at(-1)), ok: false, error: "no xdg-mime" });
   await expect(refused).resolves.toBe(false);
 });
 

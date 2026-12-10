@@ -1,11 +1,11 @@
+import { isOp, lastSetProps, opsOf } from "../../test-validation.ts";
+import type { AppFrame } from "../protocol/messages.ts";
 import {
   waitForRender as tick,
   captureRender as setup,
   testListener,
   type TestEvent,
-  type CapturedFrame,
   h,
-  opsOf,
 } from "../../test-fixtures.ts";
 import type { HostElement } from "./host-node.ts";
 import type { RendererReport } from "./renderer.ts";
@@ -94,7 +94,8 @@ test("draggable is a reflected property and wires press/move/release to the host
   src.draggable = true;
   expect(src.getAttribute("draggable")).toBe("true");
 
-  const eventsOf = (el: HostElement) => opsOf(sent).find((op) => op.el?.[0] === el.hid)?.el?.[2].events ?? opsOf(sent).filter((op) => op.set?.[0] === el.hid).at(-1)?.set?.[1].events;
+  const eventsOf = (el: HostElement) => opsOf(sent).filter(isOp("el")).find(({ el: [id] }) => id === el.hid)?.el[2].events
+    ?? lastSetProps(opsOf(sent), el.hid)?.events;
   await tick();
   expect(eventsOf(src)).toEqual(expect.arrayContaining(["mousedown", "mousemove", "mouseup"]));
   expect(eventsOf(zone)).toEqual(expect.arrayContaining(["mousemove", "mouseup"]));
@@ -318,8 +319,8 @@ test("DOM drag listeners (Vue/Solid style) drive a drag", async () => {
 });
 
 test("the drag cursor sheet follows the negotiated effect and is removed after", async () => {
-  const styleSent: Parameters<Parameters<typeof createHead>[0]>[0][] = [];
-  const sent: CapturedFrame[] = [];
+  const styleSent: AppFrame[] = [];
+  const sent: AppFrame[] = [];
   const r = createRenderer((msg) => sent.push(msg), createHead((msg) => styleSent.push(msg)));
   let src!: HostElement, zone!: HostElement;
   r.render(

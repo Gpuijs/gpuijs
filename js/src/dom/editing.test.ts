@@ -1,3 +1,4 @@
+import { hostId, isFrame } from "../../test-validation.ts";
 import {
   waitForRender as tick,
   testListener,
@@ -151,7 +152,8 @@ test("the host gets the caret and selected text of the focused editing host", as
   event("caret", { node: text(0).hid, offset: 1 });
   event("caret", { node: text(0).hid, offset: 4, extend: true });
   await tick();
-  expect<unknown>(sent.filter((m) => m.t === "selection").at(-1)).toEqual({ t: "selection", host: root.hid, caret: [text(0).hid, 4], ranges: [[text(0).hid, 1, 4]] });
+  const textId = hostId(text(0));
+  expect(sent.findLast(isFrame("selection"))).toEqual({ t: "selection", host: hostId(root), caret: [textId, 4], ranges: [[textId, 1, 4]] });
   root.blur();
   await tick();
   expect(sent.at(-1)).toMatchObject({ t: "selection", host: null, caret: null });

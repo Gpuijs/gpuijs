@@ -1,14 +1,15 @@
+import { requestId, requireFrame } from "../../test-validation.ts";
+import type { AppFrame } from "../protocol/messages.ts";
 import {
   nextTurn as tick,
   testListener,
-  type CapturedFrame,
   attachTestHost as attachHost,
   reportHostEvent as hostEvent,
 } from "../../test-fixtures.ts";
 import { expect, test } from "bun:test";
 import { Notification, Window } from "./native.ts";
 
-const sent: CapturedFrame[] = [];
+const sent: AppFrame[] = [];
 // The window whose scope the next Notification is constructed in (`null` = outside any
 // scope); index.js supplies this from its renderer AsyncLocalStorage (`scopedWindow`).
 let scopedWindowId: number | null = null;
@@ -20,10 +21,13 @@ attachHost({
   scopedWindow: () => scopedWindowId,
 });
 // The host's answer to a `show`, as it arrives on the event socket (dialog pattern).
-const shown = (msg: CapturedFrame | undefined, nativeId = 42) =>
-  hostEvent({ t: "event", id: 0, window: 1, type: "notification", req: msg!.req, nid: msg!.nid, nativeId });
-const failed = (msg: CapturedFrame | undefined, error = "no session bus") =>
-  hostEvent({ t: "event", id: 0, window: 1, type: "notification", req: msg!.req, nid: msg!.nid, error });
+function answerShow(frame: AppFrame | undefined, result: { nativeId: number } | { error: string }) {
+  const request = requireFrame(frame, "notification");
+  hostEvent({ window: 1, type: "notification", req: requestId(request), nid: request.nid, ...result });
+}
+
+const shown = (frame: AppFrame | undefined, nativeId = 42) => answerShow(frame, { nativeId });
+const failed = (frame: AppFrame | undefined, error = "no session bus") => answerShow(frame, { error });
 
 test("permission is always granted and requestPermission resolves it", async () => {
   expect(Notification.permission).toBe("granted");
@@ -50,7 +54,7 @@ test("constructing shows through a notification request and fires `show` on the 
     silent: true,
   });
   expect(typeof req!.window).toBe("number"); // the focused window, when one is open
-  expect(req!.data).toBeUndefined();
+  expect(req).not.toHaveProperty("data");
   n.onclick = () => events.push("onclick");
   n.addEventListener("show", () => events.push("show"));
   n.onshow = () => events.push("onshow");

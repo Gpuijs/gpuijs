@@ -1,4 +1,4 @@
-import type { LayoutRect } from "../protocol/messages.ts";
+import { requireHostBox } from "../../test-validation.ts";
 import type { HostElement } from "./host-node.ts";
 import type { RendererReport } from "./renderer.ts";
 import { expect, test } from "bun:test";
@@ -28,16 +28,11 @@ const fromHost = async (msg: RendererReport) => {
   await new Promise((r) => setTimeout(r, 20));
 };
 
-// These globals point at gpuijs host objects during the subprocess checks.
-type HostBox = { hid: number; rect?: Partial<LayoutRect>; parent?: HTMLElement };
-function hostBox<T extends HTMLElement>(node: T): T & HostBox {
-  return node as T & HostBox;
-}
-
 const checks = {
   "documentElement styles the real root node": () => {
     document.documentElement.style.setProperty("zoom", "1.5");
-    return document.documentElement.style === (document.body.parentNode as HTMLElement).style && (document.body.parentNode as HTMLElement).style.getPropertyValue("zoom") === "1.5";
+    const root = document.body.parentNode;
+    return root instanceof HTMLElement && document.documentElement.style === root.style && root.style.getPropertyValue("zoom") === "1.5";
   },
   "document.querySelector finds body content": () => {
     const d = document.createElement("div");
@@ -158,17 +153,17 @@ const checks = {
   "IntersectionObserver clips by nested overflow containers and crosses thresholds": async () => {
     const outer = document.createElement("div"), mid = document.createElement("div"), target = document.createElement("div");
     outer.appendChild(mid); mid.appendChild(target); document.body.appendChild(outer);
-    hostBox(outer).rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
-    hostBox(mid).rect = { x: 0, y: 0, width: 400, height: 400, overflow: [true, true] };
-    hostBox(target).rect = { x: 50, y: 50, width: 100, height: 100 };
+    requireHostBox(outer).rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
+    requireHostBox(mid).rect = { x: 0, y: 0, width: 400, height: 400, overflow: [true, true] };
+    requireHostBox(target).rect = { x: 50, y: 50, width: 100, height: 100 };
     const seen: unknown[] = [];
     const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, Math.round(e.intersectionRatio * 100) / 100, e.intersectionRect.width, e.rootBounds!.width])), { threshold: [0, 0.5, 1] });
     io.observe(target);
     await new Promise((r) => setTimeout(r, 10));
     const initial = JSON.stringify(seen);
-    hostBox(target).rect = { x: 0, y: 0, width: 100, height: 100 };
+    requireHostBox(target).rect = { x: 0, y: 0, width: 100, height: 100 };
     await fromHost({ type: "frame" });
-    hostBox(target).rect = { x: 200, y: 200, width: 100, height: 100 };
+    requireHostBox(target).rect = { x: 200, y: 200, width: 100, height: 100 };
     await fromHost({ type: "frame" });
     io.disconnect();
     return initial === "[[true,0.25,50,1024]]" && JSON.stringify(seen) === "[[true,0.25,50,1024],[true,1,100,1024],[false,0,0,1024]]";
@@ -176,8 +171,8 @@ const checks = {
   "IntersectionObserver scroll root, rootMargin and validation": async () => {
     const root = document.createElement("div"), target = document.createElement("div");
     root.appendChild(target); document.body.appendChild(root);
-    hostBox(root).rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
-    hostBox(target).rect = { x: 150, y: 0, width: 50, height: 50 };
+    requireHostBox(root).rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
+    requireHostBox(target).rect = { x: 150, y: 0, width: 50, height: 50 };
     const seen: unknown[] = [], plain: unknown[] = [];
     const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio, e.rootBounds!.width, e.rootBounds!.x])), { root, rootMargin: "0px 60px" });
     const io2 = new IntersectionObserver((es) => plain.push(...es.map((e) => e.isIntersecting)), { root });
@@ -194,13 +189,13 @@ const checks = {
     // viewport-sized scroll container) must not clip targets to the unexpanded
     // viewport before the margin-expanded root bounds are tested, or a target just
     // below the fold never intersects early.
-    const htmlEl = hostBox(document.body).parent!;
-    const prev = hostBox(htmlEl).rect;
-    hostBox(htmlEl).rect = { x: 0, y: 0, width: 1024, height: 768, overflow: [true, true] };
+    const root = requireHostBox(document.body.parentNode);
+    const prev = root.rect;
+    root.rect = { x: 0, y: 0, width: 1024, height: 768, overflow: [true, true] };
     try {
       const target = document.createElement("div");
       document.body.appendChild(target);
-      hostBox(target).rect = { x: 0, y: 800, width: 100, height: 50 };
+      requireHostBox(target).rect = { x: 0, y: 800, width: 100, height: 50 };
       const seen: unknown[] = [];
       const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio, e.rootBounds!.height])), { rootMargin: "100px 0px" });
       io.observe(target);
@@ -208,8 +203,8 @@ const checks = {
       io.disconnect();
       return JSON.stringify(seen) === "[[true,1,968]]";
     } finally {
-      if (prev === undefined) delete hostBox(htmlEl).rect;
-      else hostBox(htmlEl).rect = prev;
+      if (prev === undefined) delete root.rect;
+      else root.rect = prev;
     }
   },
   "IntersectionObserver hidden targets do not force layout every frame": async () => {
@@ -230,7 +225,7 @@ const checks = {
     const hiddenOk = afterObserve === 0 && afterFrames === 0 && JSON.stringify(seen) === "[[false,0]]";
     // Becoming visible again is picked up from the host's resize report.
     target.style.display = "";
-    await fromHost({ id: hostBox(target).hid, type: "resize", rect: { x: 10, y: 10, width: 50, height: 50 } });
+    await fromHost({ id: requireHostBox(target).hid, type: "resize", rect: { x: 10, y: 10, width: 50, height: 50 } });
     io.disconnect();
     return hiddenOk && JSON.stringify(seen) === "[[false,0],[true,1]]";
   },
@@ -291,8 +286,8 @@ const checks = {
     const heard: unknown[] = [];
     addEventListener("scroll", () => heard.push(["window", scrollY]));
     d.addEventListener("scroll", (e) => heard.push(["el", (e.target as HTMLElement).scrollTop, e.bubbles]));
-    await fromHost({ id: hostBox(d).hid, type: "scroll", scrollLeft: 0, scrollTop: 0, init: true });
-    await fromHost({ id: hostBox(d).hid, type: "scroll", scrollLeft: 0, scrollTop: 30 });
+    await fromHost({ id: requireHostBox(d).hid, type: "scroll", scrollLeft: 0, scrollTop: 0, init: true });
+    await fromHost({ id: requireHostBox(d).hid, type: "scroll", scrollLeft: 0, scrollTop: 30 });
     await fromHost({ id: 0, type: "scroll", scrollLeft: 0, scrollTop: 120 });
     return JSON.stringify(heard) === '[["el",30,false],["window",120]]' && document.scrollingElement!.scrollTop === 120;
   },
@@ -349,11 +344,11 @@ const checks = {
     d.addEventListener("keydown", (e) => seen.push([e instanceof KeyboardEvent, e.code, e.keyCode, e.which, e.getModifierState("Shift"), e.repeat]));
     d.addEventListener("keyup", (e) => seen.push(["up", e instanceof KeyboardEvent, e.key, e.repeat]));
     d.addEventListener("wheel", (e) => seen.push([e instanceof WheelEvent, e.deltaX, e.deltaY, e.deltaMode]));
-    await fromHost({ id: hostBox(d).hid, type: "mousedown", clientX: 8, clientY: 9 });
-    await fromHost({ id: hostBox(d).hid, type: "mousemove", clientX: 10, clientY: 11 });
-    await fromHost({ id: hostBox(d).hid, type: "keydown", key: "a", shiftKey: true });
-    await fromHost({ id: hostBox(d).hid, type: "keyup", key: "a", shiftKey: true });
-    await fromHost({ id: hostBox(d).hid, type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 });
+    await fromHost({ id: requireHostBox(d).hid, type: "mousedown", clientX: 8, clientY: 9 });
+    await fromHost({ id: requireHostBox(d).hid, type: "mousemove", clientX: 10, clientY: 11 });
+    await fromHost({ id: requireHostBox(d).hid, type: "keydown", key: "a", shiftKey: true });
+    await fromHost({ id: requireHostBox(d).hid, type: "keyup", key: "a", shiftKey: true });
+    await fromHost({ id: requireHostBox(d).hid, type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 });
     return JSON.stringify(seen) === JSON.stringify([[true, 1, 0.5, 8, 1], ["move", 0.5, 1], [true, "KeyA", 65, 65, true, false], ["up", true, "a", false], [true, -2, 3, 1]]);
   },
 };
