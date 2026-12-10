@@ -97,7 +97,7 @@ Adding a DOM listener for one of the pointer types (or `keydown`) on a host node
 
 ### Pointer capture
 
-`el.setPointerCapture()`, `releasePointerCapture()` and `hasPointerCapture()` work. While a node holds capture, pointer moves and the release go to it wherever the pointer is. `hasPointerCapture()` changes immediately; `gotpointercapture` and `lostpointercapture` are dispatched when the pending capture change is processed before the next pointer event. Capture ends after explicit release, the final pointer release, or removal of the capturing node. Drag handles, sliders and drawers (vaul) rely on this.
+`el.setPointerCapture()`, `releasePointerCapture()` and `hasPointerCapture()` work. While a node holds capture, pointer moves and the release go to it wherever the pointer is. `hasPointerCapture()` changes immediately; `gotpointercapture` and `lostpointercapture` are dispatched when the pending capture change is processed before the next pointer event. Capture ends after explicit release, the final pointer release, or removal of the capturing node; removal defers `lostpointercapture` to `document` before the next pointer event. Drag handles, sliders and drawers (vaul) rely on this.
 
 ### Drag and drop
 

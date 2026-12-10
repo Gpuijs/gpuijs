@@ -30,7 +30,7 @@ export function createRendererDomEvents(body: HostElement) {
     propagate(event, target);
     return event;
   }
-  function newDomEvent(type: string, target: HostElement, msg: EventFields, bubbles: boolean) {
+  function newDomEvent(type: string, target: HostElement, msg: EventFields, bubbles: boolean, cancelable = true) {
     const pressed = msg.buttons ?? pressButtons[type];
     if (pressed != null && msg.key == null && !type.endsWith("pointercapture")) buttons = pressed;
     const { clientX = 0, clientY = 0, detail } = msg;
@@ -46,13 +46,15 @@ export function createRendererDomEvents(body: HostElement) {
     const { animationName, elapsedTime, propertyName } = msg;
     const pointer = type.startsWith("pointer") || type.endsWith("pointercapture");
     const init = { button, buttons: msg.buttons ?? buttons, detail: pointer ? 0 : detail, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...(msg.clipboardData ? { clipboardData: msg.clipboardData } : {}) };
-    const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
+    const event = makeDomEvent(type, { bubbles, cancelable }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
     // `composedPath()[0]`.
-    const path: HostElement[] = [];
+    const path: object[] = [];
     for (let n: HostElement | null = target; n; n = n.parent) path.push(n);
-    Object.defineProperty(event, "composedPath", { value: () => [...path, globalThis.document, globalThis].filter(Boolean) });
+    if (globalThis.document && !path.includes(globalThis.document)) path.push(globalThis.document);
+    if (!path.includes(globalThis)) path.push(globalThis);
+    Object.defineProperty(event, "composedPath", { value: () => [...path] });
     return event;
   }
   // The target's and its ancestors' listeners, then (if it bubbles) `document`'s and `window`'s.

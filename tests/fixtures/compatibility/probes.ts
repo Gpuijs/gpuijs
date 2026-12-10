@@ -1118,15 +1118,26 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         await inject("mousedown");
         equal(target.hasPointerCapture(1), true);
         await inject("move", 40, 100, "left");
+        let lostAtDocument = false;
+        document.addEventListener("lostpointercapture", event => {
+          lostAtDocument = event.target === document;
+          record(event as PointerEvent);
+        }, { once: true });
         target.remove();
         equal(target.hasPointerCapture(1), false);
+        const beforeRemovalLoss = received.splice(0);
+        equal(lostAtDocument, false);
+        await inject("move", 40, 100, "left");
+        equal(lostAtDocument, true);
         const removed = received.splice(0);
-        const actual = { implicit, outside, explicit, removed };
+        await inject("mouseup");
+        const actual = { implicit, outside, explicit, beforeRemovalLoss, removed };
         const expected = {
           implicit: [["pointerdown", 0, 1], ["got", 0, 0], ["pointerup", 0, 0], ["lost", 0, 0]],
           outside: [["pointerdown", 0, 1], ["got", 0, 0], ["lost", 0, 0]],
           explicit: [["pointerdown", 0, 1], ["got", 0, 1], ["lost", 0, 0], ["pointerup", 0, 0]],
-          removed: [["pointerdown", 0, 1], ["got", 0, 1], ["lost", 0, 1]],
+          beforeRemovalLoss: [["pointerdown", 0, 1], ["got", 0, 1]],
+          removed: [["lost", 0, 1]],
         };
         if (!Bun.deepEquals(actual, expected, true)) {
           throw new Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);

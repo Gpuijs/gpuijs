@@ -35,6 +35,11 @@ const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSett
 const FIELDS = new Set(["input", "textarea", "select"]);
 const POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
 
+// The effective capture target moves to the document when its element is disconnected, so the
+// deferred `lostpointercapture` still has somewhere live to go (WPT's disconnected-node case).
+const DOCUMENT_CAPTURE = Symbol("document pointer capture");
+type CaptureTarget = HostElement | typeof DOCUMENT_CAPTURE;
+
 export function outermostSvg(n: HostElement | null) {
   let svg: HostElement | null = null;
   for (let e: HostElement | null = n; e?.tag; e = e.parent) if (e.tag === "svg") svg = e;
@@ -73,27 +78,41 @@ export function createRendererEvents({
   // Pointer capture has a pending target (`setPointerCapture`/`releasePointerCapture` change it
   // immediately, and `hasPointerCapture` reads it) and an effective target. The effective target
   // catches up before the next pointer event, firing the lifecycle pair there as the spec does.
-  let effectiveCapture: HostElement | null = null;
+  let effectiveCapture: CaptureTarget | null = null;
   let pendingCapture: HostElement | null = null;
   let capturePointerId = 1;
 
   // Capture lifecycle events bubble like the pointer events they belong to. They are
   // synthesized here because capture itself is a DOM behavior: the host only reports input.
-  function captureLifecycle(type: "gotpointercapture" | "lostpointercapture", node: HostElement, msg: EventFields = {}) {
-    const dom = newDomEvent(type, node, msg, true);
-    captureOutside(dom);
-    fire(node, type, msg, dom.defaultPrevented);
-    bubbleDomEvent(dom, node);
+  function captureLifecycle(type: "gotpointercapture" | "lostpointercapture", node: CaptureTarget, msg: EventFields = {}) {
+    if (node !== DOCUMENT_CAPTURE) {
+      const dom = newDomEvent(type, node, msg, true, false);
+      captureOutside(dom);
+      fire(node, type, msg, dom.defaultPrevented);
+      bubbleDomEvent(dom, node);
+      return;
+    }
+    const doc = globalThis.document as (EventTarget & { dispatchCapture?(event: Event): unknown; dispatchBubble?(event: Event): unknown }) | undefined;
+    if (!doc) return;
+    const dom = newDomEvent(type, doc as unknown as HostElement, msg, true, false);
+    const win = globalThis as typeof globalThis & { dispatchCapture?(event: Event): unknown; dispatchBubble?(event: Event): unknown };
+    win.dispatchCapture?.(dom);
+    doc.dispatchEvent(dom);
+    win.dispatchBubble?.(dom);
   }
 
   function processPendingCapture(msg: EventFields = {}) {
     if (effectiveCapture && effectiveCapture !== pendingCapture) {
-      captureLifecycle("lostpointercapture", effectiveCapture, msg);
+      const lost = effectiveCapture;
+      effectiveCapture = null;
+      captureLifecycle("lostpointercapture", lost, msg);
     }
     if (pendingCapture && pendingCapture !== effectiveCapture) {
+      // Effective before the handler, not after it: removing the element inside `got` moves
+      // that effective target to the document, so the loss can still be reported there later.
+      effectiveCapture = pendingCapture;
       captureLifecycle("gotpointercapture", pendingCapture, msg);
     }
-    effectiveCapture = pendingCapture;
   }
 
   function clearPendingCapture(msg: EventFields = {}) {
@@ -301,16 +320,17 @@ export function createRendererEvents({
     // in `dispatchTo`, where the other events of its bundle still fire). A script's
     // own `el.click()` carries no host position/target and is not the drag's click.
     if (msg.type === "click" && (dnd.active() || ((msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))) return;
-    if (!effectiveCapture) return dispatchTo(msg);
+    const capture = effectiveCapture;
+    if (!capture || capture === DOCUMENT_CAPTURE) return dispatchTo(msg);
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || (chordPress && msg.type === "mousedown")) {
-      dispatchTo({ ...msg, id: effectiveCapture.hid, target: null });
+      dispatchTo({ ...msg, id: capture.hid, target: null });
       if (msg.type === "mouseup" && pointerReleased) clearPendingCapture(msg);
     } else if (msg.type === "document" && msg.events) {
       const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
       const down = chordPress && msg.events.includes("mousedown");
       if (!up && !down && !move) return dispatchTo(msg);
-      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: effectiveCapture.hid, target: null });
+      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: capture.hid, target: null });
       // A browser releases capture right after pointerup, before the click that follows it.
       if (up && pointerReleased) clearPendingCapture(msg);
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
@@ -591,9 +611,10 @@ export function createRendererEvents({
       if (pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId)) pendingCapture = null;
     },
     releaseWithin(root: HostElement) {
-      const inside = (node: HostElement | null) => node && (node === root || subtree(root).includes(node));
+      const inside = (node: CaptureTarget | null): node is HostElement =>
+        node != null && node !== DOCUMENT_CAPTURE && (node === root || subtree(root).includes(node));
       if (inside(pendingCapture)) pendingCapture = null;
-      if (inside(effectiveCapture)) processPendingCapture();
+      if (inside(effectiveCapture)) effectiveCapture = DOCUMENT_CAPTURE;
     },
     hasCapture: (node: HostElement, pointerId?: number) => pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId),
     close: dnd.reset,

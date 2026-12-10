@@ -24068,7 +24068,7 @@ function createRendererDomEvents(body) {
     propagate(event, target);
     return event;
   }
-  function newDomEvent(type, target, msg, bubbles) {
+  function newDomEvent(type, target, msg, bubbles, cancelable = true) {
     const pressed = msg.buttons ?? pressButtons[type];
     if (pressed != null && msg.key == null && !type.endsWith("pointercapture"))
       buttons = pressed;
@@ -24083,12 +24083,16 @@ function createRendererDomEvents(body) {
     const { animationName, elapsedTime, propertyName } = msg;
     const pointer = type.startsWith("pointer") || type.endsWith("pointercapture");
     const init = { button, buttons: msg.buttons ?? buttons, detail: pointer ? 0 : detail, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
-    const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
+    const event = makeDomEvent(type, { bubbles, cancelable }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     const path = [];
     for (let n = target;n; n = n.parent)
       path.push(n);
-    Object.defineProperty(event, "composedPath", { value: () => [...path, globalThis.document, globalThis].filter(Boolean) });
+    if (globalThis.document && !path.includes(globalThis.document))
+      path.push(globalThis.document);
+    if (!path.includes(globalThis))
+      path.push(globalThis);
+    Object.defineProperty(event, "composedPath", { value: () => [...path] });
     return event;
   }
   function bubbleDomEvent(event, target) {
@@ -24446,6 +24450,7 @@ function pointerEventType(type, msg) {
 var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
+var DOCUMENT_CAPTURE = Symbol("document pointer capture");
 function outermostSvg(n) {
   let svg = null;
   for (let e = n;e?.tag; e = e.parent)
@@ -24478,19 +24483,32 @@ function createRendererEvents({
   let pendingCapture = null;
   let capturePointerId = 1;
   function captureLifecycle(type, node, msg = {}) {
-    const dom = newDomEvent(type, node, msg, true);
-    captureOutside(dom);
-    fire(node, type, msg, dom.defaultPrevented);
-    bubbleDomEvent(dom, node);
+    if (node !== DOCUMENT_CAPTURE) {
+      const dom = newDomEvent(type, node, msg, true, false);
+      captureOutside(dom);
+      fire(node, type, msg, dom.defaultPrevented);
+      bubbleDomEvent(dom, node);
+      return;
+    }
+    const doc = globalThis.document;
+    if (!doc)
+      return;
+    const dom = newDomEvent(type, doc, msg, true, false);
+    const win = globalThis;
+    win.dispatchCapture?.(dom);
+    doc.dispatchEvent(dom);
+    win.dispatchBubble?.(dom);
   }
   function processPendingCapture(msg = {}) {
     if (effectiveCapture && effectiveCapture !== pendingCapture) {
-      captureLifecycle("lostpointercapture", effectiveCapture, msg);
+      const lost = effectiveCapture;
+      effectiveCapture = null;
+      captureLifecycle("lostpointercapture", lost, msg);
     }
     if (pendingCapture && pendingCapture !== effectiveCapture) {
+      effectiveCapture = pendingCapture;
       captureLifecycle("gotpointercapture", pendingCapture, msg);
     }
-    effectiveCapture = pendingCapture;
   }
   function clearPendingCapture(msg = {}) {
     pendingCapture = null;
@@ -24660,11 +24678,12 @@ function createRendererEvents({
     }
     if (msg.type === "click" && (dnd.active() || (msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))
       return;
-    if (!effectiveCapture)
+    const capture = effectiveCapture;
+    if (!capture || capture === DOCUMENT_CAPTURE)
       return dispatchTo(msg);
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || chordPress && msg.type === "mousedown") {
-      dispatchTo({ ...msg, id: effectiveCapture.hid, target: null });
+      dispatchTo({ ...msg, id: capture.hid, target: null });
       if (msg.type === "mouseup" && pointerReleased)
         clearPendingCapture(msg);
     } else if (msg.type === "document" && msg.events) {
@@ -24672,7 +24691,7 @@ function createRendererEvents({
       const down = chordPress && msg.events.includes("mousedown");
       if (!up && !down && !move)
         return dispatchTo(msg);
-      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: effectiveCapture.hid, target: null });
+      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: capture.hid, target: null });
       if (up && pointerReleased)
         clearPendingCapture(msg);
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
@@ -24939,11 +24958,11 @@ function createRendererEvents({
         pendingCapture = null;
     },
     releaseWithin(root) {
-      const inside = (node) => node && (node === root || subtree(root).includes(node));
+      const inside = (node) => node != null && node !== DOCUMENT_CAPTURE && (node === root || subtree(root).includes(node));
       if (inside(pendingCapture))
         pendingCapture = null;
       if (inside(effectiveCapture))
-        processPendingCapture();
+        effectiveCapture = DOCUMENT_CAPTURE;
     },
     hasCapture: (node, pointerId) => pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId),
     close: dnd.reset
