@@ -9,6 +9,10 @@ use crate::tree::{HTML, IdSet};
 use super::Root;
 use super::events::at;
 
+pub(super) fn has_transform(style: &StyleRefinement) -> bool {
+    style.translate.is_some() || style.rotate.is_some() || style.scale.is_some() || style.skew.is_some()
+}
+
 /// Transparent shadows are placeholders kept for transitions; there is nothing to paint.
 /// Whether a box draws nothing of its own: no background, border or shadow.
 pub(super) fn paints_nothing(s: &StyleRefinement) -> bool {
@@ -219,10 +223,7 @@ impl Root {
     /// shortcut: `filter`, `perspective`, `will-change` and `contain` make none here.
     pub(super) fn fixed_containing_block(&self, id: u64) -> Option<u64> {
         std::iter::successors(self.tree.get(id).parent, |&a| self.tree.get(a).parent).find(|a| {
-            self.styles.get(a).is_some_and(|c| {
-                let b = &c.base;
-                b.translate.is_some() || b.rotate.is_some() || b.scale.is_some() || b.skew.is_some()
-            })
+            self.styles.get(a).is_some_and(|c| has_transform(&c.base))
         })
     }
 }

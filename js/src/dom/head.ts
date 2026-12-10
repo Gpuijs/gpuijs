@@ -1,7 +1,8 @@
 // `document.head` for libraries that inject <style> elements (react-resizable-panels' drag cursor,
 // sonner, react-remove-scroll): their CSS reaches the host, after the app's.
 import type { AppFrame } from "../protocol/messages.ts";
-import { createCSSSheet, indexedList } from "./css-sheet.ts";
+import { createCSSSheet } from "./css-sheet.ts";
+import { indexedList } from "./indexed-list.ts";
 
 type StylesFrame = Extract<AppFrame, { t: "styles" }>;
 
@@ -201,5 +202,5 @@ export function createHead(send: (frame: StylesFrame) => void, rewrite = (css: s
     if (styles.length) sendStyles();
   };
   notifications.set(head, changed);
-  return { head, createStyle, flush, resend, styleSheets };
+  return { head, createStyle, flush, resend, styleSheets, pending: () => queued };
 }

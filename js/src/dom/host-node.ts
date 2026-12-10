@@ -14,7 +14,8 @@ import { domRect } from "./resize-observer.ts";
 import { matchComplex, parseSelector } from "./selectors.ts";
 import { styleToCss, type StyleDecl } from "./style.ts";
 import { layoutRect } from "./layout-rect.ts";
-import { className, SVG_TAGS } from "./wire-props.ts";
+import { offsetBox, offsetPosition, type OffsetBox } from "./offsets.ts";
+import { SVG_TAGS } from "./wire-props.ts";
 
 type SelectionDirection = "none" | "forward" | "backward";
 type StyleElement = ReturnType<ReturnType<typeof createHead>["createStyle"]>;
@@ -47,6 +48,7 @@ export interface NodeOperations {
   scroll(node: HostElement, where: [number, number]): void;
   stylesPending(): boolean;
   inspectStyle?(id: number, custom?: string): InspectedStyle | string | null;
+  inspectOffset?(id: number): OffsetBox | undefined;
   touch(node: HostElement): void;
   setSelection(node: HostElement, start: number, end: number, backward: boolean): void;
   attributeChanged(node: HostElement, name: string, previous: unknown): void;
@@ -60,7 +62,6 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   _style?: HostElement["style"];
   _classList?: ReturnType<typeof import("./inline-style.ts").writableClassList>;
   classList: ReturnType<typeof import("./inline-style.ts").writableClassList>;
-  classEdits?: Map<string, boolean>;
   checked?: boolean;
   disabled?: boolean;
   open?: boolean;
@@ -830,7 +831,6 @@ export const HostNode = {
         ...this.styleWrites,
       }) || null;
     }
-    if (name === "class" && this.classEdits?.size) return className(this);
     const prop = ATTR_PROPS[name] ?? name;
     let v = this.props?.[prop];
     if (v === undefined) for (const alias of PROP_SPELLINGS[prop] ?? []) if (this.props?.[alias] !== undefined) { v = this.props[alias]; break; }
@@ -846,7 +846,6 @@ export const HostNode = {
       if (this.hasAttribute(name)) names.add(name);
     }
     if (this.styleWrites && this.hasAttribute("style")) names.add("style");
-    if (this.classEdits?.size) names.add("class");
     return [...names];
   },
   hasAttributes() {
@@ -954,11 +953,8 @@ export const HostNode = {
   get offsetHeight() {
     return this.laidOut().height ?? 0;
   },
-  // shortcut: the parent stands in for the offset parent (the nearest positioned ancestor).
-  // None for a fixed box, as in the DOM: Popper.js places a fixed tooltip against the window then.
   get offsetParent() {
-    if ((this.styleWrites?.position || (this.props.style as StyleDecl | undefined)?.position) === "fixed") return null;
-    return this.parent ?? null;
+    return offsetBox(this).parent;
   },
   // Its left and top border widths.
   get clientLeft() {
@@ -970,12 +966,10 @@ export const HostNode = {
     return (r.layoutBorder ?? r.border)?.[0] ?? 0;
   },
   get offsetTop() {
-    const { y = 0 } = this.laidOut();
-    return y - (this.parent ? layoutRect(this.parent)?.y ?? 0 : 0);
+    return offsetPosition(this, "y");
   },
   get offsetLeft() {
-    const { x = 0 } = this.laidOut();
-    return x - (this.parent ? layoutRect(this.parent)?.x ?? 0 : 0);
+    return offsetPosition(this, "x");
   },
   // The padding box: the border box less its borders.
   get clientWidth() {

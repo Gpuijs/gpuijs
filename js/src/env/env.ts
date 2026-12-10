@@ -41,9 +41,12 @@ import { createIntersectionObserver } from "./intersection-observer.ts";
 import { installEventConstructors } from "./event-constructors.ts";
 import { createMediaQueryList, MediaQueryListChange, refreshMediaQueries } from "./media-query.ts";
 import { getComputedStyle } from "./computed-style.ts";
+import { cssSupports } from "./css-supports.ts";
 import { FormDataEvent, formDataConstructor } from "./form-data.ts";
 import { createTreeWalker, nodeFilter } from "./tree-walker.ts";
 import { escapeIdentifier } from "../dom/selectors.ts";
+import { DOMTokenListConstructor } from "../dom/inline-style.ts";
+import { liveNodeList } from "../dom/indexed-list.ts";
 
 // The shim installs host-shaped objects under standard browser global names.
 type Phases = {
@@ -169,9 +172,9 @@ globals.screen ??= {
 };
 globals.CSS ??= {
   escape: escapeIdentifier,
-  // shortcut: claims support for everything; test against the host's cascade if a library branches on it.
-  supports: () => true,
+  supports: cssSupports,
 };
+globals.DOMTokenList ??= DOMTokenListConstructor;
 globals.IntersectionObserver = createIntersectionObserver({
   html: () => html() as unknown as Element,
   document: () => g.document,
@@ -319,6 +322,15 @@ globals.NodeFilter = nodeFilter;
 const queryAll = (selector: string) => [...[html(), body()].filter((n) => n.matches(selector)), ...body().querySelectorAll(selector)];
 const createRange = () => new Range();
 
+function getElementsByName(name: string) {
+  if (arguments.length === 0) throw new TypeError("getElementsByName requires a name");
+  const key = String(name);
+  const element = body();
+  const styles = head();
+  return liveNodeList(() => [element.parent!, ...styles.children, element, ...element.querySelectorAll("[name]")]
+    .filter((node) => node.getAttribute("name") === key));
+}
+
 function findById(root: ReturnType<typeof createElement>, id: string): ReturnType<typeof createElement> | null {
   if (root.id === id) return root;
   for (const child of root.kids ?? []) {
@@ -455,7 +467,7 @@ const doc = phased(target({
     hasFeature: () => true,
   },
   getElementsByClassName: (names: string) => queryAll(names.trim().split(/\s+/).map((c) => "." + CSS.escape(c)).join("")),
-  getElementsByName: (name: string) => queryAll(`[name="${name}"]`),
+  getElementsByName,
   get cookie() {
     return [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
   },

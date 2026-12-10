@@ -41,6 +41,7 @@ impl Root {
                 self.register_fonts(cx, self.env);
             }
             Msg::Sync { .. } | Msg::Inspect { .. } => unreachable!("handled before it reaches the root"),
+            Msg::Supports { .. } => unreachable!("handled on the input thread"),
             Msg::Settled => self.bridge.settled(),
             // Before the `Settled` behind it in the pipe, so the undo lands before that
             // settled draw presents the scrolled frame. No dirty flag: the settled draw is

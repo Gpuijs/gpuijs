@@ -15,6 +15,29 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       equal(document.getElementById(idTarget.id) === idTarget, true);
       equal(document.getElementById("unknown-incident"), null);
     } },
+    { name: "DOM · Name lookup uses literal values and stays live", run() {
+      const root = document.createElement("div");
+      const first = document.createElement("input");
+      const second = document.createElement("input");
+      const name = 'filter:"name"\\native';
+      first.name = name;
+      second.name = "different";
+      root.append(first, second);
+      document.body.append(root);
+      try {
+        const matches = document.getElementsByName(name);
+        equal(matches.length, 1);
+        equal(matches[0] === first, true);
+        second.name = name;
+        equal(matches.length, 2);
+        equal([...matches.values()].at(-1) === second, true);
+        first.remove();
+        equal(matches.item(0) === second, true);
+        equal(matches.item(1) === null, true);
+      } finally {
+        root.remove();
+      }
+    } },
     { name: "DOM · Enumerate and remove attributes", run() {
       const ticket = document.createElement("article");
       requireMethod(ticket, "getAttributeNames", "Element.getAttributeNames");
@@ -29,6 +52,28 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       ticket.style.width = "20px";
       equal(ticket.getAttributeNames().includes("style"), true);
       equal(ticket.getAttribute("style")?.includes("20px"), true);
+    } },
+    { name: "DOM · Class tokens stay live and preserve order", run() {
+      const item = document.createElement("div");
+      item.className = "  alpha  beta gamma ";
+      const classes = item.classList;
+      equal(classes instanceof DOMTokenList, true);
+      equal(classes.value, item.className);
+      equal(classes[1], "beta");
+      equal(classes.replace("beta", "delta"), true);
+      equal([...classes], ["alpha", "delta", "gamma"]);
+      equal(classes.replace("alpha", "gamma"), true);
+      equal([...classes], ["gamma", "delta"]);
+      classes.value = "star\u00a0ship ready";
+      equal([...classes.entries()], [[0, "star\u00a0ship"], [1, "ready"]]);
+      equal(item.matches(".star\u00a0ship"), true);
+      let exception = "";
+      try { classes.add("new", "two words"); } catch (error) {
+        exception = (error as Error).name;
+      }
+      equal(exception, "InvalidCharacterError");
+      equal(item.getAttribute("class"), "star\u00a0ship ready");
+      equal(classes.contains("new"), false);
     } },
     { name: "DOM · Filter and traverse text nodes", run() {
       const note = document.createElement("p");
@@ -107,6 +152,53 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       const rect = hitTarget.getBoundingClientRect();
       equal(rect.width > 0 && rect.height > 0, true);
       equal(hitTarget.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)), true);
+    } },
+    { name: "Layout · Offset geometry uses the positioned ancestor's padding edge", async run(signal) {
+      const style = document.createElement("style");
+      style.textContent = ".compat-offset-parent { position: relative; overflow: auto; width: 220px; height: 65px; border: 4px solid; padding: 7px; } .compat-offset-hidden { display: none; }";
+      document.head.appendChild(style);
+      const outer = document.createElement("section");
+      outer.className = "compat-offset-parent";
+      outer.innerHTML = '<div style="padding: 8px"><div style="height: 100px"></div><button type="button">Measure</button></div>';
+      document.body.append(outer);
+      try {
+        const button = outer.querySelector("button")!;
+        const inner = button.getBoundingClientRect();
+        const box = outer.getBoundingClientRect();
+        equal(button.offsetParent === outer, true);
+        equal(button.offsetTop, Math.round(inner.top - box.top - outer.clientTop));
+        equal(button.offsetLeft, Math.round(inner.left - box.left - outer.clientLeft));
+        const original = [button.offsetTop, button.offsetLeft];
+        outer.scrollTop = 20;
+        while (button.getBoundingClientRect().top >= inner.top) await untilFrame(signal);
+        equal([button.offsetTop, button.offsetLeft], original);
+        outer.classList.add("compat-offset-hidden");
+        equal(getComputedStyle(outer).display, "none");
+        equal(button.offsetParent === null, true);
+        equal([button.offsetTop, button.offsetLeft], [0, 0]);
+        outer.className = "";
+        equal(button.offsetParent === document.body, true);
+      } finally {
+        outer.remove();
+        style.remove();
+      }
+    } },
+    { name: "Layout · Fixed offsets detect transformed containing blocks", run() {
+      const outer = document.createElement("section");
+      outer.innerHTML = '<button type="button" style="position: fixed; left: 19px; top: 17px">Fixed</button>';
+      document.body.append(outer);
+      try {
+        const button = outer.querySelector("button")!;
+        equal(button.offsetParent === null, true);
+        equal([button.offsetLeft, button.offsetTop], [19, 17]);
+        outer.style.transform = "translateX(10px)";
+        equal(button.offsetParent === outer, true);
+        equal([button.offsetLeft, button.offsetTop], [19, 17]);
+        equal(document.body.offsetParent === null, true);
+        equal(document.documentElement.offsetParent === null, true);
+      } finally {
+        outer.remove();
+      }
     } },
     { name: "Layout · Hit testing excludes the edge outside the viewport", run() {
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
@@ -246,6 +338,29 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       const row = document.createElement("div");
       row.innerHTML = '<span id="2.queue">Match</span>';
       equal(row.querySelector("#" + CSS.escape("2.queue"))?.textContent, "Match");
+    } },
+    { name: "CSS · CSS.supports validates declarations and conditions", run() {
+      equal(CSS.supports("display", "grid"), true);
+      equal(CSS.supports("display", "unsupported-grid"), false);
+      equal(CSS.supports("not-a-property", "inherit"), false);
+      equal(CSS.supports("width", "inherit"), true);
+      equal(CSS.supports("width", "var(--size)"), true);
+      equal(CSS.supports("width", "var(invalid)"), false);
+      equal(CSS.supports("--size", "12px"), true);
+      equal(CSS.supports("display: grid"), true);
+      equal(CSS.supports("(display: grid) and (not-a-property: enabled)"), false);
+      equal(CSS.supports("not (display: unsupported-grid)"), true);
+      equal(CSS.supports("selector(.card:has(> .label))"), true);
+      equal(CSS.supports("selector(.card, .label)"), false);
+      equal(CSS.supports("selector(.card:gpuijs-unknown)"), false);
+      const style = document.createElement("style");
+      style.textContent = "@supports (display: grid) { #incident-list { --support-probe: passed; } } @supports (display: grid) and (not-a-property: enabled) { #incident-list { --support-probe: failed; } }";
+      document.head.append(style);
+      try {
+        equal(getComputedStyle(scroller).getPropertyValue("--support-probe").trim(), "passed");
+      } finally {
+        style.remove();
+      }
     } },
     { name: "CSS · Stylesheet list tracks attachment and removal", run() {
       const styles = document.styleSheets;

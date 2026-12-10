@@ -1,28 +1,4 @@
-interface IndexedList<T> extends Iterable<T> {
-  readonly length: number;
-  readonly [index: number]: T;
-  item(index: number): T | null;
-}
-
-/** A live CSSOM collection with indexed access and an item() method. */
-export function indexedList<T>(at: (index: number) => T | undefined, length: () => number): IndexedList<T> {
-  const list = {
-    get length() { return length(); },
-    item(index: number) { return at(index >>> 0) ?? null; },
-    *[Symbol.iterator]() {
-      for (let i = 0; i < length(); i++) {
-        const item = at(i);
-        if (item !== undefined) yield item;
-      }
-    },
-  };
-  return new Proxy(list as IndexedList<T>, {
-    get(target, key, receiver) {
-      if (typeof key === "string" && /^(?:0|[1-9]\d*)$/.test(key)) return at(Number(key));
-      return Reflect.get(target, key, receiver);
-    },
-  });
-}
+import { indexedList } from "./indexed-list.ts";
 
 /** Splits a stylesheet into complete top-level rules, including nested at-rule blocks. */
 function scanRules(source: string) {

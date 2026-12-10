@@ -24,6 +24,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | `appearance` event | Fires when the system appearance switches between light and dark: the macOS appearance, or on Linux the desktop color scheme from the XDG settings portal (with the GTK theme name as a fallback when the portal has no color-scheme) |
 | `popstate` event | Fires on `history.back()`, `forward()` and `go()` |
 | `matchMedia(query)` | See below |
+| `CSS.supports(property, value)`, `CSS.supports(condition)` | Uses the native stylesheet parser for feature queries, including before the first window opens |
 | `getComputedStyle(el)` | See below |
 | `requestAnimationFrame`, `cancelAnimationFrame` | Paused while the window is hidden |
 | `ResizeObserver` | Over host nodes. See [Layout](layout.html#resizeobserver). |
@@ -81,6 +82,7 @@ The cascade runs in the host, so `getComputedStyle(el)` can't report every compu
 | `querySelector`, `querySelectorAll` | Search the document's host nodes with the same selector subset as element queries |
 | `elementFromPoint`, `elementsFromPoint` | Native hits in viewport coordinates, from front to back |
 | `getElementsByTagName` | Matching elements in the document |
+| `getElementsByName` | A live list of elements with the exact `name` attribute |
 | `contains(node)` | Whether the node is in the window |
 | `getRootNode()` | `document` |
 | `defaultView` | `window` |

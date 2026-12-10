@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/tmp/gpuijs-next-compat.Fngk1j/js/src/env";
+  var __dirname = "/tmp/gpuijs-supports-index.oUm7jy/js/src/env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -15270,7 +15270,7 @@ import { pathToFileURL } from "url";
 import { AsyncLocalStorage } from "async_hooks";
 import { readFileSync as readFileSync4 } from "fs";
 
-// src/dom/css-sheet.ts
+// src/dom/indexed-list.ts
 function indexedList(at, length) {
   const list = {
     get length() {
@@ -15295,6 +15295,20 @@ function indexedList(at, length) {
     }
   });
 }
+function liveNodeList(read2) {
+  const list = indexedList((index) => read2()[index], () => read2().length);
+  return Object.assign(list, {
+    [Symbol.iterator]: () => read2().values(),
+    values: () => read2().values(),
+    keys: () => read2().keys(),
+    entries: () => read2().entries(),
+    forEach(callback, thisArg) {
+      read2().forEach((value, index) => callback.call(thisArg, value, index, list));
+    }
+  });
+}
+
+// src/dom/css-sheet.ts
 function scanRules(source) {
   const rules = [];
   const brackets = [];
@@ -15566,7 +15580,7 @@ ${css}
       sendStyles();
   };
   notifications.set(head, changed);
-  return { head, createStyle, flush, resend, styleSheets };
+  return { head, createStyle, flush, resend, styleSheets, pending: () => queued };
 }
 
 // src/env/fonts.ts
@@ -16608,8 +16622,6 @@ function createHostReconciler({
     finalizeInitialChildren: () => false,
     shouldSetTextContent: () => false,
     commitUpdate(inst, type, oldProps, newProps) {
-      if (oldProps.className !== newProps.className)
-        inst.classEdits?.clear();
       if (oldProps.value !== newProps.value) {
         inst.written = undefined;
         if (newProps.value != null)
@@ -16798,335 +16810,87 @@ function styleToCss(style) {
   return css;
 }
 
-// src/dom/event-mapping.ts
-var EVENTS = {
-  onClick: "click",
-  onMouseDown: "mousedown",
-  onPointerDown: "mousedown",
-  onMouseUp: "mouseup",
-  onPointerUp: "mouseup",
-  onPointerEnter: "mouseenter",
-  onPointerMove: "mousemove",
-  onMouseMove: "mousemove",
-  onPointerLeave: "mouseleave",
-  onMouseEnter: "mouseenter",
-  onMouseLeave: "mouseleave",
-  onKeyDown: "keydown",
-  onCopy: "copy",
-  onCut: "cut",
-  onPaste: "paste",
-  onContextMenu: "contextmenu",
-  onDoubleClick: "dblclick",
-  onWheel: "wheel",
-  onScroll: "scroll",
-  onChange: "change",
-  onInput: "change",
-  onAnimationEnd: "animationend",
-  onTransitionEnd: "transitionend"
-};
-var NON_BUBBLING_TYPES = ["mouseenter", "mouseleave", "scroll"];
-var NON_BUBBLING = new Set(NON_BUBBLING_TYPES);
-var HANDLERS = {};
-for (const [prop, type] of Object.entries(EVENTS))
-  (HANDLERS[type] ??= []).push(prop);
-for (const [prop, type] of Object.entries(EVENTS))
-  if (!NON_BUBBLING_TYPES.includes(type))
-    EVENTS[prop + "Capture"] = type;
-EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keyup";
-HANDLERS.keyup = ["onKeyUp"];
-var EVENT_ENTRIES = Object.entries(EVENTS);
-HANDLERS.submit = ["onSubmit", "onsubmit"];
-HANDLERS.reset = ["onReset", "onreset"];
-HANDLERS.invalid = ["onInvalid"];
-HANDLERS.input = ["onInput"];
-var DRAG_HANDLER_PROPS = {
-  dragstart: ["onDragStart"],
-  drag: ["onDrag"],
-  dragend: ["onDragEnd"],
-  dragenter: ["onDragEnter"],
-  dragover: ["onDragOver"],
-  dragleave: ["onDragLeave"],
-  drop: ["onDrop"]
-};
-for (const [type, props] of Object.entries(DRAG_HANDLER_PROPS))
-  HANDLERS[type] = props;
-var DOM_EVENTS = {
-  mousedown: [["pointerdown", true], ["mousedown", true]],
-  mouseup: [["pointerup", true], ["mouseup", true]],
-  click: [["click", true]],
-  mousemove: [["pointermove", true], ["mousemove", true]],
-  mouseenter: [["pointerover", true], ["pointerenter", false], ["mouseover", true], ["mouseenter", false]],
-  mouseleave: [["pointerout", true], ["pointerleave", false], ["mouseout", true], ["mouseleave", false]],
-  dblclick: [["dblclick", true]],
-  wheel: [["wheel", true]]
-};
-var WIRE_FOR_DOM = { keydown: "keydown" };
-for (const [wire, types] of Object.entries(DOM_EVENTS))
-  for (const [type] of types)
-    WIRE_FOR_DOM[type] = wire;
-WIRE_FOR_DOM.keyup = "keyup";
-Object.assign(WIRE_FOR_DOM, { dragstart: "mousedown", drag: "mousemove", dragend: "mouseup", dragenter: "mousemove", dragover: "mousemove", dragleave: "mousemove", drop: "mouseup" });
-Object.assign(DOM_EVENTS, {
-  animationend: [["animationend", true]],
-  transitionend: [["transitionend", true]],
-  scroll: [["scroll", false]],
-  keydown: [["keydown", true]],
-  keyup: [["keyup", true]],
-  copy: [["copy", true]],
-  cut: [["cut", true]],
-  paste: [["paste", true]],
-  change: [["input", true]],
-  focus: [["focus", false], ["focusin", true]],
-  blur: [["blur", false], ["focusout", true]]
-});
-var EVENT_CONSTRUCTORS = [
-  [/^pointer/, "PointerEvent"],
-  [/^wheel$/, "WheelEvent"],
-  [/^(mouse|click$|dblclick$|auxclick$|contextmenu$)/, "MouseEvent"],
-  [/^(drag|drop$)/, "DragEvent"],
-  [/^key/, "KeyboardEvent"],
-  [/^(focus|blur)/, "FocusEvent"],
-  [/^(input|beforeinput)$/, "InputEvent"],
-  [/^animation/, "AnimationEvent"],
-  [/^transition/, "TransitionEvent"],
-  [/^(copy|cut|paste)$/, "ClipboardEvent"],
-  [/^composition/, "CompositionEvent"],
-  [/^touch/, "TouchEvent"]
-];
-function makeDomEvent(type, options, fields) {
-  const name = EVENT_CONSTRUCTORS.find(([match]) => match.test(type))?.[1];
-  const Ctor = name && globalThis[name];
-  return typeof Ctor === "function" && Ctor.prototype instanceof Event ? new Ctor(type, { ...options, ...fields }) : Object.assign(new Event(type, options), fields);
-}
-for (const prop of "onDurationChange onLoadedMetadata onLoadedData onCanPlay onCanPlayThrough onPlay onPlaying onPause onTimeUpdate onSeeked onEnded onError onVolumeChange onRateChange".split(" ")) {
-  const type = prop.slice(2).toLowerCase();
-  HANDLERS[type] = [prop];
-  NON_BUBBLING.add(type);
-}
-for (const type of ["toggle", "cancel", "close", "load"]) {
-  HANDLERS[type] = ["on" + type[0].toUpperCase() + type.slice(1)];
-  NON_BUBBLING.add(type);
-}
-HANDLERS.focus = ["onFocus"];
-HANDLERS.blur = ["onBlur"];
-
-// src/dom/form-fields.ts
-function inputTypeOf(n) {
-  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
-}
-var SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
-function selectionSupported(n) {
-  return n.tag === "textarea" || n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n));
-}
-var isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
-function rangeSpecOf(n) {
-  const num = (k, d) => {
-    const raw = n.props?.[k] ?? n.getAttribute?.(k);
-    if (raw == null || raw === "")
-      return d;
-    const v = Number(raw);
-    return Number.isFinite(v) ? v : d;
-  };
-  const min = num("min", 0);
-  let max = num("max", 100);
-  if (max < min)
-    max = min;
-  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
-  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
-  return { min, max, step };
-}
-function sanitizeRange(n, raw) {
-  const { min, max, step } = rangeSpecOf(n);
-  const text = raw == null ? "" : String(raw).trim();
-  let v = text === "" ? NaN : Number(text);
-  if (!Number.isFinite(v))
-    v = (min + max) / 2;
-  v = Math.min(max, Math.max(min, v));
-  if (step != null && v !== min && v !== max)
-    v = Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step));
-  const r = Math.round(v * 10000000000) / 10000000000;
-  return String(Object.is(r, -0) ? 0 : r);
-}
-function clampSelectionIndex(v, len) {
-  const n = Number(v);
-  if (Number.isNaN(n))
-    return 0;
-  const t = Math.trunc(n);
-  return t < 0 || t > len ? len : t;
-}
-var checkable = (n) => n.tag === "input" && (inputTypeOf(n) === "checkbox" || inputTypeOf(n) === "radio");
-var on = (v) => v === "" || Boolean(v);
-function isDraggableNode(n) {
-  const v = n?.props?.draggable ?? n?.getAttribute?.("draggable");
-  return v === true || v === "" || String(v).toLowerCase() === "true";
-}
-
-// src/dom/wire-props.ts
-var HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
-var noop = () => {};
-var SVG_TAGS = new Set("svg g path circle ellipse line polyline polygon rect text tspan defs linearGradient radialGradient stop clipPath mask use symbol pattern title desc foreignObject".split(" "));
-var SVG_SKIP = new Set(["children", "className", "style", "key", "ref", "dangerouslySetInnerHTML", "suppressHydrationWarning"]);
-var SVG_CAMEL = new Set("viewBox preserveAspectRatio gradientUnits gradientTransform patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight refX refY textLength lengthAdjust spreadMethod stdDeviation pathLength startOffset".split(" "));
-function svgAttr(k) {
-  if (SVG_CAMEL.has(k))
-    return k;
-  if (k === "xlinkHref")
-    return "href";
-  return k.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
-}
-var STREAMED = new Set(["video", "audio", "source"]);
-function subtree(node) {
-  return [node, ...(node.kids ?? []).filter((child) => child.tag).flatMap(subtree)];
-}
-function wireProps(inst, loadImage) {
-  const { props } = inst;
-  const events = [];
-  const attrs = {};
-  const out = { class: inst.classEdits?.size ? className(inst) : String(props.className ?? ""), events, attrs };
-  if (props.id != null)
-    out.id = String(props.id);
-  const inputStyle = props.style;
-  let style = inst.styleWrites ? styleToCss({ ...inputStyle, ...inst.styleWrites }) : inputStyle ? styleToCss(inputStyle) : "";
-  if (inst.suspended)
-    style += ";display:none";
-  if (style)
-    out.style = style;
-  for (const [prop, type] of EVENT_ENTRIES) {
-    if (typeof props[prop] === "function" && !events.includes(type))
-      events.push(type);
-  }
-  {
-    const hasDragProp = (types) => types.some((t) => DRAG_HANDLER_PROPS[t].some((p) => typeof props[p] === "function" || typeof props[p + "Capture"] === "function"));
-    const wants = [];
-    if (isDraggableNode(inst) || hasDragProp(["dragstart", "drag", "dragend"]))
-      wants.push("mousedown", "mousemove", "mouseup");
-    if (hasDragProp(["dragenter", "dragover", "dragleave", "drop"]))
-      wants.push("mousemove", "mouseup");
-    for (const type of wants)
-      if (!events.includes(type))
-        events.push(type);
-  }
-  const listening = inst.tag === "svg" ? subtree(inst) : [inst];
-  for (const n of listening) {
-    if (!n.listeners && !n.delegated)
-      continue;
-    const handled = Object.entries(n.listeners ?? {}).filter(([, list]) => list.length).map(([type]) => type);
-    for (const [domType, fn] of Object.entries(n.delegated ?? {}))
-      if (fn)
-        handled.push(domType);
-    for (const domType of handled) {
-      const drawing = inst.tag === "svg" || inst.drawing;
-      const types = HOVER.has(domType) && drawing ? [WIRE_FOR_DOM[domType], "mousemove", "mouseleave"] : [WIRE_FOR_DOM[domType]];
-      for (const type of types)
-        if (type && !events.includes(type))
-          events.push(type);
-    }
-  }
-  const delegated = globalThis.__gpuiDocumentEvents;
-  for (const [domType, hostType] of Object.entries(WIRE_FOR_DOM)) {
-    if (delegated?.has(domType) && hostType && !events.includes(hostType))
-      events.push(hostType);
-  }
-  if (inst.tag === "button" && ["submit", "reset"].includes(String(props.type ?? "submit").trim().toLowerCase()) && !events.includes("click"))
-    events.push("click");
-  if ((checkable(inst) || inst.tag === "label") && !events.includes("click"))
-    events.push("click");
-  const svg = inst.svg || SVG_TAGS.has(inst.tag ?? "");
-  for (const [k, v] of Object.entries(props)) {
-    if (v == null || typeof v === "function" || typeof v === "object")
-      continue;
-    if (Object.hasOwn(ATTRS, k)) {
-      if (v !== false)
-        attrs[ATTRS[k]] = String(v);
-    } else if (k.includes("-"))
-      attrs[k] = String(v);
-    else if (svg && !SVG_SKIP.has(k))
-      attrs[svgAttr(k)] = String(v);
-  }
-  const value = inst.written ?? props.value ?? props.defaultValue;
-  if (value != null)
-    out.value = String(value);
-  if (props.placeholder != null)
-    out.placeholder = String(props.placeholder);
-  if (on(props.disabled)) {
-    out.disabled = true;
-    attrs.disabled = "";
-  }
-  if (props.hidden != null && props.hidden !== false)
-    attrs.hidden = "";
-  if (props.open === true || props.open === "")
-    attrs.open = "";
-  const editable = props.contentEditable ?? props.contenteditable;
-  if (editable != null)
-    attrs.contenteditable = String(editable);
-  if (inst.tag === "input" && inst.checked)
-    attrs.checked = "";
-  if (inst.tag === "img" && inst.wiredSrc !== props.src) {
-    inst.wiredSrc = props.src;
-    inst._image = inst._size = undefined;
-    const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
-    if (props.src != null && heard)
-      loadImage(inst).catch(noop);
-  }
-  if (props.src != null) {
-    out.src = assetPath(String(props.src));
-    if (isRemote(out.src) && !STREAMED.has(inst.tag ?? ""))
-      fetchAsset(out.src).then((file) => file && inst.relisten?.());
-  }
-  if (inst.tag === "canvas")
-    Object.assign(attrs, { width: String(inst.width), height: String(inst.height) });
-  if (inst.tag === "input")
-    out.seq = inst.seq;
-  if (inst.isModal)
-    out.modal = true;
-  if (inst.observers?.size || inst.measured || events.includes("mousemove"))
-    out.measure = true;
-  if (!events.length)
-    delete out.events;
-  if (!out.class)
-    delete out.class;
-  for (const _ in attrs)
-    return out;
-  delete out.attrs;
-  return out;
-}
-function className(inst) {
-  const classes = new Set(String(inst.props.className ?? "").split(/\s+/).filter(Boolean));
-  for (const [c, on] of inst.classEdits ?? [])
-    on ? classes.add(c) : classes.delete(c);
-  return [...classes].join(" ");
-}
-
 // src/dom/inline-style.ts
-function writableClassList(n, later) {
-  const edits = n.classEdits = new Map;
-  const has = (c) => edits.get(c) ?? String(n.props?.className ?? "").split(/\s+/).includes(c);
-  const edit = (c, on) => {
-    if (has(c) === on)
-      return;
-    if (n.imperative) {
-      const list = String(n.props.className ?? "").split(/\s+/).filter(Boolean);
-      return n.setAttribute("class", (on ? [...list, c] : list.filter((x) => x !== c)).join(" "));
-    }
-    edits.set(c, on);
-    later();
+var TOKEN_SPACE = /[\t\n\f\r ]/;
+function checkedToken(value) {
+  const token = String(value);
+  if (!token)
+    throw new DOMException("A class token cannot be empty", "SyntaxError");
+  if (TOKEN_SPACE.test(token))
+    throw new DOMException("A class token cannot contain whitespace", "InvalidCharacterError");
+  return token;
+}
+var classLists = new WeakSet;
+
+class DOMTokenListConstructor {
+  constructor() {
+    throw new TypeError("Illegal constructor");
+  }
+  static [Symbol.hasInstance](value) {
+    return value != null && typeof value === "object" && classLists.has(value);
+  }
+}
+function writableClassList(node) {
+  const value = () => node.getAttribute("class") ?? "";
+  const tokens = () => [...new Set(value().split(/[\t\n\f\r ]+/).filter(Boolean))];
+  const write = (tokens) => {
+    if (tokens.length || node.getAttribute("class") !== null)
+      node.setAttribute("class", tokens.join(" "));
   };
-  const list = () => className(n).split(/\s+/).filter(Boolean);
-  return {
-    add: (...cs) => cs.forEach((c) => edit(c, true)),
-    remove: (...cs) => cs.forEach((c) => edit(c, false)),
-    toggle: (c, force) => (edit(c, force ?? !has(c)), has(c)),
-    replace: (a, b) => has(a) && (edit(a, false), edit(b, true), true),
-    contains: has,
-    get length() {
-      return list().length;
+  const list = indexedList((index) => tokens()[index], () => tokens().length);
+  const methods = {
+    get value() {
+      return value();
     },
-    item: (i) => list()[i] ?? null,
-    forEach: (callback) => list().forEach(callback),
-    *[Symbol.iterator]() {
-      yield* list();
+    set value(text) {
+      node.setAttribute("class", String(text));
+    },
+    toString: value,
+    add(...added) {
+      write([...new Set([...tokens(), ...added.map(checkedToken)])]);
+    },
+    remove(...removed) {
+      const drop = new Set(removed.map(checkedToken));
+      write(tokens().filter((token) => !drop.has(token)));
+    },
+    toggle(raw, force) {
+      const token = checkedToken(raw);
+      const current = tokens();
+      const i = current.indexOf(token);
+      const wanted = force === undefined ? i < 0 : Boolean(force);
+      if (wanted && i < 0)
+        write([...current, token]);
+      if (!wanted && i >= 0) {
+        current.splice(i, 1);
+        write(current);
+      }
+      return wanted;
+    },
+    replace(raw, replacement) {
+      const from = checkedToken(raw);
+      const to = checkedToken(replacement);
+      const current = tokens();
+      const index = current.indexOf(from);
+      if (index < 0)
+        return false;
+      current[index] = to;
+      write([...new Set(current)]);
+      return true;
+    },
+    contains: (token) => tokens().includes(String(token)),
+    supports() {
+      throw new TypeError("The class attribute has no supported token set");
+    },
+    keys: () => tokens().keys(),
+    values: () => tokens().values(),
+    entries: () => tokens().entries(),
+    forEach(callback, thisArg) {
+      tokens().forEach((value, index) => callback.call(thisArg, value, index, list));
     }
   };
+  Object.defineProperties(list, Object.getOwnPropertyDescriptors(methods));
+  classLists.add(list);
+  return list;
 }
 function writableStyle(n, later) {
   const values = n.styleWrites = {};
@@ -20564,6 +20328,169 @@ function propagate(event, target, outerCaptured = false) {
   setEventPhase(event, null, 0);
 }
 
+// src/dom/event-mapping.ts
+var EVENTS = {
+  onClick: "click",
+  onMouseDown: "mousedown",
+  onPointerDown: "mousedown",
+  onMouseUp: "mouseup",
+  onPointerUp: "mouseup",
+  onPointerEnter: "mouseenter",
+  onPointerMove: "mousemove",
+  onMouseMove: "mousemove",
+  onPointerLeave: "mouseleave",
+  onMouseEnter: "mouseenter",
+  onMouseLeave: "mouseleave",
+  onKeyDown: "keydown",
+  onCopy: "copy",
+  onCut: "cut",
+  onPaste: "paste",
+  onContextMenu: "contextmenu",
+  onDoubleClick: "dblclick",
+  onWheel: "wheel",
+  onScroll: "scroll",
+  onChange: "change",
+  onInput: "change",
+  onAnimationEnd: "animationend",
+  onTransitionEnd: "transitionend"
+};
+var NON_BUBBLING_TYPES = ["mouseenter", "mouseleave", "scroll"];
+var NON_BUBBLING = new Set(NON_BUBBLING_TYPES);
+var HANDLERS = {};
+for (const [prop, type] of Object.entries(EVENTS))
+  (HANDLERS[type] ??= []).push(prop);
+for (const [prop, type] of Object.entries(EVENTS))
+  if (!NON_BUBBLING_TYPES.includes(type))
+    EVENTS[prop + "Capture"] = type;
+EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keyup";
+HANDLERS.keyup = ["onKeyUp"];
+var EVENT_ENTRIES = Object.entries(EVENTS);
+HANDLERS.submit = ["onSubmit", "onsubmit"];
+HANDLERS.reset = ["onReset", "onreset"];
+HANDLERS.invalid = ["onInvalid"];
+HANDLERS.input = ["onInput"];
+var DRAG_HANDLER_PROPS = {
+  dragstart: ["onDragStart"],
+  drag: ["onDrag"],
+  dragend: ["onDragEnd"],
+  dragenter: ["onDragEnter"],
+  dragover: ["onDragOver"],
+  dragleave: ["onDragLeave"],
+  drop: ["onDrop"]
+};
+for (const [type, props] of Object.entries(DRAG_HANDLER_PROPS))
+  HANDLERS[type] = props;
+var DOM_EVENTS = {
+  mousedown: [["pointerdown", true], ["mousedown", true]],
+  mouseup: [["pointerup", true], ["mouseup", true]],
+  click: [["click", true]],
+  mousemove: [["pointermove", true], ["mousemove", true]],
+  mouseenter: [["pointerover", true], ["pointerenter", false], ["mouseover", true], ["mouseenter", false]],
+  mouseleave: [["pointerout", true], ["pointerleave", false], ["mouseout", true], ["mouseleave", false]],
+  dblclick: [["dblclick", true]],
+  wheel: [["wheel", true]]
+};
+var WIRE_FOR_DOM = { keydown: "keydown" };
+for (const [wire, types] of Object.entries(DOM_EVENTS))
+  for (const [type] of types)
+    WIRE_FOR_DOM[type] = wire;
+WIRE_FOR_DOM.keyup = "keyup";
+Object.assign(WIRE_FOR_DOM, { dragstart: "mousedown", drag: "mousemove", dragend: "mouseup", dragenter: "mousemove", dragover: "mousemove", dragleave: "mousemove", drop: "mouseup" });
+Object.assign(DOM_EVENTS, {
+  animationend: [["animationend", true]],
+  transitionend: [["transitionend", true]],
+  scroll: [["scroll", false]],
+  keydown: [["keydown", true]],
+  keyup: [["keyup", true]],
+  copy: [["copy", true]],
+  cut: [["cut", true]],
+  paste: [["paste", true]],
+  change: [["input", true]],
+  focus: [["focus", false], ["focusin", true]],
+  blur: [["blur", false], ["focusout", true]]
+});
+var EVENT_CONSTRUCTORS = [
+  [/^pointer/, "PointerEvent"],
+  [/^wheel$/, "WheelEvent"],
+  [/^(mouse|click$|dblclick$|auxclick$|contextmenu$)/, "MouseEvent"],
+  [/^(drag|drop$)/, "DragEvent"],
+  [/^key/, "KeyboardEvent"],
+  [/^(focus|blur)/, "FocusEvent"],
+  [/^(input|beforeinput)$/, "InputEvent"],
+  [/^animation/, "AnimationEvent"],
+  [/^transition/, "TransitionEvent"],
+  [/^(copy|cut|paste)$/, "ClipboardEvent"],
+  [/^composition/, "CompositionEvent"],
+  [/^touch/, "TouchEvent"]
+];
+function makeDomEvent(type, options, fields) {
+  const name = EVENT_CONSTRUCTORS.find(([match]) => match.test(type))?.[1];
+  const Ctor = name && globalThis[name];
+  return typeof Ctor === "function" && Ctor.prototype instanceof Event ? new Ctor(type, { ...options, ...fields }) : Object.assign(new Event(type, options), fields);
+}
+for (const prop of "onDurationChange onLoadedMetadata onLoadedData onCanPlay onCanPlayThrough onPlay onPlaying onPause onTimeUpdate onSeeked onEnded onError onVolumeChange onRateChange".split(" ")) {
+  const type = prop.slice(2).toLowerCase();
+  HANDLERS[type] = [prop];
+  NON_BUBBLING.add(type);
+}
+for (const type of ["toggle", "cancel", "close", "load"]) {
+  HANDLERS[type] = ["on" + type[0].toUpperCase() + type.slice(1)];
+  NON_BUBBLING.add(type);
+}
+HANDLERS.focus = ["onFocus"];
+HANDLERS.blur = ["onBlur"];
+
+// src/dom/form-fields.ts
+function inputTypeOf(n) {
+  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
+}
+var SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
+function selectionSupported(n) {
+  return n.tag === "textarea" || n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n));
+}
+var isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
+function rangeSpecOf(n) {
+  const num = (k, d) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    if (raw == null || raw === "")
+      return d;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : d;
+  };
+  const min = num("min", 0);
+  let max = num("max", 100);
+  if (max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
+  return { min, max, step };
+}
+function sanitizeRange(n, raw) {
+  const { min, max, step } = rangeSpecOf(n);
+  const text = raw == null ? "" : String(raw).trim();
+  let v = text === "" ? NaN : Number(text);
+  if (!Number.isFinite(v))
+    v = (min + max) / 2;
+  v = Math.min(max, Math.max(min, v));
+  if (step != null && v !== min && v !== max)
+    v = Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step));
+  const r = Math.round(v * 10000000000) / 10000000000;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+function clampSelectionIndex(v, len) {
+  const n = Number(v);
+  if (Number.isNaN(n))
+    return 0;
+  const t = Math.trunc(n);
+  return t < 0 || t > len ? len : t;
+}
+var checkable = (n) => n.tag === "input" && (inputTypeOf(n) === "checkbox" || inputTypeOf(n) === "radio");
+var on = (v) => v === "" || Boolean(v);
+function isDraggableNode(n) {
+  const v = n?.props?.draggable ?? n?.getAttribute?.("draggable");
+  return v === true || v === "" || String(v).toLowerCase() === "true";
+}
+
 // src/dom/layout-rect.ts
 var scrollReports = new WeakMap;
 var snapshots = new WeakMap;
@@ -20714,6 +20641,136 @@ function makeResizeObserver({ emitProps, flush, isLive }) {
       }], this);
     }
   };
+}
+
+// src/dom/wire-props.ts
+var HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
+var noop = () => {};
+var SVG_TAGS = new Set("svg g path circle ellipse line polyline polygon rect text tspan defs linearGradient radialGradient stop clipPath mask use symbol pattern title desc foreignObject".split(" "));
+var SVG_SKIP = new Set(["children", "className", "style", "key", "ref", "dangerouslySetInnerHTML", "suppressHydrationWarning"]);
+var SVG_CAMEL = new Set("viewBox preserveAspectRatio gradientUnits gradientTransform patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight refX refY textLength lengthAdjust spreadMethod stdDeviation pathLength startOffset".split(" "));
+function svgAttr(k) {
+  if (SVG_CAMEL.has(k))
+    return k;
+  if (k === "xlinkHref")
+    return "href";
+  return k.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase());
+}
+var STREAMED = new Set(["video", "audio", "source"]);
+function subtree(node) {
+  return [node, ...(node.kids ?? []).filter((child) => child.tag).flatMap(subtree)];
+}
+function wireProps(inst, loadImage) {
+  const { props } = inst;
+  const events = [];
+  const attrs = {};
+  const out = { class: String(props.className ?? ""), events, attrs };
+  if (props.id != null)
+    out.id = String(props.id);
+  const inputStyle = props.style;
+  let style = inst.styleWrites ? styleToCss({ ...inputStyle, ...inst.styleWrites }) : inputStyle ? styleToCss(inputStyle) : "";
+  if (inst.suspended)
+    style += ";display:none";
+  if (style)
+    out.style = style;
+  for (const [prop, type] of EVENT_ENTRIES) {
+    if (typeof props[prop] === "function" && !events.includes(type))
+      events.push(type);
+  }
+  {
+    const hasDragProp = (types) => types.some((t) => DRAG_HANDLER_PROPS[t].some((p) => typeof props[p] === "function" || typeof props[p + "Capture"] === "function"));
+    const wants = [];
+    if (isDraggableNode(inst) || hasDragProp(["dragstart", "drag", "dragend"]))
+      wants.push("mousedown", "mousemove", "mouseup");
+    if (hasDragProp(["dragenter", "dragover", "dragleave", "drop"]))
+      wants.push("mousemove", "mouseup");
+    for (const type of wants)
+      if (!events.includes(type))
+        events.push(type);
+  }
+  const listening = inst.tag === "svg" ? subtree(inst) : [inst];
+  for (const n of listening) {
+    if (!n.listeners && !n.delegated)
+      continue;
+    const handled = Object.entries(n.listeners ?? {}).filter(([, list]) => list.length).map(([type]) => type);
+    for (const [domType, fn] of Object.entries(n.delegated ?? {}))
+      if (fn)
+        handled.push(domType);
+    for (const domType of handled) {
+      const drawing = inst.tag === "svg" || inst.drawing;
+      const types = HOVER.has(domType) && drawing ? [WIRE_FOR_DOM[domType], "mousemove", "mouseleave"] : [WIRE_FOR_DOM[domType]];
+      for (const type of types)
+        if (type && !events.includes(type))
+          events.push(type);
+    }
+  }
+  const delegated = globalThis.__gpuiDocumentEvents;
+  for (const [domType, hostType] of Object.entries(WIRE_FOR_DOM)) {
+    if (delegated?.has(domType) && hostType && !events.includes(hostType))
+      events.push(hostType);
+  }
+  if (inst.tag === "button" && ["submit", "reset"].includes(String(props.type ?? "submit").trim().toLowerCase()) && !events.includes("click"))
+    events.push("click");
+  if ((checkable(inst) || inst.tag === "label") && !events.includes("click"))
+    events.push("click");
+  const svg = inst.svg || SVG_TAGS.has(inst.tag ?? "");
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || typeof v === "function" || typeof v === "object")
+      continue;
+    if (Object.hasOwn(ATTRS, k)) {
+      if (v !== false)
+        attrs[ATTRS[k]] = String(v);
+    } else if (k.includes("-"))
+      attrs[k] = String(v);
+    else if (svg && !SVG_SKIP.has(k))
+      attrs[svgAttr(k)] = String(v);
+  }
+  const value = inst.written ?? props.value ?? props.defaultValue;
+  if (value != null)
+    out.value = String(value);
+  if (props.placeholder != null)
+    out.placeholder = String(props.placeholder);
+  if (on(props.disabled)) {
+    out.disabled = true;
+    attrs.disabled = "";
+  }
+  if (props.hidden != null && props.hidden !== false)
+    attrs.hidden = "";
+  if (props.open === true || props.open === "")
+    attrs.open = "";
+  const editable = props.contentEditable ?? props.contenteditable;
+  if (editable != null)
+    attrs.contenteditable = String(editable);
+  if (inst.tag === "input" && inst.checked)
+    attrs.checked = "";
+  if (inst.tag === "img" && inst.wiredSrc !== props.src) {
+    inst.wiredSrc = props.src;
+    inst._image = inst._size = undefined;
+    const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
+    if (props.src != null && heard)
+      loadImage(inst).catch(noop);
+  }
+  if (props.src != null) {
+    out.src = assetPath(String(props.src));
+    if (isRemote(out.src) && !STREAMED.has(inst.tag ?? ""))
+      fetchAsset(out.src).then((file) => file && inst.relisten?.());
+  }
+  if (inst.tag === "canvas")
+    Object.assign(attrs, { width: String(inst.width), height: String(inst.height) });
+  if (inst.tag === "input")
+    out.seq = inst.seq;
+  if (inst.isModal)
+    out.modal = true;
+  if (inst.observers?.size || inst.measured || events.includes("mousemove"))
+    out.measure = true;
+  if (!events.length)
+    delete out.events;
+  if (!out.class)
+    delete out.class;
+  for (const _ in attrs)
+    return out;
+  delete out.attrs;
+  return out;
 }
 
 // src/dom/forms.ts
@@ -21457,7 +21514,7 @@ function parseCompound(text) {
     else if (id)
       tests.push((n) => n.getAttribute("id") === id);
     else if (cls)
-      tests.push((n) => String(n.props.className ?? "").split(/\s+/).includes(cls));
+      tests.push((n) => String(n.props.className ?? "").split(/[\t\n\f\r ]+/).includes(cls));
     else if (attr) {
       const want = v1 ?? v2 ?? v3;
       tests.push((n) => {
@@ -21501,6 +21558,56 @@ function matchComplex(node, steps, i = steps.length - 1) {
           return true;
       return false;
   }
+}
+
+// src/dom/offsets.ts
+var noBox = { parent: null, hasBox: false, zoom: 1 };
+var inline = (node, property) => node.styleWrites?.[property] ?? node.props.style?.[property];
+function offsetBox(node) {
+  if (!node.isConnected)
+    return noBox;
+  if (node.hid != null) {
+    const result = node.dom.inspectOffset?.(node.hid);
+    if (result)
+      return result;
+  }
+  if (["none", "contents"].includes(String(inline(node, "display"))))
+    return noBox;
+  const fixed = inline(node, "position") === "fixed";
+  let parent = null;
+  for (let ancestor = node.parent;ancestor; ancestor = ancestor.parent) {
+    if (inline(ancestor, "display") === "none")
+      return noBox;
+    if (parent || node.tag === "html" || node.tag === "body" || inline(ancestor, "display") === "contents")
+      continue;
+    const transform = inline(ancestor, "transform");
+    const position = inline(ancestor, "position");
+    if (transform && transform !== "none" || !fixed && (ancestor.tag === "body" || position && position !== "static")) {
+      parent = ancestor;
+    }
+  }
+  return { parent, hasBox: true, zoom: 1 };
+}
+function unscrolled(rect, axis) {
+  let position = rect?.[axis] ?? 0;
+  const index = axis === "x" ? 1 : 2;
+  for (const ancestor of rect?.scrollAncestors ?? [])
+    position += ancestor[index];
+  return position;
+}
+function offsetPosition(node, axis) {
+  const { parent, hasBox, zoom } = offsetBox(node);
+  if (!hasBox)
+    return 0;
+  node.laidOut();
+  if (!node.rect)
+    return 0;
+  const start = unscrolled(node.rect, axis);
+  if (!parent)
+    return Math.round(start / zoom);
+  parent.laidOut();
+  const edge = (parent.rect?.layoutBorder ?? parent.rect?.border)?.[axis === "x" ? 3 : 0] ?? 0;
+  return Math.round((start - unscrolled(parent.rect, axis) - edge) / zoom);
 }
 
 // src/dom/host-node.ts
@@ -22143,8 +22250,6 @@ var HostNode = {
         ...this.styleWrites
       }) || null;
     }
-    if (name === "class" && this.classEdits?.size)
-      return className(this);
     const prop = ATTR_PROPS[name] ?? name;
     let v = this.props?.[prop];
     if (v === undefined) {
@@ -22168,8 +22273,6 @@ var HostNode = {
     }
     if (this.styleWrites && this.hasAttribute("style"))
       names.add("style");
-    if (this.classEdits?.size)
-      names.add("class");
     return [...names];
   },
   hasAttributes() {
@@ -22281,9 +22384,7 @@ var HostNode = {
     return this.laidOut().height ?? 0;
   },
   get offsetParent() {
-    if ((this.styleWrites?.position || this.props.style?.position) === "fixed")
-      return null;
-    return this.parent ?? null;
+    return offsetBox(this).parent;
   },
   get clientLeft() {
     const r = this.laidOut();
@@ -22294,12 +22395,10 @@ var HostNode = {
     return (r.layoutBorder ?? r.border)?.[0] ?? 0;
   },
   get offsetTop() {
-    const { y = 0 } = this.laidOut();
-    return y - (this.parent ? layoutRect(this.parent)?.y ?? 0 : 0);
+    return offsetPosition(this, "y");
   },
   get offsetLeft() {
-    const { x = 0 } = this.laidOut();
-    return x - (this.parent ? layoutRect(this.parent)?.x ?? 0 : 0);
+    return offsetPosition(this, "x");
   },
   get clientWidth() {
     const { width = 0, border, layoutBorder } = this.laidOut();
@@ -22668,6 +22767,7 @@ function encodeCommit(ops, head = 0) {
 
 // src/protocol/transport.ts
 var answers = null;
+var output = null;
 function connect(onMessage) {
   const path = process.env.GPUIJS_SOCKET;
   if (!path)
@@ -22691,12 +22791,14 @@ function connect(onMessage) {
     console.error("[gpuijs] socket error:", err);
     process.exit(1);
   });
-  const out = openSync(pipePath("GPUIJS_IN"), "w");
-  return (msg) => {
-    const bytes = frame(msg);
-    for (let at = 0;at < bytes.length; )
-      at += writeSync(out, bytes, at);
-  };
+  output ??= openSync(pipePath("GPUIJS_IN"), "w");
+  return sendToHost;
+}
+function sendToHost(message) {
+  const out = output ??= openSync(pipePath("GPUIJS_IN"), "w");
+  const bytes = frame(message);
+  for (let at = 0;at < bytes.length; )
+    at += writeSync(out, bytes, at);
 }
 function frame(msg) {
   const bytes = msg.t === "commit" ? encodeCommit(msg.ops, HEAD) : msg.t === "pixels" ? pixels(msg) : json(msg);
@@ -22741,12 +22843,13 @@ function waitForHost() {
 }
 
 // src/dom/renderer-commits.ts
-function createRendererCommits({ send, instances, wire, syncEditing, dispatch, flushSheets }) {
+function createRendererCommits({ send, instances, wire, syncEditing, dispatch, flushSheets, sheetsPending }) {
   let ops = [];
   let hostClosed = false;
   const restyled = new Set;
   const painted = new Set;
   let flushQueued = false;
+  const offsets = new Map;
   function later() {
     if (flushQueued)
       return;
@@ -22785,12 +22888,21 @@ function createRendererCommits({ send, instances, wire, syncEditing, dispatch, f
     restyled.clear();
     flush();
   }
+  function flushForRead() {
+    if (sheetsPending())
+      offsets.clear();
+    flushSheets();
+    flushStyleWrites();
+  }
+  const acceptRects = (entries) => {
+    for (const [id, rect] of entries)
+      dispatch({ type: "resize", id: Number(id), rect, sync: true });
+  };
   function syncLayout(node, point, stack) {
     if (hostClosed || !process.env.GPUIJS_SYNC)
       return;
     const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
-    flushSheets();
-    flushStyleWrites();
+    flushForRead();
     send({ t: "sync", point, stack });
     const answer = waitForHost();
     const entries = Object.entries(answer.rects);
@@ -22807,19 +22919,34 @@ ${stack}`);
         }
       }
     }
-    for (const [id, rect] of entries)
-      dispatch({ type: "resize", id: Number(id), rect, sync: true });
+    acceptRects(entries);
     return answer;
   }
   function inspect(request) {
     if (hostClosed || !process.env.GPUIJS_SYNC)
       return null;
-    if (request.kind === "style") {
-      flushSheets();
-      flushStyleWrites();
-    }
+    if (request.kind === "style")
+      flushForRead();
     send({ t: "inspect", request });
-    return waitForHost().value;
+    const answer = waitForHost();
+    if (answer.rects)
+      acceptRects(Object.entries(answer.rects));
+    return answer.value;
+  }
+  function inspectOffset(id) {
+    if (ops.length || restyled.size || sheetsPending())
+      offsets.clear();
+    const cached = offsets.get(id);
+    if (cached)
+      return cached;
+    const hit = inspect({ kind: "style", id, offset: true });
+    if (typeof hit?.hasBox !== "boolean")
+      return;
+    const box = { parent: instances.get(hit.parent) ?? null, hasBox: hit.hasBox, zoom: hit.zoom };
+    if (!offsets.size)
+      queueMicrotask(() => offsets.clear());
+    offsets.set(id, box);
+    return box;
   }
   function sendPixels() {
     flush();
@@ -22834,6 +22961,7 @@ ${stack}`);
   }
   function flush() {
     if (ops.length) {
+      offsets.clear();
       send({ t: "commit", ops });
       ops = [];
     }
@@ -22850,6 +22978,7 @@ ${stack}`);
     markMeasured,
     syncLayout,
     inspect,
+    inspectOffset,
     flushStyleWrites,
     queueStyleWrite,
     stylesPending: () => restyled.size > 0,
@@ -24053,12 +24182,14 @@ function createRenderer(send, sheets) {
     wire: (node) => wire(node),
     syncEditing: () => editing.sync(),
     dispatch: (report) => events.dispatch(report),
-    flushSheets: () => sheets?.flush()
+    flushSheets: () => sheets?.flush(),
+    sheetsPending: () => sheets?.pending() ?? false
   });
   const { queue, flush, later, live, emitProps, markMeasured, syncLayout, flushStyleWrites, queueStyleWrite } = commits;
   const dom = {
     stylesPending: commits.stylesPending,
     inspectStyle: (id, custom) => commits.inspect({ kind: "style", id, custom }),
+    inspectOffset: commits.inspectOffset,
     paint: commits.paint,
     media(n, op, value = 0) {
       flush();
@@ -24295,7 +24426,7 @@ function createRenderer(send, sheets) {
       this._style = v;
     },
     get classList() {
-      return this._classList ??= writableClassList(this, () => queueStyleWrite(this));
+      return this._classList ??= writableClassList(this);
     },
     set classList(v) {
       this._classList = v;
@@ -29765,6 +29896,27 @@ function getComputedStyle(el) {
   return style;
 }
 
+// src/env/css-supports.ts
+var answers2 = new Map;
+function cssSupports(query, ...args) {
+  if (arguments.length === 0)
+    throw new TypeError("CSS.supports requires an argument");
+  if (!process.env.GPUIJS_CSS_SUPPORTS || !process.env.GPUIJS_SYNC)
+    return false;
+  const text = String(query);
+  const value = args.length ? String(args[0]) : undefined;
+  const key = JSON.stringify([text, value]);
+  const cached = answers2.get(key);
+  if (cached !== undefined)
+    return cached;
+  sendToHost({ t: "supports", query: text, value, window: 0 });
+  const supported = waitForHost();
+  if (answers2.size >= 256)
+    answers2.clear();
+  answers2.set(key, supported);
+  return supported;
+}
+
 // src/env/form-data.ts
 class FormDataEvent extends Event {
   formData;
@@ -30088,8 +30240,9 @@ globals.screen ??= {
 };
 globals.CSS ??= {
   escape: escapeIdentifier,
-  supports: () => true
+  supports: cssSupports
 };
+globals.DOMTokenList ??= DOMTokenListConstructor;
 globals.IntersectionObserver = createIntersectionObserver({
   html: () => html(),
   document: () => g.document,
@@ -30213,6 +30366,14 @@ Object.assign(g.Node, {
 globals.NodeFilter = nodeFilter;
 var queryAll = (selector) => [...[html(), body()].filter((n) => n.matches(selector)), ...body().querySelectorAll(selector)];
 var createRange = () => new Range;
+function getElementsByName(name) {
+  if (arguments.length === 0)
+    throw new TypeError("getElementsByName requires a name");
+  const key = String(name);
+  const element = body();
+  const styles = head();
+  return liveNodeList(() => [element.parent, ...styles.children, element, ...element.querySelectorAll("[name]")].filter((node) => node.getAttribute("name") === key));
+}
 function findById(root, id) {
   if (root.id === id)
     return root;
@@ -30341,7 +30502,7 @@ var doc = phased(target({
     hasFeature: () => true
   },
   getElementsByClassName: (names) => queryAll(names.trim().split(/\s+/).map((c) => "." + CSS.escape(c)).join("")),
-  getElementsByName: (name) => queryAll(`[name="${name}"]`),
+  getElementsByName,
   get cookie() {
     return [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
   },

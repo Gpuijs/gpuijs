@@ -9,7 +9,6 @@ interface WireNode {
   tag?: string;
   props: Props;
   svg?: boolean;
-  classEdits?: ReadonlyMap<string, boolean>;
   styleWrites?: StyleDecl;
   suspended?: boolean;
   kids?: WireNode[];
@@ -57,10 +56,9 @@ export function subtree<Node extends { tag?: string; kids?: readonly Node[] }>(n
 
 export function wireProps<Node extends WireNode>(inst: Node, loadImage: (node: Node) => Promise<unknown>): WireProps {
   const { props } = inst;
-  // Most nodes have no class edits, style or listeners: those steps are skipped for them.
   const events: string[] = [];
   const attrs: Record<string, string> = {};
-  const out: WireProps = { class: inst.classEdits?.size ? className(inst) : String(props.className ?? ""), events, attrs };
+  const out: WireProps = { class: String(props.className ?? ""), events, attrs };
   if (props.id != null) out.id = String(props.id);
   const inputStyle = props.style as StyleDecl | undefined;
   let style = inst.styleWrites ? styleToCss({ ...inputStyle, ...inst.styleWrites }) : inputStyle ? styleToCss(inputStyle) : "";
@@ -158,11 +156,4 @@ export function wireProps<Node extends WireNode>(inst: Node, loadImage: (node: N
   for (const _ in attrs) return out;
   delete out.attrs;
   return out;
-}
-
-
-export function className(inst: Pick<WireNode, "props" | "classEdits">) {
-  const classes = new Set(String(inst.props.className ?? "").split(/\s+/).filter(Boolean));
-  for (const [c, on] of inst.classEdits ?? []) on ? classes.add(c) : classes.delete(c);
-  return [...classes].join(" ");
 }

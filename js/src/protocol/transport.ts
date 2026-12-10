@@ -9,6 +9,7 @@ import { encodeCommit } from "./wire.ts";
 import type { AppFrame, HostMessage, LayoutAnswer } from "./messages.ts";
 
 let answers: number | null = null;
+let output: number | null = null;
 
 export function connect(onMessage: (message: HostMessage) => void): (message: AppFrame) => void {
   const path = process.env.GPUIJS_SOCKET;
@@ -32,11 +33,15 @@ export function connect(onMessage: (message: HostMessage) => void): (message: Ap
     console.error("[gpuijs] socket error:", err);
     process.exit(1);
   });
-  const out = openSync(pipePath("GPUIJS_IN"), "w");
-  return (msg) => {
-    const bytes = frame(msg);
-    for (let at = 0; at < bytes.length; ) at += writeSync(out, bytes, at);
-  };
+  output ??= openSync(pipePath("GPUIJS_IN"), "w");
+  return sendToHost;
+}
+
+/** The input pipe also carries requests that don't need a socket or a window. */
+export function sendToHost(message: AppFrame) {
+  const out = output ??= openSync(pipePath("GPUIJS_IN"), "w");
+  const bytes = frame(message);
+  for (let at = 0; at < bytes.length; ) at += writeSync(out, bytes, at);
 }
 
 /** One app → host frame (exported for the wire-format tests). */

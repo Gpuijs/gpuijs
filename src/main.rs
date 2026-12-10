@@ -24,7 +24,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::io::{BufReader, ErrorKind, Read};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -139,12 +139,14 @@ fn main() -> Result<()> {
         .env("GPUIJS_SOCKET", &socket)
         .env("GPUIJS_IN", &input)
         .env("GPUIJS_SYNC", &sync)
+        .env("GPUIJS_CSS_SUPPORTS", "1")
         .spawn()
         .with_context(|| format!("spawning {sidecar:?}"))?;
     // Reads from the start: JS writes its first messages (the stylesheet) as soon as it starts.
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
     let (child_tx, child_rx) = std::sync::mpsc::channel::<Child>();
     let input_path = input.clone();
+    let mut supports_pipe = sync_pipe.try_clone().context("cloning the host answer pipe")?;
     std::thread::spawn(move || {
         // Opens once JS opens its end; ends when JS exits.
         let mut reader = match std::fs::File::open(&input_path) {
@@ -172,6 +174,12 @@ fn main() -> Result<()> {
                 _ => protocol::decode_pixels(&body),
             };
             match parsed {
+                Ok(Msg::Supports { query, value }) => {
+                    let supported = css::supports::query(&query, value.as_deref());
+                    if let Err(error) = writeln!(supports_pipe, "{supported}") {
+                        eprintln!("[gpuijs] failed to answer CSS.supports: {error}");
+                    }
+                }
                 Ok(msg) => {
                     if tx.unbounded_send(Incoming { window, msg }).is_err() {
                         break;

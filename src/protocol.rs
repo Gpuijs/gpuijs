@@ -14,6 +14,8 @@ pub enum Inspection {
     Style {
         id: u64,
         custom: Option<String>,
+        #[serde(default)]
+        offset: bool,
     },
 }
 
@@ -34,6 +36,8 @@ pub enum Msg {
         stack: bool,
     },
     Inspect { request: Inspection },
+    /// CSS syntax checks don't use window state and can run before the first window opens.
+    Supports { query: String, value: Option<String> },
     /// JS has done all it does for the input events it was sent (their commits came before this).
     Settled,
     /// JS's answer for a wheel event it was sent (`seq` as the host sent it): `prevented` is

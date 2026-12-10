@@ -1,46 +1,89 @@
 import { styleToCss } from "./style.ts";
-import { className } from "./wire-props.ts";
+import { indexedList } from "./indexed-list.ts";
 import type { Props } from "./props.ts";
 
 interface StyledNode {
   props: Props;
-  classEdits?: Map<string, boolean>;
   styleWrites?: Record<PropertyKey, string>;
-  imperative?: boolean;
+}
+
+const TOKEN_SPACE = /[\t\n\f\r ]/;
+
+function checkedToken(value: string): string {
+  const token = String(value);
+  if (!token) throw new DOMException("A class token cannot be empty", "SyntaxError");
+  if (TOKEN_SPACE.test(token)) throw new DOMException("A class token cannot contain whitespace", "InvalidCharacterError");
+  return token;
+}
+
+const classLists = new WeakSet<object>();
+export class DOMTokenListConstructor {
+  constructor() { throw new TypeError("Illegal constructor"); }
+
+  static [Symbol.hasInstance](value: unknown) {
+    return value != null && typeof value === "object" && classLists.has(value);
+  }
+}
+
+interface ClassAttributes {
+  getAttribute(name: string): string | null;
   setAttribute(name: string, value: string): void;
 }
 
-// `el.classList.add("vaul-dragging")`: imperative class edits apply over React's `className`
-// until React sets a new one, as in a browser.
-export function writableClassList(n: StyledNode, later: () => void) {
-  const edits = (n.classEdits = new Map<string, boolean>()); // class -> added (true) or removed (false)
-  const has = (c: string) => edits.get(c) ?? String(n.props?.className ?? "").split(/\s+/).includes(c);
-  const edit = (c: string, on: boolean) => {
-    if (has(c) === on) return;
-    // A library's own node has no React className to edit over: the class attribute is it.
-    if (n.imperative) {
-      const list = String(n.props.className ?? "").split(/\s+/).filter(Boolean);
-      return n.setAttribute("class", (on ? [...list, c] : list.filter((x) => x !== c)).join(" "));
-    }
-    edits.set(c, on);
-    later();
+// Class mutations use the same attribute path as className and setAttribute. React keeps a
+// scripted write until it changes the className prop, and selectors see it immediately.
+export function writableClassList(node: ClassAttributes): DOMTokenList {
+  const value = () => node.getAttribute("class") ?? "";
+  const tokens = () => [...new Set(value().split(/[\t\n\f\r ]+/).filter(Boolean))];
+  const write = (tokens: string[]) => {
+    if (tokens.length || node.getAttribute("class") !== null) node.setAttribute("class", tokens.join(" "));
   };
-  const list = () => className(n).split(/\s+/).filter(Boolean);
-  return {
-    add: (...cs: string[]) => cs.forEach((c) => edit(c, true)),
-    remove: (...cs: string[]) => cs.forEach((c) => edit(c, false)),
-    toggle: (c: string, force?: boolean) => (edit(c, force ?? !has(c)), has(c)),
-    replace: (a: string, b: string) => has(a) && (edit(a, false), edit(b, true), true),
-    contains: has,
-    get length() {
-      return list().length;
+  const list = indexedList((index) => tokens()[index], () => tokens().length) as DOMTokenList;
+  const methods = {
+    get value() { return value(); },
+    set value(text: string) { node.setAttribute("class", String(text)); },
+    toString: value,
+    add(...added: string[]) {
+      write([...new Set([...tokens(), ...added.map(checkedToken)])]);
     },
-    item: (i: number) => list()[i] ?? null,
-    forEach: (callback: (value: string, index: number) => void) => list().forEach(callback),
-    *[Symbol.iterator]() {
-      yield* list();
+    remove(...removed: string[]) {
+      const drop = new Set(removed.map(checkedToken));
+      write(tokens().filter((token) => !drop.has(token)));
+    },
+    toggle(raw: string, force?: boolean) {
+      const token = checkedToken(raw);
+      const current = tokens();
+      const i = current.indexOf(token);
+      const wanted = force === undefined ? i < 0 : Boolean(force);
+      if (wanted && i < 0) write([...current, token]);
+      if (!wanted && i >= 0) {
+        current.splice(i, 1);
+        write(current);
+      }
+      return wanted;
+    },
+    replace(raw: string, replacement: string) {
+      const from = checkedToken(raw);
+      const to = checkedToken(replacement);
+      const current = tokens();
+      const index = current.indexOf(from);
+      if (index < 0) return false;
+      current[index] = to;
+      write([...new Set(current)]);
+      return true;
+    },
+    contains: (token: string) => tokens().includes(String(token)),
+    supports() { throw new TypeError("The class attribute has no supported token set"); },
+    keys: () => tokens().keys(),
+    values: () => tokens().values(),
+    entries: () => tokens().entries(),
+    forEach(callback: (value: string, index: number, list: DOMTokenList) => void, thisArg?: unknown) {
+      tokens().forEach((value, index) => callback.call(thisArg, value, index, list));
     },
   };
+  Object.defineProperties(list, Object.getOwnPropertyDescriptors(methods));
+  classLists.add(list);
+  return list;
 }
 // `el.style.left = "10px"`: imperative writes style the element over React's `style` prop, as in
 // a browser (Radix Select positions its list this way). They reach the host with the next flush.

@@ -2448,6 +2448,7 @@ dependencies = [
  "anyhow",
  "core-foundation 0.10.0",
  "core-video",
+ "cssparser",
  "flate2",
  "futures",
  "gpui",

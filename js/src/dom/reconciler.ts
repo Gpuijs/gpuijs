@@ -104,7 +104,6 @@ export function createHostReconciler({
     finalizeInitialChildren: () => false,
     shouldSetTextContent: () => false,
     commitUpdate(inst, type, oldProps, newProps) {
-      if (oldProps.className !== newProps.className) inst.classEdits?.clear();
       // A new value from React replaces one a script wrote, and is what the control now shows.
       if (oldProps.value !== newProps.value) {
         inst.written = undefined;

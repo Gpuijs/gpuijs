@@ -5,6 +5,11 @@ import { readFileSync } from "node:fs";
 const bundle = process.env.GPUIJS_COMPAT_RUNTIME || process.env.GPUIJS_EMBEDDED_BUNDLE;
 if (!bundle) throw new Error("Launch this entry with the GPUiJS host");
 const { Window, withWindow, app } = await import(bundle) as typeof import("../../../js/embedded-entry.ts");
+const startupSupports = {
+  grid: CSS.supports("display", "grid"),
+  invalid: CSS.supports("display", "unsupported-grid"),
+  windows: Window.getAllWindows().length,
+};
 const window = new Window({ width: 940, height: 720, title: "GPUiJS compatibility lab" });
 
 await withWindow(window, async () => {
@@ -31,7 +36,9 @@ await withWindow(window, async () => {
       }
     } };
     const report = await lab.run({
-      extraProbes: [resize],
+      extraProbes: [resize, { name: "CSS · CSS.supports works before the first window", run() {
+        equal(startupSupports, { grid: true, invalid: false, windows: 0 });
+      } }],
       match: process.env.GPUIJS_COMPAT_MATCH,
       onStart: (name) => process.stdout.write(progressPrefix + name + "\n"),
     });

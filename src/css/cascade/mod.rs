@@ -67,6 +67,7 @@ pub struct WebkitScrollbar {
 pub struct Computed {
     pub disp: Disp,
     pub overflow: [lightningcss::properties::overflow::OverflowKeyword; 2],
+    pub zoom: f32,
     pub base: StyleRefinement,
     /// The element's `color`, inherited or set; what `currentColor` means inside it.
     pub color: Hsla,
@@ -932,6 +933,7 @@ impl Walk<'_> {
             false => None,
         };
         let computed = Computed {
+            zoom: inherited.zoom,
             color: inherited.color,
             accent: inherited.accent,
             scrollbar_width: inherited.scrollbar_width,

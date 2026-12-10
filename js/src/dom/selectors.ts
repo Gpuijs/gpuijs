@@ -112,7 +112,7 @@ function parseCompound(text: string): Test {
     const [, tag, id, cls, attr, v1, v2, v3, not, child] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
     if (tag) tag !== "*" && tests.push((n) => n.tag?.toLowerCase() === tag.toLowerCase());
     else if (id) tests.push((n) => n.getAttribute("id") === id);
-    else if (cls) tests.push((n) => String(n.props.className ?? "").split(/\s+/).includes(cls));
+    else if (cls) tests.push((n) => String(n.props.className ?? "").split(/[\t\n\f\r ]+/).includes(cls));
     else if (attr) {
       const want = v1 ?? v2 ?? v3;
       tests.push((n) => {

@@ -101,11 +101,13 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     syncEditing: () => editing.sync(),
     dispatch: (report) => events.dispatch(report),
     flushSheets: () => sheets?.flush(),
+    sheetsPending: () => sheets?.pending() ?? false,
   });
   const { queue, flush, later, live, emitProps, markMeasured, syncLayout, flushStyleWrites, queueStyleWrite } = commits;
   const dom: HostDom = {
     stylesPending: commits.stylesPending,
     inspectStyle: (id, custom) => commits.inspect({ kind: "style", id, custom }),
+    inspectOffset: commits.inspectOffset,
     paint: commits.paint,
     // `play()`, `pause()`, `currentTime = s`... after the commits that made the element.
     media(n, op, value = 0) {
@@ -355,7 +357,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
         this._style = v;
       },
       get classList() {
-        return (this._classList ??= writableClassList(this, () => queueStyleWrite(this)));
+        return (this._classList ??= writableClassList(this));
       },
       set classList(v: HostElement["classList"]) {
         this._classList = v;

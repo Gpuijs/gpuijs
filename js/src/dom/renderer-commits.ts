@@ -1,9 +1,10 @@
-import type { AppFrame, CommitOp } from "../protocol/messages.ts";
+import type { AppFrame, CommitOp, LayoutAnswer } from "../protocol/messages.ts";
 import { sameWire } from "./props.ts";
 import { waitForHost } from "../protocol/transport.ts";
 import { type HostElement } from "./host-node.ts";
 import type { wireProps } from "./wire-props.ts";
 import type { RendererReport } from "./renderer-dom-events.ts";
+import type { OffsetBox } from "./offsets.ts";
 
 // One window's pending tree changes and synchronous layout reads.
 type LiveNode = HostElement & { hid: number };
@@ -15,15 +16,17 @@ interface CommitOptions {
   syncEditing(): void;
   dispatch(report: RendererReport): void;
   flushSheets(): void;
+  sheetsPending(): boolean;
 }
 
-export function createRendererCommits({ send, instances, wire, syncEditing, dispatch, flushSheets }: CommitOptions) {
+export function createRendererCommits({ send, instances, wire, syncEditing, dispatch, flushSheets, sheetsPending }: CommitOptions) {
   let ops: CommitOp[] = [];
   let hostClosed = false;
   // Nodes whose style changed outside a React commit, and canvases drawn in this task.
   const restyled = new Set<HostElement>();
   const painted = new Set<HostElement>();
   let flushQueued = false;
+  const offsets = new Map<number, OffsetBox>();
 
   // Library-built nodes are edited outside React commits. Send at the end of the task or
   // before a synchronous layout read.
@@ -69,13 +72,20 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
     restyled.clear();
     flush();
   }
+  function flushForRead() {
+    if (sheetsPending()) offsets.clear();
+    flushSheets();
+    flushStyleWrites();
+  }
+  const acceptRects = (entries: [string, LayoutAnswer["rects"][string]][]) => {
+    for (const [id, rect] of entries) dispatch({ type: "resize", id: Number(id), rect, sync: true });
+  };
   // Blocks until the host has laid out everything sent so far, then takes every measured rect: a
   // browser's forced layout. Outside the host (tests) there is nothing to wait for.
   function syncLayout(node: HostElement, point?: readonly [number, number], stack?: true) {
     if (hostClosed || !process.env.GPUIJS_SYNC) return;
     const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
-    flushSheets();
-    flushStyleWrites();
+    flushForRead();
     send({ t: "sync", point, stack });
     const answer = waitForHost();
     const entries = Object.entries(answer.rects);
@@ -89,17 +99,28 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
         }
       }
     }
-    for (const [id, rect] of entries) dispatch({ type: "resize", id: Number(id), rect, sync: true });
+    acceptRects(entries);
     return answer;
   }
   function inspect<T>(request: Extract<AppFrame, { t: "inspect" }>["request"]): T | null {
     if (hostClosed || !process.env.GPUIJS_SYNC) return null;
-    if (request.kind === "style") {
-      flushSheets();
-      flushStyleWrites();
-    }
+    if (request.kind === "style") flushForRead();
     send({ t: "inspect", request });
-    return waitForHost<{ value: T | null }>().value;
+    const answer = waitForHost<{ value: T | null; rects?: LayoutAnswer["rects"] }>();
+    if (answer.rects) acceptRects(Object.entries(answer.rects));
+    return answer.value;
+  }
+  function inspectOffset(id: number): OffsetBox | undefined {
+    if (ops.length || restyled.size || sheetsPending()) offsets.clear();
+    const cached = offsets.get(id);
+    if (cached) return cached;
+    const hit = inspect<{ parent: number | null; hasBox: boolean; zoom: number }>({ kind: "style", id, offset: true });
+    if (typeof hit?.hasBox !== "boolean") return;
+    const box = { parent: instances.get(hit.parent) ?? null, hasBox: hit.hasBox, zoom: hit.zoom };
+    // Positioning libraries commonly read offsetParent, offsetTop and offsetLeft together.
+    if (!offsets.size) queueMicrotask(() => offsets.clear());
+    offsets.set(id, box);
+    return box;
   }
   function sendPixels() {
     flush();
@@ -112,6 +133,7 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
   }
   function flush() {
     if (ops.length) {
+      offsets.clear();
       send({ t: "commit", ops });
       ops = [];
     }
@@ -127,6 +149,7 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
     markMeasured,
     syncLayout,
     inspect,
+    inspectOffset,
     flushStyleWrites,
     queueStyleWrite,
     stylesPending: () => restyled.size > 0,

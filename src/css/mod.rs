@@ -3,6 +3,7 @@
 pub mod cascade;
 pub mod props;
 pub mod select;
+pub(crate) mod supports;
 #[cfg(test)]
 mod tests;
 
@@ -23,7 +24,6 @@ use lightningcss::rules::font_face::{
     FontFaceProperty, FontFaceRule, FontFormat, FontStyle as CssFaceStyle, Source,
 };
 use lightningcss::rules::keyframes::{KeyframeSelector, KeyframesName};
-use lightningcss::rules::supports::SupportsCondition;
 use lightningcss::rules::{CssRule, CssRuleList};
 use lightningcss::selector::{Component, PseudoElement, Selector};
 use lightningcss::stylesheet::{ParserOptions, PrinterOptions, StyleSheet};
@@ -222,7 +222,7 @@ impl Stylesheet {
                     self.collect(&m.rules, layer, &media, containers);
                 }
                 CssRule::Supports(s) => {
-                    if supports(&s.condition) {
+                    if supports::matches(&s.condition) {
                         self.collect(&s.rules, layer, media, containers);
                     }
                 }
@@ -535,26 +535,6 @@ fn join_layer(parent: &Option<String>, name: Option<&[CowArcStr<'_>]>) -> String
     match parent {
         Some(p) => format!("{p}.{own}"),
         None => own,
-    }
-}
-
-/// A feature is supported when lightningcss can parse it into a typed value.
-fn supports(c: &SupportsCondition) -> bool {
-    match c {
-        SupportsCondition::Not(c) => !supports(c),
-        SupportsCondition::And(v) => v.iter().all(supports),
-        SupportsCondition::Or(v) => v.iter().any(supports),
-        SupportsCondition::Declaration { property_id, value } => {
-            match Property::parse_string(property_id.clone(), value, ParserOptions::default()) {
-                // A `var()` is valid for any known property (Tailwind's `supports-backdrop-filter:`
-                // asks `(backdrop-filter: var(--tw))`).
-                Ok(Property::Unparsed(_)) => value.contains("var("),
-                Ok(Property::Custom(_)) | Err(_) => false,
-                Ok(_) => true,
-            }
-        }
-        SupportsCondition::Selector(_) => true,
-        SupportsCondition::Unknown(_) => false,
     }
 }
 

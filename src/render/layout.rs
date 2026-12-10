@@ -51,6 +51,12 @@ impl LayoutRects {
         self.latest.remove(&id);
         self.pending.remove(&id);
     }
+
+    pub(super) fn take_pending(&mut self) -> serde_json::Value {
+        let pending = std::mem::take(&mut self.pending);
+        let changed: IdMap<_> = pending.into_iter().map(|id| (id, &self.latest[&id])).collect();
+        json!(changed)
+    }
 }
 
 /// A scroll container's handle before its offset first went to JS.
@@ -178,14 +184,11 @@ impl Root {
     }
 
     fn write_sync(&self, hit: Option<u64>, hits: Option<&[u64]>) {
-        let mut rects = self.rects.borrow_mut();
-        let pending = std::mem::take(&mut rects.pending);
-        let changed: IdMap<_> = pending.into_iter().map(|id| (id, &rects.latest[&id])).collect();
-        let reply = if let Some(hits) = hits {
-            json!({ "rects": changed, "hit": hit, "hits": hits })
-        } else {
-            json!({ "rects": changed, "hit": hit })
-        };
+        let mut reply = json!({ "hit": hit });
+        reply["rects"] = self.rects.borrow_mut().take_pending();
+        if let Some(hits) = hits {
+            reply["hits"] = json!(hits);
+        }
         if let Err(e) = writeln!(self.sync_pipe.borrow_mut(), "{reply}") {
             eprintln!("[gpuijs] failed to answer a layout sync: {e}");
         }

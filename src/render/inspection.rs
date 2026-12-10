@@ -7,9 +7,12 @@ use lightningcss::properties::overflow::OverflowKeyword;
 use serde_json::json;
 
 use crate::css::cascade::substitute;
+use crate::css::props::Disp;
 use crate::css::{Env, inspect_media};
 use crate::protocol::Inspection;
+use crate::tree::{BODY, HTML};
 
+use super::layers::has_transform;
 use super::{Root, dark_appearance};
 
 pub(super) fn environment(window: &Window) -> Env {
@@ -33,6 +36,45 @@ fn overflow_name(overflow: OverflowKeyword) -> &'static str {
 }
 
 impl Root {
+    fn offset_box(&self, id: u64) -> Option<(Option<u64>, f32)> {
+        let node = self.tree.nodes.get(&id)?;
+        let style = self.styles.get(&id)?;
+        let resolved = self.target(id, style);
+        if matches!(style.disp, Disp::None | Disp::Contents)
+            || resolved.display == Some(gpui::Display::None)
+        {
+            return None;
+        }
+        let is_fixed = style.fixed;
+        let is_static = resolved.position.is_none();
+        let mut parent = None;
+        let mut ancestor = node.parent;
+        while let Some(a) = ancestor {
+            let node = self.tree.nodes.get(&a)?;
+            let computed = self.styles.get(&a)?;
+            let resolved = self.target(a, computed);
+            if computed.disp == Disp::None || resolved.display == Some(gpui::Display::None) {
+                return None;
+            }
+            if parent.is_none() && computed.disp != Disp::Contents && !matches!(id, HTML | BODY) {
+                let eligible = if is_fixed {
+                    has_transform(resolved)
+                } else {
+                    a == BODY
+                        || resolved.position.is_some()
+                        || has_transform(resolved)
+                        || computed.zoom != style.zoom
+                        || (is_static && matches!(node.tag.as_str(), "table" | "td" | "th"))
+                };
+                if eligible {
+                    parent = Some(a);
+                }
+            }
+            ancestor = node.parent;
+        }
+        Some((parent, style.zoom))
+    }
+
     pub(super) fn inspect(
         this: &WeakEntity<Self>,
         request: Inspection,
@@ -40,6 +82,7 @@ impl Root {
         cx: &mut App,
     ) {
         let env = environment(window);
+        let reads_offsets = matches!(request, Inspection::Style { offset: true, .. });
         if matches!(request, Inspection::Style { .. })
             && this
                 .read_with(cx, |root, _| root.dirty || root.env != Some(env))
@@ -53,7 +96,15 @@ impl Root {
                     let (media, matches) = inspect_media(&query, &env);
                     json!({ "media": media, "matches": matches })
                 }
-                Inspection::Style { id, custom } => {
+                Inspection::Style {
+                    id, offset: true, ..
+                } => match root.offset_box(id) {
+                    Some((parent, zoom)) => {
+                        json!({ "parent": parent, "hasBox": true, "zoom": zoom })
+                    }
+                    None => json!({ "parent": null, "hasBox": false, "zoom": 1 }),
+                },
+                Inspection::Style { id, custom, .. } => {
                     root.styles
                         .get(&id)
                         .map_or(serde_json::Value::Null, |style| {
@@ -80,9 +131,13 @@ impl Root {
                         })
                 }
             };
-            if let Err(error) =
-                writeln!(root.sync_pipe.borrow_mut(), "{}", json!({ "value": value }))
-            {
+            // Offset reads combine the native ancestor with measured coordinates. Include
+            // the layout just drawn, before the async resize events can reach JavaScript.
+            let mut reply = json!({ "value": value });
+            if reads_offsets {
+                reply["rects"] = root.rects.borrow_mut().take_pending();
+            }
+            if let Err(error) = writeln!(root.sync_pipe.borrow_mut(), "{reply}") {
                 eprintln!("[gpuijs] failed to answer CSS inspection: {error}");
             }
         });

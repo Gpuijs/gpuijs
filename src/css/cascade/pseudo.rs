@@ -8,6 +8,7 @@ use super::{Cascaded, Computed, Inherited, MarkerStyle, PlaceholderStyle, Walk, 
 /// A pseudo-element's box (`::before`, `::after`, `::backdrop`) from its cascade: it has no states.
 pub(super) fn generated(c: Cascaded) -> Computed {
     Computed {
+        zoom: c.inherited.zoom,
         color: c.inherited.color,
         accent: c.inherited.accent,
         scrollbar_width: c.inherited.scrollbar_width,

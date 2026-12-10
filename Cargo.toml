@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1.0.104"
+cssparser = "0.37"
 futures = "0.3.34"
 flate2 = "1.1"
 gpui = "=0.2.2"

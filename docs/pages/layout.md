@@ -77,10 +77,12 @@ Forced layouts are fast, but they're a round trip to the host. Avoid reading geo
 | API | Returns |
 | --- | --- |
 | `getBoundingClientRect()` | The border box in window coordinates. Inside an `<svg>`, computed from attributes and the viewBox. |
-| `offsetWidth`, `offsetHeight`, `clientWidth`, `clientHeight`, `scrollWidth` | The border box size |
+| `offsetWidth`, `offsetHeight` | The border box size |
+| `clientWidth`, `clientHeight` | The padding box size |
+| `scrollWidth` | The larger of the box's width and its children's extent |
 | `scrollHeight` | The larger of the box's height and its children's extent |
-| `offsetTop`, `offsetLeft` | Position relative to the parent |
-| `offsetParent` | The parent, or `null` for a fixed box |
+| `offsetTop`, `offsetLeft` | Position relative to the offset parent's padding edge. Scrolling leaves these offsets unchanged. |
+| `offsetParent` | The nearest eligible ancestor from the native cascade, with `body` as the fallback for ordinary elements. A viewport-fixed or hidden box has no offset parent. |
 | `clientTop`, `clientLeft` | The top and left border widths |
 | `getComputedStyle(el)` | See [Browser environment](environment.html#getcomputedstyle) |
 

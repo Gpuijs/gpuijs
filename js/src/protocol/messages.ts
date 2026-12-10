@@ -73,7 +73,8 @@ export type AppFrame = { window?: number } & (
   | { t: "css"; text: string }
   | { t: "styles"; sheets: readonly string[] }
   | { t: "sync"; point?: readonly [number, number]; stack?: true }
-  | { t: "inspect"; request: { kind: "style"; id: NodeId; custom?: string } | { kind: "media"; query: string } }
+  | { t: "inspect"; request: { kind: "style"; id: NodeId; custom?: string; offset?: true } | { kind: "media"; query: string } }
+  | { t: "supports"; query: string; value?: string }
   | { t: "settled" | "frame" }
   | { t: "wheel"; seq: number; prevented?: boolean }
   | { t: "clipboard"; id: NodeId; seq: number; prevented?: boolean; text?: string | null }
