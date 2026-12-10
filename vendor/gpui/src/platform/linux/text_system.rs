@@ -9,7 +9,9 @@ use cosmic_text::{
     Attrs, AttrsList, CacheKey, Family, Font as CosmicTextFont, FontFeatures as CosmicFontFeatures,
     FontSystem, ShapeBuffer, ShapeLine, SwashCache,
 };
-
+use font_kit::{
+    family_name::FamilyName, properties::Properties, sources::fontconfig::FontconfigSource,
+};
 use itertools::Itertools;
 use parking_lot::RwLock;
 use pathfinder_geometry::{
@@ -36,6 +38,7 @@ impl FontKey {
 struct CosmicTextSystemState {
     swash_cache: SwashCache,
     font_system: FontSystem,
+    system_ui_family: String,
     scratch: ShapeBuffer,
     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
     loaded_fonts: Vec<LoadedFont>,
@@ -54,9 +57,17 @@ impl CosmicTextSystem {
     pub(crate) fn new() -> Self {
         // todo(linux) make font loading non-blocking
         let mut font_system = FontSystem::new();
+        // gpuijs patch: match the desktop's sans-serif family so `system-ui` can select
+        // its real weights. Hard-coding an uninstalled family fell back to a regular face.
+        let system_ui_family = FontconfigSource::new()
+            .select_best_match(&[FamilyName::SansSerif], &Properties::new())
+            .ok()
+            .and_then(|handle| handle.load().ok())
+            .map_or_else(|| "IBM Plex Sans".to_owned(), |font| font.family_name());
 
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
+            system_ui_family,
             swash_cache: SwashCache::new(),
             scratch: ShapeBuffer::default(),
             loaded_fonts: Vec::new(),
@@ -214,8 +225,7 @@ impl CosmicTextSystemState {
         name: &str,
         features: &FontFeatures,
     ) -> Result<SmallVec<[FontId; 4]>> {
-        // TODO: Determine the proper system UI font.
-        let name = crate::text_system::font_name_with_fallbacks(name, "IBM Plex Sans");
+        let name = crate::text_system::font_name_with_fallbacks(name, &self.system_ui_family);
 
         let families = self
             .font_system

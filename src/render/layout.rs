@@ -697,23 +697,30 @@ impl Root {
             // IntersectionObserver clips targets by ancestors that clip, per axis.
             let clips = |v: Option<gpui::Overflow>| v.is_some_and(|v| v != gpui::Overflow::Visible);
             let overflow = [clips(shown.overflow.x), clips(shown.overflow.y)];
-            // An absolute child sees the box's laid-out bounds without affecting its layout: its
-            // padding box, which the borders grow to the border box JS reads.
-            // The probe rides the scrolled content, so a scroller's own box reads shifted by its
-            // scroll: subtract that offset — the box itself does not move when its content does.
+            let scrollable = own_scroll.is_some();
+            // A full-size absolute probe would contribute the padding box to a scroller's
+            // content, counting its padding twice. Read the scroller's own bounds from its
+            // handle, set during parent prepaint, and let the probe take up no space.
             let probe = canvas(
                 move |bounds, layout, window, _| {
-                    let bounds = match &own_scroll {
-                        Some(handle) => gpui::Bounds {
-                            origin: bounds.origin - handle.offset(),
-                            size: bounds.size,
-                        },
-                        None => bounds,
-                    };
-                    measured.borrow_mut().insert(id, bounds);
                     let (layout_padding, layout_border) = window
                         .layout_parent_edges(layout)
                         .unwrap_or((specified_padding.map(|l| reported_padding(l, 0.0)), border));
+                    let bounds = match &own_scroll {
+                        Some(handle) => {
+                            let view = handle.bounds().size;
+                            let (width, height) = scrollbar::frame_size(
+                                (f32::from(view.width), f32::from(view.height)),
+                                layout_border,
+                            );
+                            gpui::Bounds {
+                                origin: bounds.origin - handle.offset(),
+                                size: gpui::size(px(width), px(height)),
+                            }
+                        }
+                        None => bounds,
+                    };
+                    measured.borrow_mut().insert(id, bounds);
                     let padding: [f32; 4] = std::array::from_fn(|i| reported_padding(specified_padding[i], layout_padding[i]));
                     let (o, s) = (bounds.origin, bounds.size);
                     let [top, right, bottom, left] = layout_border;
@@ -735,7 +742,12 @@ impl Root {
                 },
                 |_, _, _, _| {},
             );
-            el = el.child(probe.absolute().top_0().left_0().size_full());
+            let probe = probe.absolute().top_0().left_0();
+            el = el.child(if scrollable {
+                probe.size_0()
+            } else {
+                probe.size_full()
+            });
         }
         el
     }

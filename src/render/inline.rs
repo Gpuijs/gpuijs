@@ -350,6 +350,27 @@ impl Paragraph {
         self.highlights.retain(|(r, _)| !r.is_empty());
         Some(StyledText::new(SharedString::from(self.text)).with_highlights(self.highlights))
     }
+
+    fn append_items(self, items: &mut Vec<AnyElement>, wrap: bool, trailing_space: bool) {
+        if wrap && !self.kept && !self.broke {
+            // Let words and neighboring inline boxes wrap together instead of giving a
+            // whole text run a separate flex item and wrapping the text inside that item.
+            let text = if trailing_space {
+                self.text.as_str()
+            } else {
+                self.text.trim_end_matches(' ')
+            };
+            items.extend(
+                text.split_inclusive(' ')
+                    .map(|word| StyledText::new(word.to_owned()).into_any_element()),
+            );
+        } else {
+            items.extend(self.finish().map(IntoElement::into_any_element));
+            if trailing_space {
+                items.push(StyledText::new(" ").into_any_element());
+            }
+        }
+    }
 }
 
 /// Whether an inline element's start or end margin must be honored: a margin
@@ -409,6 +430,9 @@ impl Root {
                     // block (stretching to that ancestor), or the float's `width: 100%`
                     // is cyclic against its own content and collapses.
                     && !self.contains_float(id)
+                    // A block inside a non-atomic inline box interrupts the line, and its
+                    // percentage width resolves against the enclosing block, not the line.
+                    && (c.disp != Disp::Inline || !self.contains_flow_block(id))
             })
     }
 
@@ -418,6 +442,19 @@ impl Root {
         self.kids(id).into_iter().any(|k| {
             self.styles.get(&k).is_some_and(|c| {
                 c.float.is_some() || (c.disp.is_inline_level() && self.contains_float(k))
+            })
+        })
+    }
+
+    fn contains_flow_block(&self, id: u64) -> bool {
+        self.kids(id).into_iter().any(|child| {
+            self.styles.get(&child).is_some_and(|c| {
+                self.flows(child)
+                    && match c.disp {
+                        Disp::Block | Disp::Flex | Disp::Grid => true,
+                        Disp::Inline => self.contains_flow_block(child),
+                        _ => false,
+                    }
             })
         })
     }
@@ -493,7 +530,13 @@ impl Root {
         if items.is_empty() {
             return None;
         }
-        let row = div().flex().flex_row().flex_wrap();
+        let parent = self.tree.get(ids[0]).parent;
+        let row = div().flex().flex_row();
+        let row = if self.wrap_inline(parent) {
+            row.flex_wrap()
+        } else {
+            row.flex_nowrap()
+        };
         // Boxes alone on a line sit on its strut's baseline, which `line-height` puts mid-line:
         // centered in a line at least that tall, as single-line boxes come out (a chip in a data
         // grid cell whose line height is the row's).
@@ -506,6 +549,12 @@ impl Root {
             None => row.items_baseline(),
         };
         Some(row.children(items).into_any_element())
+    }
+
+    fn wrap_inline(&self, parent: Option<u64>) -> bool {
+        std::iter::successors(parent, |&id| self.tree.get(id).parent)
+            .find_map(|id| self.styles.get(&id)?.base.text.as_ref()?.white_space)
+            != Some(gpui::WhiteSpace::Nowrap)
     }
 
     /// The line height text in `id` gets, in px: set there or inherited, a factor of the font
@@ -533,6 +582,7 @@ impl Root {
     /// In a line box (`spaces`), whitespace next to an element is kept as a space, as browsers do.
     pub(super) fn items(&self, ids: &[u64], spaces: bool, list: Option<(u64, &Runs)>) -> Vec<AnyElement> {
         let space = || StyledText::new(" ").into_any_element();
+        let wrap = spaces && self.wrap_inline(ids.first().and_then(|id| self.tree.get(*id).parent));
         let mut items = Vec::new();
         let mut text = Paragraph::default();
         let mut trailing_space = false;
@@ -555,15 +605,8 @@ impl Root {
                 }
                 None if self.tree.get(id).tag == "br" => text.line_break(None),
                 None => {
-                    let had_text = !text.text.is_empty();
-                    items.extend(
-                        std::mem::take(&mut text)
-                            .finish()
-                            .map(IntoElement::into_any_element),
-                    );
-                    if spaces && had_text && trailing_space {
-                        items.push(space());
-                    }
+                    let keep_space = spaces && !text.text.is_empty() && trailing_space;
+                    std::mem::take(&mut text).append_items(&mut items, wrap, keep_space);
                     trailing_space = false;
                     let position = self.styles.get(&id).and_then(|s| s.base.position);
                     let z = self.styles.get(&id).and_then(|s| s.z_index).unwrap_or(0);
@@ -588,7 +631,7 @@ impl Root {
                 }
             }
         }
-        items.extend(text.finish().map(IntoElement::into_any_element));
+        text.append_items(&mut items, wrap, false);
         out_of_flow.sort_by_key(|(z, _)| *z);
         items.extend(out_of_flow.into_iter().map(|(_, el)| el));
         items
