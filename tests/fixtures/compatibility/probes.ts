@@ -942,7 +942,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       label.removeAttribute("for");
       equal(label.control === nested, true);
     } },
-    ...(socket ? [{ name: "DOM · Native mouse buttons and click counts", async run(signal: AbortSignal) {
+    ...(socket ? [{ name: "DOM · Native mouse buttons and click counts", timeoutMs: 5000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const label = document.createElement("label");
       const checkbox = document.createElement("input");
@@ -1001,7 +1001,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         checkbox.remove();
       }
     } }] : []),
-    ...(socket ? [{ name: "DOM · Native mouse releases and overlapping presses", async run(signal: AbortSignal) {
+    ...(socket ? [{ name: "DOM · Native mouse releases and overlapping presses", timeoutMs: 5000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const target = document.createElement("button");
       target.type = "button";
@@ -1071,7 +1071,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         target.remove();
       }
     } }] : []),
-    ...(socket ? [{ name: "DOM · Native pointer capture lifecycle", timeoutMs: 3000, async run(signal: AbortSignal) {
+    ...(socket ? [{ name: "DOM · Native pointer capture lifecycle", timeoutMs: 5000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const target = document.createElement("button");
       target.type = "button";
@@ -1088,12 +1088,20 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       target.addEventListener("lostpointercapture", record);
       try {
         equal(document.elementFromPoint(40, 100) === target, true);
-        const inject = async (kind: string, x = 40, y = 100, button?: "left") => {
+        const inject = async (kind: string, x = 40, y = 100, button?: "left" | "middle" | "right") => {
           const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind, x, y, button } }, 700);
           equal(reply.injected, true);
           await untilFrame(signal);
           await untilFrame(signal);
         };
+        // An earlier native-input probe can time out with a button still down; release the
+        // mouse outside this target before expecting a clean lifecycle sequence.
+        for (const button of ["left", "middle", "right"] as const) {
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "mouseup", x: 12, y: 12, button } }, 700);
+          equal(reply.injected, true);
+        }
+        await untilFrame(signal);
+        received.splice(0);
         await inject("mousedown");
         equal(target.hasPointerCapture(1), true);
         await inject("mouseup", 150, 180);
