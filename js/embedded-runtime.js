@@ -24590,6 +24590,8 @@ function createRendererEvents({
       captured = null;
   }
   function commonAncestor(a, b) {
+    if (a === b)
+      return a;
     const ancestors = new Set;
     for (let n = a;n; n = n.parent)
       ancestors.add(n);
@@ -24603,8 +24605,16 @@ function createRendererEvents({
     if (!initial)
       return;
     let target = initial;
-    if (PRESSES.has(msg.type) && msg.target != null)
-      target = instances.get(msg.target) ?? target;
+    const hit = msg.hit != null ? instances.get(msg.hit) : undefined;
+    if (PRESSES.has(msg.type) && msg.target != null) {
+      const pressed = instances.get(msg.target) ?? target;
+      if (!hit || msg.type === "mousedown")
+        target = pressed;
+      else if (msg.type === "mouseup")
+        target = hit;
+      else
+        target = commonAncestor(pressed, hit);
+    }
     if (msg.type === "media" && msg.event)
       return mediaEvent(target, { ...msg, event: msg.event });
     if (msg.type === "caret" && msg.node != null && msg.offset != null) {
@@ -24670,14 +24680,14 @@ function createRendererEvents({
     try {
       if (msg.type === "document") {
         const from = msg.target != null && instances.get(msg.target) || body;
-        const hit = msg.hit != null ? instances.get(msg.hit) : null;
         const clickTarget = hit ? commonAncestor(from, hit) : from;
         const seen = [];
         for (const type of msg.events ?? []) {
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget)))
             continue;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
-          const event = domEvent(type, type === "click" ? clickTarget : from, msg, true);
+          const eventTarget = type === "click" ? clickTarget : type === "pointerup" || type === "mouseup" ? hit ?? from : from;
+          const event = domEvent(type, eventTarget, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
             submitFrom(clickTarget, { type: "click" });

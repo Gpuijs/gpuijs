@@ -858,6 +858,62 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         svg.remove();
       }
     } }] : []),
+    ...(socket ? [{ name: "DOM · Native pointer events target painted images", async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const panel = document.createElement("div");
+      panel.id = "compat-image-panel";
+      panel.style.cssText = "position:fixed;left:26px;top:84px;width:176px;height:84px;z-index:30";
+      const observed = document.createElement("img");
+      const passive = document.createElement("img");
+      const events = ["mousemove", "mousedown", "mouseup", "click"];
+      const received: string[][] = [];
+      for (const [index, image] of [observed, passive].entries()) {
+        image.id = index === 0 ? "compat-observed-image" : "compat-passive-image";
+        image.src = transparentImage;
+        image.style.cssText = `position:absolute;left:${index * 80}px;top:0;width:70px;height:60px`;
+        panel.append(image);
+      }
+      for (const element of [observed, panel]) {
+        for (const type of events) {
+          element.addEventListener(type, event => {
+            received.push([type, element.id, (event.target as HTMLElement).id]);
+          });
+        }
+      }
+      document.body.append(panel);
+      try {
+        const click = async (x: number, target: HTMLElement) => {
+          const y = 100;
+          equal(document.elementFromPoint(x, y) === target, true);
+          received.length = 0;
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x, y } }, 700);
+          equal(reply.injected, true);
+          while (!received.some(([type]) => type === "click")) await untilFrame(signal);
+          const rows = target === observed ? [observed, panel] : [panel];
+          equal(received, events.flatMap(type => rows.map(element => [type, element.id, target.id])));
+        };
+        await click(40, observed);
+        await click(120, passive);
+        observed.style.pointerEvents = "none";
+        await click(40, panel);
+        observed.style.pointerEvents = "";
+        equal(document.elementFromPoint(40, 100) === observed, true);
+        received.length = 0;
+        const drag = { kind: "drag", x: 40, y: 100, dx: 80, dy: 0 };
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: drag }, 700);
+        equal(reply.injected, true);
+        while (!received.some(([type]) => type === "click")) await untilFrame(signal);
+        equal(received.filter(([type]) => type !== "mousemove"), [
+          ["mousedown", observed.id, observed.id],
+          ["mousedown", panel.id, observed.id],
+          ["mouseup", panel.id, passive.id],
+          ["click", panel.id, panel.id],
+        ]);
+      } finally {
+        bench.close();
+        panel.remove();
+      }
+    } }] : []),
     { name: "Layout · Hit testing excludes the edge outside the viewport", run() {
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
       equal(document.elementFromPoint(1, innerHeight) === null, true);

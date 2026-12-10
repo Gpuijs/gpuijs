@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Stateful, Styled, TextLayout, Window, canvas, div,
+    AnyElement, Bounds, Context, IntoElement, MouseButton, ParentElement,
+    Pixels, StatefulInteractiveElement, Styled, TextLayout, Window, canvas, div,
 };
 use serde_json::json;
 
@@ -96,7 +96,7 @@ impl gpui::EntityInputHandler for Root {
 impl Root {
     /// An editing host's presses place the caret (a double press a word, a triple its block),
     /// Shift and drags extend the selection; while focused it holds gpui's focus for typing.
-    pub(super) fn editing_events(&self, id: u64, mut el: Stateful<Div>) -> Stateful<Div> {
+    pub(super) fn editing_events<E: StatefulInteractiveElement>(&self, id: u64, mut el: E) -> E {
         let (this, reported) = (self.this.clone(), self.reported.clone());
         el = el.on_mouse_down(MouseButton::Left, move |e, window, cx| {
             reported.editing.set(true);

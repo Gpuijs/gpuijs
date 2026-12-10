@@ -5,14 +5,14 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 use gpui::{
-    Context, DispatchPhase, FileDropEvent, InteractiveElement, MouseDownEvent,
+    Context, DispatchPhase, FileDropEvent, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, ScrollWheelEvent, Window, canvas, point,
     px,
 };
-use gpui::{Div, MouseButton, ScrollDelta, Stateful, StatefulInteractiveElement};
+use gpui::{MouseButton, ScrollDelta, StatefulInteractiveElement};
 use serde_json::json;
 
-use crate::css::cascade::Computed;
+use crate::css::cascade::{Computed, PSEUDO_TEXT};
 use crate::css::props::AppRegion;
 use crate::tree::HTML;
 
@@ -79,8 +79,12 @@ pub(super) fn with_hit(mut extra: serde_json::Value, hit: Option<u64>) -> serde_
     extra
 }
 
-/// The deepest hit recorded for this event, else the reporting element itself
-/// (a wired element needs no recorder to know it is under the pointer).
+/// Generated boxes hit the element that owns them.
+fn pointer_target(window: &Window) -> Option<u64> {
+    window.hover_target().map(|tag| tag & (PSEUDO_TEXT - 1))
+}
+
+/// The native hit for this event, or the element that handled it.
 pub(super) fn deepest(hit: Option<u64>, reporter: u64) -> u64 {
     hit.unwrap_or(reporter)
 }
@@ -121,11 +125,7 @@ pub(super) struct Reported {
     pub(super) moved: Cell<bool>,
     /// The innermost node under the current press: the target of a press no element reported.
     pub(super) down_target: Cell<Option<u64>>,
-    /// The deepest hitbox under the pointer for the current move/release (first
-    /// recorder wins, as bubble order is innermost first): reported as `hit` so a
-    /// delegated handler (a list's, over unwired rows) still learns its row.
-    /// Reset by the root's capture handlers as each move/release starts; unlike
-    /// `down_target`, this is per event, not per press.
+    /// The innermost hitbox at the current move or release, sampled during capture.
     pub(super) move_target: Cell<Option<u64>>,
     pub(super) up_target: Cell<Option<u64>>,
     /// The press is on a native `<select>`, which toggles its own list.
@@ -155,8 +155,7 @@ pub(super) struct Reported {
     /// document fallbacks.
     pub(super) ext_move: Cell<bool>,
     pub(super) ext_up: Cell<bool>,
-    /// The reporting element of the current OS-drag step (its deepest hit),
-    /// when no recorder named a deeper box: the step's `hit` for JS.
+    /// The reporting element of the current OS drag step when hit testing found no target.
     pub(super) ext_hit: Cell<Option<u64>>,
     /// An OS file drag is over the window: its paths (snapshotted while gpui's
     /// active drag holds them) and whether JS has heard `entered` for it yet.
@@ -241,9 +240,9 @@ pub(super) fn dom_key(key: &str, typed: Option<&str>) -> String {
 }
 
 impl Root {
-    pub(super) fn wire_box_actions(
-        &self, mut el: Stateful<Div>, id: u64, c: &Computed, no_pointer: bool,
-    ) -> Stateful<Div> {
+    pub(super) fn wire_box_actions<E: StatefulInteractiveElement>(
+        &self, mut el: E, id: u64, c: &Computed, no_pointer: bool,
+    ) -> E {
         let props = &self.tree.get(id).props;
         let disabled = self.tree.disabled_state(id) == Some(true);
         // A right press opens a context menu (`menu.popup()` in an `onContextMenu`); JS bubbles it.
@@ -279,8 +278,6 @@ impl Root {
             let up_too = props.listens("mouseup");
             el = el.on_click(move |_, window, _| {
                 // gpui runs click before mouse-up listeners; browsers send pointerup first.
-                // A descendant's release recorder has already run by now (bubble order is
-                // innermost first), so `up_target` is the deepest hit when there is one.
                 let hit = Some(deepest(reported.up_target.get(), id));
                 if reported.ext_up.get() && reported.ext_hit.get().is_none() {
                     reported.ext_hit.set(hit);
@@ -345,48 +342,19 @@ impl Root {
         el
     }
 
-    pub(super) fn wire_box_pointer(
-        &self, mut el: Stateful<Div>, id: u64,
-    ) -> Stateful<Div> {
+    pub(super) fn wire_box_pointer<E: StatefulInteractiveElement>(&self, mut el: E, id: u64) -> E {
         let props = &self.tree.get(id).props;
         let disabled = self.tree.disabled_state(id) == Some(true);
-        // Every box hears presses, innermost first, so `document` gets the real target of one no
-        // element reports (a menu's click-outside check sees the press land inside the menu).
-        let listens_down = props.listens("mousedown") && !disabled;
-        let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
-        el = el.on_mouse_down(MouseButton::Left, move |_, window, _| {
-            if reported.down_target.get().is_none() {
-                reported.down_target.set(Some(id));
-            }
-            if listens_down && !reported.down.replace(true) {
-                bridge.event(id, "mousedown", pressed_at(window, &reported, reported.down_target.get()));
-            }
-        });
+        if props.listens("mousedown") && !disabled {
+            let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
+            el = el.on_mouse_down(MouseButton::Left, move |_, window, _| {
+                if !reported.down.replace(true) {
+                    bridge.event(id, "mousedown", pressed_at(window, &reported, reported.down_target.get()));
+                }
+            });
+        }
         if self.is_editing_host(id) {
             el = self.editing_events(id, el);
-        }
-        // Deepest-hit recorders (see `Reported`): every box that does not itself
-        // report moves/releases records theirs instead, first (innermost) wins, so
-        // the wired ancestor that reports carries the row under the pointer as `hit`.
-        // A wired element needs no recorder: its fallback is itself. Boxes without
-        // a hitbox at all (`pointer-events: none`, `display: contents` parents, an
-        // `<img>`/turned `<svg>` drawn without `boxed`, culled rows) never record —
-        // for those the wired ancestor (or JS's in-svg hit-test) remains the target.
-        if !props.listens("mousemove") {
-            let reported = self.reported.clone();
-            el = el.on_mouse_move(move |_, _, _| {
-                if reported.move_target.get().is_none() {
-                    reported.move_target.set(Some(id));
-                }
-            });
-        }
-        if !(props.listens("mouseup") || props.listens("click")) || disabled {
-            let reported = self.reported.clone();
-            el = el.on_mouse_up(MouseButton::Left, move |_, _, _| {
-                if reported.up_target.get().is_none() {
-                    reported.up_target.set(Some(id));
-                }
-            });
         }
         if props.listens("mouseup") && !disabled {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
@@ -404,12 +372,12 @@ impl Root {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             // Bubbles from the innermost hovered element; only that one reports the move.
             el = el.on_mouse_move(move |_, window, _| {
-                let hit = Some(deepest(reported.move_target.get(), id));
+                let hit = deepest(reported.move_target.get(), id);
                 if reported.ext_move.get() && reported.ext_hit.get().is_none() {
-                    reported.ext_hit.set(hit);
+                    reported.ext_hit.set(Some(hit));
                 }
                 if !reported.moved.replace(true) && !reported.ext_move.get() {
-                    bridge.event(id, "mousemove", with_hit(at(window), hit));
+                    bridge.event(hit, "mousemove", with_hit(at(window), Some(hit)));
                 }
             });
         }
@@ -505,7 +473,7 @@ impl Root {
                             let _ = this.update(cx, |root, cx| root.set_pointer_focus(true, cx));
                         }
                         down.down.set(false);
-                        down.down_target.set(None);
+                        down.down_target.set(pointer_target(window));
                         down.on_select.set(false);
                         down.region.set(false);
                         down.context.set(false);
@@ -553,7 +521,7 @@ impl Root {
                         return;
                     }
                     up.up.set(false);
-                    up.up_target.set(None);
+                    up.up_target.set(pointer_target(window));
                     up.click.set(false);
                     up.dblclick.set(false);
                     // gpui's synthetic release for an OS file drop: snapshot the
@@ -600,10 +568,9 @@ impl Root {
                 let moved_exit = moved.clone();
                 window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                     match phase {
-                        // Capture runs before any element's bubble handlers: a fresh
-                        // deepest-hit for this move (the recorders in `boxed` fill it).
+                        // Save the native hit before any element reports this move.
                         DispatchPhase::Capture => {
-                            moved.move_target.set(None);
+                            moved.move_target.set(pointer_target(window));
                             moved.ext_hit.set(None);
                             // gpui's synthetic move for an OS file drag: snapshot
                             // its paths, and report a `filedrop` step once the
@@ -625,7 +592,8 @@ impl Root {
                         }
                         DispatchPhase::Bubble => {
                             if !moved.moved.replace(false) && !moved.ext_move.get() {
-                                bridge.document_from(window, None, moved.move_target.get(), &["pointermove", "mousemove"])
+                                let target = moved.move_target.get();
+                            bridge.document_from(window, target, target, &["pointermove", "mousemove"])
                             }
                         }
                     }

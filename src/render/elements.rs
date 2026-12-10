@@ -119,10 +119,10 @@ impl Root {
             let mut image = img(source)
                 .object_fit(c.image.fit)
                 .object_position(point(c.image.at.0, c.image.at.1));
-            if !c.no_pointer {
-                image = image.hitbox_tag(id);
-            }
             *image.style() = visible_shadows(self.shown(id, c));
+            if c.no_pointer {
+                image.style().mouse_cursor = None;
+            }
             // gpui clips overflow to rectangles, so an image takes the rounded corners of the box
             // clipping it (an avatar's `overflow-hidden rounded-full`) unless it has its own.
             let own = &image.style().corner_radii;
@@ -142,6 +142,14 @@ impl Root {
             }
             if let Some(report) = self.image_layout_probe(id, c, image.style()) {
                 image = image.on_prepaint(report);
+            }
+            let mut image = image.id(("n", id));
+            if c.fixed && !c.no_pointer {
+                image = image.occlude();
+            }
+            image = self.wire_box_actions(image, id, c, c.no_pointer);
+            if !c.no_pointer {
+                image = self.wire_box_pointer(image.hitbox_tag(id), id);
             }
             return Some(image.into_any_element());
         }
