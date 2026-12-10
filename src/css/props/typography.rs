@@ -1,6 +1,6 @@
 use gpui::{SharedString, TextOverflow, TextStyleRefinement};
 use lightningcss::properties::font::{
-    AbsoluteFontSize, FontFamily, FontSize, GenericFontFamily, RelativeFontSize,
+    AbsoluteFontSize, FontFamily, FontSize, FontVariantCaps, GenericFontFamily, RelativeFontSize,
 };
 use lightningcss::stylesheet::PrinterOptions;
 use lightningcss::traits::ToCss;
@@ -8,6 +8,20 @@ use lightningcss::values::percentage::DimensionPercentage;
 
 use super::Builder;
 use super::Lp;
+
+/// `font-variant-caps` as the OpenType features it turns on; `normal` is none.
+pub(super) fn caps_features(caps: &FontVariantCaps) -> Vec<(String, u32)> {
+    let tags: &[&str] = match caps {
+        FontVariantCaps::Normal => &[],
+        FontVariantCaps::SmallCaps => &["smcp"],
+        FontVariantCaps::AllSmallCaps => &["c2sc", "smcp"],
+        FontVariantCaps::PetiteCaps => &["pcap"],
+        FontVariantCaps::AllPetiteCaps => &["c2pc", "pcap"],
+        FontVariantCaps::Unicase => &["unic"],
+        FontVariantCaps::TitlingCaps => &["titl"],
+    };
+    tags.iter().map(|tag| ((*tag).to_owned(), 1)).collect()
+}
 
 /// `font-variant-numeric` keywords as the OpenType features they turn on; `normal` is none.
 pub(super) fn numeric_features(value: &str) -> Vec<(String, u32)> {

@@ -106,12 +106,20 @@ fn text_decoration_parts_refine_the_line() {
 }
 
 #[test]
-fn numeric_variants_and_feature_settings_become_font_features() {
+fn caps_and_numeric_variants_and_feature_settings_become_font_features() {
     // Tailwind v4's `tabular-nums`, then a setting that overrides one of its features.
-    let css = ".c { --tw-numeric-spacing: tabular-nums; font-variant-numeric: var(--tw-ordinal,) var(--tw-numeric-spacing,); font-feature-settings: \"tnum\" 0, \"ss01\" }";
+    let css = ".c { font-variant-caps: all-small-caps; --tw-numeric-spacing: tabular-nums; font-variant-numeric: var(--tw-ordinal,) var(--tw-numeric-spacing,); font-feature-settings: \"tnum\" 0, \"ss01\" }";
     let c = inner(css, "c");
     let f = c.base.text.as_ref().and_then(|t| t.font_features.clone()).unwrap();
-    assert_eq!(f.tag_value_list(), [("tnum".to_owned(), 0), ("ss01".to_owned(), 1)]);
+    assert_eq!(
+        f.tag_value_list(),
+        [("c2sc".to_owned(), 1), ("smcp".to_owned(), 1), ("tnum".to_owned(), 0), ("ss01".to_owned(), 1)]
+    );
+
+    let css = ".c { font: small-caps 13px serif }";
+    let c = inner(css, "c");
+    let f = c.base.text.as_ref().and_then(|t| t.font_features.clone()).unwrap();
+    assert_eq!(f.tag_value_list(), [("smcp".to_owned(), 1)]);
 }
 
 #[test]
@@ -124,15 +132,17 @@ fn white_space_inherits() {
 }
 
 #[test]
-fn word_breaking_and_letter_spacing_reach_the_text_style() {
+fn word_breaking_and_spacing_reach_the_text_style() {
     use gpui::WordBreak;
     let text = |css: &str| inner(css, "c").base.text.unwrap();
     assert_eq!(text(".c { overflow-wrap: break-word }").word_break, Some(WordBreak::BreakWord));
     assert_eq!(text(".c { overflow-wrap: anywhere }").word_break, Some(WordBreak::Anywhere));
     assert_eq!(text(".c { word-break: break-all }").word_break, Some(WordBreak::Anywhere));
     // Tailwind's `tracking-wide` at `text-sm`: em resolves against the element's own font size.
-    let t = text(".c { font-size: 14px; letter-spacing: 0.025em }");
+    let t = text(".c { font-size: 14px; letter-spacing: 0.025em; word-spacing: 0.5em }");
     assert_eq!(t.letter_spacing, Some(px(0.35)));
+    assert_eq!(t.word_spacing, Some(px(7.0)));
+    assert_eq!(text(".c { word-spacing: normal }").word_spacing, Some(px(0.0)));
 }
 
 #[test]

@@ -681,6 +681,9 @@ pub struct TextStyle {
     /// gpuijs patch: CSS `letter-spacing`, added after each character.
     pub letter_spacing: Pixels,
 
+    /// gpuijs patch: CSS `word-spacing`, added after each word-separator space.
+    pub word_spacing: Pixels,
+
     /// gpuijs patch: whether a word too long for its line breaks where it must instead of
     /// overflowing.
     pub word_break: WordBreak,
@@ -741,6 +744,7 @@ impl Default for TextStyle {
             line_clamp: None,
             balance: false,
             letter_spacing: Pixels::ZERO,
+            word_spacing: Pixels::ZERO,
             word_break: WordBreak::Normal,
             text_indent: Pixels::ZERO,
             text_gradient: None,
@@ -814,6 +818,7 @@ impl TextStyle {
             underline: self.underline,
             strikethrough: self.strikethrough,
             letter_spacing: self.letter_spacing,
+            word_spacing: self.word_spacing,
             break_words: self.word_break != WordBreak::Normal,
         }
     }

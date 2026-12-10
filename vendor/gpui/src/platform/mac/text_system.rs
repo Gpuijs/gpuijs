@@ -729,7 +729,7 @@ mod tests {
         let mut style = FontRun {
             font_id,
             len: line.len(),
-            letter_spacing: px(0.),
+            letter_spacing: px(0.), word_spacing: px(0.),
             break_words: false,
         };
 
@@ -752,13 +752,13 @@ mod tests {
             FontRun {
                 len: "\u{feff}".len(),
                 font_id,
-                letter_spacing: px(0.),
+                letter_spacing: px(0.), word_spacing: px(0.),
                 break_words: false,
             },
             FontRun {
                 len: "ab".len(),
                 font_id,
-                letter_spacing: px(0.),
+                letter_spacing: px(0.), word_spacing: px(0.),
                 break_words: false,
             },
         ];
@@ -778,8 +778,8 @@ mod tests {
 
         let text = "hello world";
         let font_runs = &[
-            FontRun { font_id, len: 5, letter_spacing: px(0.), break_words: false }, // "hello"
-            FontRun { font_id, len: 6, letter_spacing: px(0.), break_words: false }, // " world"
+            FontRun { font_id, len: 5, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "hello"
+            FontRun { font_id, len: 6, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // " world"
         ];
 
         let layout = fonts.layout_line(text, px(16.), font_runs);
@@ -799,12 +799,12 @@ mod tests {
         // Test with different font runs - should not insert ZWNJ
         let font_id2 = fonts.font_id(&font("Times")).unwrap_or(font_id);
         let font_runs_different = &[
-            FontRun { font_id, len: 5, letter_spacing: px(0.), break_words: false }, // "hello"
+            FontRun { font_id, len: 5, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "hello"
             // " world"
             FontRun {
                 font_id: font_id2,
                 len: 6,
-                letter_spacing: px(0.),
+                letter_spacing: px(0.), word_spacing: px(0.),
                 break_words: false,
             },
         ];
@@ -830,15 +830,15 @@ mod tests {
         let font_id = fonts.font_id(&font("Helvetica")).unwrap();
 
         let text = "hello";
-        let font_runs = &[FontRun { font_id, len: 5, letter_spacing: px(0.), break_words: false }];
+        let font_runs = &[FontRun { font_id, len: 5, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }];
         let layout = fonts.layout_line(text, px(16.), font_runs);
         assert_eq!(layout.len, text.len());
 
         let text = "abc";
         let font_runs = &[
-            FontRun { font_id, len: 1, letter_spacing: px(0.), break_words: false }, // "a"
-            FontRun { font_id, len: 1, letter_spacing: px(0.), break_words: false }, // "b"
-            FontRun { font_id, len: 1, letter_spacing: px(0.), break_words: false }, // "c"
+            FontRun { font_id, len: 1, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "a"
+            FontRun { font_id, len: 1, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "b"
+            FontRun { font_id, len: 1, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "c"
         ];
         let layout = fonts.layout_line(text, px(16.), font_runs);
         assert_eq!(layout.len, text.len());

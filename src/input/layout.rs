@@ -184,6 +184,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
             letter_spacing: shown.letter_spacing,
+            word_spacing: shown.word_spacing,
             break_words: false,
         };
         // Runs break at the marked (composing) and selected ranges: marked text is underlined,

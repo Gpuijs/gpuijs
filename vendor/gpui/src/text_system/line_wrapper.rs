@@ -282,7 +282,7 @@ impl LineWrapper {
                 &[FontRun {
                     len: buffer.len(),
                     font_id: self.font_id,
-                    letter_spacing: px(0.),
+                    letter_spacing: px(0.), word_spacing: px(0.),
                     break_words: false,
                 }],
             )
@@ -410,7 +410,7 @@ mod tests {
                 background_color: None,
                 underline: None,
                 strikethrough: None,
-                letter_spacing: px(0.),
+                letter_spacing: px(0.), word_spacing: px(0.),
                 break_words: false,
             })
             .collect()
@@ -762,7 +762,7 @@ mod tests {
                 underline: Default::default(),
                 strikethrough: None,
                 background_color: None,
-                letter_spacing: px(0.),
+                letter_spacing: px(0.), word_spacing: px(0.),
                 break_words: false,
             };
             let bold = TextRun {
@@ -772,7 +772,7 @@ mod tests {
                 underline: Default::default(),
                 strikethrough: None,
                 background_color: None,
-                letter_spacing: px(0.),
+                letter_spacing: px(0.), word_spacing: px(0.),
                 break_words: false,
             };
 

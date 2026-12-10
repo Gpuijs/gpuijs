@@ -632,6 +632,7 @@ impl LineLayoutCache {
                 .platform_text_system
                 .layout_line(&text, font_size, runs);
             letter_space(&mut layout, runs);
+            word_space(&mut layout, &text, runs);
 
             if let Some(force_width) = force_width {
                 let mut glyph_pos = 0;
@@ -666,8 +667,10 @@ impl LineLayoutCache {
 pub struct FontRun {
     pub(crate) len: usize,
     pub(crate) font_id: FontId,
-    /// gpuijs patch: see `TextRun::letter_spacing` and `TextRun::break_words`.
+    /// gpuijs patch: see `TextRun::letter_spacing`, `TextRun::word_spacing` and
+    /// `TextRun::break_words`.
     pub(crate) letter_spacing: Pixels,
+    pub(crate) word_spacing: Pixels,
     pub(crate) break_words: bool,
 }
 
@@ -772,4 +775,32 @@ fn letter_space(layout: &mut LineLayout, runs: &[FontRun]) {
     }
     layout.width += shift;
 }
+
+/// gpuijs patch: CSS `word-spacing`: each word-separator space moves following glyphs by the
+/// spacing of its run, and the line widens by all of it.
+fn word_space(layout: &mut LineLayout, text: &str, runs: &[FontRun]) {
+    if runs.iter().all(|r| r.word_spacing == Pixels::ZERO) {
+        return;
+    }
+    let mut ends = Vec::with_capacity(runs.len());
+    let mut end = 0;
+    for r in runs {
+        end += r.len;
+        ends.push((end, r.word_spacing));
+    }
+    let spacing = |index: usize| {
+        ends.iter()
+            .find(|(end, _)| index < *end)
+            .map_or(Pixels::ZERO, |(_, s)| *s)
+    };
+    let mut shift = Pixels::ZERO;
+    for g in layout.runs.iter_mut().flat_map(|r| r.glyphs.iter_mut()) {
+        g.position.x += shift;
+        if text[g.index..].chars().next() == Some(' ') {
+            shift += spacing(g.index);
+        }
+    }
+    layout.width += shift;
+}
+
 
