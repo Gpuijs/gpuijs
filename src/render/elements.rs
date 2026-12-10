@@ -116,6 +116,9 @@ impl Root {
             let mut image = img(source)
                 .object_fit(c.image.fit)
                 .object_position(point(c.image.at.0, c.image.at.1));
+            if !c.no_pointer {
+                image = image.hitbox_tag(id);
+            }
             *image.style() = c.base.clone();
             // gpui clips overflow to rectangles, so an image takes the rounded corners of the box
             // clipping it (an avatar's `overflow-hidden rounded-full`) unless it has its own.
@@ -293,6 +296,6 @@ impl Root {
         if no_pointer {
             return el;
         }
-        self.wire_box_pointer(el, id, c)
+        self.wire_box_pointer(el.hitbox_tag(id), id, c)
     }
 }

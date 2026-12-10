@@ -372,10 +372,10 @@ impl Root {
                     });
                     continue;
                 }
-                if matches!(msg, Msg::Sync) {
+                if let Msg::Sync { point } = msg {
                     sync_request += 1;
                     let _ = cx.update_window(window, |_, window, cx| {
-                        Root::sync_layout(&this, sync_request, window, cx);
+                        Root::sync_layout(&this, sync_request, point, window, cx);
                     });
                     continue;
                 }
@@ -404,7 +404,7 @@ impl Root {
                     },
                     futures::future::Either::Right(_) => {}
                 }
-                if !matches!(queued, Some(Msg::Sync)) {
+                if !matches!(queued, Some(Msg::Sync { .. })) {
                     let _ = this.update(cx, |_, cx| cx.notify());
                 }
             }

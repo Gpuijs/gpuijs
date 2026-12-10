@@ -16,8 +16,11 @@ pub enum Msg {
     Styles { sheets: Vec<String> },
     /// One React commit; applied atomically.
     Commit { ops: Vec<Op> },
-    /// JS is blocked until the next layout's measured rects reach it through the sync pipe.
-    Sync,
+    /// JS is blocked until the layout's rects and optional hit test reach it through the sync pipe.
+    Sync {
+        #[serde(default)]
+        point: Option<[f32; 2]>,
+    },
     /// JS has done all it does for the input events it was sent (their commits came before this).
     Settled,
     /// JS's answer for a wheel event it was sent (`seq` as the host sent it): `prevented` is

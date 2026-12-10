@@ -598,6 +598,10 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     },
     /** `document.activeElement`: the focused host node, or <body>. */
     activeElement: () => state.focused ?? body,
+    elementFromPoint(x: number, y: number) {
+      const hit = syncLayout(body, [x, y]);
+      return hit == null ? null : instances.get(hit) ?? null;
+    },
     setRootClass(className: string) {
       html.props = { ...html.props, className };
       emitProps(html);

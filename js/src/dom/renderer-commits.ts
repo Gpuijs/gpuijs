@@ -71,13 +71,13 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
   }
   // Blocks until the host has laid out everything sent so far, then takes every measured rect: a
   // browser's forced layout. Outside the host (tests) there is nothing to wait for.
-  function syncLayout(node: HostElement) {
+  function syncLayout(node: HostElement, point?: readonly [number, number]) {
     if (hostClosed || !process.env.GPUIJS_SYNC) return;
     const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
     flushSheets();
     flushStyleWrites();
-    send({ t: "sync" });
-    const { rects } = waitForHost();
+    send({ t: "sync", point });
+    const { rects, hit } = waitForHost();
     const entries = Object.entries(rects);
     if (started !== undefined) {
       const elapsed = performance.now() - started;
@@ -90,6 +90,7 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
       }
     }
     for (const [id, rect] of entries) dispatch({ type: "resize", id: Number(id), rect, sync: true });
+    return hit;
   }
   function sendPixels() {
     flush();

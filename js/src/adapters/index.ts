@@ -178,6 +178,11 @@ export function activeElement() {
   return renderer().activeElement();
 }
 
+export function elementFromPoint(x: number, y: number) {
+  const id = currentWindow();
+  return opened.has(id) ? windows.get(id)?.renderer.elementFromPoint(x, y) ?? null : null;
+}
+
 /** Read several elements' border boxes in one native layout pass. */
 export function measureElements(elements: readonly Element[]): DOMRect[] {
   if (elements.length === 0) return [];

@@ -12,6 +12,35 @@ const run = (code: string): unknown => {
   return JSON.parse(p.stdout.toString());
 };
 
+test("a document without a rendered viewport has no element at a point", () => {
+  expect(run(`
+    let rejected = false;
+    try { document.elementFromPoint(Infinity, 10); }
+    catch (error) { rejected = error instanceof TypeError; }
+    console.log(JSON.stringify([
+      document.elementFromPoint(10, 10),
+      document.elementFromPoint(-1, 10),
+      rejected,
+    ]));
+  `)).toEqual([null, null, true]);
+});
+
+test("document.onmouseup is replaceable and clears through the event listener path", () => {
+  expect(run(`
+    const calls = [];
+    document.addEventListener("mouseup", () => calls.push("listener"));
+    document.onmouseup = () => calls.push("replaced");
+    document.onmouseup = function (event) {
+      calls.push(this === document && event.type === "mouseup");
+      return false;
+    };
+    const result = document.dispatchEvent(new MouseEvent("mouseup", { cancelable: true }));
+    document.onmouseup = null;
+    document.dispatchEvent(new MouseEvent("mouseup"));
+    console.log(JSON.stringify([result, document.onmouseup, calls]));
+  `)).toEqual([false, null, ["listener", true, "listener"]]);
+});
+
 test("the host's plain events are instances of the event class their type belongs to", () => {
   const out = run(`
     const key = new Event("keydown"), click = new Event("click"), focus = new Event("focusin");

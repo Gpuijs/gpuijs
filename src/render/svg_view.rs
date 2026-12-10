@@ -252,6 +252,9 @@ impl Root {
                 true => self.boxed(id, c),
                 false => {
                     let mut plain = div().id(("svg", id));
+                    if !c.no_pointer {
+                        plain = plain.hitbox_tag(id);
+                    }
                     if transform.is_some() {
                         (style.rotate, style.scale) = (None, None);
                     }
@@ -284,6 +287,9 @@ impl Root {
             return wrapper.child(el.size_full()).into_any_element();
         }
         if (mx, my) == (0.0, 0.0) {
+            if !c.no_pointer {
+                el = el.hitbox_tag(id);
+            }
             *el.style() = style;
             el.style().size.width.get_or_insert(px(w).into());
             el.style().size.height.get_or_insert(px(h).into());
@@ -294,6 +300,9 @@ impl Root {
         *wrapper.style() = style;
         wrapper.style().size.width.get_or_insert(px(w).into());
         wrapper.style().size.height.get_or_insert(px(h).into());
+        if !c.no_pointer {
+            el = el.hitbox_tag(id);
+        }
         let image = el
             .absolute()
             .left(px(-mx))

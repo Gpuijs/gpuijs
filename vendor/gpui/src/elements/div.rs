@@ -1143,6 +1143,12 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Tag this element's hitbox for a viewport hit test.
+    fn hitbox_tag(mut self, tag: u64) -> Self {
+        self.interactivity().hitbox_tag = Some(tag);
+        self
+    }
+
     /// Set the bounds of this element as a window control area for the platform window.
     /// The fluent API equivalent to [`Interactivity::window_control_area`]
     fn window_control_area(mut self, area: WindowControlArea) -> Self {
@@ -1692,6 +1698,7 @@ impl IntoElement for Div {
 /// interactivity in the `Div` element.
 #[derive(Default)]
 pub struct Interactivity {
+    pub(crate) hitbox_tag: Option<u64>,
     /// gpuijs patch: whether the element paints children, so `opacity` must composite them as a group.
     pub(crate) has_children: bool,
     /// The element ID of the element. In id is required to support a stateful subset of the interactivity such as on_click.
@@ -1911,8 +1918,12 @@ impl Interactivity {
                             // record the accumulated transform with no changes of their own.
                             let transform = window.css_transform(&style, bounds);
                             window.with_hit_transform(transform, |window| {
-                                let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                    Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                let tag = self.hitbox_tag
+                                    .filter(|_| style.visibility != Visibility::Hidden);
+                                let hitbox = if tag.is_some() || self.should_insert_hitbox(&style, window, cx) {
+                                    Some(window.insert_tagged_hitbox(
+                                        bounds, self.hitbox_behavior, tag,
+                                    ))
                                 } else {
                                     None
                                 };

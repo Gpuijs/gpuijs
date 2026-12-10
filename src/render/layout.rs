@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::css::cascade::Computed;
 use crate::css::props::{Disp, REM, ScrollbarWidth};
 use crate::cull::{Kid, List};
-use crate::tree::{IdMap, IdSet};
+use crate::tree::{HTML, IdMap, IdSet};
 use crate::{cull, scrollbar};
 
 use super::Root;
@@ -89,10 +89,18 @@ pub(super) fn box_edges(s: &StyleRefinement) -> ([f32; 4], [f32; 4]) {
 }
 
 impl Root {
-    pub(super) fn sync_layout(this: &WeakEntity<Self>, request: u64, window: &mut Window, cx: &mut App) {
+    pub(super) fn sync_layout(
+        this: &WeakEntity<Self>,
+        request: u64,
+        hit_at: Option<[f32; 2]>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let started = gpui::profile::enabled().then(Instant::now);
         let Ok((before, reuse)) = this.update(cx, |root, cx| {
-            root.sync_pending = Some(request);
+            // Point queries read the rendered hitboxes after drawing has finished. A rect-only
+            // request can still be answered by the final layout probe during the draw.
+            root.sync_pending = hit_at.is_none().then_some(request);
             let reuse = root.frame.get() != 0
                 && !root.dirty
                 && !root.animating.get()
@@ -128,6 +136,13 @@ impl Root {
                 }
             });
         }
+        if let Some([x, y]) = hit_at {
+            let position = point(px(x), px(y));
+            let size = window.viewport_size();
+            let inside = x >= 0.0 && y >= 0.0 && position.x <= size.width && position.y <= size.height;
+            let hit = inside.then(|| window.hitbox_tag_at(position).unwrap_or(HTML));
+            let _ = this.update(cx, |root, _| root.write_sync(hit));
+        }
         if let Some(started) = started {
             let draws = this.update(cx, |root, _| root.frame.get() - before).unwrap_or(0);
             eprintln!(
@@ -142,10 +157,14 @@ impl Root {
         if self.sync_pending.take().is_none() {
             return;
         }
+        self.write_sync(None);
+    }
+
+    fn write_sync(&self, hit: Option<u64>) {
         let mut rects = self.rects.borrow_mut();
         let pending = std::mem::take(&mut rects.pending);
         let changed: IdMap<_> = pending.into_iter().map(|id| (id, &rects.latest[&id])).collect();
-        let reply = json!({ "rects": changed });
+        let reply = json!({ "rects": changed, "hit": hit });
         if let Err(e) = writeln!(self.sync_pipe.borrow_mut(), "{reply}") {
             eprintln!("[gpuijs] failed to answer a layout sync: {e}");
         }

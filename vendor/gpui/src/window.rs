@@ -537,6 +537,8 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    /// gpuijs patch: the DOM node this hitbox represents, if any.
+    pub(crate) tag: Option<u64>,
     /// gpuijs patch: the inverse of the CSS transform accumulated over this hitbox's
     /// ancestors (and the hitbox's own element) when it was inserted, in logical pixels,
     /// so `hit_test` can map a window-space position back into this hitbox's local space
@@ -807,6 +809,13 @@ impl Frame {
             hit_test.hover_hitbox_count = hit_test.ids.len();
         }
         hit_test
+    }
+
+    fn hitbox_tag_at(&self, position: Point<Pixels>) -> Option<u64> {
+        self.hitboxes
+            .iter()
+            .rev()
+            .find_map(|hitbox| hitbox.tag.filter(|_| hitbox_contains(hitbox, position)))
     }
 
     pub(crate) fn focus_path(&self) -> SmallVec<[FocusId; 8]> {
@@ -3852,6 +3861,15 @@ impl Window {
     ///
     /// This method should only be called as part of the prepaint phase of element drawing.
     pub fn insert_hitbox(&mut self, bounds: Bounds<Pixels>, behavior: HitboxBehavior) -> Hitbox {
+        self.insert_tagged_hitbox(bounds, behavior, None)
+    }
+
+    pub(crate) fn insert_tagged_hitbox(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        behavior: HitboxBehavior,
+        tag: Option<u64>,
+    ) -> Hitbox {
         self.invalidator.debug_assert_prepaint();
 
         let content_mask = self.content_mask();
@@ -3862,6 +3880,7 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            tag,
             inverse_transform: hit_transform_inverse(
                 &self.hit_transform_stack,
                 self.scale_factor,
@@ -3869,6 +3888,19 @@ impl Window {
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
+    }
+
+    /// The topmost tagged hitbox at a viewport position in the rendered frame.
+    pub fn hitbox_tag_at(&self, position: Point<Pixels>) -> Option<u64> {
+        let size = self.viewport_size();
+        if position.x < px(0.)
+            || position.y < px(0.)
+            || position.x >= size.width
+            || position.y >= size.height
+        {
+            return None;
+        }
+        self.rendered_frame.hitbox_tag_at(position)
     }
 
     /// Set a hitbox which will act as a control area of the platform window.
@@ -5995,6 +6027,7 @@ mod tests {
                 corner_radii: Corners::default(),
             },
             behavior,
+            tag: None,
             inverse_transform,
         }
     }
@@ -6319,14 +6352,14 @@ mod tests {
         let inverse = hit_transform_inverse(&[rotate_90()], 1.0)
             .expect("transformed")
             .expect("invertible");
-        let back = hitbox(
+        let mut back = hitbox(
             1,
             bounds(-100., -100., 400., 400.),
             window_mask(),
             HitboxBehavior::Normal,
             None,
         );
-        let front = hitbox(
+        let mut front = hitbox(
             2,
             bounds(0., 0., 20., 10.),
             window_mask(),
@@ -6337,19 +6370,23 @@ mod tests {
             Rc::new(RefCell::new(Keymap::new(vec![]))),
             Rc::new(ActionRegistry::default()),
         ));
-        frame.hitboxes = vec![back.clone(), front];
+        back.tag = Some(17);
+        front.tag = Some(23);
+        frame.hitboxes = vec![back, front];
 
         // On the rotated box where it is drawn: the front hitbox hits and blocks the back.
         let hit_test = frame.hit_test(point(px(-5.), px(10.)));
         let expected: SmallVec<[HitboxId; 8]> = SmallVec::from_slice(&[HitboxId(2)]);
         assert_eq!(hit_test.ids, expected);
         assert_eq!(hit_test.hover_hitbox_count, 1);
+        assert_eq!(frame.hitbox_tag_at(point(px(-5.), px(10.))), Some(23));
 
         // On the front box's original rectangle, where it is not drawn: only the back hits.
         let hit_test = frame.hit_test(point(px(5.), px(5.)));
         let expected: SmallVec<[HitboxId; 8]> = SmallVec::from_slice(&[HitboxId(1)]);
         assert_eq!(hit_test.ids, expected);
         assert_eq!(hit_test.hover_hitbox_count, 1);
+        assert_eq!(frame.hitbox_tag_at(point(px(5.), px(5.))), Some(17));
     }
 
     /// End to end through prepaint: a div rotated 90° about its center, with a child at

@@ -72,7 +72,8 @@ export type AppFrame = { window?: number } & (
   | { t: "pixels"; id: NodeId; width: number; height: number; data: Uint8Array | Uint8ClampedArray }
   | { t: "css"; text: string }
   | { t: "styles"; sheets: readonly string[] }
-  | { t: "sync" | "settled" | "frame" }
+  | { t: "sync"; point?: readonly [number, number] }
+  | { t: "settled" | "frame" }
   | { t: "wheel"; seq: number; prevented?: boolean }
   | { t: "clipboard"; id: NodeId; seq: number; prevented?: boolean; text?: string | null }
   | { t: "bench"; req: number; rect?: JsonValue }
@@ -170,6 +171,7 @@ export type HostMessage =
 
 export interface LayoutAnswer {
   rects: Record<string, LayoutRect>;
+  hit?: NodeId | null;
 }
 
 type Edges = readonly [top: number, right: number, bottom: number, left: number];

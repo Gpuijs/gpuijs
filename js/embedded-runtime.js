@@ -22507,14 +22507,14 @@ function createRendererCommits({ send, instances, wire, syncEditing, dispatch, f
     restyled.clear();
     flush();
   }
-  function syncLayout(node) {
+  function syncLayout(node, point) {
     if (hostClosed || !process.env.GPUIJS_SYNC)
       return;
     const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
     flushSheets();
     flushStyleWrites();
-    send({ t: "sync" });
-    const { rects } = waitForHost();
+    send({ t: "sync", point });
+    const { rects, hit } = waitForHost();
     const entries = Object.entries(rects);
     if (started !== undefined) {
       const elapsed = performance.now() - started;
@@ -22531,6 +22531,7 @@ ${stack}`);
     }
     for (const [id, rect] of entries)
       dispatch({ type: "resize", id: Number(id), rect, sync: true });
+    return hit;
   }
   function sendPixels() {
     flush();
@@ -24252,6 +24253,10 @@ function createRenderer(send, sheets) {
       events.close();
     },
     activeElement: () => state.focused ?? body,
+    elementFromPoint(x, y) {
+      const hit = syncLayout(body, [x, y]);
+      return hit == null ? null : instances.get(hit) ?? null;
+    },
     setRootClass(className) {
       html.props = { ...html.props, className };
       emitProps(html);
@@ -24396,6 +24401,10 @@ function bodyForWindow(win) {
 }
 function activeElement() {
   return renderer().activeElement();
+}
+function elementFromPoint(x, y) {
+  const id = currentWindow();
+  return opened.has(id) ? windows2.get(id)?.renderer.elementFromPoint(x, y) ?? null : null;
 }
 function measureElements(elements) {
   if (elements.length === 0)
@@ -29585,6 +29594,13 @@ function createTreeWalker(root, _show, filter) {
 }
 var queryAll = (selector) => [...[html(), body()].filter((n) => n.matches(selector)), ...body().querySelectorAll(selector)];
 var createRange = () => new Range;
+function validatePoint(x, y) {
+  const point = [+x, +y];
+  if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
+    throw new TypeError("elementFromPoint requires finite coordinates");
+  }
+  return point;
+}
 var readyState = "loading";
 var title = "";
 var cookies = new Map;
@@ -29663,13 +29679,27 @@ var doc = phased(target({
   getRootNode: () => g.document,
   querySelector: (selector) => queryAll(selector)[0] ?? null,
   querySelectorAll: queryAll,
+  elementFromPoint(x, y) {
+    const [left, top] = validatePoint(x, y);
+    if (left < 0 || top < 0 || !Number.isFinite(Math.fround(left)) || !Number.isFinite(Math.fround(top)))
+      return null;
+    const element = elementFromPoint(left, top);
+    return element?.tag === "html" ? g.document.documentElement : element;
+  },
   contains: (node) => html().contains(node),
   getElementById: (id) => head().children.find((s) => s.id === id) ?? body().querySelector(`[id="${id}"]`),
   getElementsByTagName: (tag) => String(tag).toLowerCase() === "head" ? [g.document.head] : queryAll(tag === "*" ? "*" : CSS.escape(tag)),
   implementation: {
     createHTMLDocument: () => {
       const body = createElement("body");
-      return Object.create(g.document, { body: { value: body }, documentElement: { value: body } });
+      return Object.create(g.document, {
+        body: { value: body },
+        documentElement: { value: body },
+        elementFromPoint: { value: (x, y) => {
+          validatePoint(x, y);
+          return null;
+        } }
+      });
     },
     hasFeature: () => true
   },
@@ -29701,6 +29731,26 @@ for (const type of "input change click keydown keyup focus blur submit selection
   const prop = "on" + type;
   if (!(prop in doc))
     doc[prop] = null;
+}
+{
+  let handler = null;
+  const listener = (event) => {
+    if (handler?.call(g.document, event) === false)
+      event.preventDefault();
+  };
+  Object.defineProperty(doc, "onmouseup", {
+    configurable: true,
+    enumerable: true,
+    get: () => handler,
+    set: (value) => {
+      const previous = handler;
+      handler = typeof value === "function" ? value : null;
+      if (handler && !previous)
+        doc.addEventListener("mouseup", listener);
+      if (!handler && previous)
+        doc.removeEventListener("mouseup", listener);
+    }
+  });
 }
 {
   doc.dispatchEvent = (e) => {
@@ -29839,6 +29889,7 @@ export {
   createStyleElement,
   createTextNode,
   dialog,
+  elementFromPoint,
   fetchAsset,
   head,
   measureElements,

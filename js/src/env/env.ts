@@ -19,6 +19,7 @@ import {
   createElement,
   createStyleElement,
   createTextNode,
+  elementFromPoint,
   head,
   prefersDark,
   requestAnimationFrame,
@@ -432,6 +433,14 @@ function createTreeWalker<T extends TreeNode>(root: T, _show?: number, filter?: 
 const queryAll = (selector: string) => [...[html(), body()].filter((n) => n.matches(selector)), ...body().querySelectorAll(selector)];
 const createRange = () => new Range();
 
+function validatePoint(x: number, y: number): [number, number] {
+  const point: [number, number] = [+x, +y];
+  if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
+    throw new TypeError("elementFromPoint requires finite coordinates");
+  }
+  return point;
+}
+
 
 // "loading" while the app's modules run, then DOMContentLoaded and load, as a page's scripts see it.
 let readyState = "loading";
@@ -528,6 +537,12 @@ const doc = phased(target({
   getRootNode: () => g.document,
   querySelector: (selector: string) => queryAll(selector)[0] ?? null,
   querySelectorAll: queryAll,
+  elementFromPoint(x: number, y: number) {
+    const [left, top] = validatePoint(x, y);
+    if (left < 0 || top < 0 || !Number.isFinite(Math.fround(left)) || !Number.isFinite(Math.fround(top))) return null;
+    const element = elementFromPoint(left, top);
+    return element?.tag === "html" ? g.document.documentElement : element;
+  },
   contains: (node: Node | null) => html().contains(node as unknown as Parameters<ReturnType<typeof body>["contains"]>[0]),
   // Injected <style>s (ApexCharts checks for its own before adding it) and elements by id.
   getElementById: (id: string) => head().children.find((s) => s.id === id) ?? body().querySelector(`[id="${id}"]`),
@@ -537,7 +552,11 @@ const doc = phased(target({
   implementation: {
     createHTMLDocument: () => {
       const body = createElement("body");
-      return Object.create(g.document, { body: { value: body }, documentElement: { value: body } });
+      return Object.create(g.document, {
+        body: { value: body },
+        documentElement: { value: body },
+        elementFromPoint: { value: (x: number, y: number) => { validatePoint(x, y); return null; } },
+      });
     },
     hasFeature: () => true,
   },
@@ -571,6 +590,24 @@ globals.document = doc;
 for (const type of "input change click keydown keyup focus blur submit selectionchange".split(" ")) {
   const prop = "on" + type;
   if (!(prop in doc)) (doc as unknown as Record<string, unknown>)[prop] = null;
+}
+// The document's mouseup handler shares the same bubble phase as addEventListener.
+{
+  let handler: Document["onmouseup"] = null;
+  const listener = (event: Event) => {
+    if (handler?.call(g.document, event as MouseEvent) === false) event.preventDefault();
+  };
+  Object.defineProperty(doc, "onmouseup", {
+    configurable: true,
+    enumerable: true,
+    get: () => handler,
+    set: (value: Document["onmouseup"]) => {
+      const previous = handler;
+      handler = typeof value === "function" ? value : null;
+      if (handler && !previous) doc.addEventListener("mouseup", listener);
+      if (!handler && previous) doc.removeEventListener("mouseup", listener);
+    },
+  });
 }
 // An event dispatched on `document` is captured by `window` first and, if it bubbles, reaches it after.
 {
