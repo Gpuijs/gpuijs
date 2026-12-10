@@ -386,7 +386,7 @@ These selectors run in JavaScript over host nodes, not against the stylesheet. T
 | `removeEventListener(type, listener)` | |
 | `dispatchEvent(event)` | Runs listeners on the node and, if `event.bubbles`, its ancestors |
 | `click()` | Dispatches a click as if the user clicked |
-| `setPointerCapture()`, `releasePointerCapture()`, `hasPointerCapture()` | Route pointer moves and the release to this node until the release |
+| `setPointerCapture()`, `releasePointerCapture()`, `hasPointerCapture()` | Route pointer moves and the release to this node, with `gotpointercapture`/`lostpointercapture` lifecycle events |
 | `focus()`, `blur()` | Runs `onFocus`/`onBlur`, and focuses the native field for inputs |
 | `value` | A text field's current text. Writing it updates the field. |
 | `checked` | A checkbox's or radio's state |

@@ -358,6 +358,87 @@ test("pointer capture sends moves and the release to the capturing node until th
   expect(seen).toHaveLength(2);
 });
 
+test("pointer capture lifecycle reaches React handlers and DOM listeners", async () => {
+  const seen: unknown[] = [];
+  let handle!: HostElement;
+  const { r } = setup(
+    h(
+      "div",
+      {
+        onGotPointerCapture: () => seen.push("react got"),
+        onLostPointerCapture: () => seen.push("react lost"),
+      },
+      h("button", {
+        ref: (n) => (handle = n),
+        onPointerDown: (event) => {
+          seen.push("down");
+          event.currentTarget.setPointerCapture!(1);
+        },
+        onPointerUp: () => seen.push("up"),
+      }),
+    ),
+  );
+  await tick();
+  handle.addEventListener("gotpointercapture", testListener(() => seen.push("dom got")));
+  handle.addEventListener("lostpointercapture", testListener(() => seen.push("dom lost")));
+  r.dispatch({ t: "event", type: "mousedown", id: handle.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  expect(handle.hasPointerCapture!(1)).toBe(true);
+  expect(seen).toEqual(["down"]);
+  r.dispatch({ t: "event", type: "document", events: ["pointerup", "mouseup", "click"], id: 0, button: 0, buttons: 0, pointerEvent: "pointerup" });
+  expect(handle.hasPointerCapture!(1)).toBe(false);
+  expect(seen).toEqual(["down", "react got", "dom got", "up", "react lost", "dom lost"]);
+
+  seen.length = 0;
+  r.dispatch({ t: "event", type: "mousedown", id: handle.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  expect(handle.hasPointerCapture!(1)).toBe(true);
+  r.dispatch({ t: "event", type: "mousemove", id: handle.hid, button: -1, buttons: 1 });
+  handle.releasePointerCapture!(1);
+  expect(handle.hasPointerCapture!(1)).toBe(false);
+  expect(seen).toEqual(["down", "react got", "dom got"]);
+  r.dispatch({ t: "event", type: "mousemove", id: handle.hid, button: -1, buttons: 1 });
+  expect(seen).toEqual(["down", "react got", "dom got", "react lost", "dom lost"]);
+});
+
+test("a buttons-zero move after a release outside the window reports lostpointercapture", async () => {
+  const seen: unknown[] = [];
+  let handle!: HostElement;
+  const { r } = setup(h("button", {
+    ref: (n) => (handle = n),
+    onPointerDown: (event) => event.currentTarget.setPointerCapture!(1),
+    onLostPointerCapture: () => seen.push("lost"),
+  }));
+  await tick();
+  r.dispatch({ t: "event", type: "mousedown", id: handle.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  expect(handle.hasPointerCapture!(1)).toBe(true);
+  r.dispatch({ t: "event", type: "mousemove", id: handle.hid, button: -1, buttons: 0 });
+  expect(handle.hasPointerCapture!(1)).toBe(false);
+  expect(seen).toEqual(["lost"]);
+});
+
+test("removing a capturing node releases it and reports lostpointercapture", async () => {
+  const seen: unknown[] = [];
+  let handle!: HostElement;
+  function App({ show }: { show: boolean }) {
+    return h("div", null, show ? h("button", {
+      ref: (n) => n && (handle = n),
+      onPointerDown: (event) => event.currentTarget.setPointerCapture!(1),
+      onLostPointerCapture: () => seen.push("react lost"),
+    }) : null);
+  }
+  const sent: AppFrame[] = [];
+  const r = createRenderer((msg) => msg.t !== "settled" && sent.push(msg));
+  r.render(h(App, { show: true }));
+  await tick();
+  handle.addEventListener("lostpointercapture", testListener(() => seen.push("dom lost")));
+  r.dispatch({ t: "event", type: "mousedown", id: handle.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  expect(handle.hasPointerCapture!(1)).toBe(true);
+  r.dispatch({ t: "event", type: "mousemove", id: handle.hid, button: -1, buttons: 1 });
+  r.render(h(App, { show: false }));
+  await tick();
+  expect(handle.hasPointerCapture!(1)).toBe(false);
+  expect(seen).toEqual(["react lost", "dom lost"]);
+});
+
 test("pointer events over a library-built <svg> reach the element under the pointer", async () => {
   let box!: HostElement;
   const { r, sent } = setup(h("div", { ref: (n) => (box = n) }));

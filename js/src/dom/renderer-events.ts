@@ -70,8 +70,36 @@ export function createRendererEvents({
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
   let scale = 1;
-  // The node holding pointer capture (`setPointerCapture`), until the release.
-  let captured: HostElement | null = null;
+  // Pointer capture has a pending target (`setPointerCapture`/`releasePointerCapture` change it
+  // immediately, and `hasPointerCapture` reads it) and an effective target. The effective target
+  // catches up before the next pointer event, firing the lifecycle pair there as the spec does.
+  let effectiveCapture: HostElement | null = null;
+  let pendingCapture: HostElement | null = null;
+  let capturePointerId = 1;
+
+  // Capture lifecycle events bubble like the pointer events they belong to. They are
+  // synthesized here because capture itself is a DOM behavior: the host only reports input.
+  function captureLifecycle(type: "gotpointercapture" | "lostpointercapture", node: HostElement, msg: EventFields = {}) {
+    const dom = newDomEvent(type, node, msg, true);
+    captureOutside(dom);
+    fire(node, type, msg, dom.defaultPrevented);
+    bubbleDomEvent(dom, node);
+  }
+
+  function processPendingCapture(msg: EventFields = {}) {
+    if (effectiveCapture && effectiveCapture !== pendingCapture) {
+      captureLifecycle("lostpointercapture", effectiveCapture, msg);
+    }
+    if (pendingCapture && pendingCapture !== effectiveCapture) {
+      captureLifecycle("gotpointercapture", pendingCapture, msg);
+    }
+    effectiveCapture = pendingCapture;
+  }
+
+  function clearPendingCapture(msg: EventFields = {}) {
+    pendingCapture = null;
+    processPendingCapture(msg);
+  }
   // Keys physically down, from the window-level key reports (the one copy of every press):
   // a keydown for one already here is an auto-repeat. Key-ups are real releases now, so
   // this set is exact whenever the host delivers both halves.
@@ -233,8 +261,11 @@ export function createRendererEvents({
       else if (msg.phase === "exited") dnd.externalExit(msg);
       return;
     }
+    const pointerInput = ["mousedown", "mousemove", "mouseup"].includes(msg.type) ||
+      msg.events?.some((type) => ["pointerdown", "pointermove", "pointerup"].includes(type));
+    if (pointerInput) processPendingCapture(msg);
     const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
-    if (captured && (!instances.has(captured.hid) || (move && msg.buttons === 0))) captured = null;
+    if (pendingCapture && (!instances.has(pendingCapture.hid) || (move && msg.buttons === 0))) clearPendingCapture(msg);
     const pointerReleased = msg.pointerEvent === undefined || msg.pointerEvent === "pointerup";
     // HTML5 drag (dnd.ts) sees pointer messages before pointer capture rewrites them,
     // with their real targets — the capture node is not the element under the pointer.
@@ -261,7 +292,7 @@ export function createRendererEvents({
             })
           : dnd.move(dragTargetOf(msg), msg);
         if (done) {
-          if (up && pointerReleased) captured = null;
+          if (up && pointerReleased) clearPendingCapture(msg);
           return;
         }
       }
@@ -270,22 +301,23 @@ export function createRendererEvents({
     // in `dispatchTo`, where the other events of its bundle still fire). A script's
     // own `el.click()` carries no host position/target and is not the drag's click.
     if (msg.type === "click" && (dnd.active() || ((msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))) return;
-    if (!captured) return dispatchTo(msg);
+    if (!effectiveCapture) return dispatchTo(msg);
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || (chordPress && msg.type === "mousedown")) {
-      dispatchTo({ ...msg, id: captured.hid, target: null });
+      dispatchTo({ ...msg, id: effectiveCapture.hid, target: null });
+      if (msg.type === "mouseup" && pointerReleased) clearPendingCapture(msg);
     } else if (msg.type === "document" && msg.events) {
       const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
       const down = chordPress && msg.events.includes("mousedown");
       if (!up && !down && !move) return dispatchTo(msg);
-      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: captured.hid, target: null });
+      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: effectiveCapture.hid, target: null });
+      // A browser releases capture right after pointerup, before the click that follows it.
+      if (up && pointerReleased) clearPendingCapture(msg);
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length) dispatchTo({ ...msg, events: rest });
-      if (!up) return;
     } else {
       return dispatchTo(msg);
     }
-    if (msg.type !== "mousemove" && pointerReleased) captured = null;
   }
 
   // The nearest common inclusive ancestor of two nodes (the press and release boxes): a
@@ -551,13 +583,19 @@ export function createRendererEvents({
     dispatch,
     prefersDark: () => dark,
     viewportScale: () => scale,
-    capture(node: HostElement) {
-      captured = node;
+    capture(node: HostElement, pointerId = 1) {
+      pendingCapture = node;
+      capturePointerId = pointerId;
     },
-    releaseCapture(node: HostElement) {
-      if (captured === node) captured = null;
+    releaseCapture(node: HostElement, pointerId?: number) {
+      if (pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId)) pendingCapture = null;
     },
-    hasCapture: (node: HostElement) => captured === node,
+    releaseWithin(root: HostElement) {
+      const inside = (node: HostElement | null) => node && (node === root || subtree(root).includes(node));
+      if (inside(pendingCapture)) pendingCapture = null;
+      if (inside(effectiveCapture)) processPendingCapture();
+    },
+    hasCapture: (node: HostElement, pointerId?: number) => pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId),
     close: dnd.reset,
   };
 }

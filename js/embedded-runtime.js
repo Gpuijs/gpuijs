@@ -20994,6 +20994,8 @@ for (const [prop, type] of Object.entries(EVENTS))
     EVENTS[prop + "Capture"] = type;
 EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keyup";
 HANDLERS.keyup = ["onKeyUp"];
+HANDLERS.gotpointercapture = ["onGotPointerCapture"];
+HANDLERS.lostpointercapture = ["onLostPointerCapture"];
 var EVENT_ENTRIES = Object.entries(EVENTS);
 HANDLERS.submit = ["onSubmit", "onsubmit"];
 HANDLERS.reset = ["onReset", "onreset"];
@@ -21042,7 +21044,7 @@ Object.assign(DOM_EVENTS, {
   blur: [["blur", false], ["focusout", true]]
 });
 var EVENT_CONSTRUCTORS = [
-  [/^pointer/, "PointerEvent"],
+  [/^(?:pointer|gotpointercapture|lostpointercapture)/, "PointerEvent"],
   [/^wheel$/, "WheelEvent"],
   [/^(mouse|click$|dblclick$|auxclick$|contextmenu$)/, "MouseEvent"],
   [/^(drag|drop$)/, "DragEvent"],
@@ -24068,7 +24070,7 @@ function createRendererDomEvents(body) {
   }
   function newDomEvent(type, target, msg, bubbles) {
     const pressed = msg.buttons ?? pressButtons[type];
-    if (pressed != null && msg.key == null)
+    if (pressed != null && msg.key == null && !type.endsWith("pointercapture"))
       buttons = pressed;
     const { clientX = 0, clientY = 0, detail } = msg;
     const button = eventButton(type, msg);
@@ -24079,7 +24081,8 @@ function createRendererDomEvents(body) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button, buttons: msg.buttons ?? buttons, detail: type.startsWith("pointer") ? 0 : detail, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
+    const pointer = type.startsWith("pointer") || type.endsWith("pointercapture");
+    const init = { button, buttons: msg.buttons ?? buttons, detail: pointer ? 0 : detail, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     const path = [];
@@ -24123,7 +24126,7 @@ function createRendererDomEvents(body) {
       currentTarget: target,
       button: eventButton(type, msg),
       buttons: msg.buttons ?? buttons,
-      detail: type.startsWith("pointer") ? 0 : msg.detail ?? 0,
+      detail: type.startsWith("pointer") || type.endsWith("pointercapture") ? 0 : msg.detail ?? 0,
       pointerType: "mouse",
       ctrlKey: msg.ctrlKey ?? false,
       metaKey: msg.metaKey ?? false,
@@ -24471,7 +24474,28 @@ function createRendererEvents({
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
   let scale = 1;
-  let captured = null;
+  let effectiveCapture = null;
+  let pendingCapture = null;
+  let capturePointerId = 1;
+  function captureLifecycle(type, node, msg = {}) {
+    const dom = newDomEvent(type, node, msg, true);
+    captureOutside(dom);
+    fire(node, type, msg, dom.defaultPrevented);
+    bubbleDomEvent(dom, node);
+  }
+  function processPendingCapture(msg = {}) {
+    if (effectiveCapture && effectiveCapture !== pendingCapture) {
+      captureLifecycle("lostpointercapture", effectiveCapture, msg);
+    }
+    if (pendingCapture && pendingCapture !== effectiveCapture) {
+      captureLifecycle("gotpointercapture", pendingCapture, msg);
+    }
+    effectiveCapture = pendingCapture;
+  }
+  function clearPendingCapture(msg = {}) {
+    pendingCapture = null;
+    processPendingCapture(msg);
+  }
   const downKeys = new Set;
   function fireDrag(type, target, msg) {
     const cancelable = ["dragstart", "dragenter", "dragover", "drop"].includes(type);
@@ -24605,9 +24629,12 @@ function createRendererEvents({
         dnd.externalExit(msg);
       return;
     }
+    const pointerInput = ["mousedown", "mousemove", "mouseup"].includes(msg.type) || msg.events?.some((type) => ["pointerdown", "pointermove", "pointerup"].includes(type));
+    if (pointerInput)
+      processPendingCapture(msg);
     const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
-    if (captured && (!instances.has(captured.hid) || move && msg.buttons === 0))
-      captured = null;
+    if (pendingCapture && (!instances.has(pendingCapture.hid) || move && msg.buttons === 0))
+      clearPendingCapture(msg);
     const pointerReleased = msg.pointerEvent === undefined || msg.pointerEvent === "pointerup";
     const primary = (msg.button ?? 0) === 0;
     if (primary && msg.type === "mousedown") {
@@ -24626,34 +24653,34 @@ function createRendererEvents({
         }) : dnd.move(dragTargetOf(msg), msg);
         if (done) {
           if (up && pointerReleased)
-            captured = null;
+            clearPendingCapture(msg);
           return;
         }
       }
     }
     if (msg.type === "click" && (dnd.active() || (msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))
       return;
-    if (!captured)
+    if (!effectiveCapture)
       return dispatchTo(msg);
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || chordPress && msg.type === "mousedown") {
-      dispatchTo({ ...msg, id: captured.hid, target: null });
+      dispatchTo({ ...msg, id: effectiveCapture.hid, target: null });
+      if (msg.type === "mouseup" && pointerReleased)
+        clearPendingCapture(msg);
     } else if (msg.type === "document" && msg.events) {
       const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
       const down = chordPress && msg.events.includes("mousedown");
       if (!up && !down && !move)
         return dispatchTo(msg);
-      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: captured.hid, target: null });
+      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: effectiveCapture.hid, target: null });
+      if (up && pointerReleased)
+        clearPendingCapture(msg);
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length)
         dispatchTo({ ...msg, events: rest });
-      if (!up)
-        return;
     } else {
       return dispatchTo(msg);
     }
-    if (msg.type !== "mousemove" && pointerReleased)
-      captured = null;
   }
   function commonAncestor(a, b) {
     if (a === b)
@@ -24903,14 +24930,22 @@ function createRendererEvents({
     dispatch,
     prefersDark: () => dark,
     viewportScale: () => scale,
-    capture(node) {
-      captured = node;
+    capture(node, pointerId = 1) {
+      pendingCapture = node;
+      capturePointerId = pointerId;
     },
-    releaseCapture(node) {
-      if (captured === node)
-        captured = null;
+    releaseCapture(node, pointerId) {
+      if (pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId))
+        pendingCapture = null;
     },
-    hasCapture: (node) => captured === node,
+    releaseWithin(root) {
+      const inside = (node) => node && (node === root || subtree(root).includes(node));
+      if (inside(pendingCapture))
+        pendingCapture = null;
+      if (inside(effectiveCapture))
+        processPendingCapture();
+    },
+    hasCapture: (node, pointerId) => pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId),
     close: dnd.reset
   };
 }
@@ -25155,6 +25190,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     remove(parent, child) {
       detach(child);
       child.parent = null;
+      events.releaseWithin(child);
       if (owned(parent) && live(parent) && live(child))
         queue({ detach: [parent.hid, child.hid] });
       later();
@@ -25214,6 +25250,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     },
     release(n) {
       unfocusIfInside(n);
+      events.releaseWithin(n);
       instances.delete(n.hid);
     },
     attributeChanged
@@ -25261,14 +25298,14 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       flush();
       syncLayout(this);
     },
-    setPointerCapture() {
-      events.capture(this);
+    setPointerCapture(pointerId = 1) {
+      events.capture(this, pointerId);
     },
-    releasePointerCapture() {
-      events.releaseCapture(this);
+    releasePointerCapture(pointerId) {
+      events.releaseCapture(this, pointerId);
     },
-    hasPointerCapture() {
-      return events.hasCapture(this);
+    hasPointerCapture(pointerId) {
+      return events.hasCapture(this, pointerId);
     },
     setFocus,
     isFocused() {
@@ -25467,6 +25504,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
   function remove(parent, child) {
     detach(child);
     child.parent = null;
+    events.releaseWithin(child);
     if (!owned(parent) || !live(parent) || !live(child))
       return;
     queue({ remove: [parent.hid, child.hid] });
@@ -30663,11 +30701,11 @@ var keyboardDefaults = {
   repeat: false,
   isComposing: false
 };
-var pointerTypes = /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
+var pointerTypes = /^(pointer|gotpointercapture|lostpointercapture|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
 var constructors = [
-  ["UIEvent", /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
+  ["UIEvent", /^(pointer|gotpointercapture|lostpointercapture|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
   ["MouseEvent", pointerTypes, mouseDefaults],
-  ["PointerEvent", /^pointer/, pointerDefaults],
+  ["PointerEvent", /^(pointer|gotpointercapture|lostpointercapture)/, pointerDefaults],
   ["WheelEvent", /^wheel$/, { ...mouseDefaults, deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 }],
   ["DragEvent", /^(drag|drop$)/, { ...mouseDefaults, dataTransfer: null }],
   ["KeyboardEvent", /^key/, keyboardDefaults],

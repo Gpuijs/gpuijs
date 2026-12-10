@@ -38,6 +38,9 @@ for (const [prop, type] of Object.entries(EVENTS)) if (!NON_BUBBLING_TYPES.inclu
 // Key-ups are real: the host reports the physical release (see `DOM_EVENTS.keyup`).
 EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keyup";
 HANDLERS.keyup = ["onKeyUp"];
+// Pointer capture lifecycle events are synthesized in JS (never reported by the host).
+HANDLERS.gotpointercapture = ["onGotPointerCapture"];
+HANDLERS.lostpointercapture = ["onLostPointerCapture"];
 export const EVENT_ENTRIES = Object.entries(EVENTS);
 // Not reported by the host: synthesized here when a button or Enter submits a form. The
 // lowercase spelling is read too: non-React JSX/`h()` props arrive as `onsubmit`, and it
@@ -105,7 +108,7 @@ Object.assign(DOM_EVENTS, {
 });
 
 const EVENT_CONSTRUCTORS: [RegExp, keyof typeof globalThis][] = [
-  [/^pointer/, "PointerEvent"],
+  [/^(?:pointer|gotpointercapture|lostpointercapture)/, "PointerEvent"],
   [/^wheel$/, "WheelEvent"],
   [/^(mouse|click$|dblclick$|auxclick$|contextmenu$)/, "MouseEvent"],
   [/^(drag|drop$)/, "DragEvent"],

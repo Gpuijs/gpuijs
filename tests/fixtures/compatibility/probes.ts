@@ -1071,6 +1071,71 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         target.remove();
       }
     } }] : []),
+    ...(socket ? [{ name: "DOM · Native pointer capture lifecycle", timeoutMs: 3000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const target = document.createElement("button");
+      target.type = "button";
+      target.style.cssText = "position:fixed;left:26px;top:84px;width:70px;height:60px;z-index:30";
+      document.body.append(target);
+      const received: [string, number, number][] = [];
+      const record = (event: PointerEvent) => received.push([event.type === "gotpointercapture" ? "got" : event.type === "lostpointercapture" ? "lost" : event.type, event.button, event.buttons] as [string, number, number]);
+      target.addEventListener("pointerdown", event => {
+        record(event);
+        target.setPointerCapture(event.pointerId);
+      });
+      target.addEventListener("pointerup", record);
+      target.addEventListener("gotpointercapture", record);
+      target.addEventListener("lostpointercapture", record);
+      try {
+        equal(document.elementFromPoint(40, 100) === target, true);
+        const inject = async (kind: string, x = 40, y = 100, button?: "left") => {
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind, x, y, button } }, 700);
+          equal(reply.injected, true);
+          await untilFrame(signal);
+          await untilFrame(signal);
+        };
+        await inject("mousedown");
+        equal(target.hasPointerCapture(1), true);
+        await inject("mouseup", 150, 180);
+        equal(target.hasPointerCapture(1), false);
+        const implicit = received.splice(0);
+
+        await inject("mousedown");
+        equal(target.hasPointerCapture(1), true);
+        await inject("leave");
+        await inject("move", 12, 12);
+        equal(target.hasPointerCapture(1), false);
+        const outside = received.splice(0);
+
+        await inject("mousedown");
+        equal(target.hasPointerCapture(1), true);
+        await inject("move", 40, 100, "left");
+        target.releasePointerCapture(1);
+        equal(target.hasPointerCapture(1), false);
+        await inject("mouseup");
+        const explicit = received.splice(0);
+
+        await inject("mousedown");
+        equal(target.hasPointerCapture(1), true);
+        await inject("move", 40, 100, "left");
+        target.remove();
+        equal(target.hasPointerCapture(1), false);
+        const removed = received.splice(0);
+        const actual = { implicit, outside, explicit, removed };
+        const expected = {
+          implicit: [["pointerdown", 0, 1], ["got", 0, 0], ["pointerup", 0, 0], ["lost", 0, 0]],
+          outside: [["pointerdown", 0, 1], ["got", 0, 0], ["lost", 0, 0]],
+          explicit: [["pointerdown", 0, 1], ["got", 0, 1], ["lost", 0, 0], ["pointerup", 0, 0]],
+          removed: [["pointerdown", 0, 1], ["got", 0, 1], ["lost", 0, 1]],
+        };
+        if (!Bun.deepEquals(actual, expected, true)) {
+          throw new Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+        }
+      } finally {
+        bench.close();
+        target.remove();
+      }
+    } }] : []),
     ...(socket ? [{ name: "DOM · Native keyboard opens context menus at the focused element", async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const button = document.createElement("button");

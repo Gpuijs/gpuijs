@@ -243,6 +243,7 @@ export function createRenderer(
       // shortcut: never freed in the host either; free them once something reports them garbage.
       detach(child);
       child.parent = null;
+      events.releaseWithin(child);
       if (owned(parent) && live(parent) && live(child)) queue({ detach: [parent.hid, child.hid] });
       later();
     },
@@ -304,6 +305,7 @@ export function createRenderer(
     },
     release(n) {
       unfocusIfInside(n);
+      events.releaseWithin(n);
       instances.delete(n.hid);
     },
     attributeChanged,
@@ -353,14 +355,14 @@ export function createRenderer(
         flush();
         syncLayout(this);
       },
-      setPointerCapture() {
-        events.capture(this);
+      setPointerCapture(pointerId = 1) {
+        events.capture(this, pointerId);
       },
-      releasePointerCapture() {
-        events.releaseCapture(this);
+      releasePointerCapture(pointerId?: number) {
+        events.releaseCapture(this, pointerId);
       },
-      hasPointerCapture() {
-        return events.hasCapture(this);
+      hasPointerCapture(pointerId?: number) {
+        return events.hasCapture(this, pointerId);
       },
       setFocus,
       isFocused() {
@@ -543,6 +545,7 @@ export function createRenderer(
   function remove(parent: HostElement, child: HostElement) {
     detach(child);
     child.parent = null;
+    events.releaseWithin(child);
     if (!owned(parent) || !live(parent) || !live(child)) return;
     queue({ remove: [parent.hid, child.hid] });
     unfocusIfInside(child);

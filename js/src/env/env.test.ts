@@ -62,6 +62,9 @@ test("the host's plain events are instances of the event class their type belong
       new PointerEvent("pointerdown", { clientX: 7 }).screenX,
       new MouseEvent("click", { clientX: 7 }).detail,
       new WheelEvent("wheel").deltaMode,
+      new Event("gotpointercapture") instanceof PointerEvent,
+      new Event("lostpointercapture") instanceof MouseEvent,
+      new PointerEvent("lostpointercapture").pointerId,
     ]));
   `);
   expect(out).toEqual([
@@ -69,6 +72,7 @@ test("the host's plain events are instances of the event class their type belong
     "KeyA", 65, 65, 0, false, false, false,
     "Enter", 13, true,
     1, 0, 0.5, 7, 1, 0,
+    true, true, 1,
   ]);
 });
 
