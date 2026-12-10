@@ -20985,8 +20985,10 @@ var EVENTS = {
 var NON_BUBBLING_TYPES = ["mouseenter", "mouseleave", "scroll"];
 var NON_BUBBLING = new Set(NON_BUBBLING_TYPES);
 var HANDLERS = {};
-for (const [prop, type] of Object.entries(EVENTS))
+for (const [prop, wireType] of Object.entries(EVENTS)) {
+  const type = /^onPointer(?:Down|Move|Up)$/.test(prop) ? prop.slice(2).toLowerCase() : wireType;
   (HANDLERS[type] ??= []).push(prop);
+}
 for (const [prop, type] of Object.entries(EVENTS))
   if (!NON_BUBBLING_TYPES.includes(type))
     EVENTS[prop + "Capture"] = type;
@@ -24054,7 +24056,8 @@ function createRendererDomEvents(body) {
     const pressed = msg.buttons ?? pressButtons[type];
     if (pressed != null)
       buttons = pressed;
-    const { clientX = 0, clientY = 0, button = 0, detail } = msg;
+    const { clientX = 0, clientY = 0, detail } = msg;
+    const button = eventButton(type, msg);
     if (!body.measured)
       body.measure?.();
     const rect = layoutRect(body);
@@ -24104,9 +24107,9 @@ function createRendererDomEvents(body) {
       deltaMode,
       target,
       currentTarget: target,
-      button: msg.button ?? 0,
+      button: eventButton(type, msg),
       buttons: msg.buttons ?? buttons,
-      detail: msg.detail ?? 0,
+      detail: type.startsWith("pointer") ? 0 : msg.detail ?? 0,
       pointerType: "mouse",
       ctrlKey: msg.ctrlKey ?? false,
       metaKey: msg.metaKey ?? false,
@@ -24154,6 +24157,9 @@ function createRendererDomEvents(body) {
     return event;
   }
   return { domEvent, newDomEvent, bubbleDomEvent, fire };
+}
+function eventButton(type, msg) {
+  return type === "pointermove" && msg.pointerEvent !== type ? -1 : msg.button ?? 0;
 }
 
 // src/dom/renderer-events.ts
@@ -24417,6 +24423,9 @@ function createDragSession(hooks) {
 
 // src/dom/renderer-events.ts
 var PRESSES = new Set(["mousedown", "mouseup", "click", "auxclick", "dblclick"]);
+function pointerEventType(type, msg) {
+  return (type === "pointerdown" || type === "pointerup") && msg.pointerEvent !== undefined ? msg.pointerEvent : type;
+}
 var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
@@ -24582,8 +24591,10 @@ function createRendererEvents({
         dnd.externalExit(msg);
       return;
     }
-    if (captured && !instances.has(captured.hid))
+    const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
+    if (captured && (!instances.has(captured.hid) || move && msg.buttons === 0))
       captured = null;
+    const pointerReleased = msg.pointerEvent === undefined || msg.pointerEvent === "pointerup";
     const primary = (msg.button ?? 0) === 0;
     if (primary && msg.type === "mousedown") {
       if (dnd.interested())
@@ -24594,14 +24605,13 @@ function createRendererEvents({
       return;
     {
       const up = primary && (msg.type === "mouseup" || msg.type === "document" && msg.events?.includes("pointerup"));
-      const move = msg.type === "mousemove" || msg.type === "document" && !up && msg.events?.includes("pointermove");
       if ((up || move) && dnd.interested()) {
         const done = up ? dnd.up(dragTargetOf(msg), msg, {
           known: msg.type !== "document" || msg.hit != null && instances.has(msg.hit),
           bundledClick: msg.type === "document" && msg.events?.includes("click")
         }) : dnd.move(dragTargetOf(msg), msg);
         if (done) {
-          if (up)
+          if (up && pointerReleased)
             captured = null;
           return;
         }
@@ -24611,12 +24621,16 @@ function createRendererEvents({
       return;
     if (!captured)
       return dispatchTo(msg);
-    if (msg.type === "mousemove" || msg.type === "mouseup") {
+    const chordPress = msg.pointerEvent === "pointermove";
+    if (msg.type === "mousemove" || msg.type === "mouseup" || chordPress && msg.type === "mousedown") {
       dispatchTo({ ...msg, id: captured.hid, target: null });
-    } else if (msg.type === "document" && msg.events?.some((e) => e === "pointermove" || e === "pointerup")) {
-      const up = msg.events.includes("pointerup");
-      dispatchTo({ ...msg, type: up ? "mouseup" : "mousemove", id: captured.hid, target: null });
-      const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup"].includes(e));
+    } else if (msg.type === "document" && msg.events) {
+      const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
+      const down = chordPress && msg.events.includes("mousedown");
+      if (!up && !down && !move)
+        return dispatchTo(msg);
+      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: captured.hid, target: null });
+      const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length)
         dispatchTo({ ...msg, events: rest });
       if (!up)
@@ -24624,7 +24638,7 @@ function createRendererEvents({
     } else {
       return dispatchTo(msg);
     }
-    if (msg.type !== "mousemove")
+    if (msg.type !== "mousemove" && pointerReleased)
       captured = null;
   }
   function commonAncestor(a, b) {
@@ -24722,11 +24736,14 @@ function createRendererEvents({
         const from = msg.target != null && instances.get(msg.target) || body;
         const clickTarget = hit ? commonAncestor(from, hit) : from;
         const seen = [];
-        for (const type of msg.events ?? []) {
+        for (const wireType of msg.events ?? []) {
+          const type = pointerEventType(wireType, msg);
+          if (!type)
+            continue;
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget)))
             continue;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
-          const eventTarget = type === "click" ? clickTarget : type === "pointerup" || type === "mouseup" ? hit ?? from : from;
+          const eventTarget = type === "click" ? clickTarget : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
           const event = domEvent(type, eventTarget, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
@@ -24775,11 +24792,19 @@ function createRendererEvents({
         msg.clipboardData = dt;
       }
       const types = msg.type === "change" && target.tag === "select" ? [...DOM_EVENTS.change, ["change", true]] : DOM_EVENTS[msg.type];
-      const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
+      const dom = [];
+      for (const [wireType, bubbles] of types ?? []) {
+        const type = pointerEventType(wireType, msg);
+        if (type)
+          dom.push(newDomEvent(type, target, msg, bubbles));
+      }
       for (const e of dom)
         captureOutside(e);
       const preToggle = msg.type === "click" ? preFlip(target) : null;
-      const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
+      const pointer = dom.find(({ type }) => type === "pointerdown" || type === "pointerup" || type === "pointermove");
+      const pointerHandler = pointer && fire(target, pointer.type, msg, pointer.defaultPrevented);
+      const prevented = dom.some((event) => event.defaultPrevented) || Boolean(pointerHandler?.defaultPrevented);
+      const event = fire(target, msg.type, msg, prevented);
       for (const e of dom)
         bubbleDomEvent(e, target);
       if (msg.type === "wheel" && msg.seq != null) {

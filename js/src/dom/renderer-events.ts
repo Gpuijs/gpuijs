@@ -24,6 +24,10 @@ export interface RendererEventState {
 }
 
 const PRESSES = new Set(["mousedown", "mouseup", "click", "auxclick", "dblclick"]);
+function pointerEventType(type: string, msg: EventFields) {
+  return (type === "pointerdown" || type === "pointerup") && msg.pointerEvent !== undefined
+    ? msg.pointerEvent : type;
+}
 // Host events that aren't input; the rest get a `settled` once handled (`NOT_INPUT` in render/bridge.rs).
 const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 
@@ -229,7 +233,9 @@ export function createRendererEvents({
       else if (msg.phase === "exited") dnd.externalExit(msg);
       return;
     }
-    if (captured && !instances.has(captured.hid)) captured = null;
+    const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
+    if (captured && (!instances.has(captured.hid) || (move && msg.buttons === 0))) captured = null;
+    const pointerReleased = msg.pointerEvent === undefined || msg.pointerEvent === "pointerup";
     // HTML5 drag (dnd.ts) sees pointer messages before pointer capture rewrites them,
     // with their real targets — the capture node is not the element under the pointer.
     // Moves/releases it consumes become drag events; everything else falls through.
@@ -243,7 +249,6 @@ export function createRendererEvents({
     if (msg.type === "keydown" && msg.key === "Escape" && dnd.escape(msg)) return;
     {
       const up = primary && (msg.type === "mouseup" || (msg.type === "document" && msg.events?.includes("pointerup")));
-      const move = msg.type === "mousemove" || (msg.type === "document" && !up && msg.events?.includes("pointermove"));
       if ((up || move) && dnd.interested()) {
         const done = up
           ? dnd.up(dragTargetOf(msg), msg, {
@@ -256,7 +261,7 @@ export function createRendererEvents({
             })
           : dnd.move(dragTargetOf(msg), msg);
         if (done) {
-          if (up) captured = null;
+          if (up && pointerReleased) captured = null;
           return;
         }
       }
@@ -266,18 +271,21 @@ export function createRendererEvents({
     // own `el.click()` carries no host position/target and is not the drag's click.
     if (msg.type === "click" && (dnd.active() || ((msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))) return;
     if (!captured) return dispatchTo(msg);
-    if (msg.type === "mousemove" || msg.type === "mouseup") {
+    const chordPress = msg.pointerEvent === "pointermove";
+    if (msg.type === "mousemove" || msg.type === "mouseup" || (chordPress && msg.type === "mousedown")) {
       dispatchTo({ ...msg, id: captured.hid, target: null });
-    } else if (msg.type === "document" && msg.events?.some((e) => e === "pointermove" || e === "pointerup")) {
-      const up = msg.events.includes("pointerup");
-      dispatchTo({ ...msg, type: up ? "mouseup" : "mousemove", id: captured.hid, target: null });
-      const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup"].includes(e));
+    } else if (msg.type === "document" && msg.events) {
+      const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
+      const down = chordPress && msg.events.includes("mousedown");
+      if (!up && !down && !move) return dispatchTo(msg);
+      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: captured.hid, target: null });
+      const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length) dispatchTo({ ...msg, events: rest });
       if (!up) return;
     } else {
       return dispatchTo(msg);
     }
-    if (msg.type !== "mousemove") captured = null;
+    if (msg.type !== "mousemove" && pointerReleased) captured = null;
   }
 
   // The nearest common inclusive ancestor of two nodes (the press and release boxes): a
@@ -373,13 +381,15 @@ export function createRendererEvents({
         // No recorded release keeps the press box as the click target, as before.
         const clickTarget = hit ? commonAncestor(from, hit) : from;
         const seen = [];
-        for (const type of msg.events ?? []) {
+        for (const wireType of msg.events ?? []) {
+          const type = pointerEventType(wireType, msg);
+          if (!type) continue;
           // A click bundled into a drag's release (or following an Escape-cancelled
           // drag as this bundle) must not fire, though its release still does.
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget))) continue;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
           const eventTarget = type === "click" ? clickTarget
-            : type === "pointerup" || type === "mouseup" ? hit ?? from : from;
+            : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
           const event = domEvent(type, eventTarget, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
@@ -437,12 +447,19 @@ export function createRendererEvents({
         msg.clipboardData = dt;
       }
       const types: [string, boolean][] = msg.type === "change" && target.tag === "select" ? [...DOM_EVENTS.change, ["change", true]] : DOM_EVENTS[msg.type];
-      const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
+      const dom = [];
+      for (const [wireType, bubbles] of types ?? []) {
+        const type = pointerEventType(wireType, msg);
+        if (type) dom.push(newDomEvent(type, target, msg, bubbles));
+      }
       for (const e of dom) captureOutside(e);
       // Legacy pre-activation: flip a checkable under the click target before dispatch
       // (handlers read the new `checked`); a canceled click reverts it below.
       const preToggle = msg.type === "click" ? preFlip(target) : null;
-      const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
+      const pointer = dom.find(({ type }) => type === "pointerdown" || type === "pointerup" || type === "pointermove");
+      const pointerHandler = pointer && fire(target, pointer.type, msg, pointer.defaultPrevented);
+      const prevented = dom.some((event) => event.defaultPrevented) || Boolean(pointerHandler?.defaultPrevented);
+      const event = fire(target, msg.type, msg, prevented);
       for (const e of dom) bubbleDomEvent(e, target);
       // Cancelable wheel: the host applied gpui's scrolling for this event synchronously,
       // before JS saw it, and undoes exactly that delta when this answer says a handler

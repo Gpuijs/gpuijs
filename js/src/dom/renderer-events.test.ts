@@ -7,6 +7,36 @@ import { expect, test } from "bun:test";
 import { useState } from "react";
 import { createRenderer } from "./renderer.ts";
 
+test("React mouse transitions keep pointer capture until the last button is released", async () => {
+  let handle!: HostElement, outside!: HostElement;
+  const seen: [string, number, number][] = [];
+  const record = ({ type, button, buttons }: TestEvent) => seen.push([type, button, buttons]);
+  const { r } = setup(h("div", null,
+    h("button", {
+      ref: (node) => (handle = node),
+      onPointerDown(event) {
+        event.currentTarget.setPointerCapture?.(1);
+        record(event);
+      },
+      onPointerMove: record,
+      onPointerUp: record,
+    }),
+    h("div", { ref: (node) => (outside = node) }),
+  ));
+  await tick();
+  r.dispatch({ type: "mousedown", id: handle.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  r.dispatch({ type: "mousedown", id: outside.hid, button: 1, buttons: 5, pointerEvent: "pointermove" });
+  r.dispatch({ type: "mouseup", id: outside.hid, button: 1, buttons: 1, pointerEvent: "pointermove" });
+  expect(handle.hasPointerCapture?.(1)).toBe(true);
+  r.dispatch({ type: "mousemove", id: outside.hid, button: 0, buttons: 1 });
+  r.dispatch({ type: "mouseup", id: outside.hid, button: 0, buttons: 0, pointerEvent: "pointerup" });
+  expect(handle.hasPointerCapture?.(1)).toBe(false);
+  expect(seen).toEqual([
+    ["pointerdown", 0, 1], ["pointermove", 1, 5], ["pointermove", 1, 1],
+    ["pointermove", -1, 1], ["pointerup", 0, 0],
+  ]);
+});
+
 test("click bubbles to ancestors until stopPropagation", async () => {
   const calls: unknown[] = [];
   function App() {

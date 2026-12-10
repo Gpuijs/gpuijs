@@ -33,7 +33,8 @@ export function createRendererDomEvents(body: HostElement) {
   function newDomEvent(type: string, target: HostElement, msg: EventFields, bubbles: boolean) {
     const pressed = msg.buttons ?? pressButtons[type];
     if (pressed != null) buttons = pressed;
-    const { clientX = 0, clientY = 0, button = 0, detail } = msg;
+    const { clientX = 0, clientY = 0, detail } = msg;
+    const button = eventButton(type, msg);
     // Page coordinates are <body>'s, which scrolls with the page: what an absolutely positioned
     // child of <body> is placed by (jsVectorMap's tooltip follows `pageY`). Measured from the
     // first pointer event on.
@@ -92,9 +93,9 @@ export function createRendererDomEvents(body: HostElement) {
       deltaMode,
       target,
       currentTarget: target,
-      button: msg.button ?? 0,
+      button: eventButton(type, msg),
       buttons: msg.buttons ?? buttons,
-      detail: msg.detail ?? 0,
+      detail: type.startsWith("pointer") ? 0 : msg.detail ?? 0,
       pointerType: "mouse",
       ctrlKey: msg.ctrlKey ?? false,
       metaKey: msg.metaKey ?? false,
@@ -140,4 +141,9 @@ export function createRendererDomEvents(body: HostElement) {
   }
 
   return { domEvent, newDomEvent, bubbleDomEvent, fire };
+}
+
+function eventButton(type: string, msg: EventFields) {
+  // A pointermove also reports button changes during overlapping button presses.
+  return type === "pointermove" && msg.pointerEvent !== type ? -1 : msg.button ?? 0;
 }

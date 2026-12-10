@@ -2435,6 +2435,11 @@ impl Interactivity {
                         }
 
                         let mut pending_mouse_down = pending_mouse_down.borrow_mut();
+                        // gpuijs patch: a release delivered to another window ends the pending click.
+                        if event.pressed_button.is_none() {
+                            pending_mouse_down.take();
+                            return;
+                        }
                         if let Some(mouse_down) = pending_mouse_down.clone()
                             && !cx.has_active_drag()
                             && (event.position - mouse_down.position).magnitude() > DRAG_THRESHOLD
@@ -2494,6 +2499,8 @@ impl Interactivity {
                     let mut captured_mouse_down = None;
                     let hitbox = hitbox.clone();
                     move |event: &MouseUpEvent, phase, window, cx| match phase {
+                        // gpuijs patch: only the button that started the click can end it.
+                        _ if event.button != MouseButton::Left => {}
                         // Clear the pending mouse down during the capture phase,
                         // so that it happens even if another event handler stops
                         // propagation.

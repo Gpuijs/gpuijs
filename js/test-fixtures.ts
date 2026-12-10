@@ -16,6 +16,7 @@ export type TestEvent = Event & {
   clientY: number;
   pageY: number;
   screenX: number;
+  button: number;
   buttons: number;
   pointerId: number;
   pressure: number;

@@ -1001,6 +1001,76 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         checkbox.remove();
       }
     } }] : []),
+    ...(socket ? [{ name: "DOM · Native mouse releases and overlapping presses", async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const target = document.createElement("button");
+      target.type = "button";
+      target.style.cssText = "position:fixed;left:26px;top:84px;width:70px;height:60px;z-index:30";
+      document.body.append(target);
+      const received: [string, number, number][] = [];
+      for (const type of ["mousedown", "mouseup", "pointerdown", "pointermove", "pointerup", "click", "dblclick", "auxclick"] as const) {
+        target.addEventListener(type, e => received.push([e.type, e.button, e.buttons]));
+      }
+      try {
+        equal(document.elementFromPoint(40, 100) === target, true);
+        const inject = async (kind: string, button?: "left" | "middle", clickCount?: number) => {
+          const input = { kind, x: 40, y: 100, button, clickCount };
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 700);
+          equal(reply.injected, true);
+        };
+        const record = async () => {
+          await untilFrame(signal);
+          await untilFrame(signal);
+          return received.splice(0);
+        };
+        await inject("click");
+        await record();
+        await inject("mouseup");
+        const unpaired = await record();
+        await inject("mousedown");
+        await inject("move");
+        await inject("mouseup");
+        const releasedOutside = await record();
+        await inject("move", "left");
+        await inject("mouseup");
+        const pressedOnEntry = await record();
+        await inject("mousedown", "left", 2);
+        await inject("mousedown", "middle");
+        await inject("mouseup", "middle");
+        await inject("move", "left");
+        await inject("mouseup", "left", 2);
+        const chord = await record();
+        await inject("mousedown", "middle");
+        await inject("mousedown");
+        await inject("mouseup");
+        await inject("mouseup", "middle");
+        const reversed = await record();
+        const actual = { unpaired, releasedOutside, pressedOnEntry, chord, reversed };
+        const expected = {
+          unpaired: [["mouseup", 0, 0]],
+          releasedOutside: [["pointerdown", 0, 1], ["mousedown", 0, 1], ["pointermove", -1, 0], ["mouseup", 0, 0]],
+          pressedOnEntry: [["pointermove", -1, 1], ["pointerup", 0, 0], ["mouseup", 0, 0]],
+          chord: [
+            ["pointerdown", 0, 1], ["mousedown", 0, 1],
+            ["pointermove", 1, 5], ["mousedown", 1, 5],
+            ["pointermove", 1, 1], ["mouseup", 1, 1], ["auxclick", 1, 1],
+            ["pointermove", -1, 1], ["pointerup", 0, 0], ["mouseup", 0, 0], ["click", 0, 0], ["dblclick", 0, 0],
+          ],
+          reversed: [
+            ["pointerdown", 1, 4], ["mousedown", 1, 4],
+            ["pointermove", 0, 5], ["mousedown", 0, 5],
+            ["pointermove", 0, 4], ["mouseup", 0, 4], ["click", 0, 4],
+            ["pointerup", 1, 0], ["mouseup", 1, 0], ["auxclick", 1, 0],
+          ],
+        };
+        if (!Bun.deepEquals(actual, expected, true)) {
+          throw new Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+        }
+      } finally {
+        bench.close();
+        target.remove();
+      }
+    } }] : []),
     { name: "Layout · Hit testing excludes the edge outside the viewport", run() {
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
       equal(document.elementFromPoint(1, innerHeight) === null, true);

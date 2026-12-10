@@ -116,6 +116,8 @@ export interface InputFields {
   key?: string;
   button?: number;
   buttons?: number;
+  /** Pointer counterpart of a native mouse button transition, if there is one. */
+  pointerEvent?: "pointerdown" | "pointermove" | "pointerup" | null;
   detail?: number;
   clientX?: number;
   clientY?: number;

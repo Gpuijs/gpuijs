@@ -74,8 +74,9 @@ The reply is `"rect": null` when nothing matches. `value` is a text field's cont
 
 | `kind` | Fields | Notes |
 | --- | --- | --- |
-| `move` | `x`, `y` | Pointer move |
+| `move` | `x`, `y`, optional `button` | Pointer move. Supply a button to simulate movement while it is held. |
 | `click` | `x`, `y`, optional `button` and `clickCount` | Press and release, timed from the release. The button is `left` by default and can also be `right` or `middle`. |
+| `mousedown`, `mouseup` | Same as `click` | Send one transition at a time to reproduce overlapping button presses or releases originating outside the window. |
 | `wheel` | `x`, `y`, `dy` | Scroll. Positive `dy` scrolls down. |
 | `key` | `text` | One key: its key event, then its text into the focused field |
 

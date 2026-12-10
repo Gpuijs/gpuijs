@@ -29,7 +29,10 @@ const EVENTS: Record<string, string> = {
 const NON_BUBBLING_TYPES = ["mouseenter", "mouseleave", "scroll"];
 export const NON_BUBBLING = new Set(NON_BUBBLING_TYPES);
 export const HANDLERS: Record<string, string[]> = {};
-for (const [prop, type] of Object.entries(EVENTS)) (HANDLERS[type] ??= []).push(prop);
+for (const [prop, wireType] of Object.entries(EVENTS)) {
+  const type = /^onPointer(?:Down|Move|Up)$/.test(prop) ? prop.slice(2).toLowerCase() : wireType;
+  (HANDLERS[type] ??= []).push(prop);
+}
 // Capture-phase props make the host report the event too.
 for (const [prop, type] of Object.entries(EVENTS)) if (!NON_BUBBLING_TYPES.includes(type)) EVENTS[prop + "Capture"] = type;
 // Key-ups are real: the host reports the physical release (see `DOM_EVENTS.keyup`).

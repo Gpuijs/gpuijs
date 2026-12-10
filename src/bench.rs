@@ -107,18 +107,17 @@ pub enum Input {
     Move {
         x: f32,
         y: f32,
+        /// A held button reported with the move.
+        #[serde(default)]
+        button: Option<ClickButton>,
     },
     Leave,
     /// A press and release for the given button, timed from the release.
-    Click {
-        x: f32,
-        y: f32,
-        #[serde(default)]
-        button: ClickButton,
-        /// Native click count for this press and release (one by default).
-        #[serde(default, rename = "clickCount")]
-        click_count: Option<usize>,
-    },
+    Click(MouseButtonInput),
+    /// A press without a release.
+    MouseDown(MouseButtonInput),
+    /// A release that can be sent independently of a press.
+    MouseUp(MouseButtonInput),
     /// `dy` as a DOM wheel event's `deltaY`: positive scrolls down.
     Wheel {
         x: f32,
@@ -156,6 +155,17 @@ pub enum Input {
     },
 }
 
+#[derive(Debug, Deserialize, Copy, Clone)]
+pub struct MouseButtonInput {
+    x: f32,
+    y: f32,
+    #[serde(default)]
+    button: ClickButton,
+    /// Native click count for this transition (one by default).
+    #[serde(default, rename = "clickCount")]
+    click_count: Option<usize>,
+}
+
 #[derive(Debug, Default, Deserialize, Copy, Clone)]
 #[serde(rename_all = "lowercase")]
 pub enum ClickButton {
@@ -163,6 +173,16 @@ pub enum ClickButton {
     Left,
     Right,
     Middle,
+}
+
+impl From<ClickButton> for MouseButton {
+    fn from(button: ClickButton) -> Self {
+        match button {
+            ClickButton::Left => Self::Left,
+            ClickButton::Right => Self::Right,
+            ClickButton::Middle => Self::Middle,
+        }
+    }
 }
 
 struct Client {
@@ -274,7 +294,12 @@ pub fn listen(window: u64) -> Option<(UnboundedReceiver<Request>, BenchServer)> 
 impl Input {
     pub(super) fn position(&self) -> Option<Point<Pixels>> {
         match *self {
-            Self::Move { x, y } | Self::Click { x, y, .. } | Self::Wheel { x, y, .. } | Self::Drag { x, y, .. } => {
+            Self::Move { x, y, .. }
+            | Self::Click(MouseButtonInput { x, y, .. })
+            | Self::MouseDown(MouseButtonInput { x, y, .. })
+            | Self::MouseUp(MouseButtonInput { x, y, .. })
+            | Self::Wheel { x, y, .. }
+            | Self::Drag { x, y, .. } => {
                 Some(point(px(x), px(y)))
             }
             _ => None,
@@ -308,12 +333,12 @@ pub fn inject(
 ) -> Instant {
     let mut start = Instant::now();
     match *input {
-        Input::Move { x, y } => {
+        Input::Move { x, y, button } => {
             let modifiers = Modifiers::default();
             window.simulate_platform_input(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position: point(px(x), px(y)),
-                    pressed_button: None,
+                    pressed_button: button.map(MouseButton::from),
                     modifiers,
                 }),
                 cx,
@@ -329,45 +354,46 @@ pub fn inject(
                 cx,
             );
         }
-        Input::Click { x, y, button, click_count } => {
+        Input::Click(mouse) | Input::MouseDown(mouse) | Input::MouseUp(mouse) => {
             let modifiers = Modifiers::default();
-            let position = point(px(x), px(y));
-            let button = match button {
-                ClickButton::Left => MouseButton::Left,
-                ClickButton::Right => MouseButton::Right,
-                ClickButton::Middle => MouseButton::Middle,
-            };
-            let click_count = click_count.unwrap_or(1);
-            // A real pointer arrives at the clicked position before the press. gpui's click
-            // recognizer uses hover state at release, so synthesize that arrival too.
-            window.simulate_platform_input(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position,
-                    pressed_button: None,
-                    modifiers,
-                }),
-                cx,
-            );
-            window.simulate_platform_input(
-                PlatformInput::MouseDown(MouseDownEvent {
-                    button,
-                    position,
-                    modifiers,
-                    click_count,
-                    first_mouse: false,
-                }),
-                cx,
-            );
-            start = Instant::now();
-            window.simulate_platform_input(
-                PlatformInput::MouseUp(MouseUpEvent {
-                    button,
-                    position,
-                    modifiers,
-                    click_count,
-                }),
-                cx,
-            );
+            let position = point(px(mouse.x), px(mouse.y));
+            let button = mouse.button.into();
+            let click_count = mouse.click_count.unwrap_or(1);
+            if matches!(input, Input::Click(_)) {
+                // A complete click includes the pointer's arrival, as in ordinary platform input.
+                window.simulate_platform_input(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers,
+                    }),
+                    cx,
+                );
+            }
+            if !matches!(input, Input::MouseUp(_)) {
+                window.simulate_platform_input(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+            }
+            if !matches!(input, Input::MouseDown(_)) {
+                start = Instant::now();
+                window.simulate_platform_input(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count,
+                    }),
+                    cx,
+                );
+            }
         }
         Input::Drag { x, y, dx, dy } => {
             let modifiers = Modifiers::default();
