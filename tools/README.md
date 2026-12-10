@@ -104,3 +104,36 @@ the modal dialog width delta (−42.7px).
 
 - Select text inset: web 6px, gpuijs 6px (after the 4px minimum left
   inset in the select label layout). Matches; no further tuning needed.
+
+## Hover checks (bench pointer-move probe)
+
+Reproduced with bench `input` moves against a dedicated page (self,
+ancestor, child combinator, sibling `+`/`~`, `:is()`, Tailwind
+group-is, JS `mouseenter`, DOM menu items, native `<select>` popup):
+
+- **Sibling hover (`#a:hover + #b`, `#c:hover ~ #d`) never applied.**
+  Root cause: `ancestor_states` flags any post-combinator `:hover` as
+  an ancestor state, but the cascade's group search only walked
+  ancestors, so a preceding-sibling trigger was never found. Fixed in
+  `src/css/cascade.rs`: related-element candidates now include
+  preceding siblings (of the subject and of each ancestor); only an
+  ancestor trigger folds its rules into the subject's own hover style
+  (a sibling trigger is not hovered by hovering the subject). Covered
+  by `sibling_hover_makes_a_group`; all probe cases pass after the fix.
+- Native `<select>` popup option hover works (gpui `.hover` rows);
+  the closed select goes through the generic `boxed` builder, so its
+  CSS/JS hover uses the same paths as any element (code-verified).
+- DOM menu dropdown items (`.mi:hover`): works.
+- **Native context menus are unimplemented off macOS.** gpui's
+  `PlatformWindow::popup_menu` default is a no-op and only macOS
+  overrides it, so `Menu.popup()` silently does nothing on Linux (and
+  Windows). Fixing it means implementing platform popup menus
+  (Wayland xdg-popup / X11 override window) in vendored gpui.
+- **Application menus are stored but never rendered on Linux.**
+  `set_menus` keeps them in the Linux platform struct; nothing in gpui
+  draws them (`get_menus` has no rendering caller; macOS draws via
+  AppKit). Apps that draw their own DOM menu bar (GitHub Desktop's
+  `#app-menu-bar`) are unaffected.
+- One intermittent first-hover miss in the bench probe's first case
+  (passes on repeat) — likely a bench first-paint artifact; not
+  reproduced consistently, not confirmed as a product bug.

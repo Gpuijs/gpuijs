@@ -90,7 +90,8 @@ pub struct Computed {
     pub hover_focus: Option<Box<StyleRefinement>>,
     /// Focused visibly (`:focus-visible` as well as `:focus`); only computed when it has rules.
     pub focus_visible: Option<Box<StyleRefinement>>,
-    /// The ancestor whose hover restyles this element (`group-hover:`), and the style it gives.
+    /// The related element (ancestor, or preceding sibling for `+`/`~`) whose hover restyles
+    /// this element (`group-hover:`), and the style it gives.
     pub group: Option<(u64, Box<StyleRefinement>)>,
     pub transition: Option<Transition>,
     /// A block-level `width: fit-content` box in block flow; gpui's block layout always stretches,
@@ -825,22 +826,48 @@ impl Walk<'_> {
             }
             None => parent.containers.clone(),
         };
-        // shortcut: only the nearest such ancestor counts; a second `group-hover` level is ignored.
-        let group = stateful
+        // The related element whose hover restyles this one: an ancestor a stateful selector
+        // binds its `:hover` to (`.group:hover .x`), or a preceding sibling for `+`/`~`
+        // (`#a:hover + #b`), an ancestor's preceding siblings included (`#a:hover + .wrap .b`).
+        // shortcut: only the nearest such element counts; a second `group-hover` level is ignored.
+        let mut related: Vec<(u64, bool)> = Vec::new();
+        {
+            let preceding = |of: u64, tree: &Tree| -> Vec<u64> {
+                let Some(parent) = tree.get(of).parent else {
+                    return Vec::new();
+                };
+                let siblings = &tree.get(parent).children;
+                let Some(pos) = siblings.iter().position(|&c| c == of) else {
+                    return Vec::new();
+                };
+                siblings[..pos]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .filter(|&c| !tree.get(c).is_text())
+                    .collect()
+            };
+            related.extend(preceding(id, &self.tree).into_iter().map(|s| (s, false)));
+            let mut a = self.tree.get(id).parent;
+            while let Some(p) = a {
+                related.push((p, true));
+                related.extend(preceding(p, &self.tree).into_iter().map(|s| (s, false)));
+                a = self.tree.get(p).parent;
+            }
+        }
+        let found = stateful
             .iter()
-            // Only those hovering an ancestor can find a group; walking up for `hover:` ones can't.
+            // Only those hovering a related element can find one; walking for `hover:` ones can't.
             .filter(|e| e.ancestor_states & HOVER != 0)
             .find_map(|e| {
-                let mut a = self.tree.get(id).parent;
-                while let Some(p) = a {
-                    if select::matches_entry(e, self.tree, id, 0, Some(p)) {
-                        return Some(p);
-                    }
-                    a = self.tree.get(p).parent;
-                }
-                None
+                related.iter().find_map(|&(cand, is_ancestor)| {
+                    select::matches_entry(e, self.tree, id, 0, Some(cand)).then_some((cand, is_ancestor))
+                })
             });
-        // The element is inside its group, so hovering it hovers the group too.
+        let (group, group_is_ancestor) = found.unzip();
+        let group_is_ancestor = group_is_ancestor.unwrap_or(false);
+        // The element is inside its group, so hovering it hovers the group too; a sibling
+        // trigger is not hovered by hovering this element, so its rules stay group-only.
         let with_group = |states: States, group: Option<u64>| {
             let wanted = if group.is_some() {
                 states | HOVER
@@ -860,7 +887,9 @@ impl Walk<'_> {
             let all: Vec<&Entry> = base.iter().copied().chain(extra).collect();
             Some(self.memo_cascade(&all, &inline, parent))
         };
-        let with_state = |states: States| with_group(states, group.filter(|_| states & HOVER != 0));
+        let with_state = |states: States| {
+            with_group(states, group.filter(|_| group_is_ancestor && states & HOVER != 0))
+        };
         let (hover, hover_paints) = match with_state(HOVER) {
             Some(c) => (Some(Box::new(c.style)), Some((c.fill, c.stroke))),
             None => (None, None),

@@ -126,7 +126,8 @@ pub struct El<'a> {
     /// The element whose hover/active/focus is simulated; only it ever matches those states.
     subject: u64,
     states: States,
-    /// An ancestor simulated as hovered too, for `.group:hover .x` (Tailwind's `group-hover:`).
+    /// A related element (ancestor or preceding sibling) simulated as hovered too, for
+    /// `.group:hover .x` (Tailwind's `group-hover:`) and `#a:hover + #b`.
     group: Option<u64>,
 }
 

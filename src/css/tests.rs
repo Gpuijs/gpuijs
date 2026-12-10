@@ -569,6 +569,62 @@ fn tailwind_group_hover_keys_to_the_group() {
 }
 
 #[test]
+fn sibling_hover_makes_a_group() {
+    // `#a:hover + #b` and `#c:hover ~ #d`: the trigger is a preceding sibling, not an
+    // ancestor. The subject's group style keys to the trigger; hovering the subject
+    // itself must not fold the sibling's rule into its own hover style.
+    let sibling_styles = |css: &str, classes: &[&str]| -> IdMap<std::rc::Rc<Computed>> {
+        let sheet = Stylesheet::parse(css).unwrap();
+        let mut tree = Tree::default();
+        let el = |id, class: &str| {
+            Op::El(
+                id,
+                "div".into(),
+                Props {
+                    class: class.into(),
+                    ..Default::default()
+                },
+            )
+        };
+        let mut ops: Vec<Op> = classes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| el(2 + i as u64, c))
+            .collect();
+        for id in 2..2 + classes.len() as u64 {
+            ops.push(Op::Append(BODY, id));
+        }
+        for op in ops {
+            tree.apply(op);
+        }
+        compute(&tree, &sheet, &WIDE, &|_| Some(0.5))
+    };
+    let blue = rgb(0.0, 0.0, 1.0);
+    let red = rgb(1.0, 0.0, 0.0);
+
+    let styles = sibling_styles(".b { color: blue } .a:hover + .b { color: red }", &["a", "b"]);
+    let c = styles.get(&3).unwrap();
+    assert_eq!(
+        c.base.text.as_ref().unwrap().color,
+        blue,
+        "base keeps its own declarations"
+    );
+    let (group, style) = c.group.as_ref().expect("sibling hover group style");
+    assert_eq!(*group, 2, "the group is the preceding sibling");
+    assert_eq!(style.text.as_ref().unwrap().color, red);
+    assert!(c.hover.is_none(), "hovering the subject must not trigger the sibling rule");
+
+    let styles = sibling_styles(
+        ".trigger:hover ~ .b { color: red }",
+        &["trigger", "spacer", "b"],
+    );
+    let c = styles.get(&4).unwrap();
+    let (group, style) = c.group.as_ref().expect("general-sibling hover group style");
+    assert_eq!(*group, 2);
+    assert_eq!(style.text.as_ref().unwrap().color, red);
+}
+
+#[test]
 fn hover_scale_becomes_a_state_style() {
     let c = inner(".t:hover { scale: 1.05 }", "t");
     assert_eq!(c.base.scale, None);
