@@ -948,7 +948,7 @@ fn an_item_spanning_rows_stretches_over_them() {
     assert_eq!(t.layout(tall).unwrap().size.height, 40.0);
 }
 
-/// A table cell as gpuijs builds it (`Root::table`/`table_cell` in src/render.rs): a flex-column
+/// A table cell as gpuijs builds it (`Root::table`/`table_cell` in src/render/tables.rs): a flex-column
 /// wrapper placed at its grid area around the cell, itself a centered flex column (8px padding)
 /// around block content holding one box of `w`×`h`.
 fn table_cell(t: &mut TaffyTree<()>, row: i16, col: i16, colspan: u16, rowspan: u16, w: f32, h: f32) -> NodeId {

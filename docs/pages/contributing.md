@@ -15,12 +15,12 @@ gpuijs/
 │   ├── css/
 │   │   ├── mod.rs          stylesheet parsing, at-rules, rule index, media evaluation
 │   │   ├── select.rs       selector matching against the tree
-│   │   ├── cascade.rs      the cascade, inheritance, var(), memoization, incremental restyle
-│   │   ├── props.rs        computed declarations → GPUI styles
-│   │   └── tests.rs        CSS tests
+│   │   ├── cascade/        the cascade, inheritance, var(), memoization, incremental restyle
+│   │   ├── props/          computed declarations → GPUI styles
+│   │   └── tests/          CSS tests
 │   ├── ua.css              the UA stylesheet
-│   ├── render.rs           tree + styles → GPUI elements, events, layout reporting
-│   ├── input.rs            native text fields
+│   ├── render/             tree + styles → GPUI elements, events, layout reporting
+│   ├── input/              native text and range controls
 │   ├── native.rs           window options, menus, dialogs
 │   ├── svg.rs              inline SVG → markup for rasterizing
 │   ├── transition.rs       transitions and keyframe animations
@@ -71,7 +71,7 @@ The code follows a few habits worth keeping.
 - **Known limits are marked `shortcut:`.** When code knowingly handles only part of a feature, a comment says what's missing and when to do better: `// shortcut: px translations only (vaul's); any other transform reads 'none'.` Searching for `shortcut:` lists the known gaps.
 - **Unsupported CSS warns once.** Use `warn_once` in `src/css/` for anything skipped, so developers can see what was dropped.
 - **Match the browser.** When in doubt, do what a browser does, in the browser's order, and say which behaviour you're matching.
-- **Tests sit beside the code.** Bun tests are `*.test.ts` next to their module, and Rust tests are in `#[cfg(test)]` modules or `src/css/tests.rs`.
+- **Tests sit beside the code.** Bun tests are `*.test.ts` next to their module, and Rust tests are in `#[cfg(test)]` modules or `src/css/tests/`.
 
 ## Vendored dependencies
 
@@ -94,7 +94,7 @@ Most "library X doesn't work" problems are a missing global or DOM method.
 3. Write the comment: which library needs it, and what it does with it.
 4. Add a test in `js/src/dom/renderer.test.ts` (or the relevant colocated test file).
 
-For CSS a library needs, add the property in `src/css/props.rs` and a test in `src/css/tests.rs`. Tests there build a small tree, run the cascade and check the computed GPUI style.
+For CSS a library needs, add the property in `src/css/props/` and a test in `src/css/tests/`. Tests there build a small tree, run the cascade and check the computed GPUI style.
 
 ## Working on the docs
 

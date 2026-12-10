@@ -17,8 +17,8 @@ gpuijs splits an app between a JavaScript process that runs the UI framework (Re
 │                                   │                                     │
 │  stylesheet + cascade (src/css/) ─► computed styles                     │
 │                                   │                                     │
-│  render (src/render.rs) ─► GPUI elements ─► Taffy layout ─► Metal       │
-│  input.rs (text fields) · native.rs (window, menus, dialogs) · svg.rs   │
+│  render (src/render/) ─► GPUI elements ─► Taffy layout ─► Metal         │
+│  input/ (text fields) · native.rs (window, menus, dialogs) · svg.rs     │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -88,20 +88,20 @@ When code reads a geometry property of a node without a fresh rect, the renderer
 
 - `mod.rs` parses author CSS with lightningcss, lowering nesting and media range syntax so the cascade only sees flat rules. It flattens `@media`, `@supports`, `@container` and `@layer` into an indexed rule list (by id, class, tag and universal), and collects `@keyframes` and `@property`.
 - `select.rs` lets lightningcss's selector engine match against the tree. It handles `:hover`/`:active`/`:focus` as state bits (so GPUI can apply them natively), group hover, `:has()` and sibling-sensitive selectors.
-- `cascade.rs` runs the cascade: matching, specificity, layers, `!important`, inheritance, custom properties and `var()` substitution. It memoizes results by (matched rules, inline style, inherited input), so repeated rows share one computation, and it restyles only what a commit changed.
-- `props.rs` maps each computed declaration onto a GPUI `StyleRefinement`, plus gpuijs's own extras (display mode, text transform, white-space, app region, SVG paints, transitions).
+- `cascade/` runs the cascade: matching, specificity, layers, `!important`, inheritance, custom properties and `var()` substitution. It memoizes results by (matched rules, inline style, inherited input), so repeated rows share one computation, and it restyles only what a commit changed.
+- `props/` maps each computed declaration onto a GPUI `StyleRefinement`, plus gpuijs's own extras (display mode, text transform, white-space, app region, SVG paints, transitions).
 
 A UA stylesheet (`src/ua.css`) sits in the lowest layer.
 
 ### Render
 
-`src/render.rs` rebuilds GPUI elements from the tree and computed styles every frame. GPUI is an immediate-mode framework, so this is its normal model. It handles:
+`src/render/` rebuilds GPUI elements from the tree and computed styles every frame. GPUI is an immediate-mode framework, so this is its normal model. It handles:
 
 - block flow with inline line boxes, and paragraphs with styled text runs;
 - flex and grid items (via GPUI's Taffy integration), tables as grids, and `position: fixed` layers above the scrolling page;
 - state styles for hover, active and focus, applied by GPUI without a round trip;
 - transitions and keyframe animations (`src/transition.rs`), requesting animation frames while any run;
-- native text fields (`src/input.rs`), `<select>` lists, images, and SVG rasterization (`src/svg.rs`);
+- native text fields (`src/input/`), `<select>` lists, images, and SVG rasterization (`src/svg.rs`);
 - culling of long lists (`src/cull.rs`);
 - reporting events, measured rects and window state back to JavaScript.
 

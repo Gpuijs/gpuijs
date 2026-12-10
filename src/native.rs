@@ -432,7 +432,7 @@ fn clipboard_write_result(written: bool) -> Value {
     }
 }
 
-/// `navigator.clipboard`: the same gpui clipboard the editing path uses (`src/input.rs`).
+/// `navigator.clipboard`: the same gpui clipboard the editing path uses (`src/input/`).
 /// A read with no text on the clipboard answers `null`, which JS reads as `""`.
 fn clipboard(req: u64, op: &str, text: Option<String>, bridge: &Bridge, cx: &mut App) {
     let result = match op {

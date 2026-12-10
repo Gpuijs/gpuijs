@@ -3,7 +3,7 @@
 //! `FileDropEvent::Entered` becomes a synthetic left-pressed mouse move dispatched
 //! while the `ExternalPaths` drag value is active, `Pending` likewise, `Submit` a
 //! synthetic release still seeing the paths, and `Exited` reaches listeners as the
-//! file-drop event itself with the drag cleared. The host (src/render.rs) snapshots
+//! file-drop event itself with the drag cleared. The host (src/render/events.rs) snapshots
 //! the paths from the accessor during those dispatches and forwards them to JS.
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};

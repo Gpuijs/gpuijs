@@ -15,7 +15,7 @@ Implementation chain (gpuijs):
 
 - `src/bench.rs` – `What::Screenshot { path }`, offscreen `write_png`
   (image crate, PNG only).
-- `src/render.rs` – bench `screenshot` resolves the page URL, draws one
+- `src/render/benchmark.rs` – bench `screenshot` resolves the page URL, draws one
   settled frame, calls `window.capture_frame()`.
 - vendored gpui `window.rs` – `Window::capture_frame` (draw settled, then
   capture) + `PlatformWindow::capture_frame` default `None`.
@@ -115,7 +115,7 @@ group-is, JS `mouseenter`, DOM menu items, native `<select>` popup):
   Root cause: `ancestor_states` flags any post-combinator `:hover` as
   an ancestor state, but the cascade's group search only walked
   ancestors, so a preceding-sibling trigger was never found. Fixed in
-  `src/css/cascade.rs`: related-element candidates now include
+  `src/css/cascade/`: related-element candidates now include
   preceding siblings (of the subject and of each ancestor); only an
   ancestor trigger folds its rules into the subject's own hover style
   (a sibling trigger is not hovered by hovering the subject). Covered
@@ -150,7 +150,7 @@ pointer clicks + pixel sampling + bench `checked` state):
   time → `unset` (transparent). gpuijs dropped the declaration from
   the cascade entirely, so the lower-priority deleted-row background
   won (sampled `#450c0f` on context rows). Fixed in
-  `src/css/cascade.rs`: unresolvable `var()` and post-substitution
+  `src/css/cascade/`: unresolvable `var()` and post-substitution
   parse failures now cancel earlier declarations of the property.
   Covered by `undefined_var_unsets_instead_of_falling_through`;
   verified live (context rows now sample the pane background

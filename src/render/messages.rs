@@ -1,0 +1,238 @@
+use std::time::{Duration, Instant};
+
+use gpui::{point, px};
+use serde_json::json;
+
+use crate::css::cascade::StyleCache;
+use crate::css::{Stylesheet, warn_once};
+use crate::protocol::{Msg, Op};
+
+use super::Root;
+use super::controls::selection_applies_now;
+use super::events::wheel_answer;
+use super::layout::unreported;
+use super::style::appended;
+
+impl Root {
+    pub(super) fn handle(&mut self, msg: Msg, cx: &mut gpui::App) {
+        match msg {
+            Msg::Css { text } => match Stylesheet::parse(&text) {
+                Ok(sheet) => {
+                    self.app_sheet = sheet;
+                    self.restyle_sheets();
+                    self.register_fonts(cx, self.env);
+                }
+                Err(e) => eprintln!("[gpuijs] stylesheet rejected: {e:#}"),
+            },
+            Msg::Styles { sheets } => {
+                // Libraries like Emotion append rules as new styles render: when only the end grew,
+                // only what was added is parsed, after the rest as in source order.
+                let added = appended(&self.injected, &sheets);
+                self.injected = sheets;
+                match added.map(|text| self.sheet.with_injected(&text)) {
+                    Some(Ok(sheet)) => {
+                        self.sheet = sheet;
+                        self.style_cache = StyleCache::default();
+                        self.changes.all = true;
+                    }
+                    _ => self.restyle_sheets(),
+                }
+                self.register_fonts(cx, self.env);
+            }
+            Msg::Sync => {}
+            Msg::Settled => self.bridge.settled(),
+            // Before the `Settled` behind it in the pipe, so the undo lands before that
+            // settled draw presents the scrolled frame. No dirty flag: the settled draw is
+            // the one that shows it (or its absence).
+            Msg::Wheel { seq, prevented } => {
+                wheel_answer(&mut self.wheel_pending.borrow_mut(), seq, prevented);
+                return;
+            }
+            Msg::Clipboard { id, seq, prevented, text } => {
+                // The deferred clipboard default (see `TextInput::clipboard_answer`): it reads
+                // the field's current state, so it needs no sync with the tree's writes.
+                if let Some(input) = self.inputs.get(&id) {
+                    let entity = input.entity.clone();
+                    entity.update(cx, |input, cx| input.clipboard_answer(seq, prevented, text, cx));
+                }
+                return;
+            }
+            Msg::Frame => unreachable!("handled before it reaches the root"),
+            // The window opened with these; a second `new Window` throws in JS.
+            Msg::Window { .. } => {}
+            Msg::Native(_) => unreachable!("handled before it reaches the root"),
+            // New pixels change no style or layout.
+            Msg::Pixels { id, image } => {
+                match self.tree.nodes.contains_key(&id) {
+                    true => self.stale_images.extend(self.canvases.insert(id, image)),
+                    false => self.stale_images.push(image),
+                }
+                return;
+            }
+            Msg::Selection(selection) => {
+                if selection.caret.map(|c| c.0) != self.edit.caret.map(|c| c.0) {
+                    self.marked = None;
+                }
+                self.edit = selection;
+                return;
+            }
+            Msg::SetSelection { id, start, end, backward } => {
+                // The entity may not hold the tree's current text yet: `sync_inputs` runs at
+                // render time, after the commit that mounted the field or changed its value
+                // (a `setRangeText`) arrived. Applying now would drop the write on a new
+                // field or clamp it against the stale text, so defer it to just after that
+                // sync (see `apply_pending_selections`).
+                let entity_props = self.inputs.get(&id).map(|input| input.entity.read(cx).props().clone());
+                let tree_props = self.tree.nodes.get(&id).map(|node| node.props.clone());
+                if selection_applies_now(entity_props.as_ref(), tree_props.as_ref()) {
+                    if let Some(input) = self.inputs.get(&id) {
+                        let entity = input.entity.clone();
+                        entity.update(cx, |input, cx| input.set_selection_utf16(start, end, backward, cx));
+                    }
+                } else if tree_props.is_some() {
+                    // Latest write wins, as JS's own `_selectionStart`/`End` already moved.
+                    self.pending_selections.insert(id, (start, end, backward));
+                    self.dirty = true;
+                }
+                return;
+            }
+            Msg::Media { id, op, value } => {
+                let Some(Some(player)) = self.media.get_mut(&id) else {
+                    return;
+                };
+                match op.as_str() {
+                    "play" => player.play(),
+                    "pause" => player.pause(),
+                    "seek" => player.seek(value),
+                    "volume" => player.set_volume(value),
+                    "rate" => player.set_rate(value),
+                    _ => warn_once(&format!("media call {op}")),
+                }
+                return;
+            }
+            Msg::Bench { req, rect } => {
+                let Some(bench) = &mut self.bench else {
+                    return;
+                };
+                match bench.injected.remove(&req) {
+                    // JS has handled an injected input; its commits came before this. Its effects
+                    // show from the first draw after the input and those commits.
+                    Some(start) => {
+                        let effects = bench.last_commit.filter(|&c| c > start).unwrap_or(start);
+                        bench.handled.push((req, start, effects));
+                    }
+                    None => bench.replies.send(json!({ "id": req, "rect": rect })),
+                }
+            }
+            Msg::Commit { ops } => {
+                if let Some(bench) = &mut self.bench {
+                    bench.last_commit = Some(Instant::now());
+                }
+                // A commit after an overlay's size was reported is JS's answer to it.
+                let measured = self.measured.borrow();
+                for (id, (first, ready)) in self.reveal.borrow_mut().iter_mut() {
+                    if !*ready && measured.contains_key(id) {
+                        *ready = true;
+                        if first.elapsed() >= Duration::from_millis(100) {
+                            continue; // Already shown by the timeout; its animation is underway.
+                        }
+                        // Its enter animation plays from now, when it's actually seen.
+                        let mut clocks = self.animation_clocks.borrow_mut();
+                        let mut stack = vec![*id];
+                        while let Some(n) = stack.pop() {
+                            clocks.remove(&n);
+                            stack.extend(self.tree.get(n).children.iter().copied());
+                        }
+                    }
+                }
+                drop(measured);
+                let mut cull = self.cull.borrow_mut();
+                // What a commit changes must be laid out again before it can be culled.
+                let mut touched = Vec::new();
+                for op in ops {
+                    // A node moved among its siblings keeps its ancestors, so its style and size.
+                    let moved_from = match &op {
+                        Op::Append(_, child) | Op::Insert(_, child, _) => {
+                            self.tree.nodes.get(child).and_then(|n| n.parent)
+                        }
+                        _ => None,
+                    };
+                    match &op {
+                        Op::Set(id, _) | Op::Settext(id, _) => touched.push(*id),
+                        Op::Append(parent, child) | Op::Insert(parent, child, _) => {
+                            touched.push(*parent);
+                            touched.extend(moved_from);
+                            if moved_from != Some(*parent) {
+                                cull.kids.remove(child);
+                            }
+                        }
+                        Op::Remove(parent, _) | Op::Detach(parent, _) => touched.push(*parent),
+                        _ => {}
+                    }
+                    match &op {
+                        Op::Focus(target) => {
+                            self.pending_focus = Some(*target);
+                            continue;
+                        }
+                        Op::Scroll(id, x, y) => {
+                            let mut scrolls = self.scrolls.borrow_mut();
+                            let (handle, _) = scrolls.entry(*id).or_insert_with(unreported);
+                            // gpui's offsets move the content: scrolled down is negative.
+                            handle.set_offset(point(px(-(*x as f32)), px(-(*y as f32))));
+                            continue;
+                        }
+                        Op::Hover(target) => {
+                            self.svg_hover =
+                                std::iter::successors(*target, |&n| self.tree.get(n).parent)
+                                    .take_while(|&n| self.tree.get(n).tag != "svg")
+                                    .collect();
+                            continue;
+                        }
+                        Op::Set(id, _) => self.changes.props.push(*id),
+                        Op::Append(parent, child) | Op::Insert(parent, child, _) => {
+                            self.changes.children.push(*parent);
+                            if moved_from != Some(*parent) {
+                                self.changes.attached.push(*child);
+                                // The parent it left lost a child (`:last-child` there may move).
+                                self.changes.children.extend(moved_from);
+                            }
+                        }
+                        // A removed subtree is freed, and the tree reports it (`take_freed`).
+                        Op::Remove(parent, _) => self.changes.children.push(*parent),
+                        Op::Detach(parent, child) => {
+                            self.changes.children.push(*parent);
+                            let mut stack = vec![*child];
+                            while let Some(n) = stack.pop() {
+                                if let Some(node) = self.tree.nodes.get(&n) {
+                                    self.changes.gone.push(n);
+                                    stack.extend(&node.children);
+                                }
+                            }
+                        }
+                        Op::El(id, tag, _) if matches!(tag.as_str(), "video" | "audio") => {
+                            self.media.insert(*id, None);
+                        }
+                        // New nodes are styled when attached; text needs no restyle.
+                        Op::El(..) | Op::Txt(..) | Op::Settext(..) => {}
+                    }
+                    self.tree.apply_deferred(op);
+                }
+                self.tree.settle();
+                let freed = self.tree.take_freed();
+                for id in &freed {
+                    self.scrolls.borrow_mut().remove(id);
+                    self.svg_shown.get_mut().remove(id);
+                    self.svg_parts.get_mut().remove(id);
+                    self.svg_changed.get_mut().remove(id);
+                    self.media.remove(id);
+                    self.stale_images.extend(self.canvases.remove(id));
+                }
+                self.changes.gone.extend(freed);
+                cull.invalidate(&self.tree, touched, &|n| self.cullable(n));
+                drop(cull);
+                self.sync_media();
+            }
+        }
+        self.dirty = true;
+    }
+}

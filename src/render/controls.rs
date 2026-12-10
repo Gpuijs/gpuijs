@@ -1,0 +1,488 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui::{
+    AbsoluteLength, AnyElement, AppContext, Context, DefiniteLength, Div, Entity, FocusHandle,
+    Focusable, ImageSource, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
+    Rgba, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription,
+    Window, div, img, point, px,
+};
+use serde_json::json;
+
+use crate::css::cascade::Computed;
+use crate::input::{RangeInput, TextInput};
+use crate::protocol::Props;
+
+use super::Root;
+use super::images::{bg_image, css_image, mask_image, natural_size};
+
+/// Whether a node's `type` attribute is `expected`: HTML enumerated types are ASCII
+/// case-insensitive (`type="Range"` is a slider, `type="SUBMIT"` a submit button), so
+/// every host-side type check goes through this one normalization.
+pub(super) fn type_is(props: &Props, expected: &str) -> bool {
+    props.attrs.get("type").is_some_and(|t| t.trim().eq_ignore_ascii_case(expected))
+}
+
+/// Whether a JS selection write can be applied to a field's native entity right away: the
+/// entity exists and was synced from the tree's current props. A field mounted by the commit
+/// just before the write (no entity yet), or one whose value that commit changed (the entity
+/// still holds the old text `sync_inputs` will replace at the next render), is not current:
+/// applying then would drop the write or clamp it against stale text.
+pub(super) fn selection_applies_now(entity_props: Option<&Props>, tree_props: Option<&Props>) -> bool {
+    matches!((entity_props, tree_props), (Some(a), Some(b)) if a == b)
+}
+
+pub(super) struct Input {
+    pub(super) entity: Entity<TextInput>,
+    pub(super) focus: FocusHandle,
+    /// The field's `inert` (see `TextInput`).
+    pub(super) inert: Rc<Cell<bool>>,
+    pub(super) placeholder_style: Rc<RefCell<Option<crate::css::cascade::PlaceholderStyle>>>,
+    pub(super) selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
+    pub(super) grows: Rc<Cell<bool>>,
+    pub(super) _subscriptions: [Subscription; 2],
+}
+
+/// A native `<input type=range>` entity (see `RangeInput`), kept like `Input`.
+pub(super) struct RangeEntry {
+    pub(super) entity: Entity<RangeInput>,
+    pub(super) focus: FocusHandle,
+    pub(super) accent: Rc<Cell<Option<gpui::Hsla>>>,
+    pub(super) inert: Rc<Cell<bool>>,
+    pub(super) _subscriptions: [Subscription; 2],
+}
+
+/// The native `<select>` chevron, tinted with the text color (dimmed when disabled).
+/// It is host-drawn because a browser's arrow is not CSS: an author's `background`
+/// shorthand must not erase it, while `appearance: none` still removes it.
+fn select_chevron(c: &Computed, disabled: bool) -> Option<gpui::Img> {
+    if !c.native_appearance || c.mask_image.is_some() || c.bg_image.is_some() {
+        return None;
+    }
+    let ink = if disabled { c.color.opacity(0.3) } else { c.color };
+    let rgba = Rgba::from(ink);
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let (r, g, b) = (channel(rgba.r), channel(rgba.g), channel(rgba.b));
+    let alpha = rgba.a.clamp(0.0, 1.0);
+    let url = format!("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3e%3cpath d='M6.5 8.5l3.5 3.5 3.5-3.5' fill='none' stroke='%23{r:02x}{g:02x}{b:02x}' stroke-opacity='{alpha:.2}' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3e%3c/svg%3e");
+    let mut layer = img(css_image(&url)?)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .object_fit(ObjectFit::Contain)
+        .object_position(point(1.0, 0.5));
+    layer.style().corner_radii = c.base.corner_radii.clone();
+    Some(layer)
+}
+
+/// A progress, meter or range track: `height` of the box tall, centered, fully rounded, clipping
+/// what fills it.
+fn gauge_track(height: f32) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(gpui::relative((1.0 - height) / 2.0))
+        .h(gpui::relative(height))
+        .rounded_full()
+        .overflow_hidden()
+        .bg(gpui::rgb(0xefefef))
+        .border(px(0.5))
+        .border_color(gpui::rgb(0xb2b2b2))
+}
+
+impl Root {
+    /// Keeps one native input entity per `<input>` node, pushing new props into it.
+    pub(super) fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tree = &self.tree;
+        // A field whose `type` flipped to a checkable/range kind in place stops being a text
+        // field: its entity goes (the slider sync gives it a range entity instead).
+        self.inputs.retain(|id, _| {
+            tree.nodes.get(id).is_some_and(|node| {
+                node.tag != "input"
+                    || !(type_is(&node.props, "checkbox") || type_is(&node.props, "radio") || type_is(&node.props, "range"))
+            })
+        });
+        self.states.retain(|id, _| tree.nodes.contains_key(id));
+        self.animation_clocks
+            .borrow_mut()
+            .retain(|id, _| tree.nodes.contains_key(id));
+        self.reveal
+            .borrow_mut()
+            .retain(|id, _| tree.nodes.contains_key(id));
+        self.measured
+            .borrow_mut()
+            .retain(|id, _| tree.nodes.contains_key(id));
+        self.hovered
+            .borrow_mut()
+            .retain(|id| tree.nodes.contains_key(id));
+        // Inputs there were, and new ones: those among the nodes attached since the last restyle.
+        let mut ids: Vec<u64> = self.inputs.keys().copied().collect();
+        let mut stack = self.changes.attached.clone();
+        while let Some(n) = stack.pop() {
+            let Some(node) = tree.nodes.get(&n) else {
+                continue;
+            };
+            // Checkboxes and radios are boxes; JS toggles them on click.
+            let checkable = type_is(&node.props, "checkbox") || type_is(&node.props, "radio") || type_is(&node.props, "range");
+            if matches!(node.tag.as_str(), "input" | "textarea")
+                && !checkable
+                && !self.inputs.contains_key(&n)
+            {
+                ids.push(n);
+            }
+            stack.extend(&node.children);
+        }
+        for id in ids {
+            let props = tree.get(id).props.clone();
+            match self.inputs.get(&id) {
+                Some(input) => input
+                    .entity
+                    .update(cx, |input, cx| input.set_props(props, cx)),
+                None => {
+                    let bridge = self.bridge.clone();
+                    let multiline = tree.get(id).tag == "textarea";
+                    let entity = cx.new(|cx| TextInput::new(id, props, multiline, bridge, cx));
+                    {
+                        let cell = self.clipboard_listening.clone();
+                        entity.update(cx, |input, _| input.clipboard_listening = cell);
+                    }
+                    let (focus, inert) = (entity.read(cx).focus_handle(cx), entity.read(cx).inert.clone());
+                    let placeholder_style = entity.read(cx).placeholder_style.clone();
+                    let selection_style = entity.read(cx).selection_style.clone();
+                    let grows = entity.read(cx).grows.clone();
+                    // JS learns of focus changes too, for onFocus/onBlur and document.activeElement.
+                    let _subscriptions = [
+                        cx.on_focus(&focus, window, move |root, _, cx| {
+                            root.bridge.event(id, "focus", json!({}));
+                            root.set_state(id, |s| s.focused = true, cx)
+                        }),
+                        cx.on_blur(&focus, window, move |root, _, cx| {
+                            root.bridge.event(id, "blur", json!({}));
+                            root.set_state(id, |s| s.focused = false, cx)
+                        }),
+                    ];
+                    self.inputs.insert(
+                        id,
+                        Input {
+                            entity,
+                            focus,
+                            inert,
+                            placeholder_style,
+                            selection_style,
+                            grows,
+                            _subscriptions,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Keeps one native slider entity per `<input type=range>` node, pushing new props into
+    /// it (see `RangeInput`). Ranges discovered from newly attached subtrees and from props
+    /// changes, so a `type` flipped to `range` in place gets one too.
+    pub(super) fn sync_ranges(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tree = &self.tree;
+        let is_range = |id: u64| {
+            let node = tree.nodes.get(&id);
+            node.is_some_and(|n| n.tag == "input" && type_is(&n.props, "range"))
+        };
+        self.ranges.retain(|id, _| is_range(*id));
+        let mut ids: Vec<u64> = self.ranges.keys().copied().collect();
+        let mut stack = self.changes.attached.clone();
+        stack.extend(self.changes.props.iter().copied());
+        while let Some(n) = stack.pop() {
+            if is_range(n) && !ids.contains(&n) {
+                ids.push(n);
+            }
+            if let Some(node) = tree.nodes.get(&n) {
+                stack.extend(&node.children);
+            }
+        }
+        for id in ids {
+            let props = tree.get(id).props.clone();
+            match self.ranges.get(&id) {
+                Some(range) => range.entity.update(cx, |range, cx| range.set_props(props, cx)),
+                None => {
+                    let bridge = self.bridge.clone();
+                    let entity = cx.new(|cx| RangeInput::new(id, props, bridge, cx));
+                    let (focus, accent, inert) = (
+                        entity.read(cx).focus_handle(cx),
+                        entity.read(cx).accent.clone(),
+                        entity.read(cx).inert.clone(),
+                    );
+                    let _subscriptions = [
+                        cx.on_focus(&focus, window, move |root, _, cx| {
+                            root.bridge.event(id, "focus", json!({}));
+                            root.set_state(id, |s| s.focused = true, cx)
+                        }),
+                        cx.on_blur(&focus, window, move |root, _, cx| {
+                            root.bridge.event(id, "blur", json!({}));
+                            root.set_state(id, |s| s.focused = false, cx)
+                        }),
+                    ];
+                    self.ranges.insert(id, RangeEntry { entity, focus, accent, inert, _subscriptions });
+                }
+            }
+        }
+    }
+
+    /// Applies selection writes deferred by `Msg::SetSelection` (see `pending_selections`):
+    /// called right after `sync_inputs`, so each write clamps against the field's current
+    /// text and lands before this frame builds (and before any following keystroke edits).
+    pub(super) fn apply_pending_selections(&mut self, cx: &mut Context<Self>) {
+        if self.pending_selections.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_selections);
+        for (id, (start, end, backward)) in pending {
+            // A field removed (or turned into a non-text control) since the write has no
+            // entity to apply it to; the write goes with it.
+            if let Some(input) = self.inputs.get(&id) {
+                let entity = input.entity.clone();
+                entity.update(cx, |input, cx| input.set_selection_utf16(start, end, backward, cx));
+            }
+        }
+    }
+
+    /// A `<progress>` or `<meter>`: its track filled to its value, in Chrome's colors; the fallback
+    /// content inside isn't shown. An indeterminate progress shows the empty track.
+    pub(super) fn gauge(&self, id: u64, c: &Computed) -> AnyElement {
+        let node = self.tree.get(id);
+        let num = |v: Option<&String>| v.and_then(|v| v.trim().parse::<f32>().ok());
+        let attr = |k: &str| num(node.props.attrs.get(k));
+        let meter = node.tag == "meter";
+        let min = if meter { attr("min").unwrap_or(0.0) } else { 0.0 };
+        let max = attr("max").filter(|m| *m > min).unwrap_or(min + 1.0);
+        let value = num(node.props.value.as_ref()).map(|v| v.clamp(min, max));
+        let el = self.boxed(id, c);
+        let Some(value) = value else {
+            return el.child(gauge_track(if meter { 0.3 } else { 0.4 })).into_any_element();
+        };
+        let color: gpui::Hsla = match meter {
+            false => c.accent.unwrap_or_else(|| gpui::rgb(0x0075ff).into()),
+            // The spec's regions: optimum, suboptimum, and even less good.
+            true => {
+                let low = attr("low").map_or(min, |l| l.clamp(min, max));
+                let high = attr("high").map_or(max, |h| h.clamp(low, max));
+                let optimum = attr("optimum").map_or((min + max) / 2.0, |o| o.clamp(min, max));
+                let region = |v: f32| if v < low { 0u8 } else if v > high { 2 } else { 1 };
+                let rgb = match region(optimum).abs_diff(region(value)) {
+                    0 => 0x107c10,
+                    1 => 0xffb900,
+                    _ => 0xd83b01,
+                };
+                gpui::rgb(rgb).into()
+            }
+        };
+        let bar = div().h_full().w(gpui::relative((value - min) / (max - min))).bg(color);
+        el.child(gauge_track(if meter { 0.3 } else { 0.4 }).child(bar)).into_any_element()
+    }
+
+    /// A `<canvas>`: the pixels JS last drew, stretched over its box (`object-fit` applies), which
+    /// is its `width` × `height` attributes in CSS px unless styled.
+    pub(super) fn canvas(&self, id: u64, c: &Computed) -> AnyElement {
+        let attrs = &self.tree.get(id).props.attrs;
+        let attr = |k: &str, default| attrs.get(k).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
+        let mut el = self.boxed(id, c);
+        natural_size(el.style(), (attr("width", 300.0), attr("height", 150.0)));
+        match self.canvases.get(&id) {
+            Some(image) => {
+                let pixels = img(ImageSource::Render(image.clone())).object_fit(c.image.fit).size_full();
+                el.child(pixels).into_any_element()
+            }
+            None => el.into_any_element(),
+        }
+    }
+
+    /// An `<input type=range>`: its slider entity (see `RangeInput`) in the styled box, which
+    /// focuses the slider on a press and keeps the root from treating it as an outside press,
+    /// as with text fields. Without an entity yet (the frame that discovers the node) the box
+    /// is empty; `sync_ranges` makes one before the next build.
+    pub(super) fn range(&self, id: u64, c: &Computed) -> AnyElement {
+        let Some(range) = self.ranges.get(&id) else {
+            return self.boxed(id, c).into_any_element();
+        };
+        range.inert.set(c.no_pointer);
+        range.accent.set(c.accent);
+        let el = self.boxed(id, c).child(range.entity.clone());
+        if c.no_pointer {
+            return el.into_any_element();
+        }
+        let (focus, this) = (range.focus.clone(), self.this.clone());
+        let el = el.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.focus(&focus);
+            let _ = this.update(cx, |root, cx| root.set_state(id, |s| s.focused = true, cx));
+            cx.stop_propagation();
+        });
+        el.into_any_element()
+    }
+
+    /// A native `<select>`: the box shows the chosen option; a click opens the list as an overlay
+    /// and picking one reports `change`, like the browser's own popup.
+    pub(super) fn select(&self, id: u64, c: &Computed) -> AnyElement {
+        let node = self.tree.get(id);
+        let options: Vec<(String, String)> = node
+            .children
+            .iter()
+            .flat_map(|&ch| match self.tree.get(ch).tag.as_str() {
+                "optgroup" => self.tree.get(ch).children.clone(),
+                _ => vec![ch],
+            })
+            .filter(|&o| self.tree.get(o).tag == "option")
+            .map(|o| {
+                let o = self.tree.get(o);
+                let label: String = o
+                    .children
+                    .iter()
+                    .filter_map(|&t| self.tree.get(t).text.clone())
+                    .collect();
+                let value = o.props.value.clone().unwrap_or_else(|| label.clone());
+                (value, c.case.apply(&label).into_owned())
+            })
+            .collect();
+        let chosen = options
+            .iter()
+            .find(|(v, _)| Some(v) == node.props.value.as_ref())
+            .or(options.first())
+            .map_or(String::new(), |(_, label)| label.clone());
+        let this = self.this.clone();
+        let mut el = self.boxed(id, c);
+        // An author/mask image paints as before; otherwise the native chevron is host-drawn.
+        // A browser's arrow is not CSS, so an author `background` shorthand can't erase it.
+        if let Some(layer) = mask_image(c).or_else(|| bg_image(c)) {
+            el = el.child(layer);
+        } else if let Some(layer) = select_chevron(c, node.props.disabled) {
+            el = el.child(layer);
+        }
+        // The chosen label sits at the start, vertically centered in the box, as a browser
+        // lays out a select's value (the box's own flex/block alignment would leave it at
+        // the top when the box is taller than the text). Browsers also inset the value a
+        // few pixels past the padding edge (their internal select text indent), so with
+        // no author padding-left the text doesn't sit flush against the border.
+        let author_inset = match c.base.padding.left {
+            Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(p))) => f32::from(p),
+            Some(DefiniteLength::Absolute(AbsoluteLength::Rems(r))) => r.0 * crate::css::props::REM,
+            _ => 0.0,
+        };
+        let label = div()
+            .w_full()
+            .h_full()
+            .flex()
+            .items_center()
+            .pl(px((4.0 - author_inset).max(0.0)))
+            .child(StyledText::new(chosen));
+        let mut el = el.child(label);
+        el.style().justify_content = Some(gpui::JustifyContent::FlexStart);
+        // The popup wrapper below is `top: 100%` of this box: keep this box a containing
+        // block for it even when CSS `position: static` dropped the style's position.
+        if el.style().position.is_none() {
+            el.style().position = Some(gpui::Position::Relative);
+        }
+        if !node.props.disabled {
+            // Tells the root this press is the select's own, so it doesn't close the list first.
+            let reported = self.reported.clone();
+            el = el.on_mouse_down(MouseButton::Left, move |_, _, _| {
+                reported.on_select.set(true)
+            });
+            el = el.on_click(move |_, _, cx| {
+                let _ = this.update(cx, |root, cx| {
+                    root.open_select = (root.open_select != Some(id)).then_some(id);
+                    cx.notify();
+                });
+            });
+        }
+        if self.open_select == Some(id) {
+            let mut list = div()
+                .id(("options", id))
+                .flex()
+                .flex_col()
+                .min_w(px(120.0))
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(c.color.opacity(0.15))
+                .bg(c.backdrop)
+                .text_color(c.color)
+                .shadow_md()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            for (value, label) in options {
+                let (this, bridge) = (self.this.clone(), self.bridge.clone());
+                let hover = c.color.opacity(0.08);
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("option-{id}-{value}")))
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .hover(move |s| s.bg(hover))
+                        .child(label)
+                        .on_click(move |_, _, cx| {
+                            bridge.event(id, "change", json!({ "value": value }));
+                            let _ = this.update(cx, |root, cx| {
+                                root.open_select = None;
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }),
+                );
+            }
+            // Anchored at the select's bottom-left corner, drawn above everything, kept inside the window.
+            let popup = gpui::deferred(
+                gpui::anchored()
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().mt_1().child(list)),
+            )
+            .with_priority(usize::MAX);
+            el = el.child(div().absolute().left_0().top_full().child(popup));
+        }
+        el.into_any_element()
+    }
+
+    pub(super) fn blur_inputs(&mut self, cx: &mut Context<Self>) {
+        let focused: Vec<u64> = self
+            .states
+            .iter()
+            .filter(|(_, s)| s.focused)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in focused {
+            self.set_state(id, |s| s.focused = false, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_types_read_case_insensitively_and_selections_wait_for_a_synced_field() {
+        use crate::protocol::Props;
+        let with_type = |t: &str| Props {
+            attrs: [("type".to_string(), t.to_string())].into(),
+            ..Default::default()
+        };
+        // HTML enumerated types are ASCII case-insensitive, everywhere they are checked.
+        assert!(type_is(&with_type("range"), "range"));
+        assert!(type_is(&with_type("Range"), "range"));
+        assert!(type_is(&with_type(" RANGE "), "range"));
+        assert!(type_is(&with_type("Checkbox"), "checkbox"));
+        assert!(type_is(&with_type("SUBMIT"), "submit"));
+        assert!(!type_is(&with_type("text"), "range"));
+        assert!(!type_is(&Props::default(), "range"));
+
+        // A selection write applies at once only to an entity synced from the tree's
+        // current props: a newly mounted field (no entity) and a field whose value a
+        // just-arrived commit changed (stale entity) must wait for `sync_inputs`.
+        let fresh = Props { value: Some("new".into()), ..with_type("text") };
+        let stale = Props { value: Some("old".into()), ..with_type("text") };
+        assert!(selection_applies_now(Some(&fresh), Some(&fresh)));
+        assert!(!selection_applies_now(Some(&stale), Some(&fresh)), "stale text would clamp the write wrongly");
+        assert!(!selection_applies_now(None, Some(&fresh)), "a newly mounted field has no entity yet");
+        assert!(!selection_applies_now(Some(&fresh), None));
+    }
+}

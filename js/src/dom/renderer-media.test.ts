@@ -1,0 +1,143 @@
+import { commitOps, elementOp, hostId, isFrame, isOp, requireFrame, requireOp } from "../../test-validation.ts";
+import { waitForRender as tick, captureRender as setup, testListener, testGlobals, h } from "../../test-fixtures.ts";
+import type { HostElement } from "./host-node.ts";
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { assetPath, fetchAsset } from "../env/assets.ts";
+import { CanvasNode, skia } from "../env/media.ts";
+
+test("remote image sources are downloaded and handed to the host as local files", async () => {
+  const png = Buffer.from("89504e470d0a1a0a", "hex");
+  const server = Bun.serve({ port: 0, fetch: (req) => (req.url.endsWith("/missing") ? new Response("no", { status: 404 }) : new Response(png)) });
+  const url = `http://localhost:${server.port}/portrait.png?${Math.random()}`;
+  try {
+    const { sent } = setup(h("img", { src: url }));
+    await tick();
+    const first = requireOp(commitOps(sent[0]).find(isOp("el")), "el")[2];
+    expect(first.src).toBe(url);
+    expect(await fetchAsset(url)).not.toBeNull();
+    await tick();
+    const local = requireOp(commitOps(sent.at(-1)).find(isOp("set")), "set")[1].src;
+    expect(local).not.toBe(url);
+    expect<unknown>(readFileSync(local!)).toEqual(png);
+    expect<unknown>(assetPath(url)).toBe(local);
+    expect(await fetchAsset(`http://localhost:${server.port}/missing`)).toBeNull();
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("relative image URLs resolve against the page's URL into public/, as a browser does", () => {
+  const pub = process.env.GPUIJS_PUBLIC;
+  process.env.GPUIJS_PUBLIC = mkdtempSync(join(tmpdir(), "gpuijs-public-"));
+  mkdirSync(`${process.env.GPUIJS_PUBLIC}/images/user`, { recursive: true });
+  writeFileSync(`${process.env.GPUIJS_PUBLIC}/images/user/owner.png`, "");
+  const location = globalThis.location;
+  testGlobals.location = new URL("http://localhost/profile");
+  try {
+    const owner = `${process.env.GPUIJS_PUBLIC}/images/user/owner.png`;
+    expect(assetPath("./images/user/owner.png")).toBe(owner);
+    expect(assetPath("/images/user/owner.png")).toBe(owner);
+    expect(assetPath("./missing.png")).toBe("./missing.png");
+    // A shell serving the app under its own mount (`file:///__desktop_app__/…`):
+    // the public dir is still the web root, so segments drop until the file hits.
+    mkdirSync(`${process.env.GPUIJS_PUBLIC}/static`, { recursive: true });
+    writeFileSync(`${process.env.GPUIJS_PUBLIC}/static/ghd_light.svg`, "");
+    const swatch = `${process.env.GPUIJS_PUBLIC}/static/ghd_light.svg`;
+    expect(assetPath("file:///__desktop_app__/static/ghd_light.svg")).toBe(swatch);
+    expect(assetPath("file:///__desktop_app__/static/missing.svg")).toBe("file:///__desktop_app__/static/missing.svg");
+    // A file: URL naming a real file passes through untouched.
+    expect(assetPath(`file://${owner}`)).toBe(`file://${owner}`);
+  } finally {
+    testGlobals.location = location;
+    rmSync(process.env.GPUIJS_PUBLIC, { recursive: true });
+    if (pub === undefined) delete process.env.GPUIJS_PUBLIC;
+    else process.env.GPUIJS_PUBLIC = pub;
+  }
+});
+
+test("a canvas drawn on sends its pixels once after the task, at its size", async () => {
+  let canvas!: HostElement;
+  const { sent } = setup(h("canvas", { width: 2, height: 1, ref: (n) => (canvas = n) }));
+  await tick();
+  expect(elementOp(commitOps(sent[0]), "canvas")[2].attrs).toEqual({ width: "2", height: "1" });
+  const canvasNode = canvas as HostElement & Pick<typeof CanvasNode, "getContext">;
+  const ctx = canvasNode.getContext("2d");
+  if (!ctx || !("fillRect" in ctx)) throw new Error("Expected a 2D canvas context");
+  expect<unknown>(ctx.canvas).toBe(canvas);
+  expect(canvasNode.getContext("webgl")).toBeNull();
+  ctx.fillStyle = "rgba(255, 0, 0, 0.5)";
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.measureText("not drawing");
+  await tick();
+  const pixels = sent.filter(isFrame("pixels"));
+  expect(pixels.length).toBe(1);
+  expect({ ...pixels[0], data: [...pixels[0].data] }).toEqual({ t: "pixels", id: hostId(canvas), width: 2, height: 1, data: [255, 0, 0, 192, 0, 0, 0, 0] });
+  // Resizing clears it and tells the host the new size.
+  canvas.width = 3;
+  await tick();
+  expect(requireFrame(sent.at(-1), "pixels").data.length).toBe(3 * 4);
+  expect(requireOp(commitOps(sent.findLast(isFrame("commit"))).at(-1), "set")[1].attrs?.width).toBe("3");
+});
+
+test("media calls go to the host after the element's commit, and its reports update state and fire events", async () => {
+  let video!: HostElement;
+  const heard: unknown[] = [];
+  const { r, sent } = setup(
+    h("video", { src: "https://example.com/a.mp4", loop: true, ref: (n) => (video = n), onPlay: () => heard.push("onPlay"), onLoadedMetadata: () => heard.push("onLoadedMetadata") }),
+  );
+  await tick();
+  // Streamed by the host, not downloaded first.
+  expect(elementOp(commitOps(sent[0]), "video")[2]).toMatchObject({ src: "https://example.com/a.mp4", attrs: { loop: "true" } });
+  video.addEventListener("ended", () => heard.push("ended"));
+  expect(video.paused).toBe(true);
+  await video.play!();
+  expect(sent.at(-1)).toEqual({ t: "media", id: hostId(video), op: "play", value: 0 });
+  expect(video.paused).toBe(false);
+  r.dispatch({ type: "media", id: video.hid, event: "loadedmetadata", duration: 12, videoWidth: 640, videoHeight: 360 });
+  r.dispatch({ type: "media", id: video.hid, event: "ended", currentTime: 12 });
+  expect([video.duration, video.videoWidth, video.currentTime, video.ended, video.paused]).toEqual([12, 640, 12, true, true]);
+  expect(heard).toEqual(["onPlay", "onLoadedMetadata", "ended"]);
+  expect(sent.filter(isFrame("settled"))).toEqual([]);
+});
+
+test("an <img> learns its size from the file's header, and decodes pixels only when drawn", async () => {
+  const { imageSize } = await import("./elements.ts");
+  const canvas = skia().createCanvas(3, 2);
+  canvas.getContext("2d").fillRect(0, 0, 3, 2);
+  for (const encoded of [canvas.toBuffer("image/png"), canvas.toBuffer("image/jpeg"), canvas.toBuffer("image/webp")]) {
+    expect(imageSize(encoded)).toEqual({ width: 3, height: 2 });
+  }
+  expect(imageSize(Buffer.from("GIF89a\x03\x00\x02\x00", "latin1"))).toEqual({ width: 3, height: 2 });
+  expect(imageSize(Buffer.from("<svg/>"))).toBeNull();
+
+  const dir = mkdtempSync(join(tmpdir(), "gpuijs-img-"));
+  const file = join(dir, "a.png");
+  writeFileSync(file, canvas.toBuffer("image/png"));
+  try {
+    // One in the page: its size, no pixels.
+    let img!: HostElement;
+    const loaded: unknown[] = [];
+    setup(h("img", { src: file, ref: (n) => (img = n), onLoad: () => loaded.push(img.naturalWidth) }));
+    await tick();
+    expect(loaded).toEqual([3]);
+    expect([img.complete, img.width, img.height]).toEqual([true, 3, 2]);
+    expect(img._image).toBeUndefined();
+    // A detached one, as a texture loader makes: drawable once loaded.
+    const loader = img.dom.createElement("img");
+    const pixels = new Promise((resolve) =>
+      loader.addEventListener("load", testListener(() => {
+        const out = skia().createCanvas(3, 2).getContext("2d");
+        out.drawImage(loader.decoded!()!, 0, 0);
+        resolve([...out.getImageData(0, 0, 1, 1).data]);
+      })),
+    );
+    loader.setAttribute("src", file);
+    expect(await pixels).toEqual([0, 0, 0, 255]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});

@@ -16610,300 +16610,8 @@ function imageBytes(source) {
   }
 }
 
-// src/dom/text.ts
-var metrics = null;
-function setMetrics(m) {
-  metrics = m;
-}
-function measureText(text, { fontSize, fontWeight, letterSpacing } = {}) {
-  const px = parseFloat(String(fontSize)) || 16;
-  const bold = fontWeight === "bold" || Number(fontWeight) >= 600;
-  const table = bold ? metrics?.bold : metrics?.regular;
-  let ems = 0;
-  let count = 0;
-  for (const ch of String(text ?? "")) {
-    ems += table?.[(ch.codePointAt(0) ?? 0) - 32] ?? 0.55;
-    count++;
-  }
-  return { width: ems * px + count * (parseFloat(String(letterSpacing)) || 0), height: Math.round(px * 1.2) };
-}
-
-// src/env/svg-geometry.ts
-var IDENTITY = [1, 0, 0, 1, 0, 0];
-function multiply([a, b, c, d, e, f], [A, B, C, D, E, F]) {
-  return [a * A + c * B, b * A + d * B, a * C + c * D, b * C + d * D, a * E + c * F + e, b * E + d * F + f];
-}
-function apply([a, b, c, d, e, f], x, y) {
-  return [a * x + c * y + e, b * x + d * y + f];
-}
-function invert([a, b, c, d, e, f]) {
-  const det = a * d - b * c || 1;
-  return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
-}
-function parseTransform(text) {
-  let m = IDENTITY;
-  for (const [, fn, args] of String(text ?? "").matchAll(/(\w+)\s*\(([^)]*)\)/g)) {
-    const v = args.split(/[\s,]+/).filter(Boolean).map(Number);
-    const rad = (v[0] ?? 0) * Math.PI / 180;
-    const steps = {
-      matrix: () => [v[0], v[1], v[2], v[3], v[4], v[5]],
-      translate: () => [1, 0, 0, 1, v[0] ?? 0, v[1] ?? 0],
-      scale: () => [v[0] ?? 1, 0, 0, v[1] ?? v[0] ?? 1, 0, 0],
-      rotate: () => {
-        const [cx = 0, cy = 0] = v.slice(1);
-        const r = [Math.cos(rad), Math.sin(rad), -Math.sin(rad), Math.cos(rad), 0, 0];
-        return multiply(multiply([1, 0, 0, 1, cx, cy], r), [1, 0, 0, 1, -cx, -cy]);
-      },
-      skewX: () => [1, 0, Math.tan(rad), 1, 0, 0],
-      skewY: () => [1, Math.tan(rad), 0, 1, 0, 0]
-    };
-    const step = steps[fn];
-    if (step)
-      m = multiply(m, step());
-  }
-  return m;
-}
-function pathPolylines(d) {
-  const lines = [];
-  let line;
-  let [x, y, sx, sy] = [0, 0, 0, 0];
-  let [cx, cy] = [0, 0];
-  let prev = "";
-  const to = (px, py) => {
-    line.push([px, py]);
-    [x, y] = [px, py];
-  };
-  const curve = (pts) => {
-    for (let i = 1;i <= 12; i++) {
-      let p = pts;
-      const t = i / 12;
-      while (p.length > 1)
-        p = p.slice(1).map((q, j) => [p[j][0] + (q[0] - p[j][0]) * t, p[j][1] + (q[1] - p[j][1]) * t]);
-      to(...p[0]);
-    }
-  };
-  const tokens = String(d ?? "").match(/[a-zA-Z]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) ?? [];
-  let i = 0;
-  let cmd = "";
-  const num = () => Number(tokens[i++]);
-  while (i < tokens.length) {
-    if (/[a-zA-Z]/.test(tokens[i]))
-      cmd = tokens[i++];
-    const rel = cmd === cmd.toLowerCase();
-    const [ox, oy] = rel ? [x, y] : [0, 0];
-    switch (cmd.toUpperCase()) {
-      case "M":
-        line = [];
-        lines.push(line);
-        to(ox + num(), oy + num());
-        [sx, sy] = [x, y];
-        cmd = rel ? "l" : "L";
-        break;
-      case "L":
-        to(ox + num(), oy + num());
-        break;
-      case "H":
-        to(ox + num(), y);
-        break;
-      case "V":
-        to(x, oy + num());
-        break;
-      case "C": {
-        const p = [ox + num(), oy + num(), ox + num(), oy + num(), ox + num(), oy + num()];
-        [cx, cy] = [p[2], p[3]];
-        curve([[x, y], [p[0], p[1]], [p[2], p[3]], [p[4], p[5]]]);
-        break;
-      }
-      case "S": {
-        const [rx, ry] = /[CS]/i.test(prev) ? [2 * x - cx, 2 * y - cy] : [x, y];
-        const p = [ox + num(), oy + num(), ox + num(), oy + num()];
-        [cx, cy] = [p[0], p[1]];
-        curve([[x, y], [rx, ry], [p[0], p[1]], [p[2], p[3]]]);
-        break;
-      }
-      case "Q": {
-        const p = [ox + num(), oy + num(), ox + num(), oy + num()];
-        [cx, cy] = [p[0], p[1]];
-        curve([[x, y], [p[0], p[1]], [p[2], p[3]]]);
-        break;
-      }
-      case "T": {
-        [cx, cy] = /[QT]/i.test(prev) ? [2 * x - cx, 2 * y - cy] : [x, y];
-        curve([[x, y], [cx, cy], [ox + num(), oy + num()]]);
-        break;
-      }
-      case "A": {
-        const [rx, ry, rot, large, sweep] = [num(), num(), num(), num(), num()];
-        arc(x, y, rx, ry, rot, large, sweep, ox + num(), oy + num()).forEach((p) => to(...p));
-        break;
-      }
-      case "Z":
-        to(sx, sy);
-        break;
-      default:
-        i++;
-    }
-    prev = cmd;
-  }
-  return lines;
-}
-function arc(x1, y1, rx, ry, deg, large, sweep, x2, y2) {
-  if (!rx || !ry)
-    return [[x2, y2]];
-  const phi = deg * Math.PI / 180;
-  const [cos, sin] = [Math.cos(phi), Math.sin(phi)];
-  const dx = (x1 - x2) / 2;
-  const dy = (y1 - y2) / 2;
-  const x = cos * dx + sin * dy;
-  const y = -sin * dx + cos * dy;
-  [rx, ry] = [Math.abs(rx), Math.abs(ry)];
-  const fit = x * x / (rx * rx) + y * y / (ry * ry);
-  if (fit > 1)
-    [rx, ry] = [rx * Math.sqrt(fit), ry * Math.sqrt(fit)];
-  const num = rx * rx * ry * ry - rx * rx * y * y - ry * ry * x * x;
-  const k = (large === sweep ? -1 : 1) * Math.sqrt(Math.max(0, num / (rx * rx * y * y + ry * ry * x * x)));
-  const [ccx, ccy] = [k * rx * y / ry, -k * ry * x / rx];
-  const [cx, cy] = [cos * ccx - sin * ccy + (x1 + x2) / 2, sin * ccx + cos * ccy + (y1 + y2) / 2];
-  const angle = (ux, uy, vx, vy) => Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
-  const start = angle(1, 0, (x - ccx) / rx, (y - ccy) / ry);
-  let delta = angle((x - ccx) / rx, (y - ccy) / ry, (-x - ccx) / rx, (-y - ccy) / ry);
-  if (!sweep && delta > 0)
-    delta -= 2 * Math.PI;
-  if (sweep && delta < 0)
-    delta += 2 * Math.PI;
-  const steps = Math.max(4, Math.ceil(Math.abs(delta) / (Math.PI / 16)));
-  return Array.from({ length: steps }, (_, i) => {
-    const t = start + delta * (i + 1) / steps;
-    const [px, py] = [rx * Math.cos(t), ry * Math.sin(t)];
-    return [cos * px - sin * py + cx, sin * px + cos * py + cy];
-  });
-}
-var attr = (n, k) => parseFloat(String(n.props?.[k])) || 0;
-var elements = (n) => (n.kids ?? []).filter((k) => k.tag);
-var ownTransform = (n) => parseTransform(n.props?.transform);
-function boundsOf(points) {
-  if (!points.length)
-    return null;
-  const xs = points.map((p) => p[0]);
-  const ys = points.map((p) => p[1]);
-  const x = Math.min(...xs);
-  const y = Math.min(...ys);
-  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
-}
-var corners = ({ x, y, width, height }) => [[x, y], [x + width, y], [x, y + height], [x + width, y + height]];
-function bbox(n) {
-  switch (n.tag) {
-    case "text":
-    case "tspan": {
-      const font = { fontSize: n.props["font-size"] ?? n.styleWrites?.fontSize, fontWeight: n.props["font-weight"] ?? n.styleWrites?.fontWeight };
-      const { width, height } = measureText(n.textContent, font);
-      const anchor = n.props["text-anchor"];
-      const x = attr(n, "x") - (anchor === "middle" ? width / 2 : anchor === "end" ? width : 0);
-      return { x, y: attr(n, "y") - height * 0.8, width, height };
-    }
-    case "rect":
-    case "image":
-    case "foreignObject":
-      return { x: attr(n, "x"), y: attr(n, "y"), width: attr(n, "width"), height: attr(n, "height") };
-    case "circle":
-      return { x: attr(n, "cx") - attr(n, "r"), y: attr(n, "cy") - attr(n, "r"), width: 2 * attr(n, "r"), height: 2 * attr(n, "r") };
-    case "ellipse":
-      return { x: attr(n, "cx") - attr(n, "rx"), y: attr(n, "cy") - attr(n, "ry"), width: 2 * attr(n, "rx"), height: 2 * attr(n, "ry") };
-    case "line": {
-      const x1 = attr(n, "x1");
-      const y1 = attr(n, "y1");
-      const x2 = attr(n, "x2");
-      const y2 = attr(n, "y2");
-      return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
-    }
-    case "path":
-      return boundsOf(pathPolylines(n.props.d).flat()) ?? { x: 0, y: 0, width: 0, height: 0 };
-    case "polygon":
-    case "polyline":
-      return boundsOf(points(n)) ?? { x: 0, y: 0, width: 0, height: 0 };
-    case "svg":
-      if (n.props.width && !String(n.props.width).endsWith("%"))
-        return { x: attr(n, "x"), y: attr(n, "y"), width: attr(n, "width"), height: attr(n, "height") };
-  }
-  const pts = elements(n).flatMap((k) => {
-    const b = bbox(k);
-    return b.width || b.height ? corners(b).map(([x, y]) => apply(ownTransform(k), x, y)) : [];
-  });
-  return boundsOf(pts) ?? { x: 0, y: 0, width: 0, height: 0 };
-}
-var points = (n) => {
-  const v = String(n.props.points ?? "").split(/[\s,]+/).filter(Boolean).map(Number);
-  return Array.from({ length: v.length >> 1 }, (_, i) => [v[2 * i], v[2 * i + 1]]);
-};
-function toRoot(n) {
-  let m = IDENTITY;
-  for (let e = n;e?.tag && e.tag !== "svg"; e = e.parent)
-    m = multiply(ownTransform(e), m);
-  return m;
-}
-function rootBox(n) {
-  return boundsOf(corners(bbox(n)).map(([x, y]) => apply(toRoot(n), x, y)));
-}
-function insidePolylines(lines, x, y) {
-  let inside = false;
-  for (const pts of lines) {
-    for (let i = 0, j = pts.length - 1;i < pts.length; j = i++) {
-      const [xi, yi] = pts[i];
-      const [xj, yj] = pts[j];
-      if (yi > y !== yj > y && x < (xj - xi) * (y - yi) / (yj - yi) + xi)
-        inside = !inside;
-    }
-  }
-  return inside;
-}
-function contains(n, x, y) {
-  switch (n.tag) {
-    case "path":
-      return insidePolylines(pathPolylines(n.props.d), x, y);
-    case "polygon":
-      return insidePolylines([points(n)], x, y);
-    case "circle":
-    case "ellipse": {
-      const [rx, ry] = n.tag === "circle" ? [attr(n, "r"), attr(n, "r")] : [attr(n, "rx"), attr(n, "ry")];
-      return rx > 0 && ry > 0 && ((x - attr(n, "cx")) / rx) ** 2 + ((y - attr(n, "cy")) / ry) ** 2 <= 1;
-    }
-    case "rect":
-    case "image":
-    case "foreignObject":
-    case "text":
-    case "tspan": {
-      const b = bbox(n);
-      return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
-    }
-    default:
-      return false;
-  }
-}
-var passive = (n) => n.props?.["pointer-events"] === "none" || n.styleWrites?.pointerEvents === "none" || n.props?.visibility === "hidden";
-function hitTest(svg, x, y) {
-  const visit = (n, px, py) => {
-    if (passive(n) || n.props?.display === "none")
-      return null;
-    const [lx, ly] = apply(invert(ownTransform(n)), px, py);
-    const kids = elements(n);
-    for (let i = kids.length - 1;i >= 0; i--) {
-      const hit = visit(kids[i], lx, ly);
-      if (hit)
-        return hit;
-    }
-    return contains(n, lx, ly) ? n : null;
-  };
-  const kids = elements(svg);
-  for (let i = kids.length - 1;i >= 0; i--) {
-    const hit = visit(kids[i], x, y);
-    if (hit)
-      return hit;
-  }
-  return null;
-}
-
 // src/dom/renderer.ts
-var import_constants2 = __toESM(require_constants(), 1);
+var import_constants3 = __toESM(require_constants(), 1);
 
 // src/dom/style.ts
 var UNITLESS = new Set([
@@ -17478,262 +17186,6 @@ class DataTransfer {
   _setDropEffect(v) {
     this.#dropEffect = includes(DROP_EFFECTS, v) ? v : "none";
   }
-}
-
-// src/dom/dnd.ts
-var START_DISTANCE_SQ = 25;
-function allowedOps(effectAllowed) {
-  switch (effectAllowed) {
-    case "copy":
-      return ["copy"];
-    case "copyLink":
-      return ["copy", "link"];
-    case "copyMove":
-      return ["copy", "move"];
-    case "link":
-      return ["link"];
-    case "linkMove":
-      return ["link", "move"];
-    case "move":
-      return ["move"];
-    case "none":
-      return [];
-    default:
-      return ["copy", "link", "move"];
-  }
-}
-function createDragSession(hooks) {
-  let pending = null;
-  let session = null;
-  let suppressClick = false;
-  const fieldsOf = (msg, dt, relatedTarget = null, at = null) => ({
-    clientX: msg.clientX ?? at?.x ?? 0,
-    clientY: msg.clientY ?? at?.y ?? 0,
-    ctrlKey: Boolean(msg.ctrlKey),
-    metaKey: Boolean(msg.metaKey),
-    shiftKey: Boolean(msg.shiftKey),
-    altKey: Boolean(msg.altKey),
-    dataTransfer: dt,
-    relatedTarget
-  });
-  const modsOf = (msg) => ({ ctrlKey: Boolean(msg?.ctrlKey), shiftKey: Boolean(msg?.shiftKey) });
-  function send(type, target, msg, dt, relatedTarget = null) {
-    dt._dragMode(type === "dragstart" ? "readwrite" : type === "drop" ? "readonly" : "protected");
-    if (type === "dragenter" || type === "dragover")
-      dt._beginDropEffect();
-    const res = hooks.fireDrag(type, target, fieldsOf(msg, dt, relatedTarget, session));
-    if ((type === "dragenter" || type === "dragover") && dt._dropEffectTouched && session)
-      session.requested = dt.dropEffect;
-    return res;
-  }
-  function negotiate({ dt, requested }, msg) {
-    const allowed = allowedOps(dt.effectAllowed);
-    if (requested != null)
-      return requested !== "none" && allowed.includes(requested) ? requested : "none";
-    if (!allowed.length)
-      return "none";
-    const want = msg.ctrlKey && msg.shiftKey ? "link" : msg.ctrlKey ? "copy" : msg.shiftKey ? "move" : null;
-    if (want && allowed.includes(want))
-      return want;
-    return allowed[0];
-  }
-  function noteAllowed(session, msg, res, type) {
-    if (type === "dragover")
-      session.allowed = res.defaultPrevented || session.enterAccepted;
-    else if (res.defaultPrevented)
-      session.allowed = true;
-    session.effect = session.allowed ? negotiate(session, msg) : "none";
-    session.mods = modsOf(msg);
-    session.dt._setDropEffect(session.effect);
-  }
-  function cursor(session) {
-    if (session.external)
-      return;
-    hooks.setCursor?.(session.allowed && session.effect !== "none" ? session.effect : "not-allowed");
-  }
-  function over(session, target, msg) {
-    session.x = msg.clientX ?? session.x ?? 0;
-    session.y = msg.clientY ?? session.y ?? 0;
-    session.enterAccepted = false;
-    session.requested = null;
-    if (target !== session.current) {
-      const prev = session.current;
-      session.current = target;
-      session.allowed = false;
-      session.effect = "none";
-      session.dt._setDropEffect("none");
-      if (prev && hooks.isAlive(prev))
-        send("dragleave", prev, msg, session.dt, target);
-      if (target && hooks.isAlive(target)) {
-        noteAllowed(session, msg, send("dragenter", target, msg, session.dt, prev), "dragenter");
-        session.enterAccepted = session.allowed;
-      }
-    }
-    if (target && hooks.isAlive(target))
-      noteAllowed(session, msg, send("dragover", target, msg, session.dt), "dragover");
-    session.enterAccepted = false;
-    if (session.source)
-      send("drag", session.source, msg, session.dt);
-    cursor(session);
-  }
-  function finish(active, msg, target, { known = true, bundledClick = false } = {}) {
-    const { source, dt } = active;
-    if (known && target && target !== active.current && hooks.isAlive(target))
-      over(active, target, msg);
-    const mods = modsOf(msg);
-    if (active.allowed && (!active.mods || active.mods.ctrlKey !== mods.ctrlKey || active.mods.shiftKey !== mods.shiftKey)) {
-      active.effect = negotiate(active, msg);
-      active.mods = mods;
-      dt._setDropEffect(active.effect);
-    }
-    const current = active.current;
-    let result = "none";
-    if (active.allowed && active.effect !== "none" && current && hooks.isAlive(current)) {
-      result = active.effect;
-      dt._setDropEffect(result);
-      if (!send("drop", current, msg, dt).defaultPrevented)
-        result = "none";
-    }
-    session = null;
-    dt._setDropEffect(result);
-    dt._dragMode("protected");
-    hooks.setCursor?.(null);
-    if (source) {
-      suppressClick = !bundledClick;
-      hooks.fireDrag("dragend", source, fieldsOf(msg, dt));
-    }
-    return true;
-  }
-  return {
-    interested: () => Boolean(pending || session),
-    active: () => Boolean(session),
-    notePress() {
-      suppressClick = false;
-    },
-    begin(target, msg) {
-      suppressClick = false;
-      if (session || pending || !target || !hooks.isAlive(target))
-        return false;
-      const source = hooks.sourceOf(target);
-      if (!source)
-        return false;
-      pending = { source, x: msg.clientX ?? 0, y: msg.clientY ?? 0 };
-      return true;
-    },
-    move(target, msg) {
-      if (session) {
-        over(session, target ?? session.current, msg);
-        return true;
-      }
-      if (!pending)
-        return false;
-      const dx = (msg.clientX ?? pending.x) - pending.x;
-      const dy = (msg.clientY ?? pending.y) - pending.y;
-      if (dx * dx + dy * dy <= START_DISTANCE_SQ)
-        return false;
-      if (!hooks.isAlive(pending.source)) {
-        pending = null;
-        return false;
-      }
-      const dt = new DataTransfer;
-      const { source } = pending;
-      session = { source, dt, current: null, allowed: false, effect: "none", requested: null, mods: null, enterAccepted: false, x: pending.x, y: pending.y };
-      pending = null;
-      if (send("dragstart", source, msg, dt).defaultPrevented) {
-        session = null;
-        return true;
-      }
-      over(session, target, msg);
-      return true;
-    },
-    up(target, msg, opts) {
-      if (pending) {
-        pending = null;
-        return false;
-      }
-      if (!session)
-        return false;
-      return finish(session, msg, target, opts);
-    },
-    escape(msg) {
-      if (!session) {
-        pending = null;
-        return false;
-      }
-      const { source, dt, x, y } = session;
-      session = null;
-      pending = null;
-      dt._setDropEffect("none");
-      hooks.setCursor?.(null);
-      if (source) {
-        suppressClick = true;
-        hooks.fireDrag("dragend", source, fieldsOf(msg, dt, null, { x, y }));
-      }
-      return true;
-    },
-    takeSuppressClick() {
-      const take = suppressClick;
-      suppressClick = false;
-      return take;
-    },
-    externalEnter(target, msg, paths) {
-      const files = (paths ?? []).map(osFileFromPath);
-      if (session && !session.external) {
-        pending = null;
-        session = null;
-        suppressClick = false;
-        hooks.setCursor?.(null);
-      }
-      if (session?.external) {
-        session.dt._setFiles(files);
-        over(session, target ?? session.current, msg);
-        return true;
-      }
-      if (!target || !hooks.isAlive(target))
-        return false;
-      const dt = new DataTransfer;
-      dt._setFiles(files);
-      session = { source: null, external: true, dt, current: null, allowed: false, effect: "none", requested: null, mods: null, enterAccepted: false, x: msg.clientX ?? 0, y: msg.clientY ?? 0 };
-      pending = null;
-      suppressClick = false;
-      over(session, target, msg);
-      return true;
-    },
-    externalMove(target, msg) {
-      if (!session?.external)
-        return false;
-      over(session, target ?? session.current, msg);
-      return true;
-    },
-    externalExit(msg) {
-      if (!session?.external)
-        return false;
-      const { dt, current, x, y } = session;
-      session = null;
-      pending = null;
-      dt._setDropEffect("none");
-      dt._dragMode("protected");
-      hooks.setCursor?.(null);
-      if (current && hooks.isAlive(current))
-        hooks.fireDrag("dragleave", current, fieldsOf(msg, dt, null, { x, y }));
-      return true;
-    },
-    externalDrop(target, msg) {
-      if (!session?.external && session)
-        return false;
-      if (!session)
-        this.externalEnter(target, msg, msg.paths);
-      if (!session?.external)
-        return false;
-      return finish(session, msg, target, { known: true, bundledClick: true });
-    },
-    reset() {
-      pending = null;
-      session = null;
-      suppressClick = false;
-      hooks.setCursor?.(null);
-    }
-  };
 }
 
 // src/dom/mutation-observer.ts
@@ -18981,8 +18433,28 @@ import { readdirSync } from "fs";
 import path4 from "path";
 
 // src/env/webgl.ts
-import { CString, ptr } from "bun:ffi";
 import { readFileSync as readFileSync3 } from "fs";
+
+// src/env/webgl-constants.ts
+var WEBGL1 = { DEPTH_BUFFER_BIT: 256, STENCIL_BUFFER_BIT: 1024, COLOR_BUFFER_BIT: 16384, POINTS: 0, LINES: 1, LINE_LOOP: 2, LINE_STRIP: 3, TRIANGLES: 4, TRIANGLE_STRIP: 5, TRIANGLE_FAN: 6, ZERO: 0, ONE: 1, SRC_COLOR: 768, ONE_MINUS_SRC_COLOR: 769, SRC_ALPHA: 770, ONE_MINUS_SRC_ALPHA: 771, DST_ALPHA: 772, ONE_MINUS_DST_ALPHA: 773, DST_COLOR: 774, ONE_MINUS_DST_COLOR: 775, SRC_ALPHA_SATURATE: 776, FUNC_ADD: 32774, BLEND_EQUATION: 32777, BLEND_EQUATION_RGB: 32777, BLEND_EQUATION_ALPHA: 34877, FUNC_SUBTRACT: 32778, FUNC_REVERSE_SUBTRACT: 32779, BLEND_DST_RGB: 32968, BLEND_SRC_RGB: 32969, BLEND_DST_ALPHA: 32970, BLEND_SRC_ALPHA: 32971, CONSTANT_COLOR: 32769, ONE_MINUS_CONSTANT_COLOR: 32770, CONSTANT_ALPHA: 32771, ONE_MINUS_CONSTANT_ALPHA: 32772, BLEND_COLOR: 32773, ARRAY_BUFFER: 34962, ELEMENT_ARRAY_BUFFER: 34963, ARRAY_BUFFER_BINDING: 34964, ELEMENT_ARRAY_BUFFER_BINDING: 34965, STREAM_DRAW: 35040, STATIC_DRAW: 35044, DYNAMIC_DRAW: 35048, BUFFER_SIZE: 34660, BUFFER_USAGE: 34661, CURRENT_VERTEX_ATTRIB: 34342, FRONT: 1028, BACK: 1029, FRONT_AND_BACK: 1032, CULL_FACE: 2884, BLEND: 3042, DITHER: 3024, STENCIL_TEST: 2960, DEPTH_TEST: 2929, SCISSOR_TEST: 3089, POLYGON_OFFSET_FILL: 32823, SAMPLE_ALPHA_TO_COVERAGE: 32926, SAMPLE_COVERAGE: 32928, NO_ERROR: 0, INVALID_ENUM: 1280, INVALID_VALUE: 1281, INVALID_OPERATION: 1282, OUT_OF_MEMORY: 1285, CW: 2304, CCW: 2305, LINE_WIDTH: 2849, ALIASED_POINT_SIZE_RANGE: 33901, ALIASED_LINE_WIDTH_RANGE: 33902, CULL_FACE_MODE: 2885, FRONT_FACE: 2886, DEPTH_RANGE: 2928, DEPTH_WRITEMASK: 2930, DEPTH_CLEAR_VALUE: 2931, DEPTH_FUNC: 2932, STENCIL_CLEAR_VALUE: 2961, STENCIL_FUNC: 2962, STENCIL_FAIL: 2964, STENCIL_PASS_DEPTH_FAIL: 2965, STENCIL_PASS_DEPTH_PASS: 2966, STENCIL_REF: 2967, STENCIL_VALUE_MASK: 2963, STENCIL_WRITEMASK: 2968, STENCIL_BACK_FUNC: 34816, STENCIL_BACK_FAIL: 34817, STENCIL_BACK_PASS_DEPTH_FAIL: 34818, STENCIL_BACK_PASS_DEPTH_PASS: 34819, STENCIL_BACK_REF: 36003, STENCIL_BACK_VALUE_MASK: 36004, STENCIL_BACK_WRITEMASK: 36005, VIEWPORT: 2978, SCISSOR_BOX: 3088, COLOR_CLEAR_VALUE: 3106, COLOR_WRITEMASK: 3107, UNPACK_ALIGNMENT: 3317, PACK_ALIGNMENT: 3333, MAX_TEXTURE_SIZE: 3379, MAX_VIEWPORT_DIMS: 3386, SUBPIXEL_BITS: 3408, RED_BITS: 3410, GREEN_BITS: 3411, BLUE_BITS: 3412, ALPHA_BITS: 3413, DEPTH_BITS: 3414, STENCIL_BITS: 3415, POLYGON_OFFSET_UNITS: 10752, POLYGON_OFFSET_FACTOR: 32824, TEXTURE_BINDING_2D: 32873, SAMPLE_BUFFERS: 32936, SAMPLES: 32937, SAMPLE_COVERAGE_VALUE: 32938, SAMPLE_COVERAGE_INVERT: 32939, COMPRESSED_TEXTURE_FORMATS: 34467, DONT_CARE: 4352, FASTEST: 4353, NICEST: 4354, GENERATE_MIPMAP_HINT: 33170, BYTE: 5120, UNSIGNED_BYTE: 5121, SHORT: 5122, UNSIGNED_SHORT: 5123, INT: 5124, UNSIGNED_INT: 5125, FLOAT: 5126, DEPTH_COMPONENT: 6402, ALPHA: 6406, RGB: 6407, RGBA: 6408, LUMINANCE: 6409, LUMINANCE_ALPHA: 6410, UNSIGNED_SHORT_4_4_4_4: 32819, UNSIGNED_SHORT_5_5_5_1: 32820, UNSIGNED_SHORT_5_6_5: 33635, FRAGMENT_SHADER: 35632, VERTEX_SHADER: 35633, MAX_VERTEX_ATTRIBS: 34921, MAX_VERTEX_UNIFORM_VECTORS: 36347, MAX_VARYING_VECTORS: 36348, MAX_COMBINED_TEXTURE_IMAGE_UNITS: 35661, MAX_VERTEX_TEXTURE_IMAGE_UNITS: 35660, MAX_TEXTURE_IMAGE_UNITS: 34930, MAX_FRAGMENT_UNIFORM_VECTORS: 36349, SHADER_TYPE: 35663, DELETE_STATUS: 35712, LINK_STATUS: 35714, VALIDATE_STATUS: 35715, ATTACHED_SHADERS: 35717, ACTIVE_UNIFORMS: 35718, ACTIVE_ATTRIBUTES: 35721, SHADING_LANGUAGE_VERSION: 35724, CURRENT_PROGRAM: 35725, NEVER: 512, LESS: 513, EQUAL: 514, LEQUAL: 515, GREATER: 516, NOTEQUAL: 517, GEQUAL: 518, ALWAYS: 519, KEEP: 7680, REPLACE: 7681, INCR: 7682, DECR: 7683, INVERT: 5386, INCR_WRAP: 34055, DECR_WRAP: 34056, VENDOR: 7936, RENDERER: 7937, VERSION: 7938, NEAREST: 9728, LINEAR: 9729, NEAREST_MIPMAP_NEAREST: 9984, LINEAR_MIPMAP_NEAREST: 9985, NEAREST_MIPMAP_LINEAR: 9986, LINEAR_MIPMAP_LINEAR: 9987, TEXTURE_MAG_FILTER: 10240, TEXTURE_MIN_FILTER: 10241, TEXTURE_WRAP_S: 10242, TEXTURE_WRAP_T: 10243, TEXTURE_2D: 3553, TEXTURE: 5890, TEXTURE_CUBE_MAP: 34067, TEXTURE_BINDING_CUBE_MAP: 34068, TEXTURE_CUBE_MAP_POSITIVE_X: 34069, TEXTURE_CUBE_MAP_NEGATIVE_X: 34070, TEXTURE_CUBE_MAP_POSITIVE_Y: 34071, TEXTURE_CUBE_MAP_NEGATIVE_Y: 34072, TEXTURE_CUBE_MAP_POSITIVE_Z: 34073, TEXTURE_CUBE_MAP_NEGATIVE_Z: 34074, MAX_CUBE_MAP_TEXTURE_SIZE: 34076, TEXTURE0: 33984, TEXTURE1: 33985, TEXTURE2: 33986, TEXTURE3: 33987, TEXTURE4: 33988, TEXTURE5: 33989, TEXTURE6: 33990, TEXTURE7: 33991, TEXTURE8: 33992, TEXTURE9: 33993, TEXTURE10: 33994, TEXTURE11: 33995, TEXTURE12: 33996, TEXTURE13: 33997, TEXTURE14: 33998, TEXTURE15: 33999, TEXTURE16: 34000, TEXTURE17: 34001, TEXTURE18: 34002, TEXTURE19: 34003, TEXTURE20: 34004, TEXTURE21: 34005, TEXTURE22: 34006, TEXTURE23: 34007, TEXTURE24: 34008, TEXTURE25: 34009, TEXTURE26: 34010, TEXTURE27: 34011, TEXTURE28: 34012, TEXTURE29: 34013, TEXTURE30: 34014, TEXTURE31: 34015, ACTIVE_TEXTURE: 34016, REPEAT: 10497, CLAMP_TO_EDGE: 33071, MIRRORED_REPEAT: 33648, FLOAT_VEC2: 35664, FLOAT_VEC3: 35665, FLOAT_VEC4: 35666, INT_VEC2: 35667, INT_VEC3: 35668, INT_VEC4: 35669, BOOL: 35670, BOOL_VEC2: 35671, BOOL_VEC3: 35672, BOOL_VEC4: 35673, FLOAT_MAT2: 35674, FLOAT_MAT3: 35675, FLOAT_MAT4: 35676, SAMPLER_2D: 35678, SAMPLER_CUBE: 35680, VERTEX_ATTRIB_ARRAY_ENABLED: 34338, VERTEX_ATTRIB_ARRAY_SIZE: 34339, VERTEX_ATTRIB_ARRAY_STRIDE: 34340, VERTEX_ATTRIB_ARRAY_TYPE: 34341, VERTEX_ATTRIB_ARRAY_NORMALIZED: 34922, VERTEX_ATTRIB_ARRAY_POINTER: 34373, VERTEX_ATTRIB_ARRAY_BUFFER_BINDING: 34975, IMPLEMENTATION_COLOR_READ_TYPE: 35738, IMPLEMENTATION_COLOR_READ_FORMAT: 35739, COMPILE_STATUS: 35713, LOW_FLOAT: 36336, MEDIUM_FLOAT: 36337, HIGH_FLOAT: 36338, LOW_INT: 36339, MEDIUM_INT: 36340, HIGH_INT: 36341, FRAMEBUFFER: 36160, RENDERBUFFER: 36161, RGBA4: 32854, RGB5_A1: 32855, RGBA8: 32856, RGB565: 36194, DEPTH_COMPONENT16: 33189, STENCIL_INDEX8: 36168, DEPTH_STENCIL: 34041, RENDERBUFFER_WIDTH: 36162, RENDERBUFFER_HEIGHT: 36163, RENDERBUFFER_INTERNAL_FORMAT: 36164, RENDERBUFFER_RED_SIZE: 36176, RENDERBUFFER_GREEN_SIZE: 36177, RENDERBUFFER_BLUE_SIZE: 36178, RENDERBUFFER_ALPHA_SIZE: 36179, RENDERBUFFER_DEPTH_SIZE: 36180, RENDERBUFFER_STENCIL_SIZE: 36181, FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE: 36048, FRAMEBUFFER_ATTACHMENT_OBJECT_NAME: 36049, FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL: 36050, FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE: 36051, COLOR_ATTACHMENT0: 36064, DEPTH_ATTACHMENT: 36096, STENCIL_ATTACHMENT: 36128, DEPTH_STENCIL_ATTACHMENT: 33306, NONE: 0, FRAMEBUFFER_COMPLETE: 36053, FRAMEBUFFER_INCOMPLETE_ATTACHMENT: 36054, FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT: 36055, FRAMEBUFFER_INCOMPLETE_DIMENSIONS: 36057, FRAMEBUFFER_UNSUPPORTED: 36061, FRAMEBUFFER_BINDING: 36006, RENDERBUFFER_BINDING: 36007, MAX_RENDERBUFFER_SIZE: 34024, INVALID_FRAMEBUFFER_OPERATION: 1286, UNPACK_FLIP_Y_WEBGL: 37440, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 37441, CONTEXT_LOST_WEBGL: 37442, UNPACK_COLORSPACE_CONVERSION_WEBGL: 37443, BROWSER_DEFAULT_WEBGL: 37444 };
+var WEBGL2 = { READ_BUFFER: 3074, UNPACK_ROW_LENGTH: 3314, UNPACK_SKIP_ROWS: 3315, UNPACK_SKIP_PIXELS: 3316, PACK_ROW_LENGTH: 3330, PACK_SKIP_ROWS: 3331, PACK_SKIP_PIXELS: 3332, COLOR: 6144, DEPTH: 6145, STENCIL: 6146, RED: 6403, RGB8: 32849, RGB10_A2: 32857, TEXTURE_BINDING_3D: 32874, UNPACK_SKIP_IMAGES: 32877, UNPACK_IMAGE_HEIGHT: 32878, TEXTURE_3D: 32879, TEXTURE_WRAP_R: 32882, MAX_3D_TEXTURE_SIZE: 32883, UNSIGNED_INT_2_10_10_10_REV: 33640, MAX_ELEMENTS_VERTICES: 33000, MAX_ELEMENTS_INDICES: 33001, TEXTURE_MIN_LOD: 33082, TEXTURE_MAX_LOD: 33083, TEXTURE_BASE_LEVEL: 33084, TEXTURE_MAX_LEVEL: 33085, MIN: 32775, MAX: 32776, DEPTH_COMPONENT24: 33190, MAX_TEXTURE_LOD_BIAS: 34045, TEXTURE_COMPARE_MODE: 34892, TEXTURE_COMPARE_FUNC: 34893, CURRENT_QUERY: 34917, QUERY_RESULT: 34918, QUERY_RESULT_AVAILABLE: 34919, STREAM_READ: 35041, STREAM_COPY: 35042, STATIC_READ: 35045, STATIC_COPY: 35046, DYNAMIC_READ: 35049, DYNAMIC_COPY: 35050, MAX_DRAW_BUFFERS: 34852, DRAW_BUFFER0: 34853, DRAW_BUFFER1: 34854, DRAW_BUFFER2: 34855, DRAW_BUFFER3: 34856, DRAW_BUFFER4: 34857, DRAW_BUFFER5: 34858, DRAW_BUFFER6: 34859, DRAW_BUFFER7: 34860, DRAW_BUFFER8: 34861, DRAW_BUFFER9: 34862, DRAW_BUFFER10: 34863, DRAW_BUFFER11: 34864, DRAW_BUFFER12: 34865, DRAW_BUFFER13: 34866, DRAW_BUFFER14: 34867, DRAW_BUFFER15: 34868, MAX_FRAGMENT_UNIFORM_COMPONENTS: 35657, MAX_VERTEX_UNIFORM_COMPONENTS: 35658, SAMPLER_3D: 35679, SAMPLER_2D_SHADOW: 35682, FRAGMENT_SHADER_DERIVATIVE_HINT: 35723, PIXEL_PACK_BUFFER: 35051, PIXEL_UNPACK_BUFFER: 35052, PIXEL_PACK_BUFFER_BINDING: 35053, PIXEL_UNPACK_BUFFER_BINDING: 35055, SRGB: 35904, SRGB8: 35905, SRGB8_ALPHA8: 35907, COMPARE_REF_TO_TEXTURE: 34894, RGBA32F: 34836, RGB32F: 34837, RGBA16F: 34842, RGB16F: 34843, VERTEX_ATTRIB_ARRAY_INTEGER: 35069, MAX_ARRAY_TEXTURE_LAYERS: 35071, MIN_PROGRAM_TEXEL_OFFSET: 35076, MAX_PROGRAM_TEXEL_OFFSET: 35077, MAX_VARYING_COMPONENTS: 35659, TEXTURE_2D_ARRAY: 35866, TEXTURE_BINDING_2D_ARRAY: 35869, R11F_G11F_B10F: 35898, UNSIGNED_INT_10F_11F_11F_REV: 35899, RGB9_E5: 35901, UNSIGNED_INT_5_9_9_9_REV: 35902, TRANSFORM_FEEDBACK_BUFFER_MODE: 35967, MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS: 35968, TRANSFORM_FEEDBACK_VARYINGS: 35971, TRANSFORM_FEEDBACK_BUFFER_START: 35972, TRANSFORM_FEEDBACK_BUFFER_SIZE: 35973, TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN: 35976, RASTERIZER_DISCARD: 35977, MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS: 35978, MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: 35979, INTERLEAVED_ATTRIBS: 35980, SEPARATE_ATTRIBS: 35981, TRANSFORM_FEEDBACK_BUFFER: 35982, TRANSFORM_FEEDBACK_BUFFER_BINDING: 35983, RGBA32UI: 36208, RGB32UI: 36209, RGBA16UI: 36214, RGB16UI: 36215, RGBA8UI: 36220, RGB8UI: 36221, RGBA32I: 36226, RGB32I: 36227, RGBA16I: 36232, RGB16I: 36233, RGBA8I: 36238, RGB8I: 36239, RED_INTEGER: 36244, RGB_INTEGER: 36248, RGBA_INTEGER: 36249, SAMPLER_2D_ARRAY: 36289, SAMPLER_2D_ARRAY_SHADOW: 36292, SAMPLER_CUBE_SHADOW: 36293, UNSIGNED_INT_VEC2: 36294, UNSIGNED_INT_VEC3: 36295, UNSIGNED_INT_VEC4: 36296, INT_SAMPLER_2D: 36298, INT_SAMPLER_3D: 36299, INT_SAMPLER_CUBE: 36300, INT_SAMPLER_2D_ARRAY: 36303, UNSIGNED_INT_SAMPLER_2D: 36306, UNSIGNED_INT_SAMPLER_3D: 36307, UNSIGNED_INT_SAMPLER_CUBE: 36308, UNSIGNED_INT_SAMPLER_2D_ARRAY: 36311, DEPTH_COMPONENT32F: 36012, DEPTH32F_STENCIL8: 36013, FLOAT_32_UNSIGNED_INT_24_8_REV: 36269, FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING: 33296, FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE: 33297, FRAMEBUFFER_ATTACHMENT_RED_SIZE: 33298, FRAMEBUFFER_ATTACHMENT_GREEN_SIZE: 33299, FRAMEBUFFER_ATTACHMENT_BLUE_SIZE: 33300, FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE: 33301, FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE: 33302, FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE: 33303, FRAMEBUFFER_DEFAULT: 33304, UNSIGNED_INT_24_8: 34042, DEPTH24_STENCIL8: 35056, UNSIGNED_NORMALIZED: 35863, DRAW_FRAMEBUFFER_BINDING: 36006, READ_FRAMEBUFFER: 36008, DRAW_FRAMEBUFFER: 36009, READ_FRAMEBUFFER_BINDING: 36010, RENDERBUFFER_SAMPLES: 36011, FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER: 36052, MAX_COLOR_ATTACHMENTS: 36063, COLOR_ATTACHMENT1: 36065, COLOR_ATTACHMENT2: 36066, COLOR_ATTACHMENT3: 36067, COLOR_ATTACHMENT4: 36068, COLOR_ATTACHMENT5: 36069, COLOR_ATTACHMENT6: 36070, COLOR_ATTACHMENT7: 36071, COLOR_ATTACHMENT8: 36072, COLOR_ATTACHMENT9: 36073, COLOR_ATTACHMENT10: 36074, COLOR_ATTACHMENT11: 36075, COLOR_ATTACHMENT12: 36076, COLOR_ATTACHMENT13: 36077, COLOR_ATTACHMENT14: 36078, COLOR_ATTACHMENT15: 36079, FRAMEBUFFER_INCOMPLETE_MULTISAMPLE: 36182, MAX_SAMPLES: 36183, HALF_FLOAT: 5131, RG: 33319, RG_INTEGER: 33320, R8: 33321, RG8: 33323, R16F: 33325, R32F: 33326, RG16F: 33327, RG32F: 33328, R8I: 33329, R8UI: 33330, R16I: 33331, R16UI: 33332, R32I: 33333, R32UI: 33334, RG8I: 33335, RG8UI: 33336, RG16I: 33337, RG16UI: 33338, RG32I: 33339, RG32UI: 33340, VERTEX_ARRAY_BINDING: 34229, R8_SNORM: 36756, RG8_SNORM: 36757, RGB8_SNORM: 36758, RGBA8_SNORM: 36759, SIGNED_NORMALIZED: 36764, COPY_READ_BUFFER: 36662, COPY_WRITE_BUFFER: 36663, COPY_READ_BUFFER_BINDING: 36662, COPY_WRITE_BUFFER_BINDING: 36663, UNIFORM_BUFFER: 35345, UNIFORM_BUFFER_BINDING: 35368, UNIFORM_BUFFER_START: 35369, UNIFORM_BUFFER_SIZE: 35370, MAX_VERTEX_UNIFORM_BLOCKS: 35371, MAX_FRAGMENT_UNIFORM_BLOCKS: 35373, MAX_COMBINED_UNIFORM_BLOCKS: 35374, MAX_UNIFORM_BUFFER_BINDINGS: 35375, MAX_UNIFORM_BLOCK_SIZE: 35376, MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS: 35377, MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS: 35379, UNIFORM_BUFFER_OFFSET_ALIGNMENT: 35380, ACTIVE_UNIFORM_BLOCKS: 35382, UNIFORM_TYPE: 35383, UNIFORM_SIZE: 35384, UNIFORM_BLOCK_INDEX: 35386, UNIFORM_OFFSET: 35387, UNIFORM_ARRAY_STRIDE: 35388, UNIFORM_MATRIX_STRIDE: 35389, UNIFORM_IS_ROW_MAJOR: 35390, UNIFORM_BLOCK_BINDING: 35391, UNIFORM_BLOCK_DATA_SIZE: 35392, UNIFORM_BLOCK_ACTIVE_UNIFORMS: 35394, UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES: 35395, UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER: 35396, UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER: 35398, INVALID_INDEX: 4294967295, MAX_VERTEX_OUTPUT_COMPONENTS: 37154, MAX_FRAGMENT_INPUT_COMPONENTS: 37157, MAX_SERVER_WAIT_TIMEOUT: 37137, OBJECT_TYPE: 37138, SYNC_CONDITION: 37139, SYNC_STATUS: 37140, SYNC_FLAGS: 37141, SYNC_FENCE: 37142, SYNC_GPU_COMMANDS_COMPLETE: 37143, UNSIGNALED: 37144, SIGNALED: 37145, ALREADY_SIGNALED: 37146, TIMEOUT_EXPIRED: 37147, CONDITION_SATISFIED: 37148, WAIT_FAILED: 37149, SYNC_FLUSH_COMMANDS_BIT: 1, VERTEX_ATTRIB_ARRAY_DIVISOR: 35070, ANY_SAMPLES_PASSED: 35887, ANY_SAMPLES_PASSED_CONSERVATIVE: 36202, SAMPLER_BINDING: 35097, RGB10_A2UI: 36975, INT_2_10_10_10_REV: 36255, TRANSFORM_FEEDBACK: 36386, TRANSFORM_FEEDBACK_PAUSED: 36387, TRANSFORM_FEEDBACK_ACTIVE: 36388, TRANSFORM_FEEDBACK_BINDING: 36389, TEXTURE_IMMUTABLE_FORMAT: 37167, MAX_ELEMENT_INDEX: 36203, TEXTURE_IMMUTABLE_LEVELS: 33503, MAX_CLIENT_WAIT_TIMEOUT_WEBGL: 37447 };
+var EXTENSIONS = {
+  ANGLE_instanced_arrays: { VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE: 35070 },
+  OES_vertex_array_object: { VERTEX_ARRAY_BINDING_OES: 34229 },
+  WEBGL_draw_buffers: { COLOR_ATTACHMENT0_WEBGL: 36064, COLOR_ATTACHMENT1_WEBGL: 36065, COLOR_ATTACHMENT2_WEBGL: 36066, COLOR_ATTACHMENT3_WEBGL: 36067, COLOR_ATTACHMENT4_WEBGL: 36068, COLOR_ATTACHMENT5_WEBGL: 36069, COLOR_ATTACHMENT6_WEBGL: 36070, COLOR_ATTACHMENT7_WEBGL: 36071, COLOR_ATTACHMENT8_WEBGL: 36072, COLOR_ATTACHMENT9_WEBGL: 36073, COLOR_ATTACHMENT10_WEBGL: 36074, COLOR_ATTACHMENT11_WEBGL: 36075, COLOR_ATTACHMENT12_WEBGL: 36076, COLOR_ATTACHMENT13_WEBGL: 36077, COLOR_ATTACHMENT14_WEBGL: 36078, COLOR_ATTACHMENT15_WEBGL: 36079, DRAW_BUFFER0_WEBGL: 34853, DRAW_BUFFER1_WEBGL: 34854, DRAW_BUFFER2_WEBGL: 34855, DRAW_BUFFER3_WEBGL: 34856, DRAW_BUFFER4_WEBGL: 34857, DRAW_BUFFER5_WEBGL: 34858, DRAW_BUFFER6_WEBGL: 34859, DRAW_BUFFER7_WEBGL: 34860, DRAW_BUFFER8_WEBGL: 34861, DRAW_BUFFER9_WEBGL: 34862, DRAW_BUFFER10_WEBGL: 34863, DRAW_BUFFER11_WEBGL: 34864, DRAW_BUFFER12_WEBGL: 34865, DRAW_BUFFER13_WEBGL: 34866, DRAW_BUFFER14_WEBGL: 34867, DRAW_BUFFER15_WEBGL: 34868, MAX_COLOR_ATTACHMENTS_WEBGL: 36063, MAX_DRAW_BUFFERS_WEBGL: 34852 },
+  EXT_texture_filter_anisotropic: { TEXTURE_MAX_ANISOTROPY_EXT: 34046, MAX_TEXTURE_MAX_ANISOTROPY_EXT: 34047 },
+  OES_texture_half_float: { HALF_FLOAT_OES: 36193 },
+  WEBGL_depth_texture: { UNSIGNED_INT_24_8_WEBGL: 34042 },
+  EXT_blend_minmax: { MIN_EXT: 32775, MAX_EXT: 32776 },
+  OES_standard_derivatives: { FRAGMENT_SHADER_DERIVATIVE_HINT_OES: 35723 },
+  WEBGL_debug_renderer_info: { UNMASKED_VENDOR_WEBGL: 37445, UNMASKED_RENDERER_WEBGL: 37446 },
+  EXT_color_buffer_half_float: { RGBA16F_EXT: 34842, RGB16F_EXT: 34843, FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT: 33297, UNSIGNED_NORMALIZED_EXT: 35863 },
+  WEBGL_compressed_texture_s3tc: { COMPRESSED_RGB_S3TC_DXT1_EXT: 33776, COMPRESSED_RGBA_S3TC_DXT1_EXT: 33777, COMPRESSED_RGBA_S3TC_DXT3_EXT: 33778, COMPRESSED_RGBA_S3TC_DXT5_EXT: 33779 },
+  EXT_sRGB: { SRGB_EXT: 35904, SRGB_ALPHA_EXT: 35906, SRGB8_ALPHA8_EXT: 35907, FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING_EXT: 33296 }
+};
+
+// src/env/webgl/context.ts
+import { CString, ptr } from "bun:ffi";
 
 // src/env/shader.ts
 function translateShader(source, vertex) {
@@ -19023,6 +18495,7 @@ ${vertex ? "" : `#define gpuijs_GL_FRAGMENT_PRECISION_HIGH 1
   }
   return head + src;
 }
+
 // src/env/opengl.ts
 import { FFIType, dlopen } from "bun:ffi";
 var SIGNATURES = `
@@ -19106,25 +18579,7 @@ function createCGL() {
   return Number(out[0]);
 }
 
-// src/env/webgl-constants.ts
-var WEBGL1 = { DEPTH_BUFFER_BIT: 256, STENCIL_BUFFER_BIT: 1024, COLOR_BUFFER_BIT: 16384, POINTS: 0, LINES: 1, LINE_LOOP: 2, LINE_STRIP: 3, TRIANGLES: 4, TRIANGLE_STRIP: 5, TRIANGLE_FAN: 6, ZERO: 0, ONE: 1, SRC_COLOR: 768, ONE_MINUS_SRC_COLOR: 769, SRC_ALPHA: 770, ONE_MINUS_SRC_ALPHA: 771, DST_ALPHA: 772, ONE_MINUS_DST_ALPHA: 773, DST_COLOR: 774, ONE_MINUS_DST_COLOR: 775, SRC_ALPHA_SATURATE: 776, FUNC_ADD: 32774, BLEND_EQUATION: 32777, BLEND_EQUATION_RGB: 32777, BLEND_EQUATION_ALPHA: 34877, FUNC_SUBTRACT: 32778, FUNC_REVERSE_SUBTRACT: 32779, BLEND_DST_RGB: 32968, BLEND_SRC_RGB: 32969, BLEND_DST_ALPHA: 32970, BLEND_SRC_ALPHA: 32971, CONSTANT_COLOR: 32769, ONE_MINUS_CONSTANT_COLOR: 32770, CONSTANT_ALPHA: 32771, ONE_MINUS_CONSTANT_ALPHA: 32772, BLEND_COLOR: 32773, ARRAY_BUFFER: 34962, ELEMENT_ARRAY_BUFFER: 34963, ARRAY_BUFFER_BINDING: 34964, ELEMENT_ARRAY_BUFFER_BINDING: 34965, STREAM_DRAW: 35040, STATIC_DRAW: 35044, DYNAMIC_DRAW: 35048, BUFFER_SIZE: 34660, BUFFER_USAGE: 34661, CURRENT_VERTEX_ATTRIB: 34342, FRONT: 1028, BACK: 1029, FRONT_AND_BACK: 1032, CULL_FACE: 2884, BLEND: 3042, DITHER: 3024, STENCIL_TEST: 2960, DEPTH_TEST: 2929, SCISSOR_TEST: 3089, POLYGON_OFFSET_FILL: 32823, SAMPLE_ALPHA_TO_COVERAGE: 32926, SAMPLE_COVERAGE: 32928, NO_ERROR: 0, INVALID_ENUM: 1280, INVALID_VALUE: 1281, INVALID_OPERATION: 1282, OUT_OF_MEMORY: 1285, CW: 2304, CCW: 2305, LINE_WIDTH: 2849, ALIASED_POINT_SIZE_RANGE: 33901, ALIASED_LINE_WIDTH_RANGE: 33902, CULL_FACE_MODE: 2885, FRONT_FACE: 2886, DEPTH_RANGE: 2928, DEPTH_WRITEMASK: 2930, DEPTH_CLEAR_VALUE: 2931, DEPTH_FUNC: 2932, STENCIL_CLEAR_VALUE: 2961, STENCIL_FUNC: 2962, STENCIL_FAIL: 2964, STENCIL_PASS_DEPTH_FAIL: 2965, STENCIL_PASS_DEPTH_PASS: 2966, STENCIL_REF: 2967, STENCIL_VALUE_MASK: 2963, STENCIL_WRITEMASK: 2968, STENCIL_BACK_FUNC: 34816, STENCIL_BACK_FAIL: 34817, STENCIL_BACK_PASS_DEPTH_FAIL: 34818, STENCIL_BACK_PASS_DEPTH_PASS: 34819, STENCIL_BACK_REF: 36003, STENCIL_BACK_VALUE_MASK: 36004, STENCIL_BACK_WRITEMASK: 36005, VIEWPORT: 2978, SCISSOR_BOX: 3088, COLOR_CLEAR_VALUE: 3106, COLOR_WRITEMASK: 3107, UNPACK_ALIGNMENT: 3317, PACK_ALIGNMENT: 3333, MAX_TEXTURE_SIZE: 3379, MAX_VIEWPORT_DIMS: 3386, SUBPIXEL_BITS: 3408, RED_BITS: 3410, GREEN_BITS: 3411, BLUE_BITS: 3412, ALPHA_BITS: 3413, DEPTH_BITS: 3414, STENCIL_BITS: 3415, POLYGON_OFFSET_UNITS: 10752, POLYGON_OFFSET_FACTOR: 32824, TEXTURE_BINDING_2D: 32873, SAMPLE_BUFFERS: 32936, SAMPLES: 32937, SAMPLE_COVERAGE_VALUE: 32938, SAMPLE_COVERAGE_INVERT: 32939, COMPRESSED_TEXTURE_FORMATS: 34467, DONT_CARE: 4352, FASTEST: 4353, NICEST: 4354, GENERATE_MIPMAP_HINT: 33170, BYTE: 5120, UNSIGNED_BYTE: 5121, SHORT: 5122, UNSIGNED_SHORT: 5123, INT: 5124, UNSIGNED_INT: 5125, FLOAT: 5126, DEPTH_COMPONENT: 6402, ALPHA: 6406, RGB: 6407, RGBA: 6408, LUMINANCE: 6409, LUMINANCE_ALPHA: 6410, UNSIGNED_SHORT_4_4_4_4: 32819, UNSIGNED_SHORT_5_5_5_1: 32820, UNSIGNED_SHORT_5_6_5: 33635, FRAGMENT_SHADER: 35632, VERTEX_SHADER: 35633, MAX_VERTEX_ATTRIBS: 34921, MAX_VERTEX_UNIFORM_VECTORS: 36347, MAX_VARYING_VECTORS: 36348, MAX_COMBINED_TEXTURE_IMAGE_UNITS: 35661, MAX_VERTEX_TEXTURE_IMAGE_UNITS: 35660, MAX_TEXTURE_IMAGE_UNITS: 34930, MAX_FRAGMENT_UNIFORM_VECTORS: 36349, SHADER_TYPE: 35663, DELETE_STATUS: 35712, LINK_STATUS: 35714, VALIDATE_STATUS: 35715, ATTACHED_SHADERS: 35717, ACTIVE_UNIFORMS: 35718, ACTIVE_ATTRIBUTES: 35721, SHADING_LANGUAGE_VERSION: 35724, CURRENT_PROGRAM: 35725, NEVER: 512, LESS: 513, EQUAL: 514, LEQUAL: 515, GREATER: 516, NOTEQUAL: 517, GEQUAL: 518, ALWAYS: 519, KEEP: 7680, REPLACE: 7681, INCR: 7682, DECR: 7683, INVERT: 5386, INCR_WRAP: 34055, DECR_WRAP: 34056, VENDOR: 7936, RENDERER: 7937, VERSION: 7938, NEAREST: 9728, LINEAR: 9729, NEAREST_MIPMAP_NEAREST: 9984, LINEAR_MIPMAP_NEAREST: 9985, NEAREST_MIPMAP_LINEAR: 9986, LINEAR_MIPMAP_LINEAR: 9987, TEXTURE_MAG_FILTER: 10240, TEXTURE_MIN_FILTER: 10241, TEXTURE_WRAP_S: 10242, TEXTURE_WRAP_T: 10243, TEXTURE_2D: 3553, TEXTURE: 5890, TEXTURE_CUBE_MAP: 34067, TEXTURE_BINDING_CUBE_MAP: 34068, TEXTURE_CUBE_MAP_POSITIVE_X: 34069, TEXTURE_CUBE_MAP_NEGATIVE_X: 34070, TEXTURE_CUBE_MAP_POSITIVE_Y: 34071, TEXTURE_CUBE_MAP_NEGATIVE_Y: 34072, TEXTURE_CUBE_MAP_POSITIVE_Z: 34073, TEXTURE_CUBE_MAP_NEGATIVE_Z: 34074, MAX_CUBE_MAP_TEXTURE_SIZE: 34076, TEXTURE0: 33984, TEXTURE1: 33985, TEXTURE2: 33986, TEXTURE3: 33987, TEXTURE4: 33988, TEXTURE5: 33989, TEXTURE6: 33990, TEXTURE7: 33991, TEXTURE8: 33992, TEXTURE9: 33993, TEXTURE10: 33994, TEXTURE11: 33995, TEXTURE12: 33996, TEXTURE13: 33997, TEXTURE14: 33998, TEXTURE15: 33999, TEXTURE16: 34000, TEXTURE17: 34001, TEXTURE18: 34002, TEXTURE19: 34003, TEXTURE20: 34004, TEXTURE21: 34005, TEXTURE22: 34006, TEXTURE23: 34007, TEXTURE24: 34008, TEXTURE25: 34009, TEXTURE26: 34010, TEXTURE27: 34011, TEXTURE28: 34012, TEXTURE29: 34013, TEXTURE30: 34014, TEXTURE31: 34015, ACTIVE_TEXTURE: 34016, REPEAT: 10497, CLAMP_TO_EDGE: 33071, MIRRORED_REPEAT: 33648, FLOAT_VEC2: 35664, FLOAT_VEC3: 35665, FLOAT_VEC4: 35666, INT_VEC2: 35667, INT_VEC3: 35668, INT_VEC4: 35669, BOOL: 35670, BOOL_VEC2: 35671, BOOL_VEC3: 35672, BOOL_VEC4: 35673, FLOAT_MAT2: 35674, FLOAT_MAT3: 35675, FLOAT_MAT4: 35676, SAMPLER_2D: 35678, SAMPLER_CUBE: 35680, VERTEX_ATTRIB_ARRAY_ENABLED: 34338, VERTEX_ATTRIB_ARRAY_SIZE: 34339, VERTEX_ATTRIB_ARRAY_STRIDE: 34340, VERTEX_ATTRIB_ARRAY_TYPE: 34341, VERTEX_ATTRIB_ARRAY_NORMALIZED: 34922, VERTEX_ATTRIB_ARRAY_POINTER: 34373, VERTEX_ATTRIB_ARRAY_BUFFER_BINDING: 34975, IMPLEMENTATION_COLOR_READ_TYPE: 35738, IMPLEMENTATION_COLOR_READ_FORMAT: 35739, COMPILE_STATUS: 35713, LOW_FLOAT: 36336, MEDIUM_FLOAT: 36337, HIGH_FLOAT: 36338, LOW_INT: 36339, MEDIUM_INT: 36340, HIGH_INT: 36341, FRAMEBUFFER: 36160, RENDERBUFFER: 36161, RGBA4: 32854, RGB5_A1: 32855, RGBA8: 32856, RGB565: 36194, DEPTH_COMPONENT16: 33189, STENCIL_INDEX8: 36168, DEPTH_STENCIL: 34041, RENDERBUFFER_WIDTH: 36162, RENDERBUFFER_HEIGHT: 36163, RENDERBUFFER_INTERNAL_FORMAT: 36164, RENDERBUFFER_RED_SIZE: 36176, RENDERBUFFER_GREEN_SIZE: 36177, RENDERBUFFER_BLUE_SIZE: 36178, RENDERBUFFER_ALPHA_SIZE: 36179, RENDERBUFFER_DEPTH_SIZE: 36180, RENDERBUFFER_STENCIL_SIZE: 36181, FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE: 36048, FRAMEBUFFER_ATTACHMENT_OBJECT_NAME: 36049, FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL: 36050, FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE: 36051, COLOR_ATTACHMENT0: 36064, DEPTH_ATTACHMENT: 36096, STENCIL_ATTACHMENT: 36128, DEPTH_STENCIL_ATTACHMENT: 33306, NONE: 0, FRAMEBUFFER_COMPLETE: 36053, FRAMEBUFFER_INCOMPLETE_ATTACHMENT: 36054, FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT: 36055, FRAMEBUFFER_INCOMPLETE_DIMENSIONS: 36057, FRAMEBUFFER_UNSUPPORTED: 36061, FRAMEBUFFER_BINDING: 36006, RENDERBUFFER_BINDING: 36007, MAX_RENDERBUFFER_SIZE: 34024, INVALID_FRAMEBUFFER_OPERATION: 1286, UNPACK_FLIP_Y_WEBGL: 37440, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 37441, CONTEXT_LOST_WEBGL: 37442, UNPACK_COLORSPACE_CONVERSION_WEBGL: 37443, BROWSER_DEFAULT_WEBGL: 37444 };
-var WEBGL2 = { READ_BUFFER: 3074, UNPACK_ROW_LENGTH: 3314, UNPACK_SKIP_ROWS: 3315, UNPACK_SKIP_PIXELS: 3316, PACK_ROW_LENGTH: 3330, PACK_SKIP_ROWS: 3331, PACK_SKIP_PIXELS: 3332, COLOR: 6144, DEPTH: 6145, STENCIL: 6146, RED: 6403, RGB8: 32849, RGB10_A2: 32857, TEXTURE_BINDING_3D: 32874, UNPACK_SKIP_IMAGES: 32877, UNPACK_IMAGE_HEIGHT: 32878, TEXTURE_3D: 32879, TEXTURE_WRAP_R: 32882, MAX_3D_TEXTURE_SIZE: 32883, UNSIGNED_INT_2_10_10_10_REV: 33640, MAX_ELEMENTS_VERTICES: 33000, MAX_ELEMENTS_INDICES: 33001, TEXTURE_MIN_LOD: 33082, TEXTURE_MAX_LOD: 33083, TEXTURE_BASE_LEVEL: 33084, TEXTURE_MAX_LEVEL: 33085, MIN: 32775, MAX: 32776, DEPTH_COMPONENT24: 33190, MAX_TEXTURE_LOD_BIAS: 34045, TEXTURE_COMPARE_MODE: 34892, TEXTURE_COMPARE_FUNC: 34893, CURRENT_QUERY: 34917, QUERY_RESULT: 34918, QUERY_RESULT_AVAILABLE: 34919, STREAM_READ: 35041, STREAM_COPY: 35042, STATIC_READ: 35045, STATIC_COPY: 35046, DYNAMIC_READ: 35049, DYNAMIC_COPY: 35050, MAX_DRAW_BUFFERS: 34852, DRAW_BUFFER0: 34853, DRAW_BUFFER1: 34854, DRAW_BUFFER2: 34855, DRAW_BUFFER3: 34856, DRAW_BUFFER4: 34857, DRAW_BUFFER5: 34858, DRAW_BUFFER6: 34859, DRAW_BUFFER7: 34860, DRAW_BUFFER8: 34861, DRAW_BUFFER9: 34862, DRAW_BUFFER10: 34863, DRAW_BUFFER11: 34864, DRAW_BUFFER12: 34865, DRAW_BUFFER13: 34866, DRAW_BUFFER14: 34867, DRAW_BUFFER15: 34868, MAX_FRAGMENT_UNIFORM_COMPONENTS: 35657, MAX_VERTEX_UNIFORM_COMPONENTS: 35658, SAMPLER_3D: 35679, SAMPLER_2D_SHADOW: 35682, FRAGMENT_SHADER_DERIVATIVE_HINT: 35723, PIXEL_PACK_BUFFER: 35051, PIXEL_UNPACK_BUFFER: 35052, PIXEL_PACK_BUFFER_BINDING: 35053, PIXEL_UNPACK_BUFFER_BINDING: 35055, SRGB: 35904, SRGB8: 35905, SRGB8_ALPHA8: 35907, COMPARE_REF_TO_TEXTURE: 34894, RGBA32F: 34836, RGB32F: 34837, RGBA16F: 34842, RGB16F: 34843, VERTEX_ATTRIB_ARRAY_INTEGER: 35069, MAX_ARRAY_TEXTURE_LAYERS: 35071, MIN_PROGRAM_TEXEL_OFFSET: 35076, MAX_PROGRAM_TEXEL_OFFSET: 35077, MAX_VARYING_COMPONENTS: 35659, TEXTURE_2D_ARRAY: 35866, TEXTURE_BINDING_2D_ARRAY: 35869, R11F_G11F_B10F: 35898, UNSIGNED_INT_10F_11F_11F_REV: 35899, RGB9_E5: 35901, UNSIGNED_INT_5_9_9_9_REV: 35902, TRANSFORM_FEEDBACK_BUFFER_MODE: 35967, MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS: 35968, TRANSFORM_FEEDBACK_VARYINGS: 35971, TRANSFORM_FEEDBACK_BUFFER_START: 35972, TRANSFORM_FEEDBACK_BUFFER_SIZE: 35973, TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN: 35976, RASTERIZER_DISCARD: 35977, MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS: 35978, MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: 35979, INTERLEAVED_ATTRIBS: 35980, SEPARATE_ATTRIBS: 35981, TRANSFORM_FEEDBACK_BUFFER: 35982, TRANSFORM_FEEDBACK_BUFFER_BINDING: 35983, RGBA32UI: 36208, RGB32UI: 36209, RGBA16UI: 36214, RGB16UI: 36215, RGBA8UI: 36220, RGB8UI: 36221, RGBA32I: 36226, RGB32I: 36227, RGBA16I: 36232, RGB16I: 36233, RGBA8I: 36238, RGB8I: 36239, RED_INTEGER: 36244, RGB_INTEGER: 36248, RGBA_INTEGER: 36249, SAMPLER_2D_ARRAY: 36289, SAMPLER_2D_ARRAY_SHADOW: 36292, SAMPLER_CUBE_SHADOW: 36293, UNSIGNED_INT_VEC2: 36294, UNSIGNED_INT_VEC3: 36295, UNSIGNED_INT_VEC4: 36296, INT_SAMPLER_2D: 36298, INT_SAMPLER_3D: 36299, INT_SAMPLER_CUBE: 36300, INT_SAMPLER_2D_ARRAY: 36303, UNSIGNED_INT_SAMPLER_2D: 36306, UNSIGNED_INT_SAMPLER_3D: 36307, UNSIGNED_INT_SAMPLER_CUBE: 36308, UNSIGNED_INT_SAMPLER_2D_ARRAY: 36311, DEPTH_COMPONENT32F: 36012, DEPTH32F_STENCIL8: 36013, FLOAT_32_UNSIGNED_INT_24_8_REV: 36269, FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING: 33296, FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE: 33297, FRAMEBUFFER_ATTACHMENT_RED_SIZE: 33298, FRAMEBUFFER_ATTACHMENT_GREEN_SIZE: 33299, FRAMEBUFFER_ATTACHMENT_BLUE_SIZE: 33300, FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE: 33301, FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE: 33302, FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE: 33303, FRAMEBUFFER_DEFAULT: 33304, UNSIGNED_INT_24_8: 34042, DEPTH24_STENCIL8: 35056, UNSIGNED_NORMALIZED: 35863, DRAW_FRAMEBUFFER_BINDING: 36006, READ_FRAMEBUFFER: 36008, DRAW_FRAMEBUFFER: 36009, READ_FRAMEBUFFER_BINDING: 36010, RENDERBUFFER_SAMPLES: 36011, FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER: 36052, MAX_COLOR_ATTACHMENTS: 36063, COLOR_ATTACHMENT1: 36065, COLOR_ATTACHMENT2: 36066, COLOR_ATTACHMENT3: 36067, COLOR_ATTACHMENT4: 36068, COLOR_ATTACHMENT5: 36069, COLOR_ATTACHMENT6: 36070, COLOR_ATTACHMENT7: 36071, COLOR_ATTACHMENT8: 36072, COLOR_ATTACHMENT9: 36073, COLOR_ATTACHMENT10: 36074, COLOR_ATTACHMENT11: 36075, COLOR_ATTACHMENT12: 36076, COLOR_ATTACHMENT13: 36077, COLOR_ATTACHMENT14: 36078, COLOR_ATTACHMENT15: 36079, FRAMEBUFFER_INCOMPLETE_MULTISAMPLE: 36182, MAX_SAMPLES: 36183, HALF_FLOAT: 5131, RG: 33319, RG_INTEGER: 33320, R8: 33321, RG8: 33323, R16F: 33325, R32F: 33326, RG16F: 33327, RG32F: 33328, R8I: 33329, R8UI: 33330, R16I: 33331, R16UI: 33332, R32I: 33333, R32UI: 33334, RG8I: 33335, RG8UI: 33336, RG16I: 33337, RG16UI: 33338, RG32I: 33339, RG32UI: 33340, VERTEX_ARRAY_BINDING: 34229, R8_SNORM: 36756, RG8_SNORM: 36757, RGB8_SNORM: 36758, RGBA8_SNORM: 36759, SIGNED_NORMALIZED: 36764, COPY_READ_BUFFER: 36662, COPY_WRITE_BUFFER: 36663, COPY_READ_BUFFER_BINDING: 36662, COPY_WRITE_BUFFER_BINDING: 36663, UNIFORM_BUFFER: 35345, UNIFORM_BUFFER_BINDING: 35368, UNIFORM_BUFFER_START: 35369, UNIFORM_BUFFER_SIZE: 35370, MAX_VERTEX_UNIFORM_BLOCKS: 35371, MAX_FRAGMENT_UNIFORM_BLOCKS: 35373, MAX_COMBINED_UNIFORM_BLOCKS: 35374, MAX_UNIFORM_BUFFER_BINDINGS: 35375, MAX_UNIFORM_BLOCK_SIZE: 35376, MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS: 35377, MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS: 35379, UNIFORM_BUFFER_OFFSET_ALIGNMENT: 35380, ACTIVE_UNIFORM_BLOCKS: 35382, UNIFORM_TYPE: 35383, UNIFORM_SIZE: 35384, UNIFORM_BLOCK_INDEX: 35386, UNIFORM_OFFSET: 35387, UNIFORM_ARRAY_STRIDE: 35388, UNIFORM_MATRIX_STRIDE: 35389, UNIFORM_IS_ROW_MAJOR: 35390, UNIFORM_BLOCK_BINDING: 35391, UNIFORM_BLOCK_DATA_SIZE: 35392, UNIFORM_BLOCK_ACTIVE_UNIFORMS: 35394, UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES: 35395, UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER: 35396, UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER: 35398, INVALID_INDEX: 4294967295, MAX_VERTEX_OUTPUT_COMPONENTS: 37154, MAX_FRAGMENT_INPUT_COMPONENTS: 37157, MAX_SERVER_WAIT_TIMEOUT: 37137, OBJECT_TYPE: 37138, SYNC_CONDITION: 37139, SYNC_STATUS: 37140, SYNC_FLAGS: 37141, SYNC_FENCE: 37142, SYNC_GPU_COMMANDS_COMPLETE: 37143, UNSIGNALED: 37144, SIGNALED: 37145, ALREADY_SIGNALED: 37146, TIMEOUT_EXPIRED: 37147, CONDITION_SATISFIED: 37148, WAIT_FAILED: 37149, SYNC_FLUSH_COMMANDS_BIT: 1, VERTEX_ATTRIB_ARRAY_DIVISOR: 35070, ANY_SAMPLES_PASSED: 35887, ANY_SAMPLES_PASSED_CONSERVATIVE: 36202, SAMPLER_BINDING: 35097, RGB10_A2UI: 36975, INT_2_10_10_10_REV: 36255, TRANSFORM_FEEDBACK: 36386, TRANSFORM_FEEDBACK_PAUSED: 36387, TRANSFORM_FEEDBACK_ACTIVE: 36388, TRANSFORM_FEEDBACK_BINDING: 36389, TEXTURE_IMMUTABLE_FORMAT: 37167, MAX_ELEMENT_INDEX: 36203, TEXTURE_IMMUTABLE_LEVELS: 33503, MAX_CLIENT_WAIT_TIMEOUT_WEBGL: 37447 };
-var EXTENSIONS = {
-  ANGLE_instanced_arrays: { VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE: 35070 },
-  OES_vertex_array_object: { VERTEX_ARRAY_BINDING_OES: 34229 },
-  WEBGL_draw_buffers: { COLOR_ATTACHMENT0_WEBGL: 36064, COLOR_ATTACHMENT1_WEBGL: 36065, COLOR_ATTACHMENT2_WEBGL: 36066, COLOR_ATTACHMENT3_WEBGL: 36067, COLOR_ATTACHMENT4_WEBGL: 36068, COLOR_ATTACHMENT5_WEBGL: 36069, COLOR_ATTACHMENT6_WEBGL: 36070, COLOR_ATTACHMENT7_WEBGL: 36071, COLOR_ATTACHMENT8_WEBGL: 36072, COLOR_ATTACHMENT9_WEBGL: 36073, COLOR_ATTACHMENT10_WEBGL: 36074, COLOR_ATTACHMENT11_WEBGL: 36075, COLOR_ATTACHMENT12_WEBGL: 36076, COLOR_ATTACHMENT13_WEBGL: 36077, COLOR_ATTACHMENT14_WEBGL: 36078, COLOR_ATTACHMENT15_WEBGL: 36079, DRAW_BUFFER0_WEBGL: 34853, DRAW_BUFFER1_WEBGL: 34854, DRAW_BUFFER2_WEBGL: 34855, DRAW_BUFFER3_WEBGL: 34856, DRAW_BUFFER4_WEBGL: 34857, DRAW_BUFFER5_WEBGL: 34858, DRAW_BUFFER6_WEBGL: 34859, DRAW_BUFFER7_WEBGL: 34860, DRAW_BUFFER8_WEBGL: 34861, DRAW_BUFFER9_WEBGL: 34862, DRAW_BUFFER10_WEBGL: 34863, DRAW_BUFFER11_WEBGL: 34864, DRAW_BUFFER12_WEBGL: 34865, DRAW_BUFFER13_WEBGL: 34866, DRAW_BUFFER14_WEBGL: 34867, DRAW_BUFFER15_WEBGL: 34868, MAX_COLOR_ATTACHMENTS_WEBGL: 36063, MAX_DRAW_BUFFERS_WEBGL: 34852 },
-  EXT_texture_filter_anisotropic: { TEXTURE_MAX_ANISOTROPY_EXT: 34046, MAX_TEXTURE_MAX_ANISOTROPY_EXT: 34047 },
-  OES_texture_half_float: { HALF_FLOAT_OES: 36193 },
-  WEBGL_depth_texture: { UNSIGNED_INT_24_8_WEBGL: 34042 },
-  EXT_blend_minmax: { MIN_EXT: 32775, MAX_EXT: 32776 },
-  OES_standard_derivatives: { FRAGMENT_SHADER_DERIVATIVE_HINT_OES: 35723 },
-  WEBGL_debug_renderer_info: { UNMASKED_VENDOR_WEBGL: 37445, UNMASKED_RENDERER_WEBGL: 37446 },
-  EXT_color_buffer_half_float: { RGBA16F_EXT: 34842, RGB16F_EXT: 34843, FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT: 33297, UNSIGNED_NORMALIZED_EXT: 35863 },
-  WEBGL_compressed_texture_s3tc: { COMPRESSED_RGB_S3TC_DXT1_EXT: 33776, COMPRESSED_RGBA_S3TC_DXT1_EXT: 33777, COMPRESSED_RGBA_S3TC_DXT3_EXT: 33778, COMPRESSED_RGBA_S3TC_DXT5_EXT: 33779 },
-  EXT_sRGB: { SRGB_EXT: 35904, SRGB_ALPHA_EXT: 35906, SRGB8_ALPHA8_EXT: 35907, FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING_EXT: 33296 }
-};
-
-// src/env/webgl.ts
+// src/env/webgl/internals.ts
 var GL = { ...WEBGL1, ...WEBGL2 };
 var RED = 6403;
 var GREEN = 6404;
@@ -19162,6 +18617,7 @@ function isTypedArray(value) {
 }
 var slice = (v, offset = 0, length = 0) => offset || length ? v.subarray(offset, length ? offset + length : undefined) : v;
 
+// src/env/webgl/objects.ts
 class WebGLObject {
   constructor(ctx, id) {
     this._ctx = ctx;
@@ -19219,41 +18675,8 @@ class WebGLShaderPrecisionFormat {
     Object.assign(this, { rangeMin, rangeMax, precision });
   }
 }
-var BINDINGS = {
-  [GL.ARRAY_BUFFER_BINDING]: WebGLBuffer,
-  [GL.ELEMENT_ARRAY_BUFFER_BINDING]: WebGLBuffer,
-  [GL.COPY_READ_BUFFER_BINDING]: WebGLBuffer,
-  [GL.COPY_WRITE_BUFFER_BINDING]: WebGLBuffer,
-  [GL.PIXEL_PACK_BUFFER_BINDING]: WebGLBuffer,
-  [GL.PIXEL_UNPACK_BUFFER_BINDING]: WebGLBuffer,
-  [GL.TRANSFORM_FEEDBACK_BUFFER_BINDING]: WebGLBuffer,
-  [GL.UNIFORM_BUFFER_BINDING]: WebGLBuffer,
-  [GL.CURRENT_PROGRAM]: WebGLProgram,
-  [GL.TEXTURE_BINDING_2D]: WebGLTexture,
-  [GL.TEXTURE_BINDING_CUBE_MAP]: WebGLTexture,
-  [GL.TEXTURE_BINDING_3D]: WebGLTexture,
-  [GL.TEXTURE_BINDING_2D_ARRAY]: WebGLTexture,
-  [GL.FRAMEBUFFER_BINDING]: WebGLFramebuffer,
-  [GL.READ_FRAMEBUFFER_BINDING]: WebGLFramebuffer,
-  [GL.RENDERBUFFER_BINDING]: WebGLRenderbuffer,
-  [GL.VERTEX_ARRAY_BINDING]: WebGLVertexArrayObject,
-  [GL.TRANSFORM_FEEDBACK_BINDING]: WebGLTransformFeedback,
-  [GL.SAMPLER_BINDING]: WebGLSampler
-};
-var BOOLEANS = new Set([GL.BLEND, GL.CULL_FACE, GL.DEPTH_TEST, GL.DEPTH_WRITEMASK, GL.DITHER, GL.POLYGON_OFFSET_FILL, GL.SAMPLE_ALPHA_TO_COVERAGE, GL.SAMPLE_COVERAGE, GL.SAMPLE_COVERAGE_INVERT, GL.SCISSOR_TEST, GL.STENCIL_TEST, GL.RASTERIZER_DISCARD, GL.TRANSFORM_FEEDBACK_ACTIVE, GL.TRANSFORM_FEEDBACK_PAUSED]);
-var FLOATS = new Set([GL.LINE_WIDTH, GL.DEPTH_CLEAR_VALUE, GL.POLYGON_OFFSET_FACTOR, GL.POLYGON_OFFSET_UNITS, GL.SAMPLE_COVERAGE_VALUE, GL.MAX_TEXTURE_LOD_BIAS, MAX_ANISOTROPY]);
-var INT64S = new Set([GL.MAX_SERVER_WAIT_TIMEOUT, GL.MAX_UNIFORM_BLOCK_SIZE, GL.MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS, GL.MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS]);
-var VECTORS = {
-  [GL.VIEWPORT]: [Int32Array, 4],
-  [GL.SCISSOR_BOX]: [Int32Array, 4],
-  [GL.MAX_VIEWPORT_DIMS]: [Int32Array, 2],
-  [GL.COLOR_CLEAR_VALUE]: [Float32Array, 4],
-  [GL.BLEND_COLOR]: [Float32Array, 4],
-  [GL.DEPTH_RANGE]: [Float32Array, 2],
-  [GL.ALIASED_LINE_WIDTH_RANGE]: [Float32Array, 2]
-};
-var PROGRAM_BOOLEANS = new Set([GL.DELETE_STATUS, GL.LINK_STATUS, GL.VALIDATE_STATUS]);
-var SHADER_BOOLEANS = new Set([GL.DELETE_STATUS, GL.COMPILE_STATUS]);
+
+// src/env/webgl/pixels.ts
 function coreFormat(internal, format, type) {
   if (type === HALF_FLOAT_OES)
     type = GL.HALF_FLOAT;
@@ -19348,6 +18771,85 @@ function premultiply(rgba) {
   }
   return out;
 }
+
+// src/env/webgl/uniforms.ts
+var UNIFORM_SHAPES = {
+  [GL.FLOAT]: [1, "f"],
+  [GL.FLOAT_VEC2]: [2, "f"],
+  [GL.FLOAT_VEC3]: [3, "f"],
+  [GL.FLOAT_VEC4]: [4, "f"],
+  [GL.FLOAT_MAT2]: [4, "f"],
+  [GL.FLOAT_MAT3]: [9, "f"],
+  [GL.FLOAT_MAT4]: [16, "f"],
+  [35685]: [6, "f"],
+  [35686]: [8, "f"],
+  [35687]: [6, "f"],
+  [35688]: [12, "f"],
+  [35689]: [8, "f"],
+  [35690]: [12, "f"],
+  [GL.INT]: [1, "i"],
+  [GL.INT_VEC2]: [2, "i"],
+  [GL.INT_VEC3]: [3, "i"],
+  [GL.INT_VEC4]: [4, "i"],
+  [GL.UNSIGNED_INT]: [1, "u"],
+  [GL.UNSIGNED_INT_VEC2]: [2, "u"],
+  [GL.UNSIGNED_INT_VEC3]: [3, "u"],
+  [GL.UNSIGNED_INT_VEC4]: [4, "u"],
+  [GL.BOOL]: [1, "b"],
+  [GL.BOOL_VEC2]: [2, "b"],
+  [GL.BOOL_VEC3]: [3, "b"],
+  [GL.BOOL_VEC4]: [4, "b"]
+};
+var COMPONENT_COUNTS = [1, 2, 3, 4];
+function installUniforms(prototype, suffix, Type) {
+  for (const n of COMPONENT_COUNTS) {
+    const symbol = `glUniform${n}${suffix}`;
+    prototype[`uniform${n}${suffix}`] = function(location, ...values) {
+      this._uniform(gl()[symbol], location, ...values);
+    };
+    prototype[`uniform${n}${suffix}v`] = function(location, data, srcOffset, length) {
+      this._uniformv(gl()[`${symbol}v`], Type, n, location, data, srcOffset, length);
+    };
+  }
+}
+var MATRIX_SHAPES = [["2", 4], ["3", 9], ["4", 16], ["2x3", 6], ["2x4", 8], ["3x2", 6], ["3x4", 12], ["4x2", 8], ["4x3", 12]];
+
+// src/env/webgl/context.ts
+var BINDINGS = {
+  [GL.ARRAY_BUFFER_BINDING]: WebGLBuffer,
+  [GL.ELEMENT_ARRAY_BUFFER_BINDING]: WebGLBuffer,
+  [GL.COPY_READ_BUFFER_BINDING]: WebGLBuffer,
+  [GL.COPY_WRITE_BUFFER_BINDING]: WebGLBuffer,
+  [GL.PIXEL_PACK_BUFFER_BINDING]: WebGLBuffer,
+  [GL.PIXEL_UNPACK_BUFFER_BINDING]: WebGLBuffer,
+  [GL.TRANSFORM_FEEDBACK_BUFFER_BINDING]: WebGLBuffer,
+  [GL.UNIFORM_BUFFER_BINDING]: WebGLBuffer,
+  [GL.CURRENT_PROGRAM]: WebGLProgram,
+  [GL.TEXTURE_BINDING_2D]: WebGLTexture,
+  [GL.TEXTURE_BINDING_CUBE_MAP]: WebGLTexture,
+  [GL.TEXTURE_BINDING_3D]: WebGLTexture,
+  [GL.TEXTURE_BINDING_2D_ARRAY]: WebGLTexture,
+  [GL.FRAMEBUFFER_BINDING]: WebGLFramebuffer,
+  [GL.READ_FRAMEBUFFER_BINDING]: WebGLFramebuffer,
+  [GL.RENDERBUFFER_BINDING]: WebGLRenderbuffer,
+  [GL.VERTEX_ARRAY_BINDING]: WebGLVertexArrayObject,
+  [GL.TRANSFORM_FEEDBACK_BINDING]: WebGLTransformFeedback,
+  [GL.SAMPLER_BINDING]: WebGLSampler
+};
+var BOOLEANS = new Set([GL.BLEND, GL.CULL_FACE, GL.DEPTH_TEST, GL.DEPTH_WRITEMASK, GL.DITHER, GL.POLYGON_OFFSET_FILL, GL.SAMPLE_ALPHA_TO_COVERAGE, GL.SAMPLE_COVERAGE, GL.SAMPLE_COVERAGE_INVERT, GL.SCISSOR_TEST, GL.STENCIL_TEST, GL.RASTERIZER_DISCARD, GL.TRANSFORM_FEEDBACK_ACTIVE, GL.TRANSFORM_FEEDBACK_PAUSED]);
+var FLOATS = new Set([GL.LINE_WIDTH, GL.DEPTH_CLEAR_VALUE, GL.POLYGON_OFFSET_FACTOR, GL.POLYGON_OFFSET_UNITS, GL.SAMPLE_COVERAGE_VALUE, GL.MAX_TEXTURE_LOD_BIAS, MAX_ANISOTROPY]);
+var INT64S = new Set([GL.MAX_SERVER_WAIT_TIMEOUT, GL.MAX_UNIFORM_BLOCK_SIZE, GL.MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS, GL.MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS]);
+var VECTORS = {
+  [GL.VIEWPORT]: [Int32Array, 4],
+  [GL.SCISSOR_BOX]: [Int32Array, 4],
+  [GL.MAX_VIEWPORT_DIMS]: [Int32Array, 2],
+  [GL.COLOR_CLEAR_VALUE]: [Float32Array, 4],
+  [GL.BLEND_COLOR]: [Float32Array, 4],
+  [GL.DEPTH_RANGE]: [Float32Array, 2],
+  [GL.ALIASED_LINE_WIDTH_RANGE]: [Float32Array, 2]
+};
+var PROGRAM_BOOLEANS = new Set([GL.DELETE_STATUS, GL.LINK_STATUS, GL.VALIDATE_STATUS]);
+var SHADER_BOOLEANS = new Set([GL.DELETE_STATUS, GL.COMPILE_STATUS]);
 
 class WebGLRenderingContextBase {
   constructor(canvas, attributes = {}, version) {
@@ -20130,33 +19632,6 @@ class WebGLRenderingContextBase {
     restore?.();
   }
 }
-var UNIFORM_SHAPES = {
-  [GL.FLOAT]: [1, "f"],
-  [GL.FLOAT_VEC2]: [2, "f"],
-  [GL.FLOAT_VEC3]: [3, "f"],
-  [GL.FLOAT_VEC4]: [4, "f"],
-  [GL.FLOAT_MAT2]: [4, "f"],
-  [GL.FLOAT_MAT3]: [9, "f"],
-  [GL.FLOAT_MAT4]: [16, "f"],
-  [35685]: [6, "f"],
-  [35686]: [8, "f"],
-  [35687]: [6, "f"],
-  [35688]: [12, "f"],
-  [35689]: [8, "f"],
-  [35690]: [12, "f"],
-  [GL.INT]: [1, "i"],
-  [GL.INT_VEC2]: [2, "i"],
-  [GL.INT_VEC3]: [3, "i"],
-  [GL.INT_VEC4]: [4, "i"],
-  [GL.UNSIGNED_INT]: [1, "u"],
-  [GL.UNSIGNED_INT_VEC2]: [2, "u"],
-  [GL.UNSIGNED_INT_VEC3]: [3, "u"],
-  [GL.UNSIGNED_INT_VEC4]: [4, "u"],
-  [GL.BOOL]: [1, "b"],
-  [GL.BOOL_VEC2]: [2, "b"],
-  [GL.BOOL_VEC3]: [3, "b"],
-  [GL.BOOL_VEC4]: [4, "b"]
-};
 var STRAIGHT = [
   "activeTexture",
   "blendColor",
@@ -20200,18 +19675,6 @@ for (const name of STRAIGHT) {
     return gl()[symbol](...args);
   };
 }
-var COMPONENT_COUNTS = [1, 2, 3, 4];
-function installUniforms(prototype, suffix, Type) {
-  for (const n of COMPONENT_COUNTS) {
-    const symbol = `glUniform${n}${suffix}`;
-    prototype[`uniform${n}${suffix}`] = function(location, ...values) {
-      this._uniform(gl()[symbol], location, ...values);
-    };
-    prototype[`uniform${n}${suffix}v`] = function(location, data, srcOffset, length) {
-      this._uniformv(gl()[`${symbol}v`], Type, n, location, data, srcOffset, length);
-    };
-  }
-}
 installUniforms(basePrototype, "f", Float32Array);
 installUniforms(basePrototype, "i", Int32Array);
 for (const n of COMPONENT_COUNTS) {
@@ -20220,19 +19683,14 @@ for (const n of COMPONENT_COUNTS) {
     gl()[`glVertexAttrib${n}fv`](index, values instanceof Float32Array ? values : Float32Array.from(values));
   };
 }
-var MATRIX_SHAPES = [["2", 4], ["3", 9], ["4", 16], ["2x3", 6], ["2x4", 8], ["3x2", 6], ["3x4", 12], ["4x2", 8], ["4x3", 12]];
 for (const [shape, size] of MATRIX_SHAPES) {
   basePrototype[`uniformMatrix${shape}fv`] = function(location, transpose, data, srcOffset, length) {
     this._uniformMatrix(gl()[`glUniformMatrix${shape}fv`], size, location, transpose, data, srcOffset, length);
   };
 }
 
-class WebGLRenderingContext extends WebGLRenderingContextBase {
-  constructor(canvas, attributes) {
-    super(canvas, attributes, 1);
-  }
-}
-
+// src/env/webgl/webgl2.ts
+import { ptr as ptr2 } from "bun:ffi";
 class WebGL2RenderingContext extends WebGLRenderingContextBase {
   constructor(canvas, attributes) {
     super(canvas, attributes, 2);
@@ -20435,7 +19893,7 @@ class WebGL2RenderingContext extends WebGLRenderingContextBase {
     use(this);
     const strings = names.map(cstr);
     const out = new Uint32Array(names.length);
-    gl().glGetUniformIndices(program._id, names.length, new BigUint64Array(strings.map((s) => BigInt(ptr(s)))), out);
+    gl().glGetUniformIndices(program._id, names.length, new BigUint64Array(strings.map((s) => BigInt(ptr2(s)))), out);
     return [...out];
   }
   getActiveUniforms(program, indices, pname) {
@@ -20564,17 +20022,24 @@ class WebGL2RenderingContext extends WebGLRenderingContextBase {
   transformFeedbackVaryings(program, varyings, mode) {
     use(this);
     const strings = varyings.map(cstr);
-    gl().glTransformFeedbackVaryings(program._id, varyings.length, new BigUint64Array(strings.map((s) => BigInt(ptr(s)))), mode);
+    gl().glTransformFeedbackVaryings(program._id, varyings.length, new BigUint64Array(strings.map((s) => BigInt(ptr2(s)))), mode);
   }
   getTransformFeedbackVarying(program, index) {
     return this._active((id, i, n, len, size, type, name) => gl().glGetTransformFeedbackVarying(id, i, n, len, size, type, name), program, index);
   }
 }
 installUniforms(WebGL2RenderingContext.prototype, "ui", Uint32Array);
-Object.assign(WebGLRenderingContext.prototype, WEBGL1);
-Object.assign(WebGLRenderingContext, WEBGL1);
 Object.assign(WebGL2RenderingContext.prototype, WEBGL1, WEBGL2);
 Object.assign(WebGL2RenderingContext, WEBGL1, WEBGL2);
+
+// src/env/webgl.ts
+class WebGLRenderingContext extends WebGLRenderingContextBase {
+  constructor(canvas, attributes) {
+    super(canvas, attributes, 1);
+  }
+}
+Object.assign(WebGLRenderingContext.prototype, WEBGL1);
+Object.assign(WebGLRenderingContext, WEBGL1);
 function createWebGLContext(canvas, kind, attributes) {
   if (kind === "webgl2")
     return new WebGL2RenderingContext(canvas, attributes);
@@ -20823,254 +20288,6 @@ function mediaUpdate(media, msg) {
   if (msg.event === "error")
     media.error = { code: 4, message: "the host can't play this source" };
   return MEDIA_EVENTS[msg.event] ?? [];
-}
-
-// src/protocol/transport.ts
-import net from "net";
-import { openSync, readSync, writeSync } from "fs";
-
-// src/protocol/wire.ts
-var OPS = { el: 1, txt: 2, set: 3, settext: 4, append: 5, insert: 6, remove: 7, detach: 8, focus: 9, hover: 10, scroll: 11 };
-var CLASS = 1 << 0;
-var ID = 1 << 1;
-var STYLE = 1 << 2;
-var EVENTS2 = 1 << 3;
-var ATTRS2 = 1 << 4;
-var VALUE = 1 << 5;
-var PLACEHOLDER = 1 << 6;
-var DISABLED = 1 << 7;
-var SRC = 1 << 8;
-var SEQ = 1 << 9;
-var MEASURE = 1 << 10;
-var MODAL = 1 << 11;
-var text = new TextEncoder;
-var buf = new Uint8Array(1 << 16);
-var view = new DataView(buf.buffer);
-var at = 0;
-function room(n) {
-  if (at + n <= buf.length)
-    return;
-  let size = buf.length * 2;
-  while (size < at + n)
-    size *= 2;
-  const grown = new Uint8Array(size);
-  grown.set(buf.subarray(0, at));
-  buf = grown;
-  view = new DataView(buf.buffer);
-}
-function u8(n) {
-  room(1);
-  buf[at++] = n;
-}
-function u16(n) {
-  room(2);
-  view.setUint16(at, n, true);
-  at += 2;
-}
-function u32(n) {
-  if (!(n >= 0 && n <= 4294967295))
-    throw new Error(`gpuijs: ${n} doesn't fit the wire's u32`);
-  room(4);
-  view.setUint32(at, n, true);
-  at += 4;
-}
-function str(s) {
-  room(4 + s.length * 3);
-  const start = at + 4;
-  let i = 0;
-  for (;i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c > 127)
-      break;
-    buf[start + i] = c;
-  }
-  const written = i < s.length ? i + text.encodeInto(s.slice(i), buf.subarray(start + i)).written : i;
-  view.setUint32(at, written, true);
-  at = start + written;
-}
-function props(p) {
-  let mask = 0;
-  if (p.class)
-    mask |= CLASS;
-  if (p.id != null)
-    mask |= ID;
-  if (p.style != null)
-    mask |= STYLE;
-  if (p.events?.length)
-    mask |= EVENTS2;
-  const attrs = p.attrs && Object.entries(p.attrs);
-  if (attrs?.length)
-    mask |= ATTRS2;
-  if (p.value != null)
-    mask |= VALUE;
-  if (p.placeholder != null)
-    mask |= PLACEHOLDER;
-  if (p.disabled)
-    mask |= DISABLED;
-  if (p.src != null)
-    mask |= SRC;
-  if (p.seq != null)
-    mask |= SEQ;
-  if (p.measure)
-    mask |= MEASURE;
-  if (p.modal)
-    mask |= MODAL;
-  u16(mask);
-  if (p.class)
-    str(p.class);
-  if (p.id != null)
-    str(p.id);
-  if (p.style != null)
-    str(p.style);
-  if (p.events?.length) {
-    u8(p.events.length);
-    for (const e of p.events)
-      str(e);
-  }
-  if (attrs?.length) {
-    u16(attrs.length);
-    for (const [k, v] of attrs) {
-      str(k);
-      str(v);
-    }
-  }
-  if (p.value != null)
-    str(p.value);
-  if (p.placeholder != null)
-    str(p.placeholder);
-  if (p.src != null)
-    str(p.src);
-  if (p.seq != null)
-    u32(p.seq);
-}
-function maybe(id) {
-  u8(id == null ? 0 : 1);
-  if (id != null)
-    u32(id);
-}
-function edge(code, [parent, child]) {
-  u8(code);
-  u32(parent);
-  u32(child);
-}
-function encodeCommit(ops, head = 0) {
-  at = 0;
-  room(head);
-  at = head;
-  u32(ops.length);
-  for (const op of ops) {
-    if ("el" in op) {
-      u8(OPS.el);
-      const [id, tag, attributes] = op.el;
-      u32(id);
-      str(tag);
-      props(attributes);
-    } else if ("set" in op) {
-      u8(OPS.set);
-      u32(op.set[0]);
-      props(op.set[1]);
-    } else if ("txt" in op || "settext" in op) {
-      const [id, value] = "txt" in op ? op.txt : op.settext;
-      u8("txt" in op ? OPS.txt : OPS.settext);
-      u32(id);
-      str(value);
-    } else if ("insert" in op || "scroll" in op) {
-      const [first, second, third] = "insert" in op ? op.insert : op.scroll;
-      u8("insert" in op ? OPS.insert : OPS.scroll);
-      u32(first);
-      u32(second);
-      u32(third);
-    } else if ("focus" in op) {
-      u8(OPS.focus);
-      maybe(op.focus);
-    } else if ("hover" in op) {
-      u8(OPS.hover);
-      maybe(op.hover);
-    } else if ("append" in op) {
-      edge(OPS.append, op.append);
-    } else if ("remove" in op) {
-      edge(OPS.remove, op.remove);
-    } else if ("detach" in op) {
-      edge(OPS.detach, op.detach);
-    } else {
-      throw new Error(`gpuijs: no wire code for op ${Object.keys(op)[0]}`);
-    }
-  }
-  return buf.subarray(0, at);
-}
-
-// src/protocol/transport.ts
-var answers = null;
-function connect(onMessage) {
-  const path = process.env.GPUIJS_SOCKET;
-  if (!path)
-    throw new Error("gpuijs: GPUIJS_SOCKET is not set; launch this bundle through the gpuijs host");
-  const socket = net.connect(path);
-  socket.setEncoding("utf8");
-  let buf = "";
-  socket.on("data", (chunk) => {
-    buf += chunk;
-    let i;
-    while ((i = buf.indexOf(`
-`)) >= 0) {
-      const line = buf.slice(0, i);
-      buf = buf.slice(i + 1);
-      if (line)
-        onMessage(JSON.parse(line));
-    }
-  });
-  socket.on("close", () => process.exit(0));
-  socket.on("error", (err) => {
-    console.error("[gpuijs] socket error:", err);
-    process.exit(1);
-  });
-  const out = openSync(pipePath("GPUIJS_IN"), "w");
-  return (msg) => {
-    const bytes = frame(msg);
-    for (let at = 0;at < bytes.length; )
-      at += writeSync(out, bytes, at);
-  };
-}
-function frame(msg) {
-  const bytes = msg.t === "commit" ? encodeCommit(msg.ops, HEAD) : msg.t === "pixels" ? pixels(msg) : json(msg);
-  bytes[0] = msg.t === "commit" ? 1 : msg.t === "pixels" ? 2 : 0;
-  const head = new DataView(bytes.buffer, bytes.byteOffset);
-  head.setUint32(1, bytes.length - HEAD, true);
-  head.setUint32(5, msg.window ?? 1, true);
-  return bytes;
-}
-var HEAD = 9;
-function json(msg) {
-  const body = Buffer.from(JSON.stringify(msg));
-  const frame = Buffer.allocUnsafe(HEAD + body.length);
-  body.copy(frame, HEAD);
-  return frame;
-}
-function pixels({ id, width, height, data }) {
-  const frame = Buffer.allocUnsafe(HEAD + 12 + data.length);
-  frame.writeUInt32LE(id, HEAD);
-  frame.writeUInt32LE(width, HEAD + 4);
-  frame.writeUInt32LE(height, HEAD + 8);
-  frame.set(data, HEAD + 12);
-  return frame;
-}
-function pipePath(name) {
-  const path = process.env[name];
-  if (!path)
-    throw new Error(`gpuijs: ${name} is not set; launch this bundle through the gpuijs host`);
-  return path;
-}
-function waitForHost() {
-  answers ??= openSync(pipePath("GPUIJS_SYNC"), "r");
-  const chunks = [];
-  const chunk = Buffer.alloc(64 * 1024);
-  for (;; ) {
-    const n = readSync(answers, chunk, 0, chunk.length, null);
-    const end = chunk.subarray(0, n).indexOf(10);
-    chunks.push(Buffer.from(chunk.subarray(0, end < 0 ? n : end)));
-    if (end >= 0 || n === 0)
-      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  }
 }
 
 // src/dom/child-list.ts
@@ -21525,6 +20742,298 @@ function reflectReactAttributes(inst, type) {
         set: (value) => setReflectedSpan(inst, prop, value)
       });
     }
+}
+
+// src/dom/text.ts
+var metrics = null;
+function setMetrics(m) {
+  metrics = m;
+}
+function measureText(text, { fontSize, fontWeight, letterSpacing } = {}) {
+  const px = parseFloat(String(fontSize)) || 16;
+  const bold = fontWeight === "bold" || Number(fontWeight) >= 600;
+  const table = bold ? metrics?.bold : metrics?.regular;
+  let ems = 0;
+  let count = 0;
+  for (const ch of String(text ?? "")) {
+    ems += table?.[(ch.codePointAt(0) ?? 0) - 32] ?? 0.55;
+    count++;
+  }
+  return { width: ems * px + count * (parseFloat(String(letterSpacing)) || 0), height: Math.round(px * 1.2) };
+}
+
+// src/env/svg-geometry.ts
+var IDENTITY = [1, 0, 0, 1, 0, 0];
+function multiply([a, b, c, d, e, f], [A, B, C, D, E, F]) {
+  return [a * A + c * B, b * A + d * B, a * C + c * D, b * C + d * D, a * E + c * F + e, b * E + d * F + f];
+}
+function apply([a, b, c, d, e, f], x, y) {
+  return [a * x + c * y + e, b * x + d * y + f];
+}
+function invert([a, b, c, d, e, f]) {
+  const det = a * d - b * c || 1;
+  return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
+}
+function parseTransform(text) {
+  let m = IDENTITY;
+  for (const [, fn, args] of String(text ?? "").matchAll(/(\w+)\s*\(([^)]*)\)/g)) {
+    const v = args.split(/[\s,]+/).filter(Boolean).map(Number);
+    const rad = (v[0] ?? 0) * Math.PI / 180;
+    const steps = {
+      matrix: () => [v[0], v[1], v[2], v[3], v[4], v[5]],
+      translate: () => [1, 0, 0, 1, v[0] ?? 0, v[1] ?? 0],
+      scale: () => [v[0] ?? 1, 0, 0, v[1] ?? v[0] ?? 1, 0, 0],
+      rotate: () => {
+        const [cx = 0, cy = 0] = v.slice(1);
+        const r = [Math.cos(rad), Math.sin(rad), -Math.sin(rad), Math.cos(rad), 0, 0];
+        return multiply(multiply([1, 0, 0, 1, cx, cy], r), [1, 0, 0, 1, -cx, -cy]);
+      },
+      skewX: () => [1, 0, Math.tan(rad), 1, 0, 0],
+      skewY: () => [1, Math.tan(rad), 0, 1, 0, 0]
+    };
+    const step = steps[fn];
+    if (step)
+      m = multiply(m, step());
+  }
+  return m;
+}
+function pathPolylines(d) {
+  const lines = [];
+  let line;
+  let [x, y, sx, sy] = [0, 0, 0, 0];
+  let [cx, cy] = [0, 0];
+  let prev = "";
+  const to = (px, py) => {
+    line.push([px, py]);
+    [x, y] = [px, py];
+  };
+  const curve = (pts) => {
+    for (let i = 1;i <= 12; i++) {
+      let p = pts;
+      const t = i / 12;
+      while (p.length > 1)
+        p = p.slice(1).map((q, j) => [p[j][0] + (q[0] - p[j][0]) * t, p[j][1] + (q[1] - p[j][1]) * t]);
+      to(...p[0]);
+    }
+  };
+  const tokens = String(d ?? "").match(/[a-zA-Z]|-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) ?? [];
+  let i = 0;
+  let cmd = "";
+  const num = () => Number(tokens[i++]);
+  while (i < tokens.length) {
+    if (/[a-zA-Z]/.test(tokens[i]))
+      cmd = tokens[i++];
+    const rel = cmd === cmd.toLowerCase();
+    const [ox, oy] = rel ? [x, y] : [0, 0];
+    switch (cmd.toUpperCase()) {
+      case "M":
+        line = [];
+        lines.push(line);
+        to(ox + num(), oy + num());
+        [sx, sy] = [x, y];
+        cmd = rel ? "l" : "L";
+        break;
+      case "L":
+        to(ox + num(), oy + num());
+        break;
+      case "H":
+        to(ox + num(), y);
+        break;
+      case "V":
+        to(x, oy + num());
+        break;
+      case "C": {
+        const p = [ox + num(), oy + num(), ox + num(), oy + num(), ox + num(), oy + num()];
+        [cx, cy] = [p[2], p[3]];
+        curve([[x, y], [p[0], p[1]], [p[2], p[3]], [p[4], p[5]]]);
+        break;
+      }
+      case "S": {
+        const [rx, ry] = /[CS]/i.test(prev) ? [2 * x - cx, 2 * y - cy] : [x, y];
+        const p = [ox + num(), oy + num(), ox + num(), oy + num()];
+        [cx, cy] = [p[0], p[1]];
+        curve([[x, y], [rx, ry], [p[0], p[1]], [p[2], p[3]]]);
+        break;
+      }
+      case "Q": {
+        const p = [ox + num(), oy + num(), ox + num(), oy + num()];
+        [cx, cy] = [p[0], p[1]];
+        curve([[x, y], [p[0], p[1]], [p[2], p[3]]]);
+        break;
+      }
+      case "T": {
+        [cx, cy] = /[QT]/i.test(prev) ? [2 * x - cx, 2 * y - cy] : [x, y];
+        curve([[x, y], [cx, cy], [ox + num(), oy + num()]]);
+        break;
+      }
+      case "A": {
+        const [rx, ry, rot, large, sweep] = [num(), num(), num(), num(), num()];
+        arc(x, y, rx, ry, rot, large, sweep, ox + num(), oy + num()).forEach((p) => to(...p));
+        break;
+      }
+      case "Z":
+        to(sx, sy);
+        break;
+      default:
+        i++;
+    }
+    prev = cmd;
+  }
+  return lines;
+}
+function arc(x1, y1, rx, ry, deg, large, sweep, x2, y2) {
+  if (!rx || !ry)
+    return [[x2, y2]];
+  const phi = deg * Math.PI / 180;
+  const [cos, sin] = [Math.cos(phi), Math.sin(phi)];
+  const dx = (x1 - x2) / 2;
+  const dy = (y1 - y2) / 2;
+  const x = cos * dx + sin * dy;
+  const y = -sin * dx + cos * dy;
+  [rx, ry] = [Math.abs(rx), Math.abs(ry)];
+  const fit = x * x / (rx * rx) + y * y / (ry * ry);
+  if (fit > 1)
+    [rx, ry] = [rx * Math.sqrt(fit), ry * Math.sqrt(fit)];
+  const num = rx * rx * ry * ry - rx * rx * y * y - ry * ry * x * x;
+  const k = (large === sweep ? -1 : 1) * Math.sqrt(Math.max(0, num / (rx * rx * y * y + ry * ry * x * x)));
+  const [ccx, ccy] = [k * rx * y / ry, -k * ry * x / rx];
+  const [cx, cy] = [cos * ccx - sin * ccy + (x1 + x2) / 2, sin * ccx + cos * ccy + (y1 + y2) / 2];
+  const angle = (ux, uy, vx, vy) => Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+  const start = angle(1, 0, (x - ccx) / rx, (y - ccy) / ry);
+  let delta = angle((x - ccx) / rx, (y - ccy) / ry, (-x - ccx) / rx, (-y - ccy) / ry);
+  if (!sweep && delta > 0)
+    delta -= 2 * Math.PI;
+  if (sweep && delta < 0)
+    delta += 2 * Math.PI;
+  const steps = Math.max(4, Math.ceil(Math.abs(delta) / (Math.PI / 16)));
+  return Array.from({ length: steps }, (_, i) => {
+    const t = start + delta * (i + 1) / steps;
+    const [px, py] = [rx * Math.cos(t), ry * Math.sin(t)];
+    return [cos * px - sin * py + cx, sin * px + cos * py + cy];
+  });
+}
+var attr = (n, k) => parseFloat(String(n.props?.[k])) || 0;
+var elements = (n) => (n.kids ?? []).filter((k) => k.tag);
+var ownTransform = (n) => parseTransform(n.props?.transform);
+function boundsOf(points) {
+  if (!points.length)
+    return null;
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+var corners = ({ x, y, width, height }) => [[x, y], [x + width, y], [x, y + height], [x + width, y + height]];
+function bbox(n) {
+  switch (n.tag) {
+    case "text":
+    case "tspan": {
+      const font = { fontSize: n.props["font-size"] ?? n.styleWrites?.fontSize, fontWeight: n.props["font-weight"] ?? n.styleWrites?.fontWeight };
+      const { width, height } = measureText(n.textContent, font);
+      const anchor = n.props["text-anchor"];
+      const x = attr(n, "x") - (anchor === "middle" ? width / 2 : anchor === "end" ? width : 0);
+      return { x, y: attr(n, "y") - height * 0.8, width, height };
+    }
+    case "rect":
+    case "image":
+    case "foreignObject":
+      return { x: attr(n, "x"), y: attr(n, "y"), width: attr(n, "width"), height: attr(n, "height") };
+    case "circle":
+      return { x: attr(n, "cx") - attr(n, "r"), y: attr(n, "cy") - attr(n, "r"), width: 2 * attr(n, "r"), height: 2 * attr(n, "r") };
+    case "ellipse":
+      return { x: attr(n, "cx") - attr(n, "rx"), y: attr(n, "cy") - attr(n, "ry"), width: 2 * attr(n, "rx"), height: 2 * attr(n, "ry") };
+    case "line": {
+      const x1 = attr(n, "x1");
+      const y1 = attr(n, "y1");
+      const x2 = attr(n, "x2");
+      const y2 = attr(n, "y2");
+      return { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
+    }
+    case "path":
+      return boundsOf(pathPolylines(n.props.d).flat()) ?? { x: 0, y: 0, width: 0, height: 0 };
+    case "polygon":
+    case "polyline":
+      return boundsOf(points(n)) ?? { x: 0, y: 0, width: 0, height: 0 };
+    case "svg":
+      if (n.props.width && !String(n.props.width).endsWith("%"))
+        return { x: attr(n, "x"), y: attr(n, "y"), width: attr(n, "width"), height: attr(n, "height") };
+  }
+  const pts = elements(n).flatMap((k) => {
+    const b = bbox(k);
+    return b.width || b.height ? corners(b).map(([x, y]) => apply(ownTransform(k), x, y)) : [];
+  });
+  return boundsOf(pts) ?? { x: 0, y: 0, width: 0, height: 0 };
+}
+var points = (n) => {
+  const v = String(n.props.points ?? "").split(/[\s,]+/).filter(Boolean).map(Number);
+  return Array.from({ length: v.length >> 1 }, (_, i) => [v[2 * i], v[2 * i + 1]]);
+};
+function toRoot(n) {
+  let m = IDENTITY;
+  for (let e = n;e?.tag && e.tag !== "svg"; e = e.parent)
+    m = multiply(ownTransform(e), m);
+  return m;
+}
+function rootBox(n) {
+  return boundsOf(corners(bbox(n)).map(([x, y]) => apply(toRoot(n), x, y)));
+}
+function insidePolylines(lines, x, y) {
+  let inside = false;
+  for (const pts of lines) {
+    for (let i = 0, j = pts.length - 1;i < pts.length; j = i++) {
+      const [xi, yi] = pts[i];
+      const [xj, yj] = pts[j];
+      if (yi > y !== yj > y && x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+        inside = !inside;
+    }
+  }
+  return inside;
+}
+function contains(n, x, y) {
+  switch (n.tag) {
+    case "path":
+      return insidePolylines(pathPolylines(n.props.d), x, y);
+    case "polygon":
+      return insidePolylines([points(n)], x, y);
+    case "circle":
+    case "ellipse": {
+      const [rx, ry] = n.tag === "circle" ? [attr(n, "r"), attr(n, "r")] : [attr(n, "rx"), attr(n, "ry")];
+      return rx > 0 && ry > 0 && ((x - attr(n, "cx")) / rx) ** 2 + ((y - attr(n, "cy")) / ry) ** 2 <= 1;
+    }
+    case "rect":
+    case "image":
+    case "foreignObject":
+    case "text":
+    case "tspan": {
+      const b = bbox(n);
+      return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height;
+    }
+    default:
+      return false;
+  }
+}
+var passive = (n) => n.props?.["pointer-events"] === "none" || n.styleWrites?.pointerEvents === "none" || n.props?.visibility === "hidden";
+function hitTest(svg, x, y) {
+  const visit = (n, px, py) => {
+    if (passive(n) || n.props?.display === "none")
+      return null;
+    const [lx, ly] = apply(invert(ownTransform(n)), px, py);
+    const kids = elements(n);
+    for (let i = kids.length - 1;i >= 0; i--) {
+      const hit = visit(kids[i], lx, ly);
+      if (hit)
+        return hit;
+    }
+    return contains(n, lx, ly) ? n : null;
+  };
+  const kids = elements(svg);
+  for (let i = kids.length - 1;i >= 0; i--) {
+    const hit = visit(kids[i], x, y);
+    if (hit)
+      return hit;
+  }
+  return null;
 }
 
 // src/dom/markup.ts
@@ -22630,57 +22139,262 @@ function viewBoxScale(svg, rect) {
   return v.length === 4 && v[2] > 0 && rect.width ? [rect.width / v[2], v[0], v[1]] : [1, 0, 0];
 }
 
-// src/dom/renderer.ts
-var HOST_COMPONENT = 5;
-var noop4 = () => {};
-var PRESSES = new Set(["mousedown", "mouseup", "click"]);
-var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
-var FIELDS = new Set(["input", "textarea", "select"]);
-var LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
-var pressButtons = { pointerdown: 1, mousedown: 1, pointerup: 0, mouseup: 0 };
-var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "mouseenter", "mouseleave"]);
-function outermostSvg(n) {
-  let svg = null;
-  for (let e = n;e?.tag; e = e.parent)
-    if (e.tag === "svg")
-      svg = e;
-  return svg;
+// src/protocol/transport.ts
+import net from "net";
+import { openSync, readSync, writeSync } from "fs";
+
+// src/protocol/wire.ts
+var OPS = { el: 1, txt: 2, set: 3, settext: 4, append: 5, insert: 6, remove: 7, detach: 8, focus: 9, hover: 10, scroll: 11 };
+var CLASS = 1 << 0;
+var ID = 1 << 1;
+var STYLE = 1 << 2;
+var EVENTS2 = 1 << 3;
+var ATTRS2 = 1 << 4;
+var VALUE = 1 << 5;
+var PLACEHOLDER = 1 << 6;
+var DISABLED = 1 << 7;
+var SRC = 1 << 8;
+var SEQ = 1 << 9;
+var MEASURE = 1 << 10;
+var MODAL = 1 << 11;
+var text = new TextEncoder;
+var buf = new Uint8Array(1 << 16);
+var view = new DataView(buf.buffer);
+var at = 0;
+function room(n) {
+  if (at + n <= buf.length)
+    return;
+  let size = buf.length * 2;
+  while (size < at + n)
+    size *= 2;
+  const grown = new Uint8Array(size);
+  grown.set(buf.subarray(0, at));
+  buf = grown;
+  view = new DataView(buf.buffer);
 }
-function sizeOf(bytes) {
-  const size = imageSize(bytes);
-  if (size)
-    return size;
-  try {
-    const { width, height } = decodeImage(bytes);
-    return width ? { width, height } : null;
-  } catch {
-    return null;
+function u8(n) {
+  room(1);
+  buf[at++] = n;
+}
+function u16(n) {
+  room(2);
+  view.setUint16(at, n, true);
+  at += 2;
+}
+function u32(n) {
+  if (!(n >= 0 && n <= 4294967295))
+    throw new Error(`gpuijs: ${n} doesn't fit the wire's u32`);
+  room(4);
+  view.setUint32(at, n, true);
+  at += 4;
+}
+function str(s) {
+  room(4 + s.length * 3);
+  const start = at + 4;
+  let i = 0;
+  for (;i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c > 127)
+      break;
+    buf[start + i] = c;
+  }
+  const written = i < s.length ? i + text.encodeInto(s.slice(i), buf.subarray(start + i)).written : i;
+  view.setUint32(at, written, true);
+  at = start + written;
+}
+function props(p) {
+  let mask = 0;
+  if (p.class)
+    mask |= CLASS;
+  if (p.id != null)
+    mask |= ID;
+  if (p.style != null)
+    mask |= STYLE;
+  if (p.events?.length)
+    mask |= EVENTS2;
+  const attrs = p.attrs && Object.entries(p.attrs);
+  if (attrs?.length)
+    mask |= ATTRS2;
+  if (p.value != null)
+    mask |= VALUE;
+  if (p.placeholder != null)
+    mask |= PLACEHOLDER;
+  if (p.disabled)
+    mask |= DISABLED;
+  if (p.src != null)
+    mask |= SRC;
+  if (p.seq != null)
+    mask |= SEQ;
+  if (p.measure)
+    mask |= MEASURE;
+  if (p.modal)
+    mask |= MODAL;
+  u16(mask);
+  if (p.class)
+    str(p.class);
+  if (p.id != null)
+    str(p.id);
+  if (p.style != null)
+    str(p.style);
+  if (p.events?.length) {
+    u8(p.events.length);
+    for (const e of p.events)
+      str(e);
+  }
+  if (attrs?.length) {
+    u16(attrs.length);
+    for (const [k, v] of attrs) {
+      str(k);
+      str(v);
+    }
+  }
+  if (p.value != null)
+    str(p.value);
+  if (p.placeholder != null)
+    str(p.placeholder);
+  if (p.src != null)
+    str(p.src);
+  if (p.seq != null)
+    u32(p.seq);
+}
+function maybe(id) {
+  u8(id == null ? 0 : 1);
+  if (id != null)
+    u32(id);
+}
+function edge(code, [parent, child]) {
+  u8(code);
+  u32(parent);
+  u32(child);
+}
+function encodeCommit(ops, head = 0) {
+  at = 0;
+  room(head);
+  at = head;
+  u32(ops.length);
+  for (const op of ops) {
+    if ("el" in op) {
+      u8(OPS.el);
+      const [id, tag, attributes] = op.el;
+      u32(id);
+      str(tag);
+      props(attributes);
+    } else if ("set" in op) {
+      u8(OPS.set);
+      u32(op.set[0]);
+      props(op.set[1]);
+    } else if ("txt" in op || "settext" in op) {
+      const [id, value] = "txt" in op ? op.txt : op.settext;
+      u8("txt" in op ? OPS.txt : OPS.settext);
+      u32(id);
+      str(value);
+    } else if ("insert" in op || "scroll" in op) {
+      const [first, second, third] = "insert" in op ? op.insert : op.scroll;
+      u8("insert" in op ? OPS.insert : OPS.scroll);
+      u32(first);
+      u32(second);
+      u32(third);
+    } else if ("focus" in op) {
+      u8(OPS.focus);
+      maybe(op.focus);
+    } else if ("hover" in op) {
+      u8(OPS.hover);
+      maybe(op.hover);
+    } else if ("append" in op) {
+      edge(OPS.append, op.append);
+    } else if ("remove" in op) {
+      edge(OPS.remove, op.remove);
+    } else if ("detach" in op) {
+      edge(OPS.detach, op.detach);
+    } else {
+      throw new Error(`gpuijs: no wire code for op ${Object.keys(op)[0]}`);
+    }
+  }
+  return buf.subarray(0, at);
+}
+
+// src/protocol/transport.ts
+var answers = null;
+function connect(onMessage) {
+  const path = process.env.GPUIJS_SOCKET;
+  if (!path)
+    throw new Error("gpuijs: GPUIJS_SOCKET is not set; launch this bundle through the gpuijs host");
+  const socket = net.connect(path);
+  socket.setEncoding("utf8");
+  let buf = "";
+  socket.on("data", (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf(`
+`)) >= 0) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (line)
+        onMessage(JSON.parse(line));
+    }
+  });
+  socket.on("close", () => process.exit(0));
+  socket.on("error", (err) => {
+    console.error("[gpuijs] socket error:", err);
+    process.exit(1);
+  });
+  const out = openSync(pipePath("GPUIJS_IN"), "w");
+  return (msg) => {
+    const bytes = frame(msg);
+    for (let at = 0;at < bytes.length; )
+      at += writeSync(out, bytes, at);
+  };
+}
+function frame(msg) {
+  const bytes = msg.t === "commit" ? encodeCommit(msg.ops, HEAD) : msg.t === "pixels" ? pixels(msg) : json(msg);
+  bytes[0] = msg.t === "commit" ? 1 : msg.t === "pixels" ? 2 : 0;
+  const head = new DataView(bytes.buffer, bytes.byteOffset);
+  head.setUint32(1, bytes.length - HEAD, true);
+  head.setUint32(5, msg.window ?? 1, true);
+  return bytes;
+}
+var HEAD = 9;
+function json(msg) {
+  const body = Buffer.from(JSON.stringify(msg));
+  const frame = Buffer.allocUnsafe(HEAD + body.length);
+  body.copy(frame, HEAD);
+  return frame;
+}
+function pixels({ id, width, height, data }) {
+  const frame = Buffer.allocUnsafe(HEAD + 12 + data.length);
+  frame.writeUInt32LE(id, HEAD);
+  frame.writeUInt32LE(width, HEAD + 4);
+  frame.writeUInt32LE(height, HEAD + 8);
+  frame.set(data, HEAD + 12);
+  return frame;
+}
+function pipePath(name) {
+  const path = process.env[name];
+  if (!path)
+    throw new Error(`gpuijs: ${name} is not set; launch this bundle through the gpuijs host`);
+  return path;
+}
+function waitForHost() {
+  answers ??= openSync(pipePath("GPUIJS_SYNC"), "r");
+  const chunks = [];
+  const chunk = Buffer.alloc(64 * 1024);
+  for (;; ) {
+    const n = readSync(answers, chunk, 0, chunk.length, null);
+    const end = chunk.subarray(0, n).indexOf(10);
+    chunks.push(Buffer.from(chunk.subarray(0, end < 0 ? n : end)));
+    if (end >= 0 || n === 0)
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   }
 }
-function createRenderer(send, sheets) {
-  let nextId = 2;
+
+// src/dom/renderer-commits.ts
+function createRendererCommits({ send, instances, wire, syncEditing, dispatch, flushSheets }) {
   let ops = [];
-  let priority = import_constants2.NoEventPriority;
   let hostClosed = false;
-  let focused = null;
-  let buttons = 0;
-  let captured = null;
-  const downKeys = new Set;
-  const instances = new Map;
-  const { ownerForm, addControlApi, addFormApi, formControls, validateForm } = createForms({
-    instances,
-    fireInvalid: (control) => {
-      const event = domEvent("invalid", control, {}, false);
-      fire(control, "invalid", {}, event.defaultPrevented);
-    },
-    dispatchSubmit,
-    dispatchReset,
-    resetFormControls
-  });
   const restyled = new Set;
   const painted = new Set;
   let flushQueued = false;
-  const later = () => {
+  function later() {
     if (flushQueued)
       return;
     flushQueued = true;
@@ -22688,206 +22402,8 @@ function createRenderer(send, sheets) {
       flushQueued = false;
       flushStyleWrites();
     });
-  };
-  const dom = {
-    stylesPending: () => restyled.size > 0,
-    paint(n) {
-      if (!painted.size)
-        queueMicrotask(sendPixels);
-      painted.add(n);
-    },
-    media(n, op, value = 0) {
-      flush();
-      if (n.hid != null)
-        send({ t: "media", id: n.hid, op, value });
-    },
-    toggled(n) {
-      if (n.wasOpen == null) {
-        n.wasOpen = !n.open;
-        setTimeout(() => {
-          const [oldState, newState] = [n.wasOpen, n.open].map((o) => o ? "open" : "closed");
-          n.wasOpen = null;
-          if (oldState === newState)
-            return;
-          fire(n, "toggle");
-          propagate(Object.assign(new Event("toggle"), { oldState, newState }), n);
-        });
-      }
-      const name = n.getAttribute("name");
-      if (n.open && name) {
-        for (const o of instances.values())
-          if (o !== n && o.tag === "details" && o.open && o.getAttribute("name") === name)
-            o.open = false;
-      }
-    },
-    dialogOpened(n) {
-      n.restoreFocus = focused;
-      const inside = subtree(n).slice(1);
-      const focusable = (k) => INTERACTIVE.has(k.tag ?? "") && !on(k.props.disabled) || k.tabIndex >= 0;
-      (inside.find((k) => k.props.autoFocus || k.hasAttribute("autofocus")) ?? inside.find(focusable) ?? n).focus();
-    },
-    dialogClosed(n) {
-      const back = n.restoreFocus;
-      n.restoreFocus = null;
-      if (back && instances.has(back.hid))
-        back.focus();
-      setTimeout(() => dom.dialogEvent(n, "close"));
-    },
-    dialogEvent(n, type) {
-      const event = new Event(type, { cancelable: type === "cancel" });
-      const react = fire(n, type);
-      propagate(event, n);
-      return !react.defaultPrevented && !event.defaultPrevented;
-    },
-    decodeImage(n) {
-      const bytes = imageBytes(n.props.src);
-      if (!bytes)
-        return;
-      try {
-        n._image = decodeImage(bytes);
-      } catch {
-        n._image = null;
-      }
-    },
-    probeImage(n) {
-      const bytes = imageBytes(n.props.src);
-      if (bytes)
-        n._size = sizeOf(bytes);
-    },
-    loadImage(n) {
-      const src = String(n.props.src ?? "");
-      if (n.loading?.src === src)
-        return n.loading.done;
-      const file = isRemote(src) ? fetchAsset(src) : Promise.resolve(assetPath(src));
-      const bytes = src.startsWith("data:") ? Promise.resolve(dataBytes(src)) : file.then((f) => f ? readFile(f) : Promise.reject());
-      const done = bytes.then(async (b) => {
-        const size = b ? sizeOf(b) : null;
-        if (b && size && !n.parent)
-          n._image = await skia().loadImage(b);
-        return size;
-      }).then((size) => (n._size = size, size ? "load" : "error"), () => (n._size = null, "error")).then((type) => {
-        if (String(n.props.src ?? "") !== src)
-          return;
-        fire(n, type);
-        propagate(new Event(type), n);
-        if (type === "error")
-          throw new DOMException(`The image at ${src} can't be decoded.`, "EncodingError");
-      });
-      n.loading = { src, done };
-      return done;
-    },
-    mediaEvent(n, msg) {
-      if (!n.media)
-        return;
-      for (const type of mediaUpdate(n.media, msg)) {
-        fire(n, type);
-        propagate(new Event(type), n);
-      }
-    },
-    insert(parent, child, before) {
-      child = dom.adopt(child);
-      before?.parent === parent ? insert(parent, child, before) : append(parent, child);
-      if (child.tag === "svg" && !outermostSvg(parent)) {
-        child.measured = true;
-        for (let n = parent;n?.tag; n = n.parent) {
-          n.drawing = true;
-          restyled.add(n);
-        }
-      }
-      const svg = outermostSvg(child);
-      if (svg)
-        restyled.add(svg);
-      later();
-    },
-    remove(parent, child) {
-      detach(child);
-      child.parent = null;
-      if (owned(parent) && live(parent) && live(child))
-        ops.push({ detach: [parent.hid, child.hid] });
-      later();
-    },
-    touch(n) {
-      restyled.add(n);
-      later();
-    },
-    scroll(n, [x, y]) {
-      if (!live(n))
-        return;
-      ops.push({ scroll: [n.hid, x, y] });
-      later();
-    },
-    setSelection(n, start, end, backward) {
-      if (!live(n))
-        return;
-      flushStyleWrites();
-      send({ t: "setselection", id: n.hid, start, end, backward: Boolean(backward) });
-    },
-    setText(n, text) {
-      const old = n.text ?? "";
-      n.text = text;
-      editing.textChanged(n, old);
-      if (live(n))
-        ops.push({ settext: [n.hid, text] });
-      later();
-    },
-    createElement(tag, svg = false) {
-      const type = svg ? tag : tag.toLowerCase();
-      const inst = node({ hid: nextId++, tag: type, props: {}, fiber: null, parent: null, seq: 0, imperative: true, svg });
-      reflectLibraryAttributes(inst, type);
-      if (["button", "input", "select", "textarea"].includes(type))
-        addControlApi(inst);
-      if (type === "form") {
-        inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
-        inst.fireDelegatedSubmit = (event) => delegatedSubmit(inst, event);
-        addFormApi(inst);
-      }
-      instances.set(inst.hid, inst);
-      inst.wired = wire(inst);
-      ops.push({ el: [inst.hid, type, inst.wired] });
-      later();
-      return inst;
-    },
-    createText(text) {
-      const inst = Object.assign(Object.create(TextNode), { dom, hid: nextId++, text: String(text), parent: null });
-      instances.set(inst.hid, inst);
-      ops.push({ txt: [inst.hid, inst.text] });
-      later();
-      return inst;
-    },
-    createComment(data) {
-      return Object.assign(Object.create(CommentNode), { dom, comment: String(data ?? ""), parent: null });
-    },
-    createFragment() {
-      return Object.assign(Object.create(HostNode), { dom, nodeType: 11, type: "#document-fragment", props: {}, kids: [], parent: null, imperative: true });
-    },
-    adopt(child) {
-      return adoptNode(child);
-    },
-    release(n) {
-      unfocusIfInside(n);
-      instances.delete(n.hid);
-    },
-    attributeChanged: (n, name, old) => editing.attributeChanged(n, name, old)
-  };
-  const editing = createEditing({
-    insert: (parent, child, before) => {
-      if (parent)
-        dom.insert(parent, child, before);
-    },
-    remove: (parent, child) => dom.remove(parent, child),
-    setText: (n, text) => dom.setText(n, text),
-    createText: (text) => dom.createText(text),
-    createElement: (tag, svg) => dom.createElement(tag, svg),
-    createFragment: () => dom.createFragment(),
-    root: () => html,
-    instance: (id) => instances.get(id),
-    focused: () => focused,
-    setFocus: (n) => setFocus(n),
-    propagate: (event, target) => propagate(event, target),
-    fire: (target, type) => fire(target, type),
-    send: (msg) => send(msg),
-    later
-  });
+  }
+  const live = (n) => n.hid != null && instances.has(n.hid);
   function markMeasured(node) {
     for (let n = node;n && !n.rect && !n.measured; n = n.parent) {
       n.measured = true;
@@ -22895,120 +22411,14 @@ function createRenderer(send, sheets) {
         emitProps(n);
     }
   }
-  const Shared = Object.create(HostNode, Object.getOwnPropertyDescriptors({
-    dom,
-    dispatchHost: dispatch,
-    relisten() {
-      if (!instances.has(this.hid))
-        return;
-      emitProps(this);
-      const svg = outermostSvg(this);
-      if (svg && svg !== this)
-        emitProps(svg);
-      flush();
-    },
-    measure() {
-      markMeasured(this);
-      flush();
-    },
-    measureNow(children = []) {
-      markMeasured(this);
-      for (const child of children)
-        markMeasured(child);
-      flush();
-      syncLayout(this);
-    },
-    setPointerCapture() {
-      captured = this;
-    },
-    releasePointerCapture() {
-      if (captured === this)
-        captured = null;
-    },
-    hasPointerCapture() {
-      return captured === this;
-    },
-    setFocus,
-    isFocused() {
-      return focused === this;
-    },
-    get style() {
-      return this._style ??= writableStyle(this, () => queueStyleWrite(this));
-    },
-    set style(v) {
-      this._style = v;
-    },
-    get classList() {
-      return this._classList ??= writableClassList(this, () => queueStyleWrite(this));
-    },
-    set classList(v) {
-      this._classList = v;
+  function emitProps(inst) {
+    if (!live(inst))
+      return;
+    const next = wire(inst);
+    if (!sameWire(next, inst.wired)) {
+      inst.wired = next;
+      ops.push({ set: [inst.hid, next] });
     }
-  }));
-  for (const type of Object.keys(WIRE_FOR_DOM)) {
-    Object.defineProperty(Shared, "$$" + type, {
-      get() {
-        return this.delegated?.[type];
-      },
-      set(fn) {
-        (this.delegated ??= {})[type] = fn;
-        this.dom.touch(this);
-      }
-    });
-  }
-  Object.defineProperty(Shared, "$$submit", {
-    get() {
-      return this.delegated?.submit;
-    },
-    set(fn) {
-      (this.delegated ??= {}).submit = fn;
-      this.dom.touch(this);
-    }
-  });
-  const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, img: ImageNode };
-  for (const [type, api] of Object.entries(kinds))
-    kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
-  const node = (fields) => Object.assign(Object.create(kinds[fields.tag] ?? Shared), fields);
-  function adoptNode(root) {
-    if (!root?.dom || root.dom === dom || !root.imperative || root.isConnected)
-      return root;
-    const migrate = (n) => {
-      if (n.dom === dom && instances.has(n.hid))
-        return;
-      n.dom?.release?.(n);
-      if (n.nodeType === 8) {
-        n.dom = dom;
-        return;
-      }
-      if (n.nodeType === 11) {
-        n.dom = dom;
-        for (const k of n.kids ?? [])
-          migrate(k);
-        return;
-      }
-      if (n.nodeType === 3) {
-        n.dom = dom;
-        n.hid = nextId++;
-        instances.set(n.hid, n);
-        ops.push({ txt: [n.hid, n.text ?? ""] });
-        return;
-      }
-      if (n.nodeType !== 1 || n.tag == null)
-        return;
-      Object.setPrototypeOf(n, kinds[n.tag] ?? Shared);
-      n.dom = dom;
-      n.hid = nextId++;
-      instances.set(n.hid, n);
-      n.wired = wire(n);
-      ops.push({ el: [n.hid, n.tag, n.wired] });
-      for (const k of n.kids ?? []) {
-        migrate(k);
-        if (k.hid)
-          ops.push({ append: [n.hid, k.hid] });
-      }
-    };
-    migrate(root);
-    return root;
   }
   function queueStyleWrite(node) {
     if (!restyled.size)
@@ -23026,7 +22436,7 @@ function createRenderer(send, sheets) {
     if (hostClosed || !process.env.GPUIJS_SYNC)
       return;
     const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
-    sheets?.flush();
+    flushSheets();
     flushStyleWrites();
     send({ t: "sync" });
     const { rects } = waitForHost();
@@ -23047,79 +22457,6 @@ ${stack}`);
     for (const [id, rect] of entries)
       dispatch({ type: "resize", id: Number(id), rect, sync: true });
   }
-  const html = node({ hid: 0, tag: "html", props: {}, parent: null, scrolled: [0, 0] });
-  const body = node({ hid: 1, tag: "body", props: {}, parent: html });
-  instances.set(0, html).set(1, body);
-  for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean))
-    body.classList.add(c);
-  const wire = (inst) => wireProps(inst, dom.loadImage);
-  function syncStyle(inst) {
-    if (inst.tag !== "style" || !sheets)
-      return;
-    const { dangerouslySetInnerHTML: html, children } = inst.props;
-    inst.sheet ??= sheets.createStyle();
-    inst.sheet.textContent = html?.__html ?? (typeof children === "string" ? children : "");
-  }
-  function emitProps(inst) {
-    if (!live(inst))
-      return;
-    const next = wire(inst);
-    if (!sameWire(next, inst.wired)) {
-      inst.wired = next;
-      ops.push({ set: [inst.hid, next] });
-    }
-  }
-  const owned = (parent) => parent.hid != null;
-  const live = (n) => n.hid != null && instances.has(n.hid);
-  function detach(child) {
-    if (!child.parent)
-      return;
-    editing.removing(child.parent, child);
-    editChildren(child.parent, "remove", child);
-  }
-  function append(parent, child) {
-    if (child.sheet)
-      sheets?.head.appendChild(child.sheet);
-    detach(child);
-    child.parent = parent;
-    editChildren(parent, "append", child);
-    editing.inserted(parent, child);
-    if (owned(parent) && live(parent) && live(child))
-      ops.push({ append: [parent.hid, child.hid] });
-  }
-  function insert(parent, child, before) {
-    if (child.sheet)
-      sheets?.head.appendChild(child.sheet);
-    detach(child);
-    child.parent = parent;
-    editChildren(parent, "insert", child, before);
-    editing.inserted(parent, child);
-    if (!owned(parent) || !live(parent) || !live(child))
-      return;
-    if (live(before))
-      return void ops.push({ insert: [parent.hid, child.hid, before.hid] });
-    const kin = parent.kids ?? [];
-    const next = kin.slice(kin.indexOf(child) + 1).find(live);
-    ops.push(next ? { insert: [parent.hid, child.hid, next.hid] } : { append: [parent.hid, child.hid] });
-  }
-  function remove(parent, child) {
-    detach(child);
-    child.parent = null;
-    if (!owned(parent) || !live(parent) || !live(child))
-      return;
-    ops.push({ remove: [parent.hid, child.hid] });
-    unfocusIfInside(child);
-    forget(child);
-  }
-  function forget(n) {
-    instances.delete(n.hid);
-    for (const k of n.kids ?? [])
-      forget(k);
-  }
-  function unfocusIfInside(n) {
-    if (focused && (focused === n || subtree(n).includes(focused)))
-      setFocus(null);
-  }
   function sendPixels() {
     flush();
     for (const n of painted) {
@@ -23136,118 +22473,699 @@ ${stack}`);
       send({ t: "commit", ops });
       ops = [];
     }
-    editing.sync();
+    syncEditing();
   }
-  const reconciler = createHostReconciler({
-    append,
-    insert,
-    remove,
+  return {
+    queue: (op) => {
+      ops.push(op);
+    },
     flush,
-    allocateId: () => nextId++,
-    createElement: (fields) => {
-      const { tag: type } = fields;
-      const inst = node(fields);
-      reflectReactAttributes(inst, type);
-      if (["button", "input", "select", "textarea"].includes(type))
-        addControlApi(inst);
-      if (type === "form") {
-        inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
-        inst.fireDelegatedSubmit = (event) => delegatedSubmit(inst, event);
-        addFormApi(inst);
-      }
-      return inst;
-    },
-    register: (inst) => instances.set(inst.hid, inst),
-    unregister: (inst) => instances.delete(inst.hid),
-    queue: (op) => ops.push(op),
-    wire,
-    syncStyle,
+    later,
+    live,
     emitProps,
-    textChanged: editing.textChanged,
-    release: (inst) => {
-      if (inst.sheet)
-        sheets?.head.removeChild(inst.sheet);
-      unfocusIfInside(inst);
+    markMeasured,
+    syncLayout,
+    flushStyleWrites,
+    queueStyleWrite,
+    stylesPending: () => restyled.size > 0,
+    markStyle: (node) => {
+      restyled.add(node);
     },
-    setPriority: (p) => {
-      priority = p;
+    paint(node) {
+      if (!painted.size)
+        queueMicrotask(sendPixels);
+      painted.add(node);
     },
-    getPriority: () => priority
-  });
-  const logError = (err) => console.error(err);
-  const root = reconciler.createContainer(body, import_constants2.ConcurrentRoot, null, false, null, "", logError, logError, logError, noop4, null);
-  const ResizeObserver = makeResizeObserver({ emitProps: (target) => emitProps(target), flush, isLive: (id) => instances.has(id) });
-  function setFocus(node) {
-    if (focused === node)
-      return;
-    const prev = focused;
-    focused = node;
-    const p = priority;
-    priority = import_constants2.DiscreteEventPriority;
-    try {
-      if (prev && instances.has(prev.hid))
-        fire(prev, "blur");
-      if (node)
-        fire(node, "focus");
-    } finally {
-      priority = p;
+    close() {
+      hostClosed = true;
     }
-    editing.focusChanged(node);
-    ops.push({ focus: node?.hid ?? null });
+  };
+}
+
+// src/dom/renderer-defaults.ts
+var LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
+function createRendererDefaults({
+  instances,
+  body,
+  state,
+  domEvents,
+  forms,
+  editKeydown,
+  emitProps,
+  flush
+}) {
+  const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
+  const { formControls, ownerForm, validateForm } = forms;
+  function activate(target, preInput = null) {
+    for (let n = target;n?.tag; n = n.parent) {
+      if (checkable(n)) {
+        if (n === preInput)
+          return postToggle(n);
+        return toggle(n);
+      }
+      if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n) {
+        n.parent.open = !n.parent.open;
+        return flush();
+      }
+      if (n.tag === "label") {
+        const id = n.props.htmlFor;
+        const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
+        if (control && checkable(control)) {
+          const pre = flipCheckable(control);
+          const ev = fire(control, "click");
+          if (pre) {
+            if (ev.defaultPrevented)
+              pre.undo();
+            else
+              postToggle(control);
+          }
+        } else
+          control?.focus();
+        return;
+      }
+      if (INTERACTIVE.has(n.tag ?? ""))
+        return;
+    }
+  }
+  function flipCheckable(input) {
+    const radio = inputTypeOf(input) === "radio";
+    if (on(input.props.disabled) || radio && input.checked)
+      return null;
+    const peers = [];
+    if (radio && input.props.name != null) {
+      for (const n of instances.values())
+        if (n !== input && checkable(n) && n.props.name === input.props.name && n.checked && n.props.checked == null)
+          peers.push(n);
+    }
+    for (const n of peers) {
+      n.checked = false;
+      emitProps(n);
+    }
+    const before = input.checked;
+    input.checked = !before;
+    return {
+      input,
+      undo() {
+        input.checked = before;
+        for (const n of peers) {
+          n.checked = true;
+          emitProps(n);
+        }
+        emitProps(input);
+      }
+    };
+  }
+  function preFlip(target) {
+    for (let n = target;n?.tag; n = n.parent) {
+      if (checkable(n))
+        return flipCheckable(n);
+      if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n)
+        return null;
+      if (n.tag === "label")
+        return null;
+      if (INTERACTIVE.has(n.tag ?? ""))
+        return null;
+    }
+    return null;
+  }
+  function postToggle(input) {
+    fire(input, "change");
+    for (const type of ["input", "change"])
+      domEvent(type, input, {}, true);
+    if (input.props.checked != null)
+      input._restoreChecked = true;
+    emitProps(input);
     flush();
   }
-  let hidden = false;
-  let dark = false;
-  const frameCallbacks = new Map;
-  let nextFrameId = 1;
-  let frameAsked = false;
-  function scheduleFrame() {
-    if (frameAsked || hidden || !frameCallbacks.size)
+  function toggle(input) {
+    if (!flipCheckable(input))
       return;
-    frameAsked = true;
-    send({ t: "frame" });
+    postToggle(input);
   }
-  function runFrame() {
-    frameAsked = false;
-    if (hidden)
+  const suppressedKeys = new Map;
+  function suppressKey(msg) {
+    suppressedKeys.set(msg.key + (msg.shiftKey ? "+shift" : ""), performance.now());
+  }
+  function keyDefault(msg, prevented, copy = "window") {
+    if (copy !== "window" || prevented || msg.key != null && editKeydown({ ...msg, key: msg.key }))
       return;
-    const now = performance.now();
-    const callbacks = [...frameCallbacks.values()];
-    frameCallbacks.clear();
-    for (const callback of callbacks) {
-      try {
-        callback(now);
-      } catch (e) {
-        queueMicrotask(() => {
-          throw e;
-        });
+    const sig0 = msg.key + (msg.shiftKey ? "+shift" : "");
+    if (performance.now() - (suppressedKeys.get(sig0) ?? -1000) < 100)
+      return;
+    if ((msg.key === "Enter" || msg.key === " ") && state.focused && instances.has(state.focused.hid)) {
+      const pressed = state.focused;
+      const activatable = pressed.tag === "summary" || pressed.tag === "button" || msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href"));
+      if (activatable && !on(pressed.props.disabled)) {
+        const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, pressed, msg, bubbles));
+        for (const e of dom)
+          captureOutside(e);
+        const event = fire(pressed, "click", {}, dom.some((e) => e.defaultPrevented));
+        for (const e of dom)
+          bubbleDomEvent(e, pressed);
+        if (!event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) {
+          submitFrom(pressed, { type: "click" });
+          activate(pressed);
+        }
       }
+      return;
+    }
+    if (msg.key !== "Escape" && msg.key !== "Tab")
+      return;
+    if (msg.key === "Escape") {
+      [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose?.();
+    } else {
+      tabNavigate(msg.shiftKey);
     }
   }
-  let settling = false;
-  function settleSoon() {
-    if (settling)
+  function tabNavigate(backward) {
+    const hidden = (n) => {
+      for (let e = n;e?.tag; e = e.parent) {
+        if (e !== n && e.tag === "details" && !e.open) {
+          let inside = false;
+          for (let a = n;a && a !== e; a = a.parent)
+            if (a.tag === "summary" && a.parent === e)
+              inside = true;
+          if (!inside && !(n.tag === "summary" && n.parent === e))
+            return true;
+        }
+        if (e.tag === "dialog" && !e.open)
+          return true;
+        if (on(e.props.hidden) || e.hasAttribute?.("hidden"))
+          return true;
+        if ((e.props.style?.display ?? e.style?.display) === "none")
+          return true;
+      }
+      return false;
+    };
+    const focusable = (n) => n.isConnected && !hidden(n) && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag ?? "") && on(n.props.disabled));
+    const modal = [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal);
+    const order = subtree(modal ?? body).filter((n) => n !== body && focusable(n));
+    order.sort((a, b) => {
+      const [ta, tb] = [a.tabIndex, b.tabIndex].map((t) => t > 0 ? t : Number.MAX_SAFE_INTEGER);
+      return ta - tb;
+    });
+    if (!order.length)
       return;
-    settling = true;
-    setTimeout(() => {
-      settling = false;
-      send({ t: "settled" });
-    }, 0);
+    const at = state.focused ? order.indexOf(state.focused) : -1;
+    const next = backward ? order[(at <= 0 ? order.length : at) - 1] : order[(at + 1) % order.length];
+    next?.focus();
   }
-  let selectionNotice = null;
-  function notifySelection() {
-    selectionNotice ??= setTimeout(() => {
-      selectionNotice = null;
-      globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
-    }, 0);
-  }
-  function setHidden(next) {
-    if (hidden === next)
+  function delegatedSubmit(form, event) {
+    if (globalThis.document?._$DX_DELEGATE?.has("submit"))
       return;
-    hidden = next;
-    globalThis.document?.dispatchEvent?.(new Event("visibilitychange"));
-    scheduleFrame();
+    for (let n = form;n && !event[STOPPED]; n = n.parent) {
+      const fn = n.delegated?.submit;
+      if (!fn)
+        continue;
+      setEventPhase(event, n, 3);
+      typeof fn === "function" ? fn.call(n, event) : fn.handleEvent?.(event);
+    }
+    setEventPhase(event, null, 0);
   }
+  function dispatchSubmit(form) {
+    const domSubmitted = domEvent("submit", form, {}, true);
+    delegatedSubmit(form, domSubmitted);
+    return fire(form, "submit", {}, domSubmitted.defaultPrevented);
+  }
+  function dispatchReset(form) {
+    const domReset = domEvent("reset", form, {}, true);
+    return fire(form, "reset", {}, domReset.defaultPrevented);
+  }
+  function resetFormControls(form) {
+    for (const c of formControls(form)) {
+      if (c.tag === "button")
+        continue;
+      if (c.tag === "select") {
+        const options = [];
+        const walk = (n) => {
+          for (const k of n.kids ?? [])
+            k.tag === "option" ? options.push(k) : walk(k);
+        };
+        walk(c);
+        const chosen = options.find((o) => o.props?.defaultSelected ?? o.props?.selected) ?? options[0];
+        c.value = chosen ? String(chosen.props?.value ?? chosen.getAttribute?.("value") ?? (chosen.kids ?? []).map((k) => k.text ?? "").join("")) : "";
+      } else if (controlType(c) === "checkbox" || controlType(c) === "radio") {
+        c.checked = Boolean(c.props?.defaultChecked ?? (c.getAttribute?.("checked") != null && c.getAttribute?.("checked") !== "false"));
+        if (c.props?.checked != null)
+          c._restoreChecked = true;
+      } else {
+        c.value = String(c.props?.defaultValue ?? c.getAttribute?.("value") ?? "");
+      }
+      emitProps(c);
+    }
+    flush();
+  }
+  function submitFrom(target, msg) {
+    let source = null;
+    if (msg.type === "click") {
+      for (let n = target;n && !source; n = n.parent)
+        if (n.tag === "button" || n.tag === "input" && ["submit", "reset"].includes(String(n.props?.type ?? n.getAttribute?.("type") ?? "").trim().toLowerCase()))
+          source = n;
+      const buttonType = String(source?.props?.type ?? source?.getAttribute?.("type") ?? "submit").trim().toLowerCase();
+      if (source && (on(source.props?.disabled) || source.hasAttribute?.("disabled")))
+        return;
+      if (source && buttonType === "reset") {
+        const form = ownerForm(source);
+        if (form && !dispatchReset(form).defaultPrevented)
+          resetFormControls(form);
+        return;
+      }
+      if (source && buttonType !== "submit")
+        return;
+    } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
+      source = target;
+    }
+    if (!source)
+      return;
+    const formId = source.props.form;
+    let form = null;
+    if (formId)
+      form = [...instances.values()].find((i) => i.tag === "form" && i.props.id === formId);
+    else
+      for (let n = source.parent;n && !form; n = n.parent)
+        if (n.tag === "form")
+          form = n;
+    if (!form)
+      return;
+    const noValidate = form.props?.noValidate || form.hasAttribute("novalidate") || source.props?.formNoValidate || source.hasAttribute?.("formnovalidate");
+    if (!noValidate && !validateForm(form))
+      return;
+    const submitted = dispatchSubmit(form);
+    if (submitted.defaultPrevented || String(form.props.method ?? "").toLowerCase() !== "dialog")
+      return;
+    let dialog = form.parent;
+    while (dialog && dialog.tag !== "dialog")
+      dialog = dialog.parent;
+    dialog?.close?.(source.tag === "button" ? source.getAttribute("value") ?? undefined : undefined);
+  }
+  return { activate, preFlip, suppressKey, keyDefault, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
+}
+
+// src/dom/renderer-dom-events.ts
+var HOST_COMPONENT = 5;
+var noop4 = () => {};
+var pressButtons = { pointerdown: 1, mousedown: 1, pointerup: 0, mouseup: 0 };
+function createRendererDomEvents(body) {
+  let buttons = 0;
+  function domEvent(type, target, msg, bubbles) {
+    const event = newDomEvent(type, target, msg, bubbles);
+    propagate(event, target);
+    return event;
+  }
+  function newDomEvent(type, target, msg, bubbles) {
+    const pressed = pressButtons[type];
+    if (pressed != null)
+      buttons = pressed;
+    const { clientX = 0, clientY = 0 } = msg;
+    if (!body.measured)
+      body.measure?.();
+    const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
+    const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
+    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
+    const { animationName, elapsedTime, propertyName } = msg;
+    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
+    const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
+    Object.defineProperty(event, "target", { value: target, configurable: true });
+    const path = [];
+    for (let n = target;n; n = n.parent)
+      path.push(n);
+    Object.defineProperty(event, "composedPath", { value: () => [...path, globalThis.document, globalThis].filter(Boolean) });
+    return event;
+  }
+  function bubbleDomEvent(event, target) {
+    propagate(event, target, true);
+  }
+  function reactPath(target) {
+    const path = [];
+    if (!target.fiber) {
+      for (let node = target;node; node = node.parent)
+        path.push(node);
+      return path;
+    }
+    for (let f = target.fiber;f; f = f.return)
+      if (f.tag === HOST_COMPONENT && f.stateNode)
+        path.push(f.stateNode);
+    return path;
+  }
+  function fire(target, type, msg = {}, prevented = false) {
+    let stopped = false;
+    const { key, clientX = 0, clientY = 0 } = msg;
+    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
+    const event = {
+      type,
+      key,
+      repeat: Boolean(msg.repeat),
+      clientX,
+      clientY,
+      pageX: clientX,
+      pageY: clientY,
+      deltaX,
+      deltaY,
+      deltaZ,
+      deltaMode,
+      target,
+      currentTarget: target,
+      button: 0,
+      pointerType: "mouse",
+      ctrlKey: msg.ctrlKey ?? false,
+      metaKey: msg.metaKey ?? false,
+      shiftKey: msg.shiftKey ?? false,
+      altKey: msg.altKey ?? false,
+      animationName: msg.animationName,
+      propertyName: msg.propertyName,
+      elapsedTime: msg.elapsedTime,
+      pseudoElement: msg.pseudoElement,
+      ...msg.dataTransfer ? { dataTransfer: msg.dataTransfer } : {},
+      ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {},
+      ...msg.relatedTarget !== undefined ? { relatedTarget: msg.relatedTarget } : {},
+      defaultPrevented: prevented,
+      preventDefault() {
+        event.defaultPrevented = true;
+      },
+      isDefaultPrevented: () => event.defaultPrevented,
+      stopPropagation() {
+        stopped = true;
+      },
+      isPropagationStopped: () => stopped,
+      persist: noop4
+    };
+    Object.assign(event, { nativeEvent: event });
+    const invokeReactHandler = (node, prop) => {
+      const handler = node.props?.[prop];
+      if (typeof handler === "function")
+        handler.call(node.props, event);
+    };
+    const path = NON_BUBBLING.has(type) ? [target] : reactPath(target);
+    for (const node of NON_BUBBLING.has(type) ? [] : [...path].reverse()) {
+      if (stopped)
+        break;
+      event.currentTarget = node;
+      for (const prop of HANDLERS[type] ?? [])
+        invokeReactHandler(node, prop + "Capture");
+    }
+    for (const node of path) {
+      if (stopped)
+        break;
+      event.currentTarget = node;
+      for (const prop of HANDLERS[type] ?? [])
+        invokeReactHandler(node, prop);
+    }
+    return event;
+  }
+  return { domEvent, newDomEvent, bubbleDomEvent, fire };
+}
+
+// src/dom/renderer-events.ts
+var import_constants2 = __toESM(require_constants(), 1);
+
+// src/dom/dnd.ts
+var START_DISTANCE_SQ = 25;
+function allowedOps(effectAllowed) {
+  switch (effectAllowed) {
+    case "copy":
+      return ["copy"];
+    case "copyLink":
+      return ["copy", "link"];
+    case "copyMove":
+      return ["copy", "move"];
+    case "link":
+      return ["link"];
+    case "linkMove":
+      return ["link", "move"];
+    case "move":
+      return ["move"];
+    case "none":
+      return [];
+    default:
+      return ["copy", "link", "move"];
+  }
+}
+function createDragSession(hooks) {
+  let pending = null;
+  let session = null;
+  let suppressClick = false;
+  const fieldsOf = (msg, dt, relatedTarget = null, at = null) => ({
+    clientX: msg.clientX ?? at?.x ?? 0,
+    clientY: msg.clientY ?? at?.y ?? 0,
+    ctrlKey: Boolean(msg.ctrlKey),
+    metaKey: Boolean(msg.metaKey),
+    shiftKey: Boolean(msg.shiftKey),
+    altKey: Boolean(msg.altKey),
+    dataTransfer: dt,
+    relatedTarget
+  });
+  const modsOf = (msg) => ({ ctrlKey: Boolean(msg?.ctrlKey), shiftKey: Boolean(msg?.shiftKey) });
+  function send(type, target, msg, dt, relatedTarget = null) {
+    dt._dragMode(type === "dragstart" ? "readwrite" : type === "drop" ? "readonly" : "protected");
+    if (type === "dragenter" || type === "dragover")
+      dt._beginDropEffect();
+    const res = hooks.fireDrag(type, target, fieldsOf(msg, dt, relatedTarget, session));
+    if ((type === "dragenter" || type === "dragover") && dt._dropEffectTouched && session)
+      session.requested = dt.dropEffect;
+    return res;
+  }
+  function negotiate({ dt, requested }, msg) {
+    const allowed = allowedOps(dt.effectAllowed);
+    if (requested != null)
+      return requested !== "none" && allowed.includes(requested) ? requested : "none";
+    if (!allowed.length)
+      return "none";
+    const want = msg.ctrlKey && msg.shiftKey ? "link" : msg.ctrlKey ? "copy" : msg.shiftKey ? "move" : null;
+    if (want && allowed.includes(want))
+      return want;
+    return allowed[0];
+  }
+  function noteAllowed(session, msg, res, type) {
+    if (type === "dragover")
+      session.allowed = res.defaultPrevented || session.enterAccepted;
+    else if (res.defaultPrevented)
+      session.allowed = true;
+    session.effect = session.allowed ? negotiate(session, msg) : "none";
+    session.mods = modsOf(msg);
+    session.dt._setDropEffect(session.effect);
+  }
+  function cursor(session) {
+    if (session.external)
+      return;
+    hooks.setCursor?.(session.allowed && session.effect !== "none" ? session.effect : "not-allowed");
+  }
+  function over(session, target, msg) {
+    session.x = msg.clientX ?? session.x ?? 0;
+    session.y = msg.clientY ?? session.y ?? 0;
+    session.enterAccepted = false;
+    session.requested = null;
+    if (target !== session.current) {
+      const prev = session.current;
+      session.current = target;
+      session.allowed = false;
+      session.effect = "none";
+      session.dt._setDropEffect("none");
+      if (prev && hooks.isAlive(prev))
+        send("dragleave", prev, msg, session.dt, target);
+      if (target && hooks.isAlive(target)) {
+        noteAllowed(session, msg, send("dragenter", target, msg, session.dt, prev), "dragenter");
+        session.enterAccepted = session.allowed;
+      }
+    }
+    if (target && hooks.isAlive(target))
+      noteAllowed(session, msg, send("dragover", target, msg, session.dt), "dragover");
+    session.enterAccepted = false;
+    if (session.source)
+      send("drag", session.source, msg, session.dt);
+    cursor(session);
+  }
+  function finish(active, msg, target, { known = true, bundledClick = false } = {}) {
+    const { source, dt } = active;
+    if (known && target && target !== active.current && hooks.isAlive(target))
+      over(active, target, msg);
+    const mods = modsOf(msg);
+    if (active.allowed && (!active.mods || active.mods.ctrlKey !== mods.ctrlKey || active.mods.shiftKey !== mods.shiftKey)) {
+      active.effect = negotiate(active, msg);
+      active.mods = mods;
+      dt._setDropEffect(active.effect);
+    }
+    const current = active.current;
+    let result = "none";
+    if (active.allowed && active.effect !== "none" && current && hooks.isAlive(current)) {
+      result = active.effect;
+      dt._setDropEffect(result);
+      if (!send("drop", current, msg, dt).defaultPrevented)
+        result = "none";
+    }
+    session = null;
+    dt._setDropEffect(result);
+    dt._dragMode("protected");
+    hooks.setCursor?.(null);
+    if (source) {
+      suppressClick = !bundledClick;
+      hooks.fireDrag("dragend", source, fieldsOf(msg, dt));
+    }
+    return true;
+  }
+  return {
+    interested: () => Boolean(pending || session),
+    active: () => Boolean(session),
+    notePress() {
+      suppressClick = false;
+    },
+    begin(target, msg) {
+      suppressClick = false;
+      if (session || pending || !target || !hooks.isAlive(target))
+        return false;
+      const source = hooks.sourceOf(target);
+      if (!source)
+        return false;
+      pending = { source, x: msg.clientX ?? 0, y: msg.clientY ?? 0 };
+      return true;
+    },
+    move(target, msg) {
+      if (session) {
+        over(session, target ?? session.current, msg);
+        return true;
+      }
+      if (!pending)
+        return false;
+      const dx = (msg.clientX ?? pending.x) - pending.x;
+      const dy = (msg.clientY ?? pending.y) - pending.y;
+      if (dx * dx + dy * dy <= START_DISTANCE_SQ)
+        return false;
+      if (!hooks.isAlive(pending.source)) {
+        pending = null;
+        return false;
+      }
+      const dt = new DataTransfer;
+      const { source } = pending;
+      session = { source, dt, current: null, allowed: false, effect: "none", requested: null, mods: null, enterAccepted: false, x: pending.x, y: pending.y };
+      pending = null;
+      if (send("dragstart", source, msg, dt).defaultPrevented) {
+        session = null;
+        return true;
+      }
+      over(session, target, msg);
+      return true;
+    },
+    up(target, msg, opts) {
+      if (pending) {
+        pending = null;
+        return false;
+      }
+      if (!session)
+        return false;
+      return finish(session, msg, target, opts);
+    },
+    escape(msg) {
+      if (!session) {
+        pending = null;
+        return false;
+      }
+      const { source, dt, x, y } = session;
+      session = null;
+      pending = null;
+      dt._setDropEffect("none");
+      hooks.setCursor?.(null);
+      if (source) {
+        suppressClick = true;
+        hooks.fireDrag("dragend", source, fieldsOf(msg, dt, null, { x, y }));
+      }
+      return true;
+    },
+    takeSuppressClick() {
+      const take = suppressClick;
+      suppressClick = false;
+      return take;
+    },
+    externalEnter(target, msg, paths) {
+      const files = (paths ?? []).map(osFileFromPath);
+      if (session && !session.external) {
+        pending = null;
+        session = null;
+        suppressClick = false;
+        hooks.setCursor?.(null);
+      }
+      if (session?.external) {
+        session.dt._setFiles(files);
+        over(session, target ?? session.current, msg);
+        return true;
+      }
+      if (!target || !hooks.isAlive(target))
+        return false;
+      const dt = new DataTransfer;
+      dt._setFiles(files);
+      session = { source: null, external: true, dt, current: null, allowed: false, effect: "none", requested: null, mods: null, enterAccepted: false, x: msg.clientX ?? 0, y: msg.clientY ?? 0 };
+      pending = null;
+      suppressClick = false;
+      over(session, target, msg);
+      return true;
+    },
+    externalMove(target, msg) {
+      if (!session?.external)
+        return false;
+      over(session, target ?? session.current, msg);
+      return true;
+    },
+    externalExit(msg) {
+      if (!session?.external)
+        return false;
+      const { dt, current, x, y } = session;
+      session = null;
+      pending = null;
+      dt._setDropEffect("none");
+      dt._dragMode("protected");
+      hooks.setCursor?.(null);
+      if (current && hooks.isAlive(current))
+        hooks.fireDrag("dragleave", current, fieldsOf(msg, dt, null, { x, y }));
+      return true;
+    },
+    externalDrop(target, msg) {
+      if (!session?.external && session)
+        return false;
+      if (!session)
+        this.externalEnter(target, msg, msg.paths);
+      if (!session?.external)
+        return false;
+      return finish(session, msg, target, { known: true, bundledClick: true });
+    },
+    reset() {
+      pending = null;
+      session = null;
+      suppressClick = false;
+      hooks.setCursor?.(null);
+    }
+  };
+}
+
+// src/dom/renderer-events.ts
+var PRESSES = new Set(["mousedown", "mouseup", "click"]);
+var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
+var FIELDS = new Set(["input", "textarea", "select"]);
+var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "mouseenter", "mouseleave"]);
+function outermostSvg(n) {
+  let svg = null;
+  for (let e = n;e?.tag; e = e.parent)
+    if (e.tag === "svg")
+      svg = e;
+  return svg;
+}
+function createRendererEvents({
+  send,
+  instances,
+  html,
+  body,
+  state,
+  editing,
+  frames,
+  domEvents,
+  defaults,
+  sheets,
+  mediaEvent,
+  setSvgHover
+}) {
+  const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
+  const { activate, preFlip, suppressKey, keyDefault, submitFrom } = defaults;
+  const { setHidden, runFrame, settleSoon, notifySelection } = frames;
+  let dark = false;
+  let captured = null;
+  const downKeys = new Set;
   function fireDrag(type, target, msg) {
     const cancelable = ["dragstart", "dragenter", "dragover", "drop"].includes(type);
     const domEv = makeDomEvent(type, { bubbles: true, cancelable }, {
@@ -23273,14 +23191,14 @@ ${stack}`);
       path.push(n);
     Object.defineProperty(domEv, "composedPath", { value: () => [...path, globalThis.document, globalThis].filter(Boolean), configurable: true });
     captureOutside(domEv);
-    const prev = priority;
-    priority = type === "dragover" || type === "drag" ? import_constants2.ContinuousEventPriority : import_constants2.DiscreteEventPriority;
+    const prev = state.priority;
+    state.priority = type === "dragover" || type === "drag" ? import_constants2.ContinuousEventPriority : import_constants2.DiscreteEventPriority;
     try {
       const event = fire(target, type, msg, domEv.defaultPrevented);
       bubbleDomEvent(domEv, target);
       return { defaultPrevented: event.defaultPrevented || domEv.defaultPrevented };
     } finally {
-      priority = prev;
+      state.priority = prev;
     }
   }
   let dragCursorStyle = null;
@@ -23433,7 +23351,7 @@ ${stack}`);
     if (PRESSES.has(msg.type) && msg.target != null)
       target = instances.get(msg.target) ?? target;
     if (msg.type === "media" && msg.event)
-      return dom.mediaEvent(target, { ...msg, event: msg.event });
+      return mediaEvent(target, { ...msg, event: msg.event });
     if (msg.type === "caret" && msg.node != null && msg.offset != null) {
       return editing.hostEvent(target, { ...msg, type: "caret", node: msg.node, offset: msg.offset });
     }
@@ -23493,22 +23411,22 @@ ${stack}`);
       return;
     }
     if (msg.type === "focus") {
-      if (focused === target)
+      if (state.focused === target)
         return;
-      if (focused && instances.has(focused.hid))
-        fire(focused, "blur");
-      focused = target;
+      if (state.focused && instances.has(state.focused.hid))
+        fire(state.focused, "blur");
+      state.focused = target;
       editing.focusChanged(target);
     }
     if (msg.type === "blur") {
-      if (focused !== target)
+      if (state.focused !== target)
         return;
-      focused = null;
+      state.focused = null;
       editing.focusChanged(null);
     }
-    const prev = priority;
+    const prev = state.priority;
     const moving = ["mouseenter", "mouseleave", "mousemove"].includes(msg.type) || msg.events?.includes("pointermove");
-    priority = moving ? import_constants2.ContinuousEventPriority : import_constants2.DiscreteEventPriority;
+    state.priority = moving ? import_constants2.ContinuousEventPriority : import_constants2.DiscreteEventPriority;
     try {
       if (msg.type === "document") {
         const from = msg.target != null && instances.get(msg.target) || body;
@@ -23540,7 +23458,7 @@ ${stack}`);
         }
         const { t, id, type, ...init } = msg;
         const dom = makeDomEvent(type, { bubbles: true, cancelable: true }, init);
-        const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.tag ?? "") ? focused : null;
+        const el = state.focused && instances.has(state.focused.hid) && !FIELDS.has(state.focused.tag ?? "") ? state.focused : null;
         if (!el) {
           propagate(dom, body);
         } else {
@@ -23587,7 +23505,7 @@ ${stack}`);
       if (msg.type === "keydown") {
         const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
         if (preventedHere)
-          suppressedKeys.set(msg.key + (msg.shiftKey ? "+shift" : ""), performance.now());
+          suppressKey(msg);
         keyDefault(msg, preventedHere, "input");
       }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
@@ -23597,7 +23515,7 @@ ${stack}`);
       if (msg.type === "mousedown" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
         dnd.begin(target, msg);
     } finally {
-      priority = prev;
+      state.priority = prev;
     }
   }
   function svgTarget(node, x, y) {
@@ -23619,8 +23537,7 @@ ${stack}`);
       return;
     const prev = svgHover;
     svgHover = next;
-    ops.push({ hover: next?.hid ?? null });
-    flush();
+    setSvgHover(next);
     const chain = (n) => {
       const out = [];
       for (let e = n;e?.tag; e = e.parent) {
@@ -23649,349 +23566,593 @@ ${stack}`);
       react(n, "mouseenter");
     }
   }
-  function domEvent(type, target, msg, bubbles) {
-    const event = newDomEvent(type, target, msg, bubbles);
-    propagate(event, target);
-    return event;
+  return {
+    dispatch,
+    prefersDark: () => dark,
+    capture(node) {
+      captured = node;
+    },
+    releaseCapture(node) {
+      if (captured === node)
+        captured = null;
+    },
+    hasCapture: (node) => captured === node,
+    close: dnd.reset
+  };
+}
+
+// src/dom/renderer-frames.ts
+function createRendererFrames(send) {
+  let hidden = false;
+  const frameCallbacks = new Map;
+  let nextFrameId = 1;
+  let frameAsked = false;
+  function scheduleFrame() {
+    if (frameAsked || hidden || !frameCallbacks.size)
+      return;
+    frameAsked = true;
+    send({ t: "frame" });
   }
-  function newDomEvent(type, target, msg, bubbles) {
-    const pressed = pressButtons[type];
-    if (pressed != null)
-      buttons = pressed;
-    const { clientX = 0, clientY = 0 } = msg;
-    if (!body.measured)
-      body.measure?.();
-    const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
-    const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
-    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
-    const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
-    const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
-    Object.defineProperty(event, "target", { value: target, configurable: true });
-    const path = [];
-    for (let n = target;n; n = n.parent)
-      path.push(n);
-    Object.defineProperty(event, "composedPath", { value: () => [...path, globalThis.document, globalThis].filter(Boolean) });
-    return event;
-  }
-  function bubbleDomEvent(event, target) {
-    propagate(event, target, true);
-  }
-  function reactPath(target) {
-    const path = [];
-    if (!target.fiber) {
-      for (let node = target;node; node = node.parent)
-        path.push(node);
-      return path;
-    }
-    for (let f = target.fiber;f; f = f.return)
-      if (f.tag === HOST_COMPONENT && f.stateNode)
-        path.push(f.stateNode);
-    return path;
-  }
-  function fire(target, type, msg = {}, prevented = false) {
-    let stopped = false;
-    const { key, clientX = 0, clientY = 0 } = msg;
-    const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
-    const event = {
-      type,
-      key,
-      repeat: Boolean(msg.repeat),
-      clientX,
-      clientY,
-      pageX: clientX,
-      pageY: clientY,
-      deltaX,
-      deltaY,
-      deltaZ,
-      deltaMode,
-      target,
-      currentTarget: target,
-      button: 0,
-      pointerType: "mouse",
-      ctrlKey: msg.ctrlKey ?? false,
-      metaKey: msg.metaKey ?? false,
-      shiftKey: msg.shiftKey ?? false,
-      altKey: msg.altKey ?? false,
-      animationName: msg.animationName,
-      propertyName: msg.propertyName,
-      elapsedTime: msg.elapsedTime,
-      pseudoElement: msg.pseudoElement,
-      ...msg.dataTransfer ? { dataTransfer: msg.dataTransfer } : {},
-      ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {},
-      ...msg.relatedTarget !== undefined ? { relatedTarget: msg.relatedTarget } : {},
-      defaultPrevented: prevented,
-      preventDefault() {
-        event.defaultPrevented = true;
-      },
-      isDefaultPrevented: () => event.defaultPrevented,
-      stopPropagation() {
-        stopped = true;
-      },
-      isPropagationStopped: () => stopped,
-      persist: noop4
-    };
-    Object.assign(event, { nativeEvent: event });
-    const invokeReactHandler = (node, prop) => {
-      const handler = node.props?.[prop];
-      if (typeof handler === "function")
-        handler.call(node.props, event);
-    };
-    const path = NON_BUBBLING.has(type) ? [target] : reactPath(target);
-    for (const node of NON_BUBBLING.has(type) ? [] : [...path].reverse()) {
-      if (stopped)
-        break;
-      event.currentTarget = node;
-      for (const prop of HANDLERS[type] ?? [])
-        invokeReactHandler(node, prop + "Capture");
-    }
-    for (const node of path) {
-      if (stopped)
-        break;
-      event.currentTarget = node;
-      for (const prop of HANDLERS[type] ?? [])
-        invokeReactHandler(node, prop);
-    }
-    return event;
-  }
-  function activate(target, preInput = null) {
-    for (let n = target;n?.tag; n = n.parent) {
-      if (checkable(n)) {
-        if (n === preInput)
-          return postToggle(n);
-        return toggle(n);
+  function runFrame() {
+    frameAsked = false;
+    if (hidden)
+      return;
+    const now = performance.now();
+    const callbacks = [...frameCallbacks.values()];
+    frameCallbacks.clear();
+    for (const callback of callbacks) {
+      try {
+        callback(now);
+      } catch (e) {
+        queueMicrotask(() => {
+          throw e;
+        });
       }
-      if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n) {
-        n.parent.open = !n.parent.open;
-        return flush();
-      }
-      if (n.tag === "label") {
-        const id = n.props.htmlFor;
-        const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
-        if (control && checkable(control)) {
-          const pre = flipCheckable(control);
-          const ev = fire(control, "click");
-          if (pre) {
-            if (ev.defaultPrevented)
-              pre.undo();
-            else
-              postToggle(control);
-          }
-        } else
-          control?.focus();
-        return;
-      }
-      if (INTERACTIVE.has(n.tag ?? ""))
-        return;
     }
   }
-  function flipCheckable(input) {
-    const radio = inputTypeOf(input) === "radio";
-    if (on(input.props.disabled) || radio && input.checked)
-      return null;
-    const peers = [];
-    if (radio && input.props.name != null) {
-      for (const n of instances.values())
-        if (n !== input && checkable(n) && n.props.name === input.props.name && n.checked && n.props.checked == null)
-          peers.push(n);
-    }
-    for (const n of peers) {
-      n.checked = false;
-      emitProps(n);
-    }
-    const before = input.checked;
-    input.checked = !before;
-    return {
-      input,
-      undo() {
-        input.checked = before;
-        for (const n of peers) {
-          n.checked = true;
-          emitProps(n);
-        }
-        emitProps(input);
-      }
-    };
+  let settling = false;
+  function settleSoon() {
+    if (settling)
+      return;
+    settling = true;
+    setTimeout(() => {
+      settling = false;
+      send({ t: "settled" });
+    }, 0);
   }
-  function preFlip(target) {
-    for (let n = target;n?.tag; n = n.parent) {
-      if (checkable(n))
-        return flipCheckable(n);
-      if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n)
-        return null;
-      if (n.tag === "label")
-        return null;
-      if (INTERACTIVE.has(n.tag ?? ""))
-        return null;
+  let selectionNotice = null;
+  function notifySelection() {
+    selectionNotice ??= setTimeout(() => {
+      selectionNotice = null;
+      globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
+    }, 0);
+  }
+  function setHidden(next) {
+    if (hidden === next)
+      return;
+    hidden = next;
+    globalThis.document?.dispatchEvent?.(new Event("visibilitychange"));
+    scheduleFrame();
+  }
+  return {
+    setHidden,
+    runFrame,
+    settleSoon,
+    notifySelection,
+    visibilityState: () => hidden ? "hidden" : "visible",
+    requestAnimationFrame(callback) {
+      const id = nextFrameId++;
+      frameCallbacks.set(id, callback);
+      scheduleFrame();
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      frameCallbacks.delete(id);
+    },
+    close() {
+      frameCallbacks.clear();
     }
+  };
+}
+
+// src/dom/renderer.ts
+var noop5 = () => {};
+function sizeOf(bytes) {
+  const size = imageSize(bytes);
+  if (size)
+    return size;
+  try {
+    const { width, height } = decodeImage(bytes);
+    return width ? { width, height } : null;
+  } catch {
     return null;
   }
-  function postToggle(input) {
-    fire(input, "change");
-    for (const type of ["input", "change"])
-      domEvent(type, input, {}, true);
-    if (input.props.checked != null)
-      input._restoreChecked = true;
-    emitProps(input);
-    flush();
-  }
-  function toggle(input) {
-    if (!flipCheckable(input))
-      return;
-    postToggle(input);
-  }
-  const suppressedKeys = new Map;
-  function keyDefault(msg, prevented, copy = "window") {
-    if (copy !== "window" || prevented || msg.key != null && editing.keydown({ ...msg, key: msg.key }))
-      return;
-    const sig0 = msg.key + (msg.shiftKey ? "+shift" : "");
-    if (performance.now() - (suppressedKeys.get(sig0) ?? -1000) < 100)
-      return;
-    if ((msg.key === "Enter" || msg.key === " ") && focused && instances.has(focused.hid)) {
-      const pressed = focused;
-      const activatable = pressed.tag === "summary" || pressed.tag === "button" || msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href"));
-      if (activatable && !on(pressed.props.disabled)) {
-        const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, pressed, msg, bubbles));
-        for (const e of dom)
-          captureOutside(e);
-        const event = fire(pressed, "click", {}, dom.some((e) => e.defaultPrevented));
-        for (const e of dom)
-          bubbleDomEvent(e, pressed);
-        if (!event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) {
-          submitFrom(pressed, { type: "click" });
-          activate(pressed);
+}
+function createRenderer(send, sheets) {
+  let nextId = 2;
+  const instances = new Map;
+  const state = { priority: import_constants3.NoEventPriority, focused: null };
+  const forms = createForms({
+    instances,
+    fireInvalid: (control) => {
+      const event = domEvent("invalid", control, {}, false);
+      fire(control, "invalid", {}, event.defaultPrevented);
+    },
+    dispatchSubmit: (form) => defaults.dispatchSubmit(form),
+    dispatchReset: (form) => defaults.dispatchReset(form),
+    resetFormControls: (form) => defaults.resetFormControls(form)
+  });
+  const { addControlApi, addFormApi } = forms;
+  const frames = createRendererFrames(send);
+  const commits = createRendererCommits({
+    send,
+    instances,
+    wire: (node) => wire(node),
+    syncEditing: () => editing.sync(),
+    dispatch: (report) => events.dispatch(report),
+    flushSheets: () => sheets?.flush()
+  });
+  const { queue, flush, later, live, emitProps, markMeasured, syncLayout, flushStyleWrites, queueStyleWrite } = commits;
+  const dom = {
+    stylesPending: commits.stylesPending,
+    paint: commits.paint,
+    media(n, op, value = 0) {
+      flush();
+      if (n.hid != null)
+        send({ t: "media", id: n.hid, op, value });
+    },
+    toggled(n) {
+      if (n.wasOpen == null) {
+        n.wasOpen = !n.open;
+        setTimeout(() => {
+          const [oldState, newState] = [n.wasOpen, n.open].map((o) => o ? "open" : "closed");
+          n.wasOpen = null;
+          if (oldState === newState)
+            return;
+          fire(n, "toggle");
+          propagate(Object.assign(new Event("toggle"), { oldState, newState }), n);
+        });
+      }
+      const name = n.getAttribute("name");
+      if (n.open && name) {
+        for (const o of instances.values())
+          if (o !== n && o.tag === "details" && o.open && o.getAttribute("name") === name)
+            o.open = false;
+      }
+    },
+    dialogOpened(n) {
+      n.restoreFocus = state.focused;
+      const inside = subtree(n).slice(1);
+      const focusable = (k) => INTERACTIVE.has(k.tag ?? "") && !on(k.props.disabled) || k.tabIndex >= 0;
+      (inside.find((k) => k.props.autoFocus || k.hasAttribute("autofocus")) ?? inside.find(focusable) ?? n).focus();
+    },
+    dialogClosed(n) {
+      const back = n.restoreFocus;
+      n.restoreFocus = null;
+      if (back && instances.has(back.hid))
+        back.focus();
+      setTimeout(() => dom.dialogEvent(n, "close"));
+    },
+    dialogEvent(n, type) {
+      const event = new Event(type, { cancelable: type === "cancel" });
+      const react = fire(n, type);
+      propagate(event, n);
+      return !react.defaultPrevented && !event.defaultPrevented;
+    },
+    decodeImage(n) {
+      const bytes = imageBytes(n.props.src);
+      if (!bytes)
+        return;
+      try {
+        n._image = decodeImage(bytes);
+      } catch {
+        n._image = null;
+      }
+    },
+    probeImage(n) {
+      const bytes = imageBytes(n.props.src);
+      if (bytes)
+        n._size = sizeOf(bytes);
+    },
+    loadImage(n) {
+      const src = String(n.props.src ?? "");
+      if (n.loading?.src === src)
+        return n.loading.done;
+      const file = isRemote(src) ? fetchAsset(src) : Promise.resolve(assetPath(src));
+      const bytes = src.startsWith("data:") ? Promise.resolve(dataBytes(src)) : file.then((f) => f ? readFile(f) : Promise.reject());
+      const done = bytes.then(async (b) => {
+        const size = b ? sizeOf(b) : null;
+        if (b && size && !n.parent)
+          n._image = await skia().loadImage(b);
+        return size;
+      }).then((size) => (n._size = size, size ? "load" : "error"), () => (n._size = null, "error")).then((type) => {
+        if (String(n.props.src ?? "") !== src)
+          return;
+        fire(n, type);
+        propagate(new Event(type), n);
+        if (type === "error")
+          throw new DOMException(`The image at ${src} can't be decoded.`, "EncodingError");
+      });
+      n.loading = { src, done };
+      return done;
+    },
+    mediaEvent(n, msg) {
+      if (!n.media)
+        return;
+      for (const type of mediaUpdate(n.media, msg)) {
+        fire(n, type);
+        propagate(new Event(type), n);
+      }
+    },
+    insert(parent, child, before) {
+      child = dom.adopt(child);
+      before?.parent === parent ? insert(parent, child, before) : append(parent, child);
+      if (child.tag === "svg" && !outermostSvg(parent)) {
+        child.measured = true;
+        for (let n = parent;n?.tag; n = n.parent) {
+          n.drawing = true;
+          commits.markStyle(n);
         }
       }
-      return;
-    }
-    if (msg.key !== "Escape" && msg.key !== "Tab")
-      return;
-    if (msg.key === "Escape") {
-      [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose?.();
-    } else {
-      tabNavigate(msg.shiftKey);
-    }
-  }
-  function tabNavigate(backward) {
-    const hidden = (n) => {
-      for (let e = n;e?.tag; e = e.parent) {
-        if (e !== n && e.tag === "details" && !e.open) {
-          let inside = false;
-          for (let a = n;a && a !== e; a = a.parent)
-            if (a.tag === "summary" && a.parent === e)
-              inside = true;
-          if (!inside && !(n.tag === "summary" && n.parent === e))
-            return true;
-        }
-        if (e.tag === "dialog" && !e.open)
-          return true;
-        if (on(e.props.hidden) || e.hasAttribute?.("hidden"))
-          return true;
-        if ((e.props.style?.display ?? e.style?.display) === "none")
-          return true;
+      const svg = outermostSvg(child);
+      if (svg)
+        commits.markStyle(svg);
+      later();
+    },
+    remove(parent, child) {
+      detach(child);
+      child.parent = null;
+      if (owned(parent) && live(parent) && live(child))
+        queue({ detach: [parent.hid, child.hid] });
+      later();
+    },
+    touch(n) {
+      commits.markStyle(n);
+      later();
+    },
+    scroll(n, [x, y]) {
+      if (!live(n))
+        return;
+      queue({ scroll: [n.hid, x, y] });
+      later();
+    },
+    setSelection(n, start, end, backward) {
+      if (!live(n))
+        return;
+      flushStyleWrites();
+      send({ t: "setselection", id: n.hid, start, end, backward: Boolean(backward) });
+    },
+    setText(n, text) {
+      const old = n.text ?? "";
+      n.text = text;
+      editing.textChanged(n, old);
+      if (live(n))
+        queue({ settext: [n.hid, text] });
+      later();
+    },
+    createElement(tag, svg = false) {
+      const type = svg ? tag : tag.toLowerCase();
+      const inst = node({ hid: nextId++, tag: type, props: {}, fiber: null, parent: null, seq: 0, imperative: true, svg });
+      reflectLibraryAttributes(inst, type);
+      if (["button", "input", "select", "textarea"].includes(type))
+        addControlApi(inst);
+      if (type === "form") {
+        inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        inst.fireDelegatedSubmit = (event) => delegatedSubmit(inst, event);
+        addFormApi(inst);
       }
-      return false;
-    };
-    const focusable = (n) => n.isConnected && !hidden(n) && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag ?? "") && on(n.props.disabled));
-    const modal = [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal);
-    const order = subtree(modal ?? body).filter((n) => n !== body && focusable(n));
-    order.sort((a, b) => {
-      const [ta, tb] = [a.tabIndex, b.tabIndex].map((t) => t > 0 ? t : Number.MAX_SAFE_INTEGER);
-      return ta - tb;
+      instances.set(inst.hid, inst);
+      inst.wired = wire(inst);
+      queue({ el: [inst.hid, type, inst.wired] });
+      later();
+      return inst;
+    },
+    createText(text) {
+      const inst = Object.assign(Object.create(TextNode), { dom, hid: nextId++, text: String(text), parent: null });
+      instances.set(inst.hid, inst);
+      queue({ txt: [inst.hid, inst.text] });
+      later();
+      return inst;
+    },
+    createComment(data) {
+      return Object.assign(Object.create(CommentNode), { dom, comment: String(data ?? ""), parent: null });
+    },
+    createFragment() {
+      return Object.assign(Object.create(HostNode), { dom, nodeType: 11, type: "#document-fragment", props: {}, kids: [], parent: null, imperative: true });
+    },
+    adopt(child) {
+      return adoptNode(child);
+    },
+    release(n) {
+      unfocusIfInside(n);
+      instances.delete(n.hid);
+    },
+    attributeChanged: (n, name, old) => editing.attributeChanged(n, name, old)
+  };
+  const editing = createEditing({
+    insert: (parent, child, before) => {
+      if (parent)
+        dom.insert(parent, child, before);
+    },
+    remove: (parent, child) => dom.remove(parent, child),
+    setText: (n, text) => dom.setText(n, text),
+    createText: (text) => dom.createText(text),
+    createElement: (tag, svg) => dom.createElement(tag, svg),
+    createFragment: () => dom.createFragment(),
+    root: () => html,
+    instance: (id) => instances.get(id),
+    focused: () => state.focused,
+    setFocus: (n) => setFocus(n),
+    propagate: (event, target) => propagate(event, target),
+    fire: (target, type) => fire(target, type),
+    send: (msg) => send(msg),
+    later
+  });
+  const Shared = Object.create(HostNode, Object.getOwnPropertyDescriptors({
+    dom,
+    dispatchHost: (report) => events.dispatch(report),
+    relisten() {
+      if (!instances.has(this.hid))
+        return;
+      emitProps(this);
+      const svg = outermostSvg(this);
+      if (svg && svg !== this)
+        emitProps(svg);
+      flush();
+    },
+    measure() {
+      markMeasured(this);
+      flush();
+    },
+    measureNow(children = []) {
+      markMeasured(this);
+      for (const child of children)
+        markMeasured(child);
+      flush();
+      syncLayout(this);
+    },
+    setPointerCapture() {
+      events.capture(this);
+    },
+    releasePointerCapture() {
+      events.releaseCapture(this);
+    },
+    hasPointerCapture() {
+      return events.hasCapture(this);
+    },
+    setFocus,
+    isFocused() {
+      return state.focused === this;
+    },
+    get style() {
+      return this._style ??= writableStyle(this, () => queueStyleWrite(this));
+    },
+    set style(v) {
+      this._style = v;
+    },
+    get classList() {
+      return this._classList ??= writableClassList(this, () => queueStyleWrite(this));
+    },
+    set classList(v) {
+      this._classList = v;
+    }
+  }));
+  for (const type of Object.keys(WIRE_FOR_DOM)) {
+    Object.defineProperty(Shared, "$$" + type, {
+      get() {
+        return this.delegated?.[type];
+      },
+      set(fn) {
+        (this.delegated ??= {})[type] = fn;
+        this.dom.touch(this);
+      }
     });
-    if (!order.length)
-      return;
-    const at = focused ? order.indexOf(focused) : -1;
-    const next = backward ? order[(at <= 0 ? order.length : at) - 1] : order[(at + 1) % order.length];
-    next?.focus();
   }
-  function delegatedSubmit(form, event) {
-    if (globalThis.document?._$DX_DELEGATE?.has("submit"))
-      return;
-    for (let n = form;n && !event[STOPPED]; n = n.parent) {
-      const fn = n.delegated?.submit;
-      if (!fn)
-        continue;
-      setEventPhase(event, n, 3);
-      typeof fn === "function" ? fn.call(n, event) : fn.handleEvent?.(event);
+  Object.defineProperty(Shared, "$$submit", {
+    get() {
+      return this.delegated?.submit;
+    },
+    set(fn) {
+      (this.delegated ??= {}).submit = fn;
+      this.dom.touch(this);
     }
-    setEventPhase(event, null, 0);
-  }
-  function dispatchSubmit(form) {
-    const domSubmitted = domEvent("submit", form, {}, true);
-    delegatedSubmit(form, domSubmitted);
-    return fire(form, "submit", {}, domSubmitted.defaultPrevented);
-  }
-  function dispatchReset(form) {
-    const domReset = domEvent("reset", form, {}, true);
-    return fire(form, "reset", {}, domReset.defaultPrevented);
-  }
-  function resetFormControls(form) {
-    for (const c of formControls(form)) {
-      if (c.tag === "button")
-        continue;
-      if (c.tag === "select") {
-        const options = [];
-        const walk = (n) => {
-          for (const k of n.kids ?? [])
-            k.tag === "option" ? options.push(k) : walk(k);
-        };
-        walk(c);
-        const chosen = options.find((o) => o.props?.defaultSelected ?? o.props?.selected) ?? options[0];
-        c.value = chosen ? String(chosen.props?.value ?? chosen.getAttribute?.("value") ?? (chosen.kids ?? []).map((k) => k.text ?? "").join("")) : "";
-      } else if (controlType(c) === "checkbox" || controlType(c) === "radio") {
-        c.checked = Boolean(c.props?.defaultChecked ?? (c.getAttribute?.("checked") != null && c.getAttribute?.("checked") !== "false"));
-        if (c.props?.checked != null)
-          c._restoreChecked = true;
-      } else {
-        c.value = String(c.props?.defaultValue ?? c.getAttribute?.("value") ?? "");
+  });
+  const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, img: ImageNode };
+  for (const [type, api] of Object.entries(kinds))
+    kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
+  const node = (fields) => Object.assign(Object.create(kinds[fields.tag] ?? Shared), fields);
+  function adoptNode(root) {
+    if (!root?.dom || root.dom === dom || !root.imperative || root.isConnected)
+      return root;
+    const migrate = (n) => {
+      if (n.dom === dom && instances.has(n.hid))
+        return;
+      n.dom?.release?.(n);
+      if (n.nodeType === 8) {
+        n.dom = dom;
+        return;
       }
-      emitProps(c);
+      if (n.nodeType === 11) {
+        n.dom = dom;
+        for (const k of n.kids ?? [])
+          migrate(k);
+        return;
+      }
+      if (n.nodeType === 3) {
+        n.dom = dom;
+        n.hid = nextId++;
+        instances.set(n.hid, n);
+        queue({ txt: [n.hid, n.text ?? ""] });
+        return;
+      }
+      if (n.nodeType !== 1 || n.tag == null)
+        return;
+      Object.setPrototypeOf(n, kinds[n.tag] ?? Shared);
+      n.dom = dom;
+      n.hid = nextId++;
+      instances.set(n.hid, n);
+      n.wired = wire(n);
+      queue({ el: [n.hid, n.tag, n.wired] });
+      for (const k of n.kids ?? []) {
+        migrate(k);
+        if (k.hid)
+          queue({ append: [n.hid, k.hid] });
+      }
+    };
+    migrate(root);
+    return root;
+  }
+  const html = node({ hid: 0, tag: "html", props: {}, parent: null, scrolled: [0, 0] });
+  const body = node({ hid: 1, tag: "body", props: {}, parent: html });
+  const domEvents = createRendererDomEvents(body);
+  const { fire, domEvent } = domEvents;
+  const defaults = createRendererDefaults({
+    instances,
+    body,
+    state,
+    domEvents,
+    forms,
+    editKeydown: editing.keydown,
+    emitProps,
+    flush
+  });
+  const { delegatedSubmit } = defaults;
+  const events = createRendererEvents({
+    send,
+    instances,
+    html,
+    body,
+    state,
+    editing,
+    frames,
+    domEvents,
+    defaults,
+    sheets,
+    mediaEvent: dom.mediaEvent,
+    setSvgHover(node) {
+      queue({ hover: node?.hid ?? null });
+      flush();
     }
+  });
+  const { dispatch } = events;
+  instances.set(0, html).set(1, body);
+  for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean))
+    body.classList.add(c);
+  const wire = (inst) => wireProps(inst, dom.loadImage);
+  function syncStyle(inst) {
+    if (inst.tag !== "style" || !sheets)
+      return;
+    const { dangerouslySetInnerHTML: html, children } = inst.props;
+    inst.sheet ??= sheets.createStyle();
+    inst.sheet.textContent = html?.__html ?? (typeof children === "string" ? children : "");
+  }
+  const owned = (parent) => parent.hid != null;
+  function detach(child) {
+    if (!child.parent)
+      return;
+    editing.removing(child.parent, child);
+    editChildren(child.parent, "remove", child);
+  }
+  function append(parent, child) {
+    if (child.sheet)
+      sheets?.head.appendChild(child.sheet);
+    detach(child);
+    child.parent = parent;
+    editChildren(parent, "append", child);
+    editing.inserted(parent, child);
+    if (owned(parent) && live(parent) && live(child))
+      queue({ append: [parent.hid, child.hid] });
+  }
+  function insert(parent, child, before) {
+    if (child.sheet)
+      sheets?.head.appendChild(child.sheet);
+    detach(child);
+    child.parent = parent;
+    editChildren(parent, "insert", child, before);
+    editing.inserted(parent, child);
+    if (!owned(parent) || !live(parent) || !live(child))
+      return;
+    if (live(before))
+      return void queue({ insert: [parent.hid, child.hid, before.hid] });
+    const kin = parent.kids ?? [];
+    const next = kin.slice(kin.indexOf(child) + 1).find(live);
+    queue(next ? { insert: [parent.hid, child.hid, next.hid] } : { append: [parent.hid, child.hid] });
+  }
+  function remove(parent, child) {
+    detach(child);
+    child.parent = null;
+    if (!owned(parent) || !live(parent) || !live(child))
+      return;
+    queue({ remove: [parent.hid, child.hid] });
+    unfocusIfInside(child);
+    forget(child);
+  }
+  function forget(n) {
+    instances.delete(n.hid);
+    for (const k of n.kids ?? [])
+      forget(k);
+  }
+  function unfocusIfInside(n) {
+    if (state.focused && (state.focused === n || subtree(n).includes(state.focused)))
+      setFocus(null);
+  }
+  const reconciler = createHostReconciler({
+    append,
+    insert,
+    remove,
+    flush,
+    allocateId: () => nextId++,
+    createElement: (fields) => {
+      const { tag: type } = fields;
+      const inst = node(fields);
+      reflectReactAttributes(inst, type);
+      if (["button", "input", "select", "textarea"].includes(type))
+        addControlApi(inst);
+      if (type === "form") {
+        inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+        inst.fireDelegatedSubmit = (event) => delegatedSubmit(inst, event);
+        addFormApi(inst);
+      }
+      return inst;
+    },
+    register: (inst) => instances.set(inst.hid, inst),
+    unregister: (inst) => instances.delete(inst.hid),
+    queue,
+    wire,
+    syncStyle,
+    emitProps,
+    textChanged: editing.textChanged,
+    release: (inst) => {
+      if (inst.sheet)
+        sheets?.head.removeChild(inst.sheet);
+      unfocusIfInside(inst);
+    },
+    setPriority: (p) => {
+      state.priority = p;
+    },
+    getPriority: () => state.priority
+  });
+  const logError = (err) => console.error(err);
+  const root = reconciler.createContainer(body, import_constants3.ConcurrentRoot, null, false, null, "", logError, logError, logError, noop5, null);
+  const ResizeObserver = makeResizeObserver({ emitProps: (target) => emitProps(target), flush, isLive: (id) => instances.has(id) });
+  function setFocus(node) {
+    if (state.focused === node)
+      return;
+    const prev = state.focused;
+    state.focused = node;
+    const p = state.priority;
+    state.priority = import_constants3.DiscreteEventPriority;
+    try {
+      if (prev && instances.has(prev.hid))
+        fire(prev, "blur");
+      if (node)
+        fire(node, "focus");
+    } finally {
+      state.priority = p;
+    }
+    editing.focusChanged(node);
+    queue({ focus: node?.hid ?? null });
     flush();
-  }
-  function submitFrom(target, msg) {
-    let source = null;
-    if (msg.type === "click") {
-      for (let n = target;n && !source; n = n.parent)
-        if (n.tag === "button" || n.tag === "input" && ["submit", "reset"].includes(String(n.props?.type ?? n.getAttribute?.("type") ?? "").trim().toLowerCase()))
-          source = n;
-      const buttonType = String(source?.props?.type ?? source?.getAttribute?.("type") ?? "submit").trim().toLowerCase();
-      if (source && (on(source.props?.disabled) || source.hasAttribute?.("disabled")))
-        return;
-      if (source && buttonType === "reset") {
-        const form = ownerForm(source);
-        if (form && !dispatchReset(form).defaultPrevented)
-          resetFormControls(form);
-        return;
-      }
-      if (source && buttonType !== "submit")
-        return;
-    } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
-      source = target;
-    }
-    if (!source)
-      return;
-    const formId = source.props.form;
-    let form = null;
-    if (formId)
-      form = [...instances.values()].find((i) => i.tag === "form" && i.props.id === formId);
-    else
-      for (let n = source.parent;n && !form; n = n.parent)
-        if (n.tag === "form")
-          form = n;
-    if (!form)
-      return;
-    const noValidate = form.props?.noValidate || form.hasAttribute("novalidate") || source.props?.formNoValidate || source.hasAttribute?.("formnovalidate");
-    if (!noValidate && !validateForm(form))
-      return;
-    const submitted = dispatchSubmit(form);
-    if (submitted.defaultPrevented || String(form.props.method ?? "").toLowerCase() !== "dialog")
-      return;
-    let dialog = form.parent;
-    while (dialog && dialog.tag !== "dialog")
-      dialog = dialog.parent;
-    dialog?.close?.(source.tag === "button" ? source.getAttribute("value") ?? undefined : undefined);
   }
   return {
     render(element) {
@@ -24017,11 +24178,11 @@ ${stack}`);
       return nodes.map((node) => domRect(node.rect ?? {}));
     },
     close() {
-      hostClosed = true;
-      frameCallbacks.clear();
-      dnd.reset();
+      commits.close();
+      frames.close();
+      events.close();
     },
-    activeElement: () => focused ?? body,
+    activeElement: () => state.focused ?? body,
     setRootClass(className) {
       html.props = { ...html.props, className };
       emitProps(html);
@@ -24033,16 +24194,11 @@ ${stack}`);
       emitProps(html);
       flush();
     },
-    prefersDark: () => dark,
+    prefersDark: events.prefersDark,
     dispatch,
-    requestAnimationFrame(callback) {
-      const id = nextFrameId++;
-      frameCallbacks.set(id, callback);
-      scheduleFrame();
-      return id;
-    },
-    cancelAnimationFrame: (id) => frameCallbacks.delete(id),
-    visibilityState: () => hidden ? "hidden" : "visible",
+    requestAnimationFrame: frames.requestAnimationFrame,
+    cancelAnimationFrame: frames.cancelAnimationFrame,
+    visibilityState: frames.visibilityState,
     createElement: (tag, svg) => dom.createElement(tag, svg),
     createTextNode: (text) => dom.createText(text),
     createComment: (data) => dom.createComment(data),

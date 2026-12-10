@@ -297,7 +297,7 @@ test("argv URL scanning picks scheme arguments and leaves bundle paths and flags
 
 test("a cold open-url whose listener opens a window connects before that listener runs", async () => {
   // The carried-over macOS cold-link claim, simulated JS-side (the host side
-  // is `deferred_bridge_queues_until_the_socket_attaches` in src/render.rs,
+  // is `deferred_bridge_queues_until_the_socket_attaches` in src/render/bridge.rs,
   // and `src/main.rs` starts the event loop before JS connects): a URL
   // arrives before any listener exists, and the listener that receives it
   // creates a Window inside the handler. Registering the listener must

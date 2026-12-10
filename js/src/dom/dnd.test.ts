@@ -17,7 +17,7 @@ import { DataTransfer, osFileFromPath } from "./data-transfer.ts";
 import { createHead } from "./head.ts";
 import { createRenderer } from "./renderer.ts";
 
-// The host's message shapes (see src/render.rs): a press reports its innermost box
+// The host's message shapes (see src/render/events.rs): a press reports its innermost box
 // as `target`, a move its innermost wired element as `id`, and a release both (the
 // release's own element as `id`, the press box still as `target`).
 type Hit = { hid?: number };
@@ -25,7 +25,7 @@ const down = (el: Hit, inner: Hit, x = 0, y = 0, extra: Partial<RendererReport> 
 const move = (el: Hit, x: number, y = 0, extra: Partial<RendererReport> = {}): RendererReport => ({ t: "event", id: el.hid, type: "mousemove", clientX: x, clientY: y, ...extra });
 const up = (el: Hit, inner: Hit, x: number, y = 0, extra: Partial<RendererReport> = {}): RendererReport => ({ t: "event", id: el.hid, target: inner.hid, type: "mouseup", clientX: x, clientY: y, ...extra });
 const click = (el: Hit, inner: Hit): RendererReport => ({ t: "event", id: el.hid, target: inner.hid, type: "click" });
-// The host's OS file-drop steps (src/render.rs `filedrop`): id is `<html>`, the
+// The host's OS file-drop steps (src/render/events.rs `filedrop`): id is `<html>`, the
 // deepest hit under the pointer rides along as `hit`, like a move's.
 const filedrop = (phase: RendererReport["phase"], hit: Hit | null, paths: readonly string[], x = 100, y = 0, extra: Partial<RendererReport> = {}): RendererReport => ({ t: "event", id: 0, type: "filedrop", phase, paths, hit: hit?.hid, clientX: x, clientY: y, ...extra });
 
@@ -508,7 +508,7 @@ test("issue 4: host modifier fields reach drag events and negotiate the operatio
   }
   const { r } = setup(h(App));
   await tick();
-  // The real host payload shape (`src/render.rs` `at`): modifier booleans on the
+  // The real host payload shape (`src/render/events.rs` `at`): modifier booleans on the
   // element move/release messages. Shift asks for move (else copy would win).
   const hostMods = { ctrlKey: false, metaKey: false, shiftKey: true, altKey: false };
   r.dispatch(down(src, src));
