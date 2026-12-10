@@ -10,7 +10,7 @@ import type { Props } from "./props.ts";
 import { ConcurrentRoot, DiscreteEventPriority, NoEventPriority } from "react-reconciler/constants.js";
 import { writableClassList, writableStyle } from "./inline-style.ts";
 import { createEditing } from "./editing-controller.ts";
-import { CaretPosition, Range, type EditingNode } from "./editing.ts";
+import { attributeChanged, CaretPosition, inserted, Range, removing, textChanged, type EditingNode, type TextChange } from "./editing.ts";
 import { DetailsNode, DialogNode, ImageNode, imageSize } from "./elements.ts";
 import { CanvasNode, MediaNode, mediaUpdate, skia } from "../env/media.ts";
 import { decodeImage } from "../env/webgl.ts";
@@ -218,6 +218,9 @@ export function createRenderer(
       }
     },
     insert(parent, child, before) {
+      for (let ancestor: HostElement | null = parent; ancestor; ancestor = ancestor.parent) {
+        if (ancestor === child) throw new DOMException("insertion would create a cycle", "HierarchyRequestError");
+      }
       child = dom.adopt(child);
       if (child.dom !== dom) return;
       before?.parent === parent ? insert(parent, child, before) : append(parent, child);
@@ -257,11 +260,8 @@ export function createRenderer(
       flushStyleWrites();
       send({ t: "setselection", id: n.hid, start, end, backward: Boolean(backward) });
     },
-    setText(n, text) {
-      const old = n.text ?? "";
-      n.text = text;
-      editing.textChanged(n as HostElement & { tag?: undefined; text: string }, old);
-      if (live(n)) queue({ settext: [n.hid, text] });
+    setText(n, text, change) {
+      changeText(n, text, change);
       later();
     },
     createElement(tag, svg = false) {
@@ -283,9 +283,7 @@ export function createRenderer(
       return inst;
     },
     createText(text) {
-      const inst = Object.assign(Object.create(TextNode), { dom, hid: nextId++, text: String(text), parent: null });
-      instances.set(inst.hid, inst);
-      queue({ txt: [inst.hid, inst.text] });
+      const inst = textNode(String(text), true);
       later();
       return inst;
     },
@@ -306,15 +304,16 @@ export function createRenderer(
       unfocusIfInside(n);
       instances.delete(n.hid);
     },
-    attributeChanged: (n, name, old) => editing.attributeChanged(n, name, old),
+    attributeChanged,
   };
   const editing = createEditing({
     insert: (parent, child, before) => {
       if (parent) dom.insert(parent as HostElement, child as HostElement, before as HostElement | null);
     },
     remove: (parent, child) => dom.remove(parent as HostElement, child as HostElement),
-    setText: (n, text) => dom.setText(n as HostElement, text),
+    setText: (n, text, change) => dom.setText(n as HostElement, text, change),
     createText: (text) => dom.createText(text),
+    createComment: (text) => dom.createComment(text),
     createElement: (tag: string, svg?: boolean) => dom.createElement(tag, svg),
     createFragment: () => dom.createFragment(),
     root: () => html,
@@ -490,9 +489,23 @@ export function createRenderer(
   // A portal may target a container gpuijs doesn't own (Radix Select collects items in a detached
   // DocumentFragment); its children are tracked here but never shown.
   const owned = (parent: HostElement): parent is LiveNode => parent.hid != null;
+  function textNode(text: string, imperative: boolean): HostElement & { hid: number; tag?: undefined; text: string } {
+    const inst = Object.assign(Object.create(TextNode), { dom, hid: nextId++, text, imperative, parent: null });
+    instances.set(inst.hid, inst);
+    queue({ txt: [inst.hid, text] });
+    return inst;
+  }
+  function changeText(node: HostElement, text: string, change?: TextChange) {
+    const comment = node.nodeType === 8;
+    const old = (comment ? node.comment : node.text) ?? "";
+    if (comment) node.comment = text;
+    else node.text = text;
+    textChanged(node, old, change);
+    if (live(node)) queue({ settext: [node.hid, text] });
+  }
   function detach(child: HostElement) {
     if (!child.parent) return;
-    editing.removing(child.parent, child);
+    removing(child.parent, child);
     editChildren(child.parent, "remove", child);
   }
   function append(parent: HostElement, child: HostElement) {
@@ -500,7 +513,7 @@ export function createRenderer(
     detach(child);
     child.parent = parent;
     editChildren(parent, "append", child);
-    editing.inserted(parent, child);
+    inserted(parent, child);
     if (owned(parent) && live(parent) && live(child)) queue({ append: [parent.hid, child.hid] });
   }
   function insert(parent: HostElement, child: HostElement, before: HostElement) {
@@ -508,7 +521,7 @@ export function createRenderer(
     detach(child);
     child.parent = parent;
     editChildren(parent, "insert", child, before);
-    editing.inserted(parent, child);
+    inserted(parent, child);
     if (!owned(parent) || !live(parent) || !live(child)) return;
     if (live(before)) return void queue({ insert: [parent.hid, child.hid, before.hid] });
     // Before a comment (the host doesn't have it): before the next node it has, else last.
@@ -559,7 +572,8 @@ export function createRenderer(
     wire,
     syncStyle,
     emitProps,
-    textChanged: editing.textChanged,
+    createText: (text) => textNode(text, false),
+    setText: changeText,
     release: (inst) => {
       if (inst.sheet) sheets?.head.removeChild(inst.sheet);
       unfocusIfInside(inst);

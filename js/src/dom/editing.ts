@@ -6,6 +6,7 @@
 // after `beforeinput`, which editors usually cancel to edit their own model instead.
 
 import type { RangePart, RangeRect } from "../protocol/messages.ts";
+import { adjustRange, attachRangeSubtree, detachRangeSubtree, hasRangesAt, hasRangesIn, rangesAt, rangesIn, setLiveBoundaries, trackRange, type TrackedRange } from "./live-ranges.ts";
 import { hasMutationObservers, recordMutation } from "./mutation-observer.ts";
 import { domRect } from "./resize-observer.ts";
 
@@ -15,6 +16,7 @@ export interface EditingNode {
   hid?: number;
   tag?: string;
   text?: string;
+  data?: string;
   nodeType?: number;
   svg?: boolean;
   parent: EditingNode | null;
@@ -37,12 +39,14 @@ export type TextEditingNode = EditingNode & { text: string; tag?: undefined };
 export type NodeRef = EditingNode | null;
 type Point = [node: EditingNode, offset: number];
 export type Boundary = [node: NodeRef, offset: number];
+export type TextChange = { offset: number; removed: number; added: number };
 type TextPiece = [node: TextEditingNode, start: number, end: number];
 export interface EditingNodeOperations {
   insert(parent: NodeRef, child: EditingNode, before: NodeRef): void;
   remove(parent: EditingNode, child: EditingNode): void;
-  setText(node: EditingNode, text: string): void;
+  setText(node: EditingNode, text: string, change?: TextChange): void;
   createText(text: string): TextEditingNode;
+  createComment(text: string): EditingNode;
   createElement(tag: string, svg?: boolean): EditingNode;
   createFragment(): EditingNode;
   inspectRange?(parts: readonly RangePart[]): readonly RangeRect[] | null;
@@ -55,8 +59,10 @@ export function setRangeRoot(resolve: () => NodeRef) {
 }
 
 export const isText = (n: NodeRef | undefined): n is TextEditingNode => n != null && typeof n.text === "string" && n.tag === undefined && n.nodeType !== 8;
+const isCharacterData = (n: NodeRef): n is TextEditingNode | (EditingNode & { nodeType: 8 }) => isText(n) || n?.nodeType === 8;
+const dataOf = (n: EditingNode) => n.data ?? n.text ?? "";
 export const kidsOf = (n?: NodeRef) => n?.kids ?? [];
-export const nodeLength = (n: NodeRef) => (isText(n) ? n.text.length : kidsOf(n).length);
+export const nodeLength = (n: NodeRef) => isCharacterData(n) ? dataOf(n).length : kidsOf(n).length;
 export const indexOf = (n: EditingNode) => kidsOf(n.parent).indexOf(n);
 const domError = (message: string, name: string) => new DOMException(message, name);
 function operationsFor(node: NodeRef) {
@@ -145,7 +151,46 @@ function rangeParts(range: Range): RangePart[] {
 }
 
 // Node edits through the renderer, so React-made nodes take them too and the host hears of them.
-export const setData = (n: EditingNode, text: string) => operationsFor(n).setText(n, text);
+function textOffset(offset: number, length: number) {
+  offset >>>= 0;
+  if (offset > length) throw domError("offset is past the node's length", "IndexSizeError");
+  return offset;
+}
+
+export function replaceData(node: EditingNode, offset: number, count: number, text: string) {
+  const old = dataOf(node);
+  const start = textOffset(offset, old.length);
+  const removed = Math.min(count >>> 0, old.length - start);
+  operationsFor(node).setText(node, old.slice(0, start) + text + old.slice(start + removed), {
+    offset: start, removed, added: text.length,
+  });
+}
+
+export function substringData(data: string, offset: number, count: number) {
+  const start = textOffset(offset, data.length);
+  return data.slice(start, start + (count >>> 0));
+}
+
+export function splitText(node: TextEditingNode, offset: number) {
+  const start = textOffset(offset, node.text.length);
+  const operations = operationsFor(node);
+  const tail = operations.createText(node.text.slice(start));
+  const parent = node.parent;
+  if (parent) {
+    const after = indexOf(node) + 1;
+    operations.insert(parent, tail, kidsOf(parent)[after] ?? null);
+    for (const range of rangesAt(node)) {
+      adjustRange(range, (container, point) => container === node && point > start ? [tail, point - start] : null);
+    }
+    // Insert shifts offsets strictly after the insertion. Split also moves offsets in the gap
+    // immediately after the original text to the gap after its new sibling.
+    for (const range of rangesAt(parent)) {
+      adjustRange(range, (container, point) => container === parent && point === after ? [parent, after + 1] : null);
+    }
+  }
+  replaceData(node, start, node.text.length - start, "");
+  return tail;
+}
 export const insertAt = (parent: NodeRef, offset: number, child: EditingNode) => {
   if (parent) operationsFor(parent).insert(parent, child, kidsOf(parent)[offset] ?? null);
 };
@@ -189,10 +234,8 @@ export class CaretPosition {
 }
 
 export class Range {
-  declare startContainer: NodeRef;
-  declare endContainer: NodeRef;
-  declare startOffset: number;
-  declare endOffset: number;
+  #start: Boundary = [null, 0];
+  #end: Boundary = [null, 0];
   readonly #root: NodeRef;
 
   static START_TO_START = 0;
@@ -201,8 +244,21 @@ export class Range {
   static END_TO_START = 3;
   constructor(root: NodeRef = currentRangeRoot?.() ?? null) {
     this.#root = root;
-    this.startContainer = this.endContainer = root;
-    this.startOffset = this.endOffset = 0;
+    this[setLiveBoundaries]([root, 0], [root, 0]);
+  }
+  get startContainer() { return this.#start[0]; }
+  get startOffset() { return this.#start[1]; }
+  get endContainer() { return this.#end[0]; }
+  get endOffset() { return this.#end[1]; }
+
+  [setLiveBoundaries](start: Boundary, end: Boundary) {
+    const oldStart = this.startContainer;
+    const oldEnd = this.endContainer;
+    if (start[0] === oldStart && end[0] === oldEnd && start[1] === this.startOffset && end[1] === this.endOffset) return;
+    this.#start = start;
+    this.#end = end;
+    trackRange(this, oldStart, oldEnd);
+    rangeChanged(this);
   }
   get collapsed() {
     return this.startContainer === this.endContainer && this.startOffset === this.endOffset;
@@ -211,26 +267,16 @@ export class Range {
     return commonAncestor(this.startContainer, this.endContainer);
   }
   setStart(node: NodeRef, offset: number) {
-    offset >>>= 0;
-    if (offset > nodeLength(node)) throw domError("offset is past the node's length", "IndexSizeError");
-    this.startContainer = node;
-    this.startOffset = offset;
-    if (chain(node)[0] !== chain(this.endContainer)[0] || comparePoints(node, offset, this.endContainer, this.endOffset) > 0) {
-      this.endContainer = node;
-      this.endOffset = offset;
-    }
-    rangeChanged(this);
+    offset = textOffset(offset, nodeLength(node));
+    const start: Boundary = [node, offset];
+    const collapse = chain(node)[0] !== chain(this.endContainer)[0] || comparePoints(node, offset, ...this.#end) > 0;
+    this[setLiveBoundaries](start, collapse ? start : this.#end);
   }
   setEnd(node: NodeRef, offset: number) {
-    offset >>>= 0;
-    if (offset > nodeLength(node)) throw domError("offset is past the node's length", "IndexSizeError");
-    this.endContainer = node;
-    this.endOffset = offset;
-    if (chain(node)[0] !== chain(this.startContainer)[0] || comparePoints(node, offset, this.startContainer, this.startOffset) < 0) {
-      this.startContainer = node;
-      this.startOffset = offset;
-    }
-    rangeChanged(this);
+    offset = textOffset(offset, nodeLength(node));
+    const end: Boundary = [node, offset];
+    const collapse = chain(node)[0] !== chain(this.startContainer)[0] || comparePoints(node, offset, ...this.#start) < 0;
+    this[setLiveBoundaries](collapse ? end : this.#start, end);
   }
   setStartBefore(n: EditingNode) {
     this.setStart(n.parent, indexOf(n));
@@ -245,9 +291,8 @@ export class Range {
     this.setEnd(n.parent, indexOf(n) + 1);
   }
   collapse(toStart = false) {
-    if (toStart) [this.endContainer, this.endOffset] = [this.startContainer, this.startOffset];
-    else [this.startContainer, this.startOffset] = [this.endContainer, this.endOffset];
-    rangeChanged(this);
+    const point = toStart ? this.#start : this.#end;
+    this[setLiveBoundaries](point, point);
   }
   selectNode(n: EditingNode) {
     const i = indexOf(n);
@@ -260,7 +305,7 @@ export class Range {
   }
   cloneRange() {
     const r = new Range(this.#root);
-    Object.assign(r, { startContainer: this.startContainer, startOffset: this.startOffset, endContainer: this.endContainer, endOffset: this.endOffset });
+    r[setLiveBoundaries](this.#start, this.#end);
     return r;
   }
   compareBoundaryPoints(how: number, other: Range) {
@@ -310,16 +355,16 @@ export class Range {
   deleteContents() {
     if (this.collapsed) return;
     const { startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo } = this;
-    if (sc === ec && isText(sc)) {
-      setData(sc, sc.text.slice(0, so) + sc.text.slice(eo));
+    if (sc === ec && isCharacterData(sc)) {
+      replaceData(sc, so, eo - so, "");
       return this.setEnd(sc, so);
     }
     let [node, offset] = afterRemoval(sc, so, ec);
     const doomed = this.contained();
-    if (isText(sc)) setData(sc, sc.text.slice(0, so));
+    if (isCharacterData(sc)) replaceData(sc, so, nodeLength(sc) - so, "");
     for (const n of doomed) removeNode(n);
-    if (isText(ec)) setData(ec, ec.text.slice(eo));
-    if (isText(sc)) [node, offset] = [sc, so];
+    if (isCharacterData(ec)) replaceData(ec, 0, eo, "");
+    if (isCharacterData(sc)) [node, offset] = [sc, so];
     this.setStart(node, Math.min(offset, nodeLength(node)));
     this.collapse(true);
   }
@@ -349,20 +394,21 @@ export class Range {
           operations.insert(into, n, null);
         });
       }
-      if (isText(n)) {
-        const text = n.text;
+      if (isCharacterData(n)) {
+        const text = dataOf(n);
         const from = n === start ? startOffset : 0;
         const to = n === end ? endOffset : text.length;
         return apply(() => {
-          operations.insert(into, operations.createText(text.slice(from, to)), null);
-          if (extract) setData(n, text.slice(0, from) + text.slice(to));
+          const data = text.slice(from, to);
+          operations.insert(into, isText(n) ? operations.createText(data) : operations.createComment(data), null);
+          if (extract) replaceData(n, from, to - from, "");
         });
       }
       const c = n.cloneNode?.(false) ?? shallowClone(n);
       apply(() => operations.insert(into, c, null));
       for (const k of kidsOf(n)) if (this.intersectsNode(k)) copy(k, c);
     };
-    if (isText(top)) copy(top, frag);
+    if (isCharacterData(top)) copy(top, frag);
     else for (const k of kidsOf(top)) if (this.intersectsNode(k)) copy(k, frag);
     if (extract) {
       const [node, offset] = afterRemoval(start, startOffset, end);
@@ -373,22 +419,22 @@ export class Range {
     return frag;
   }
   insertNode(n: EditingNode) {
-    let { startContainer: parent, startOffset: offset } = this;
-    const wasCollapsed = this.collapsed;
-    if (isText(parent)) {
-      const tail = operationsFor(parent).createText(parent.text.slice(offset));
-      setData(parent, parent.text.slice(0, offset));
-      offset = indexOf(parent) + 1;
-      parent = parent.parent;
-      insertAt(parent, offset, tail);
+    const { startContainer: start, startOffset: offset } = this;
+    if (!start || n === start || start.nodeType === 8 || (isText(start) && !start.parent)) {
+      throw domError("the range cannot insert at this boundary", "HierarchyRequestError");
     }
-    if (n.nodeType === 11) {
-      const kids = [...kidsOf(n)];
-      for (const [i, k] of kids.entries()) insertAt(parent, offset + i, k);
-      if (wasCollapsed) this.setEnd(parent, offset + kids.length);
-    } else {
-      insertAt(parent, offset, n);
-      if (wasCollapsed) this.setEnd(parent, offset + 1);
+    const wasCollapsed = this.collapsed;
+    const parent = isText(start) ? start.parent! : start;
+    if (isInclusiveAncestor(n, parent)) throw domError("insertion would create a cycle", "HierarchyRequestError");
+    let ref: NodeRef = isText(start) ? splitText(start, offset) : kidsOf(parent)[offset] ?? null;
+    if (ref === n) ref = kidsOf(parent)[indexOf(n) + 1] ?? null;
+    const inserted = n.nodeType === 11 ? [...kidsOf(n)] : [n];
+    const operations = operationsFor(parent);
+    for (const child of inserted) operations.insert(parent, child, ref);
+    if (wasCollapsed) {
+      const last = inserted.at(-1);
+      const end = last?.parent === parent ? indexOf(last) + 1 : ref ? indexOf(ref) : nodeLength(parent);
+      this.setEnd(parent, end);
     }
   }
   surroundContents(n: EditingNode) {
@@ -607,51 +653,94 @@ export class Selection {
   }
 }
 
-// --- Keeping the selection where it was as nodes change (the DOM's live range rules) ---
-// shortcut: only the selection's range is live; other ranges keep their offsets.
-
-function adjust(selection: Selection, fix: (node: NodeRef, offset: number) => Boundary | null) {
-  const r = selection.live;
-  if (!r) return;
-  const [s, e] = [fix(r.startContainer, r.startOffset), fix(r.endContainer, r.endOffset)];
-  if (s) [r.startContainer, r.startOffset] = s;
-  if (e) [r.endContainer, r.endOffset] = e;
-  if (s || e) selection.touched(r);
-}
+// --- Updating live boundaries after changes to the tree ---
 
 /** Before `child` leaves `parent`. */
-export function removing(selection: Selection, parent: EditingNode, child: EditingNode) {
+export function removing(parent: EditingNode, child: EditingNode) {
   if (hasMutationObservers()) recordMutation("childList", parent, () => ({ removedNodes: [child], previousSibling: child.previousSibling ?? null, nextSibling: child.nextSibling ?? null }));
-  const r = selection.live;
-  if (!r) return;
-  // Only a point after another child of `parent`, or inside `child`, moves. Reading the index
-  // otherwise would settle `parent`'s batched child edits on every removal (a cleared list).
-  const touches = (n: NodeRef, o: number) => (n === parent && o > 0) || isInclusiveAncestor(child, n);
-  if (!touches(r.startContainer, r.startOffset) && !touches(r.endContainer, r.endOffset)) return;
-  const i = indexOf(child);
-  adjust(selection, (n, o) => (isInclusiveAncestor(child, n) ? [parent, i] : n === parent && o > i ? [n, o - 1] : null));
+  if (!hasRangesAt(parent) && !hasRangesIn(child)) return;
+  const affected = new Set<TrackedRange>();
+  for (const range of rangesAt(parent)) {
+    if ((range.startContainer === parent && range.startOffset > 0)
+      || (range.endContainer === parent && range.endOffset > 0)) affected.add(range);
+  }
+  if (hasRangesIn(child)) rangesIn(child, affected);
+  if (affected.size) {
+    const i = indexOf(child);
+    for (const range of affected) {
+      adjustRange(range, (node, offset) => {
+        if (isInclusiveAncestor(child, node)) return [parent, i];
+        return node === parent && offset > i ? [parent, offset - 1] : null;
+      });
+    }
+  }
+  detachRangeSubtree(parent, child);
 }
+
 /** After `child` joined `parent`. */
-export function inserted(selection: Selection, parent: EditingNode, child: EditingNode) {
+export function inserted(parent: EditingNode, child: EditingNode) {
   if (hasMutationObservers()) recordMutation("childList", parent, () => ({ addedNodes: [child], previousSibling: child.previousSibling ?? null, nextSibling: child.nextSibling ?? null }));
-  const r = selection.live;
-  if (!r || (r.startContainer !== parent && r.endContainer !== parent)) return;
-  const i = indexOf(child);
-  adjust(selection, (n, o) => (n === parent && o > i ? [n, o + 1] : null));
+  attachRangeSubtree(parent, child);
+  if (!hasRangesAt(parent)) return;
+  let i: number | undefined;
+  for (const range of rangesAt(parent)) {
+    adjustRange(range, (node, offset) => node === parent && offset > 0 && offset > (i ??= indexOf(child))
+      ? [parent, offset + 1]
+      : null);
+  }
 }
-/** After a text node's data went from `old` to its current text: points in it move as the DOM's
- * "replace data" moves them, for the part that changed. */
-export function textChanged(selection: Selection, n: TextEditingNode, old: string) {
-  if (hasMutationObservers()) recordMutation("characterData", n, () => ({ oldValue: old }));
-  const r = selection.live;
-  if (!r || (r.startContainer !== n && r.endContainer !== n)) return;
-  const now = n.text;
-  let p = 0;
-  while (p < old.length && p < now.length && old[p] === now[p]) p++;
-  let s = 0;
-  while (s < old.length - p && s < now.length - p && old[old.length - 1 - s] === now[now.length - 1 - s]) s++;
-  const [count, added] = [old.length - p - s, now.length - p - s];
-  adjust(selection, (node, o) => (node !== n ? null : o > p && o <= p + count ? [n, p] : o > p + count ? [n, o + added - count] : null));
+
+/** After a CharacterData edit. Offsets are UTF-16 code units in the original text. */
+export function textChanged(node: EditingNode, old: string, change?: TextChange) {
+  if (hasMutationObservers()) recordMutation("characterData", node, () => ({ oldValue: old }));
+  if (!hasRangesAt(node)) return;
+  const { offset: start, removed, added } = change ?? { offset: 0, removed: old.length, added: nodeLength(node) };
+  const end = start + removed;
+  const delta = added - removed;
+  for (const range of rangesAt(node)) {
+    adjustRange(range, (container, offset) => {
+      if (container !== node || offset <= start) return null;
+      return offset <= end ? [node, start] : delta ? [node, offset + delta] : null;
+    });
+  }
+}
+
+/** Remove empty text nodes and coalesce adjacent text, preserving boundaries within the merged run. */
+export function normalizeText(parent: EditingNode) {
+  const children = [...kidsOf(parent)];
+  for (let i = 0; i < children.length; i++) {
+    const first = children[i];
+    if (!isText(first)) {
+      normalizeText(first);
+      continue;
+    }
+    if (!first.text.length) {
+      removeNode(first);
+      continue;
+    }
+    const tail: TextEditingNode[] = [];
+    for (let next = children[i + 1]; isText(next); next = children[i + 1]) {
+      tail.push(next);
+      i++;
+    }
+    if (!tail.length) continue;
+
+    let length = first.text.length;
+    replaceData(first, length, 0, tail.map(node => node.text).join(""));
+    for (const text of tail) {
+      for (const range of rangesAt(text)) {
+        adjustRange(range, (container, offset) => container === text ? [first, length + offset] : null);
+      }
+      if (hasRangesAt(parent)) {
+        const index = indexOf(text);
+        for (const range of rangesAt(parent)) {
+          adjustRange(range, (container, offset) => container === parent && offset === index ? [first, length] : null);
+        }
+      }
+      length += text.text.length;
+      removeNode(text);
+    }
+  }
 }
 export function attributeChanged(n: EditingNode, name: string, old: unknown) {
   if (hasMutationObservers()) recordMutation("attributes", n, () => ({ attributeName: name, oldValue: old as string | null }));

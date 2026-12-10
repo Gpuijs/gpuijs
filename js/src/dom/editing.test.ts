@@ -151,6 +151,36 @@ test("Range: text across nodes, deleting, comparing, and the selection kept live
   expect(selection.focusOffset).toBe(2);
 });
 
+test("ranges and observers follow text updates through the React reconciler", async () => {
+  const { r } = captureRender(h("p", {}, "abcdef"));
+  await tick();
+  const paragraph = r.body.firstChild!;
+  const text = paragraph.firstChild!;
+  const range = new Range(text);
+  range.setStart(text, 2);
+  range.setEnd(text, 4);
+  const records: ReturnType<MutationObserver["takeRecords"]> = [];
+  const observer = new MutationObserver((mutations) => records.push(...mutations));
+  observer.observe(paragraph, { subtree: true, characterData: true, characterDataOldValue: true });
+  try {
+    r.render(h("p", {}, "abc"));
+    await tick();
+    expect(paragraph.firstChild).toBe(text);
+    expect(text.nodeType).toBe(3);
+    expect(records).toEqual([expect.objectContaining({ type: "characterData", target: text, oldValue: "abcdef" })]);
+    expect(range.collapsed).toBe(true);
+    expect(range.startOffset).toBe(0);
+    range.setEnd(text, 2);
+    expect(range.cloneContents()?.innerHTML).toBe("ab");
+    r.render(h("p", {}, h("strong", {}, "updated")));
+    await tick();
+    expect(range.startContainer).toBe(paragraph);
+    expect(range.collapsed).toBe(true);
+  } finally {
+    observer.disconnect();
+  }
+});
+
 test("selection offsets mirror in UTF-16 units, and a stale host caret target clamps", async () => {
   const { sent, event, key, text, selection } = await editor("á😀b");
   const node = text(0);

@@ -3,7 +3,7 @@ import type { Image } from "@napi-rs/canvas";
 import { bbox, rootBox, type SvgNode } from "../env/svg-geometry.ts";
 import type { InspectedStyle, WireProps, LayoutRect, RangePart, RangeRect } from "../protocol/messages.ts";
 import { settleKids, type ChildList } from "./child-list.ts";
-import { isContentEditable, type EditingNode } from "./editing.ts";
+import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
 import { checkable, clampSelectionIndex, isDraggableNode, isRangeInput, on, sanitizeRange, selectionSupported } from "./form-fields.ts";
@@ -45,7 +45,7 @@ export interface NodeOperations {
   createFragment(): HostElement;
   insert(parent: HostElement, node: HostElement, before: HostElement | null): void;
   remove(parent: HostElement, node: HostElement): void;
-  setText(node: HostElement, text: string): void;
+  setText(node: HostElement, text: string, change?: TextChange): void;
   release(node: HostElement): void;
   scroll(node: HostElement, where: [number, number], smooth?: boolean): void;
   treeLayoutPending?(): boolean;
@@ -681,6 +681,9 @@ export const HostNode = {
     const kin = this.parent?.kids ?? [];
     return kin[kin.indexOf(this) - 1] ?? null;
   },
+  normalize() {
+    normalizeText(this);
+  },
   get textContent() {
     return (this.kids ?? []).map((k) => k.text ?? k.textContent).join("");
   },
@@ -1058,6 +1061,25 @@ export const TextNode = {
   set data(text: string) {
     this.dom.setText(this, String(text));
   },
+  substringData(offset: number, count: number) {
+    return substringData(this.data, offset, count);
+  },
+  appendData(text: string) {
+    replaceData(this, this.data.length, 0, String(text));
+  },
+  insertData(offset: number, text: string) {
+    replaceData(this, offset, 0, String(text));
+  },
+  deleteData(offset: number, count: number) {
+    replaceData(this, offset, count, "");
+  },
+  replaceData(offset: number, count: number, text: string) {
+    replaceData(this, offset, count, String(text));
+  },
+  splitText(offset: number) {
+    return splitText(this, offset);
+  },
+  normalize() {},
   get textContent() {
     return this.text;
   },
@@ -1122,8 +1144,9 @@ export const CommentNode = Object.create(
       return this.comment;
     },
     set data(text: string) {
-      this.comment = String(text);
+      this.dom.setText(this, String(text));
     },
+    splitText: undefined,
     get textContent() {
       return this.comment;
     },

@@ -16565,7 +16565,8 @@ function createHostReconciler({
   wire,
   emitProps,
   syncStyle,
-  textChanged,
+  createText,
+  setText,
   release,
   queue,
   flush,
@@ -16606,12 +16607,7 @@ function createHostReconciler({
       syncStyle(inst);
       return inst;
     },
-    createTextInstance(text) {
-      const inst = { hid: allocateId(), text, parent: null };
-      register(inst);
-      queue({ txt: [inst.hid, text] });
-      return inst;
-    },
+    createTextInstance: createText,
     appendInitialChild: append,
     appendChild: append,
     appendChildToContainer: append,
@@ -16649,10 +16645,8 @@ function createHostReconciler({
       emitProps(inst);
       syncStyle(inst);
     },
-    commitTextUpdate(inst, old, text) {
-      inst.text = text;
-      textChanged(inst, old);
-      queue({ settext: [inst.hid, text] });
+    commitTextUpdate(inst, _old, text) {
+      setText(inst, text);
     },
     resetTextContent() {},
     clearContainer() {},
@@ -17106,6 +17100,108 @@ class DataTransfer {
   }
 }
 
+// src/dom/live-ranges.ts
+var setLiveBoundaries = Symbol("setLiveBoundaries");
+var references = new WeakMap;
+var byContainer = new WeakMap;
+var rangeCounts = new WeakMap;
+function addCount(node, delta) {
+  for (let n = node;n; n = n.parent) {
+    const count = (rangeCounts.get(n) ?? 0) + delta;
+    if (count)
+      rangeCounts.set(n, count);
+    else
+      rangeCounts.delete(n);
+  }
+}
+function unregister(node, reference) {
+  const set = byContainer.get(node);
+  if (!set?.delete(reference))
+    return;
+  addCount(node, -1);
+  if (!set.size)
+    byContainer.delete(node);
+}
+var collected = new FinalizationRegistry((reference) => {
+  for (const weak of reference.containers) {
+    const node = weak.deref();
+    if (node)
+      unregister(node, reference);
+  }
+});
+function trackRange(range, oldStart, oldEnd) {
+  const { startContainer: start, endContainer: end } = range;
+  if (start === oldStart && end === oldEnd)
+    return;
+  let reference = references.get(range);
+  if (!reference) {
+    reference = { range: new WeakRef(range), containers: [] };
+    references.set(range, reference);
+    collected.register(range, reference);
+  }
+  for (const weak of reference.containers) {
+    const node = weak.deref();
+    if (node && node !== start && node !== end)
+      unregister(node, reference);
+  }
+  const nodes = end && end !== start ? [start, end] : [start];
+  reference.containers = [];
+  for (const node of nodes) {
+    if (!node)
+      continue;
+    let set = byContainer.get(node);
+    if (!set)
+      byContainer.set(node, set = new Set);
+    if (!set.has(reference)) {
+      set.add(reference);
+      addCount(node, 1);
+    }
+    reference.containers.push(new WeakRef(node));
+  }
+}
+function attachRangeSubtree(parent, child) {
+  const count = rangeCounts.get(child);
+  if (count)
+    addCount(parent, count);
+}
+function detachRangeSubtree(parent, child) {
+  const count = rangeCounts.get(child);
+  if (count)
+    addCount(parent, -count);
+}
+function hasRangesAt(node) {
+  return byContainer.has(node);
+}
+function hasRangesIn(node) {
+  return rangeCounts.has(node);
+}
+function* rangesAt(node) {
+  for (const reference of byContainer.get(node) ?? []) {
+    const range = reference.range.deref();
+    if (range)
+      yield range;
+  }
+}
+function rangesIn(node, result) {
+  const pending = [node];
+  for (let next = pending.pop();next; next = pending.pop()) {
+    if (!hasRangesIn(next))
+      continue;
+    for (const range of rangesAt(next))
+      result.add(range);
+    for (const child of next.kids ?? [])
+      if (hasRangesIn(child))
+        pending.push(child);
+  }
+}
+function adjustRange(range, move) {
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const start = move(startContainer, startOffset);
+  const end = move(endContainer, endOffset);
+  if (start || end)
+    range[setLiveBoundaries](start ?? [startContainer, startOffset], end ?? [endContainer, endOffset]);
+}
+
 // src/dom/mutation-observer.ts
 var observers = new Set;
 var delivery = false;
@@ -17258,8 +17354,10 @@ function setRangeRoot(resolve) {
   currentRangeRoot = resolve;
 }
 var isText = (n) => n != null && typeof n.text === "string" && n.tag === undefined && n.nodeType !== 8;
+var isCharacterData = (n) => isText(n) || n?.nodeType === 8;
+var dataOf = (n) => n.data ?? n.text ?? "";
 var kidsOf = (n) => n?.kids ?? [];
-var nodeLength = (n) => isText(n) ? n.text.length : kidsOf(n).length;
+var nodeLength = (n) => isCharacterData(n) ? dataOf(n).length : kidsOf(n).length;
 var indexOf = (n) => kidsOf(n.parent).indexOf(n);
 var domError = (message, name) => new DOMException(message, name);
 function operationsFor(node) {
@@ -17366,7 +17464,44 @@ function rangeParts(range) {
   walk(range.commonAncestorContainer, false);
   return parts;
 }
-var setData = (n, text) => operationsFor(n).setText(n, text);
+function textOffset(offset, length) {
+  offset >>>= 0;
+  if (offset > length)
+    throw domError("offset is past the node's length", "IndexSizeError");
+  return offset;
+}
+function replaceData(node, offset, count, text) {
+  const old = dataOf(node);
+  const start = textOffset(offset, old.length);
+  const removed = Math.min(count >>> 0, old.length - start);
+  operationsFor(node).setText(node, old.slice(0, start) + text + old.slice(start + removed), {
+    offset: start,
+    removed,
+    added: text.length
+  });
+}
+function substringData(data, offset, count) {
+  const start = textOffset(offset, data.length);
+  return data.slice(start, start + (count >>> 0));
+}
+function splitText(node, offset) {
+  const start = textOffset(offset, node.text.length);
+  const operations = operationsFor(node);
+  const tail = operations.createText(node.text.slice(start));
+  const parent = node.parent;
+  if (parent) {
+    const after = indexOf(node) + 1;
+    operations.insert(parent, tail, kidsOf(parent)[after] ?? null);
+    for (const range of rangesAt(node)) {
+      adjustRange(range, (container, point) => container === node && point > start ? [tail, point - start] : null);
+    }
+    for (const range of rangesAt(parent)) {
+      adjustRange(range, (container, point) => container === parent && point === after ? [parent, after + 1] : null);
+    }
+  }
+  replaceData(node, start, node.text.length - start, "");
+  return tail;
+}
 var insertAt = (parent, offset, child) => {
   if (parent)
     operationsFor(parent).insert(parent, child, kidsOf(parent)[offset] ?? null);
@@ -17418,6 +17553,8 @@ class CaretPosition {
 }
 
 class Range {
+  #start = [null, 0];
+  #end = [null, 0];
   #root;
   static START_TO_START = 0;
   static START_TO_END = 1;
@@ -17425,8 +17562,29 @@ class Range {
   static END_TO_START = 3;
   constructor(root = currentRangeRoot?.() ?? null) {
     this.#root = root;
-    this.startContainer = this.endContainer = root;
-    this.startOffset = this.endOffset = 0;
+    this[setLiveBoundaries]([root, 0], [root, 0]);
+  }
+  get startContainer() {
+    return this.#start[0];
+  }
+  get startOffset() {
+    return this.#start[1];
+  }
+  get endContainer() {
+    return this.#end[0];
+  }
+  get endOffset() {
+    return this.#end[1];
+  }
+  [setLiveBoundaries](start, end) {
+    const oldStart = this.startContainer;
+    const oldEnd = this.endContainer;
+    if (start[0] === oldStart && end[0] === oldEnd && start[1] === this.startOffset && end[1] === this.endOffset)
+      return;
+    this.#start = start;
+    this.#end = end;
+    trackRange(this, oldStart, oldEnd);
+    rangeChanged(this);
   }
   get collapsed() {
     return this.startContainer === this.endContainer && this.startOffset === this.endOffset;
@@ -17435,28 +17593,16 @@ class Range {
     return commonAncestor(this.startContainer, this.endContainer);
   }
   setStart(node, offset) {
-    offset >>>= 0;
-    if (offset > nodeLength(node))
-      throw domError("offset is past the node's length", "IndexSizeError");
-    this.startContainer = node;
-    this.startOffset = offset;
-    if (chain(node)[0] !== chain(this.endContainer)[0] || comparePoints(node, offset, this.endContainer, this.endOffset) > 0) {
-      this.endContainer = node;
-      this.endOffset = offset;
-    }
-    rangeChanged(this);
+    offset = textOffset(offset, nodeLength(node));
+    const start = [node, offset];
+    const collapse = chain(node)[0] !== chain(this.endContainer)[0] || comparePoints(node, offset, ...this.#end) > 0;
+    this[setLiveBoundaries](start, collapse ? start : this.#end);
   }
   setEnd(node, offset) {
-    offset >>>= 0;
-    if (offset > nodeLength(node))
-      throw domError("offset is past the node's length", "IndexSizeError");
-    this.endContainer = node;
-    this.endOffset = offset;
-    if (chain(node)[0] !== chain(this.startContainer)[0] || comparePoints(node, offset, this.startContainer, this.startOffset) < 0) {
-      this.startContainer = node;
-      this.startOffset = offset;
-    }
-    rangeChanged(this);
+    offset = textOffset(offset, nodeLength(node));
+    const end = [node, offset];
+    const collapse = chain(node)[0] !== chain(this.startContainer)[0] || comparePoints(node, offset, ...this.#start) < 0;
+    this[setLiveBoundaries](collapse ? end : this.#start, end);
   }
   setStartBefore(n) {
     this.setStart(n.parent, indexOf(n));
@@ -17471,11 +17617,8 @@ class Range {
     this.setEnd(n.parent, indexOf(n) + 1);
   }
   collapse(toStart = false) {
-    if (toStart)
-      [this.endContainer, this.endOffset] = [this.startContainer, this.startOffset];
-    else
-      [this.startContainer, this.startOffset] = [this.endContainer, this.endOffset];
-    rangeChanged(this);
+    const point = toStart ? this.#start : this.#end;
+    this[setLiveBoundaries](point, point);
   }
   selectNode(n) {
     const i = indexOf(n);
@@ -17488,7 +17631,7 @@ class Range {
   }
   cloneRange() {
     const r = new Range(this.#root);
-    Object.assign(r, { startContainer: this.startContainer, startOffset: this.startOffset, endContainer: this.endContainer, endOffset: this.endOffset });
+    r[setLiveBoundaries](this.#start, this.#end);
     return r;
   }
   compareBoundaryPoints(how, other) {
@@ -17543,19 +17686,19 @@ class Range {
     if (this.collapsed)
       return;
     const { startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo } = this;
-    if (sc === ec && isText(sc)) {
-      setData(sc, sc.text.slice(0, so) + sc.text.slice(eo));
+    if (sc === ec && isCharacterData(sc)) {
+      replaceData(sc, so, eo - so, "");
       return this.setEnd(sc, so);
     }
     let [node, offset] = afterRemoval(sc, so, ec);
     const doomed = this.contained();
-    if (isText(sc))
-      setData(sc, sc.text.slice(0, so));
+    if (isCharacterData(sc))
+      replaceData(sc, so, nodeLength(sc) - so, "");
     for (const n of doomed)
       removeNode(n);
-    if (isText(ec))
-      setData(ec, ec.text.slice(eo));
-    if (isText(sc))
+    if (isCharacterData(ec))
+      replaceData(ec, 0, eo, "");
+    if (isCharacterData(sc))
       [node, offset] = [sc, so];
     this.setStart(node, Math.min(offset, nodeLength(node)));
     this.collapse(true);
@@ -17588,14 +17731,15 @@ class Range {
           operations.insert(into, n, null);
         });
       }
-      if (isText(n)) {
-        const text = n.text;
+      if (isCharacterData(n)) {
+        const text = dataOf(n);
         const from = n === start ? startOffset : 0;
         const to = n === end ? endOffset : text.length;
         return apply(() => {
-          operations.insert(into, operations.createText(text.slice(from, to)), null);
+          const data = text.slice(from, to);
+          operations.insert(into, isText(n) ? operations.createText(data) : operations.createComment(data), null);
           if (extract)
-            setData(n, text.slice(0, from) + text.slice(to));
+            replaceData(n, from, to - from, "");
         });
       }
       const c = n.cloneNode?.(false) ?? shallowClone(n);
@@ -17604,7 +17748,7 @@ class Range {
         if (this.intersectsNode(k))
           copy(k, c);
     };
-    if (isText(top))
+    if (isCharacterData(top))
       copy(top, frag);
     else
       for (const k of kidsOf(top))
@@ -17620,25 +17764,25 @@ class Range {
     return frag;
   }
   insertNode(n) {
-    let { startContainer: parent, startOffset: offset } = this;
-    const wasCollapsed = this.collapsed;
-    if (isText(parent)) {
-      const tail = operationsFor(parent).createText(parent.text.slice(offset));
-      setData(parent, parent.text.slice(0, offset));
-      offset = indexOf(parent) + 1;
-      parent = parent.parent;
-      insertAt(parent, offset, tail);
+    const { startContainer: start, startOffset: offset } = this;
+    if (!start || n === start || start.nodeType === 8 || isText(start) && !start.parent) {
+      throw domError("the range cannot insert at this boundary", "HierarchyRequestError");
     }
-    if (n.nodeType === 11) {
-      const kids = [...kidsOf(n)];
-      for (const [i, k] of kids.entries())
-        insertAt(parent, offset + i, k);
-      if (wasCollapsed)
-        this.setEnd(parent, offset + kids.length);
-    } else {
-      insertAt(parent, offset, n);
-      if (wasCollapsed)
-        this.setEnd(parent, offset + 1);
+    const wasCollapsed = this.collapsed;
+    const parent = isText(start) ? start.parent : start;
+    if (isInclusiveAncestor(n, parent))
+      throw domError("insertion would create a cycle", "HierarchyRequestError");
+    let ref = isText(start) ? splitText(start, offset) : kidsOf(parent)[offset] ?? null;
+    if (ref === n)
+      ref = kidsOf(parent)[indexOf(n) + 1] ?? null;
+    const inserted = n.nodeType === 11 ? [...kidsOf(n)] : [n];
+    const operations = operationsFor(parent);
+    for (const child of inserted)
+      operations.insert(parent, child, ref);
+    if (wasCollapsed) {
+      const last = inserted.at(-1);
+      const end = last?.parent === parent ? indexOf(last) + 1 : ref ? indexOf(ref) : nodeLength(parent);
+      this.setEnd(parent, end);
     }
   }
   surroundContents(n) {
@@ -17863,54 +18007,92 @@ class Selection {
     return this.#range;
   }
 }
-function adjust(selection, fix) {
-  const r = selection.live;
-  if (!r)
-    return;
-  const [s, e] = [fix(r.startContainer, r.startOffset), fix(r.endContainer, r.endOffset)];
-  if (s)
-    [r.startContainer, r.startOffset] = s;
-  if (e)
-    [r.endContainer, r.endOffset] = e;
-  if (s || e)
-    selection.touched(r);
-}
-function removing(selection, parent, child) {
+function removing(parent, child) {
   if (hasMutationObservers())
     recordMutation("childList", parent, () => ({ removedNodes: [child], previousSibling: child.previousSibling ?? null, nextSibling: child.nextSibling ?? null }));
-  const r = selection.live;
-  if (!r)
+  if (!hasRangesAt(parent) && !hasRangesIn(child))
     return;
-  const touches = (n, o) => n === parent && o > 0 || isInclusiveAncestor(child, n);
-  if (!touches(r.startContainer, r.startOffset) && !touches(r.endContainer, r.endOffset))
-    return;
-  const i = indexOf(child);
-  adjust(selection, (n, o) => isInclusiveAncestor(child, n) ? [parent, i] : n === parent && o > i ? [n, o - 1] : null);
+  const affected = new Set;
+  for (const range of rangesAt(parent)) {
+    if (range.startContainer === parent && range.startOffset > 0 || range.endContainer === parent && range.endOffset > 0)
+      affected.add(range);
+  }
+  if (hasRangesIn(child))
+    rangesIn(child, affected);
+  if (affected.size) {
+    const i = indexOf(child);
+    for (const range of affected) {
+      adjustRange(range, (node, offset) => {
+        if (isInclusiveAncestor(child, node))
+          return [parent, i];
+        return node === parent && offset > i ? [parent, offset - 1] : null;
+      });
+    }
+  }
+  detachRangeSubtree(parent, child);
 }
-function inserted(selection, parent, child) {
+function inserted(parent, child) {
   if (hasMutationObservers())
     recordMutation("childList", parent, () => ({ addedNodes: [child], previousSibling: child.previousSibling ?? null, nextSibling: child.nextSibling ?? null }));
-  const r = selection.live;
-  if (!r || r.startContainer !== parent && r.endContainer !== parent)
+  attachRangeSubtree(parent, child);
+  if (!hasRangesAt(parent))
     return;
-  const i = indexOf(child);
-  adjust(selection, (n, o) => n === parent && o > i ? [n, o + 1] : null);
+  let i;
+  for (const range of rangesAt(parent)) {
+    adjustRange(range, (node, offset) => node === parent && offset > 0 && offset > (i ??= indexOf(child)) ? [parent, offset + 1] : null);
+  }
 }
-function textChanged(selection, n, old) {
+function textChanged(node, old, change) {
   if (hasMutationObservers())
-    recordMutation("characterData", n, () => ({ oldValue: old }));
-  const r = selection.live;
-  if (!r || r.startContainer !== n && r.endContainer !== n)
+    recordMutation("characterData", node, () => ({ oldValue: old }));
+  if (!hasRangesAt(node))
     return;
-  const now = n.text;
-  let p = 0;
-  while (p < old.length && p < now.length && old[p] === now[p])
-    p++;
-  let s = 0;
-  while (s < old.length - p && s < now.length - p && old[old.length - 1 - s] === now[now.length - 1 - s])
-    s++;
-  const [count, added] = [old.length - p - s, now.length - p - s];
-  adjust(selection, (node, o) => node !== n ? null : o > p && o <= p + count ? [n, p] : o > p + count ? [n, o + added - count] : null);
+  const { offset: start, removed, added } = change ?? { offset: 0, removed: old.length, added: nodeLength(node) };
+  const end = start + removed;
+  const delta = added - removed;
+  for (const range of rangesAt(node)) {
+    adjustRange(range, (container, offset) => {
+      if (container !== node || offset <= start)
+        return null;
+      return offset <= end ? [node, start] : delta ? [node, offset + delta] : null;
+    });
+  }
+}
+function normalizeText(parent) {
+  const children = [...kidsOf(parent)];
+  for (let i = 0;i < children.length; i++) {
+    const first = children[i];
+    if (!isText(first)) {
+      normalizeText(first);
+      continue;
+    }
+    if (!first.text.length) {
+      removeNode(first);
+      continue;
+    }
+    const tail = [];
+    for (let next = children[i + 1];isText(next); next = children[i + 1]) {
+      tail.push(next);
+      i++;
+    }
+    if (!tail.length)
+      continue;
+    let length = first.text.length;
+    replaceData(first, length, 0, tail.map((node) => node.text).join(""));
+    for (const text of tail) {
+      for (const range of rangesAt(text)) {
+        adjustRange(range, (container, offset) => container === text ? [first, length + offset] : null);
+      }
+      if (hasRangesAt(parent)) {
+        const index = indexOf(text);
+        for (const range of rangesAt(parent)) {
+          adjustRange(range, (container, offset) => container === parent && offset === index ? [first, length] : null);
+        }
+      }
+      length += text.text.length;
+      removeNode(text);
+    }
+  }
 }
 function attributeChanged(n, name, old) {
   if (hasMutationObservers())
@@ -18147,7 +18329,7 @@ function createEditing(dom, notifySelection, offscreen = false) {
     }
     if (!isText(node))
       return;
-    setData(node, node.text.slice(0, offset) + text + node.text.slice(offset));
+    replaceData(node, offset, 0, text);
     if (placeholder)
       removeNode(placeholder);
     selection.collapse(node, offset + text.length);
@@ -18164,7 +18346,7 @@ function createEditing(dom, notifySelection, offscreen = false) {
     let right = null;
     if (isText(cur)) {
       const tail = cur.text.slice(off);
-      setData(cur, cur.text.slice(0, off));
+      replaceData(cur, off, tail.length, "");
       right = tail ? dom.createText(tail) : null;
       [off, cur] = [indexOf(cur) + 1, cur.parent];
     }
@@ -18189,11 +18371,8 @@ function createEditing(dom, notifySelection, offscreen = false) {
     deleteSelection(host);
     let [node, offset] = [selection.focusNode, selection.focusOffset];
     if (isText(node)) {
-      if (offset < node.text.length) {
-        const tail = dom.createText(node.text.slice(offset));
-        setData(node, node.text.slice(0, offset));
-        insertAt(node.parent, indexOf(node) + 1, tail);
-      }
+      if (offset < node.text.length)
+        splitText(node, offset);
       [node, offset] = [node.parent, indexOf(node) + (offset > 0 ? 1 : 0)];
     }
     const br = dom.createElement("br");
@@ -18279,7 +18458,7 @@ function createEditing(dom, notifySelection, offscreen = false) {
     const fields = { data: text, isComposing: !done };
     beforeInput(host, "insertCompositionText", { ...fields, isComposing: true });
     if (isText(node)) {
-      setData(node, node.text.slice(0, start) + text + node.text.slice(start + length));
+      replaceData(node, start, length, text);
       selection.collapse(node, start + text.length);
     }
     composing.length = text.length;
@@ -18324,10 +18503,6 @@ function createEditing(dom, notifySelection, offscreen = false) {
   }
   return {
     selection,
-    removing: (parent, child) => removing(selection, parent, child),
-    inserted: (parent, child) => inserted(selection, parent, child),
-    textChanged: (node, old) => textChanged(selection, node, old),
-    attributeChanged,
     close() {
       closed = true;
       composing = null;
@@ -22426,6 +22601,9 @@ var HostNode = {
     const kin = this.parent?.kids ?? [];
     return kin[kin.indexOf(this) - 1] ?? null;
   },
+  normalize() {
+    normalizeText(this);
+  },
   get textContent() {
     return (this.kids ?? []).map((k) => k.text ?? k.textContent).join("");
   },
@@ -22833,6 +23011,25 @@ var TextNode = {
   set data(text) {
     this.dom.setText(this, String(text));
   },
+  substringData(offset, count) {
+    return substringData(this.data, offset, count);
+  },
+  appendData(text) {
+    replaceData(this, this.data.length, 0, String(text));
+  },
+  insertData(offset, text) {
+    replaceData(this, offset, 0, String(text));
+  },
+  deleteData(offset, count) {
+    replaceData(this, offset, count, "");
+  },
+  replaceData(offset, count, text) {
+    replaceData(this, offset, count, String(text));
+  },
+  splitText(offset) {
+    return splitText(this, offset);
+  },
+  normalize() {},
   get textContent() {
     return this.text;
   },
@@ -22892,8 +23089,9 @@ var CommentNode = Object.create(TextNode, Object.getOwnPropertyDescriptors({
     return this.comment;
   },
   set data(text) {
-    this.comment = String(text);
+    this.dom.setText(this, String(text));
   },
+  splitText: undefined,
   get textContent() {
     return this.comment;
   },
@@ -24654,6 +24852,10 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       }
     },
     insert(parent, child, before) {
+      for (let ancestor = parent;ancestor; ancestor = ancestor.parent) {
+        if (ancestor === child)
+          throw new DOMException("insertion would create a cycle", "HierarchyRequestError");
+      }
       child = dom.adopt(child);
       if (child.dom !== dom)
         return;
@@ -24693,12 +24895,8 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       flushStyleWrites();
       send({ t: "setselection", id: n.hid, start, end, backward: Boolean(backward) });
     },
-    setText(n, text) {
-      const old = n.text ?? "";
-      n.text = text;
-      editing.textChanged(n, old);
-      if (live(n))
-        queue({ settext: [n.hid, text] });
+    setText(n, text, change) {
+      changeText(n, text, change);
       later();
     },
     createElement(tag, svg = false) {
@@ -24721,9 +24919,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       return inst;
     },
     createText(text) {
-      const inst = Object.assign(Object.create(TextNode), { dom, hid: nextId++, text: String(text), parent: null });
-      instances.set(inst.hid, inst);
-      queue({ txt: [inst.hid, inst.text] });
+      const inst = textNode(String(text), true);
       later();
       return inst;
     },
@@ -24740,7 +24936,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       unfocusIfInside(n);
       instances.delete(n.hid);
     },
-    attributeChanged: (n, name, old) => editing.attributeChanged(n, name, old)
+    attributeChanged
   };
   const editing = createEditing({
     insert: (parent, child, before) => {
@@ -24748,8 +24944,9 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
         dom.insert(parent, child, before);
     },
     remove: (parent, child) => dom.remove(parent, child),
-    setText: (n, text) => dom.setText(n, text),
+    setText: (n, text, change) => dom.setText(n, text, change),
     createText: (text) => dom.createText(text),
+    createComment: (text) => dom.createComment(text),
     createElement: (tag, svg) => dom.createElement(tag, svg),
     createFragment: () => dom.createFragment(),
     root: () => html,
@@ -24932,10 +25129,27 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     inst.sheet.textContent = html?.__html ?? (typeof children === "string" ? children : "");
   }
   const owned = (parent) => parent.hid != null;
+  function textNode(text, imperative) {
+    const inst = Object.assign(Object.create(TextNode), { dom, hid: nextId++, text, imperative, parent: null });
+    instances.set(inst.hid, inst);
+    queue({ txt: [inst.hid, text] });
+    return inst;
+  }
+  function changeText(node, text, change) {
+    const comment = node.nodeType === 8;
+    const old = (comment ? node.comment : node.text) ?? "";
+    if (comment)
+      node.comment = text;
+    else
+      node.text = text;
+    textChanged(node, old, change);
+    if (live(node))
+      queue({ settext: [node.hid, text] });
+  }
   function detach(child) {
     if (!child.parent)
       return;
-    editing.removing(child.parent, child);
+    removing(child.parent, child);
     editChildren(child.parent, "remove", child);
   }
   function append(parent, child) {
@@ -24944,7 +25158,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     detach(child);
     child.parent = parent;
     editChildren(parent, "append", child);
-    editing.inserted(parent, child);
+    inserted(parent, child);
     if (owned(parent) && live(parent) && live(child))
       queue({ append: [parent.hid, child.hid] });
   }
@@ -24954,7 +25168,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     detach(child);
     child.parent = parent;
     editChildren(parent, "insert", child, before);
-    editing.inserted(parent, child);
+    inserted(parent, child);
     if (!owned(parent) || !live(parent) || !live(child))
       return;
     if (live(before))
@@ -25006,7 +25220,8 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     wire,
     syncStyle,
     emitProps,
-    textChanged: editing.textChanged,
+    createText: (text) => textNode(text, false),
+    setText: changeText,
     release: (inst) => {
       if (inst.sheet)
         sheets?.head.removeChild(inst.sheet);
@@ -30154,7 +30369,7 @@ function installEventConstructors(globals) {
 
 // src/env/media-query.ts
 var viewports = new WeakMap;
-var collected = new FinalizationRegistry(({ listeners, reference }) => listeners.delete(reference));
+var collected2 = new FinalizationRegistry(({ listeners, reference }) => listeners.delete(reference));
 
 class QueryList extends EventTarget {
   read;
@@ -30190,7 +30405,7 @@ class QueryList extends EventTarget {
     this.#lastMatch = this.matches;
     const reference = new WeakRef(this);
     this.listeners.add(reference);
-    collected.register(this, { listeners: this.listeners, reference });
+    collected2.register(this, { listeners: this.listeners, reference });
   }
   addListener(listener) {
     this.addEventListener("change", listener);

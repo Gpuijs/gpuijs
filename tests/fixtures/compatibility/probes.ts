@@ -136,6 +136,100 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         root.remove();
       }
     } },
+    { name: "DOM · Retained ranges follow text and tree edits", run() {
+      const root = document.createElement("div");
+      const section = document.createElement("span");
+      const text = document.createTextNode("abcdef");
+      const before = document.createElement("b");
+      root.append(before, section);
+      section.append(text);
+      document.body.append(root);
+      try {
+        const range = document.createRange();
+        range.setStart(text, 3);
+        range.setEnd(text, 5);
+        const snapshot = new StaticRange({
+          startContainer: text, endContainer: text, startOffset: 3, endOffset: 5,
+        });
+        text.data = "abcd";
+        equal([range.startOffset, range.endOffset, snapshot.startOffset, snapshot.endOffset], [0, 0, 3, 5]);
+        range.setStart(text, 1);
+        range.setEnd(text, 3);
+        const copy = range.cloneRange();
+        const parentRange = document.createRange();
+        parentRange.selectNode(section);
+        const strong = document.createElement("strong");
+        root.insertBefore(strong, before);
+        equal([parentRange.startOffset, parentRange.endOffset], [2, 3]);
+        section.remove();
+        equal([range.startContainer === root, range.startOffset, range.collapsed], [true, 2, true]);
+        equal([copy.startContainer === root, copy.startOffset, copy.collapsed], [true, 2, true]);
+        equal([parentRange.startOffset, parentRange.endOffset], [2, 2]);
+
+        const inDetachedTree = document.createRange();
+        inDetachedTree.selectNodeContents(text);
+        before.append(section);
+        equal(inDetachedTree.toString(), "abcd");
+        before.remove();
+        equal([inDetachedTree.startContainer === root, inDetachedTree.startOffset, inDetachedTree.collapsed], [true, 1, true]);
+        root.append(before, section);
+        const insertion = document.createRange();
+        insertion.setStart(root, 2);
+        insertion.collapse(true);
+        insertion.insertNode(strong);
+        equal([root.childNodes[1] === strong, insertion.startOffset, insertion.endOffset], [true, 1, 2]);
+      } finally {
+        root.remove();
+      }
+    } },
+    { name: "DOM · Split and normalize keep ranges in the text they cover", run() {
+      const root = document.createElement("p");
+      const text = document.createTextNode("A🦊BCDEF");
+      root.append(text);
+      document.body.append(root);
+      const selection = document.getSelection()!;
+      try {
+        const range = document.createRange();
+        range.setStart(text, 3);
+        range.setEnd(text, 7);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const caret = document.createRange();
+        caret.setStart(text, 4);
+        caret.collapse(true);
+        text.replaceData(3, 2, "bb");
+        equal([caret.startOffset, selection.toString(), text.substringData(1, 2)], [3, "bbDE", "🦊"]);
+        const gapAfter = document.createRange();
+        gapAfter.selectNodeContents(root);
+        gapAfter.collapse(false);
+        const tail = text.splitText(5);
+        equal([text.data, tail.data, range.endContainer === tail, range.endOffset, gapAfter.startOffset], ["A🦊bb", "DEF", true, 2, 2]);
+        const gapBetween = document.createRange();
+        gapBetween.setStart(root, 1);
+        gapBetween.collapse(true);
+        root.normalize();
+        equal([root.childNodes.length, text.data, range.endContainer === text, range.endOffset, selection.toString()], [1, "A🦊bbDEF", true, 7, "bbDE"]);
+        equal([gapBetween.startContainer === text, gapBetween.startOffset, gapAfter.startOffset], [true, 5, 1]);
+        equal(range.getBoundingClientRect().width > 0, true);
+
+        const detached = document.createTextNode("hello");
+        caret.setStart(detached, 4);
+        caret.collapse(true);
+        equal(detached.splitText(2).data, "llo");
+        equal([caret.startContainer === detached, caret.startOffset], [true, 2]);
+        const comment = document.createComment("note");
+        caret.setStart(comment, 3);
+        caret.collapse(true);
+        comment.insertData(1, "!");
+        equal([comment.data, caret.startOffset], ["n!ote", 4]);
+        caret.setStart(comment, 2);
+        equal((caret.extractContents().firstChild as Comment).data, "ot");
+        equal([comment.data, caret.startOffset], ["n!e", 2]);
+      } finally {
+        selection.removeAllRanges();
+        root.remove();
+      }
+    } },
     { name: "Layout · Caret position follows aligned, wrapped, and scrolled text", run() {
       const scroller = document.createElement("div");
       scroller.style.cssText = "position:fixed;left:30px;top:85px;width:192px;height:116px;overflow:auto;z-index:20";

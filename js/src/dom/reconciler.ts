@@ -32,7 +32,8 @@ interface Hooks {
   wire(instance: HostElement): WireProps;
   emitProps(instance: HostElement): void;
   syncStyle(instance: HostElement): void;
-  textChanged(instance: HostText, previous: string): void;
+  createText(text: string): HostText;
+  setText(instance: HostText, text: string): void;
   release(instance: HostInstance): void;
   queue(op: CommitOp): void;
   flush(): void;
@@ -51,7 +52,7 @@ const INPUTS = new Set(["input", "textarea", "select"]);
 
 export function createHostReconciler({
   allocateId, createElement, register, unregister, append, insert, remove, wire,
-  emitProps, syncStyle, textChanged, release, queue, flush, getPriority, setPriority,
+  emitProps, syncStyle, createText, setText, release, queue, flush, getPriority, setPriority,
 }: Hooks) {
   const config: Config = {
     rendererPackageName: "gpuijs",
@@ -87,13 +88,7 @@ export function createHostReconciler({
       syncStyle(inst);
       return inst;
     },
-    createTextInstance(text) {
-      // React owns these text records. They only need identity and a parent for the host tree.
-      const inst = { hid: allocateId(), text, parent: null } as HostText;
-      register(inst);
-      queue({ txt: [inst.hid, text] });
-      return inst;
-    },
+    createTextInstance: createText,
     appendInitialChild: append,
     appendChild: append,
     appendChildToContainer: append,
@@ -133,10 +128,8 @@ export function createHostReconciler({
       emitProps(inst);
       syncStyle(inst);
     },
-    commitTextUpdate(inst, old, text) {
-      inst.text = text;
-      textChanged(inst, old);
-      queue({ settext: [inst.hid, text] });
+    commitTextUpdate(inst, _old, text) {
+      setText(inst, text);
     },
     resetTextContent() {},
     clearContainer() {},

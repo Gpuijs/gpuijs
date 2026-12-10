@@ -3,11 +3,11 @@ import { clipboard } from "../native/native.ts";
 import type { AppFrame } from "../protocol/messages.ts";
 import { DataTransfer } from "./data-transfer.ts";
 import {
-  Range, Selection, StaticRange, attributeChanged, blockOf, domPoint, editingHost,
-  hasContent, indexOf, insertAt, inserted, isContentEditable, isInclusiveAncestor, isText,
-  kidsOf, leafPoint, leaves, moved, nodeLength, plainOnly, removeNode, removing, segmenter,
-  setData, shallowClone, textChanged, textPieces,
-  type Boundary, type EditingNode, type EditingNodeOperations, type NodeRef, type TextEditingNode,
+  Range, Selection, StaticRange, blockOf, domPoint, editingHost,
+  hasContent, indexOf, insertAt, isContentEditable, isInclusiveAncestor, isText,
+  kidsOf, leafPoint, leaves, moved, nodeLength, plainOnly, removeNode, replaceData, segmenter,
+  shallowClone, splitText, textPieces,
+  type Boundary, type EditingNode, type EditingNodeOperations, type NodeRef,
 } from "./editing.ts";
 
 type SelectionFrame = Extract<AppFrame, { t: "selection" }>;
@@ -173,7 +173,7 @@ export function createEditing(dom: EditingPrimitives, notifySelection: () => voi
       }
     }
     if (!isText(node)) return;
-    setData(node, node.text.slice(0, offset) + text + node.text.slice(offset));
+    replaceData(node, offset, 0, text);
     if (placeholder) removeNode(placeholder);
     selection.collapse(node, offset + text.length);
   }
@@ -190,7 +190,7 @@ export function createEditing(dom: EditingPrimitives, notifySelection: () => voi
     let right: NodeRef = null;
     if (isText(cur)) {
       const tail = cur.text.slice(off);
-      setData(cur, cur.text.slice(0, off));
+      replaceData(cur, off, tail.length, "");
       right = tail ? dom.createText(tail) : null;
       [off, cur] = [indexOf(cur) + 1, cur.parent];
     }
@@ -213,11 +213,7 @@ export function createEditing(dom: EditingPrimitives, notifySelection: () => voi
     deleteSelection(host);
     let [node, offset] = [selection.focusNode, selection.focusOffset];
     if (isText(node)) {
-      if (offset < node.text.length) {
-        const tail = dom.createText(node.text.slice(offset));
-        setData(node, node.text.slice(0, offset));
-        insertAt(node.parent, indexOf(node) + 1, tail);
-      }
+      if (offset < node.text.length) splitText(node, offset);
       [node, offset] = [node.parent, indexOf(node) + (offset > 0 ? 1 : 0)];
     }
     const br = dom.createElement("br");
@@ -298,7 +294,7 @@ export function createEditing(dom: EditingPrimitives, notifySelection: () => voi
     const fields = { data: text, isComposing: !done };
     beforeInput(host, "insertCompositionText", { ...fields, isComposing: true });
     if (isText(node)) {
-      setData(node, node.text.slice(0, start) + text + node.text.slice(start + length));
+      replaceData(node, start, length, text);
       selection.collapse(node, start + text.length);
     }
     composing.length = text.length;
@@ -341,10 +337,6 @@ export function createEditing(dom: EditingPrimitives, notifySelection: () => voi
 
   return {
     selection,
-    removing: (parent: EditingNode, child: EditingNode) => removing(selection, parent, child),
-    inserted: (parent: EditingNode, child: EditingNode) => inserted(selection, parent, child),
-    textChanged: (node: TextEditingNode, old: string) => textChanged(selection, node, old),
-    attributeChanged,
     close() {
       closed = true;
       composing = null;
