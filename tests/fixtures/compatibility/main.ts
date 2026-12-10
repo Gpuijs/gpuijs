@@ -103,6 +103,20 @@ await withWindow(window, async () => {
         } finally {
           second.close();
         }
+      } }, { name: "DOM · hasFocus reads the current window's activation", run() {
+        const second = new Window({ width: 480, height: 360, title: "Document focus scope" });
+        const [initial, other] = [window.state.focused, second.state.focused];
+        try {
+          // Give the two windows distinct snapshots even on compositors that do not activate them.
+          window.state.focused = false;
+          second.state.focused = true;
+          equal(document.hasFocus(), false);
+          equal(withWindow(second, () => document.hasFocus()), true);
+        } finally {
+          window.state.focused = initial;
+          second.state.focused = other;
+          second.close();
+        }
       } }, { name: "DOM · Selection and editing stay in their native window", async run(signal) {
         const firstSelection = document.getSelection()!;
         const first = mountEditor("First");

@@ -20,6 +20,7 @@ import {
   createElement,
   createStyleElement,
   createTextNode,
+  documentHasFocus,
   documentSelection,
   elementFromPoint,
   elementsFromPoint,
@@ -409,7 +410,7 @@ const doc = phased(target({
   get hidden() {
     return visibilityState() === "hidden";
   },
-  hasFocus: () => Window.getAllWindows()[0]?.isFocused() ?? true,
+  hasFocus: documentHasFocus,
   // The document is its own root, as in a browser: MUI X charts listen for pointer events there.
   getRootNode: () => g.document,
   querySelector: (selector: string) => queryAll(selector)[0] ?? null,

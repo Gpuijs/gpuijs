@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { createHead } from "../dom/head.ts";
 import { createFontResolver } from "../env/fonts.ts";
-import { attachHost, hostEvent } from "../native/native.ts";
+import { Window, attachHost, hostEvent } from "../native/native.ts";
 import { createRenderer } from "../dom/renderer.ts";
 import { setMetrics } from "../dom/text.ts";
 
@@ -185,6 +185,11 @@ export function bodyForWindow(win?: WindowRef | null) {
 /** The focused host node, or `<body>`, as `document.activeElement` reports it. */
 export function activeElement() {
   return renderer().activeElement();
+}
+
+/** Whether the window owning the current document has native keyboard focus. */
+export function documentHasFocus() {
+  return Window.fromId(currentWindow())?.isFocused() ?? true;
 }
 
 /** The selection of the current window's document. */

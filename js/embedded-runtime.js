@@ -25686,6 +25686,9 @@ function bodyForWindow(win) {
 function activeElement() {
   return renderer().activeElement();
 }
+function documentHasFocus() {
+  return Window.fromId(currentWindow())?.isFocused() ?? true;
+}
 function documentSelection() {
   return renderer().selection;
 }
@@ -31437,7 +31440,7 @@ var doc = phased(target({
   get hidden() {
     return visibilityState() === "hidden";
   },
-  hasFocus: () => Window.getAllWindows()[0]?.isFocused() ?? true,
+  hasFocus: documentHasFocus,
   getRootNode: () => g.document,
   querySelector: (selector) => queryAll(selector)[0] ?? null,
   querySelectorAll: queryAll,
@@ -31674,6 +31677,7 @@ export {
   createStyleElement,
   createTextNode,
   dialog,
+  documentHasFocus,
   documentSelection,
   elementFromPoint,
   elementsFromPoint,
