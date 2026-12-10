@@ -152,6 +152,35 @@ impl BenchState {
 }
 
 impl Root {
+    fn bench_input_state(
+        &self,
+        position: Option<gpui::Point<gpui::Pixels>>,
+        window: &Window,
+    ) -> serde_json::Value {
+        let describe = |id: u64| {
+            let node = self.tree.nodes.get(&id);
+            json!({
+                "id": id,
+                "tag": node.map(|node| &node.tag),
+                "elementId": node.and_then(|node| node.props.id.as_ref()),
+                "disabled": self.tree.disabled_state(id),
+            })
+        };
+        let native_focus = self.inputs.iter().map(|(&id, input)| (id, &input.focus))
+            .chain(self.ranges.iter().map(|(&id, range)| (id, &range.focus)))
+            .find_map(|(id, focus)| focus.is_focused(window).then_some(id));
+        json!({
+            "frame": self.frame.get(),
+            "windowActive": window.is_window_active(),
+            "hit": position.and_then(|position| window.hitbox_tag_at(position)).map(describe),
+            "downTarget": self.reported.down_target.get().map(describe),
+            "nativeFocus": native_focus.map(describe),
+            "jsFocus": self.js_focused.map(describe),
+            "pendingFocus": self.pending_focus.map(|id| json!({ "target": id.map(describe) })),
+            "layoutPending": self.dirty || window.needs_draw(),
+        })
+    }
+
     /// One benchmark driver command (see `bench`). Runs outside any entity update: injected
     /// input runs the window's listeners, which update the root.
     pub(super) fn bench_command(
@@ -210,7 +239,7 @@ impl Root {
                 };
                 reply.send(output);
             }
-            bench::What::Input { input, acknowledge } => {
+            bench::What::Input { input, acknowledge, diagnostics } => {
                 // Hidden, it draws nothing (minimised, covered, the display asleep).
                 if !window.is_window_visible() {
                     reply.send(json!({ "error": "the gpuijs window is hidden" }));
@@ -219,16 +248,12 @@ impl Root {
                 // A commit can reach the root just before a driver command or while drawing
                 // is deferred for a synchronous read. Pointer input needs that commit's hit
                 // boxes even when its first frame has not been presented.
-                if matches!(
-                    &input,
-                    bench::Input::Click { .. }
-                        | bench::Input::Move { .. }
-                        | bench::Input::Drag { .. }
-                        | bench::Input::Wheel { .. }
-                ) && (root.read(cx).dirty || window.needs_draw())
-                {
+                let position = input.position();
+                if position.is_some() && (root.read(cx).dirty || window.needs_draw()) {
                     window.draw_settled(cx).clear();
                 }
+                let before = (acknowledge && diagnostics)
+                    .then(|| root.read(cx).bench_input_state(position, window));
                 let focused = root
                     .read(cx)
                     .inputs
@@ -247,7 +272,14 @@ impl Root {
                     });
                 }
                 let Some(timings) = timings else {
-                    reply.send(json!({ "injected": true }));
+                    let mut result = json!({ "injected": true });
+                    if let Some(before) = before {
+                        result["diagnostics"] = json!({
+                            "before": before,
+                            "after": root.read(cx).bench_input_state(position, window),
+                        });
+                    }
+                    reply.send(result);
                     return;
                 };
                 root.update(cx, |root, _| {

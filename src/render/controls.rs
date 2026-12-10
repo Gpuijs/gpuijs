@@ -47,7 +47,7 @@ pub(super) struct Input {
     pub(super) placeholder_style: Rc<RefCell<Option<crate::css::cascade::PlaceholderStyle>>>,
     pub(super) selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
     pub(super) grows: Rc<Cell<bool>>,
-    pub(super) _subscriptions: [Subscription; 2],
+    _subscription: Subscription,
 }
 
 /// A native `<input type=range>` entity (see `RangeInput`), kept like `Input`.
@@ -56,7 +56,7 @@ pub(super) struct RangeEntry {
     pub(super) focus: FocusHandle,
     pub(super) accent: Rc<Cell<Option<gpui::Hsla>>>,
     pub(super) inert: Rc<Cell<bool>>,
-    pub(super) _subscriptions: [Subscription; 2],
+    _subscription: Subscription,
 }
 
 /// The native `<select>` chevron, tinted with the text color (dimmed when disabled).
@@ -157,16 +157,7 @@ impl Root {
                     let placeholder_style = entity.read(cx).placeholder_style.clone();
                     let selection_style = entity.read(cx).selection_style.clone();
                     let grows = entity.read(cx).grows.clone();
-                    // JS learns of focus changes too, for onFocus/onBlur and document.activeElement.
-                    let _subscriptions = [
-                        cx.on_focus(&focus, window, move |root, _, cx| {
-                            root.focus_control(id, cx);
-                        }),
-                        cx.on_blur(&focus, window, move |root, _, cx| {
-                            root.bridge.event(id, "blur", json!({}));
-                            root.set_state(id, |s| s.focused = false, cx)
-                        }),
-                    ];
+                    let _subscription = observe_control_focus(id, &focus, window, cx);
                     self.inputs.insert(
                         id,
                         Input {
@@ -176,7 +167,7 @@ impl Root {
                             placeholder_style,
                             selection_style,
                             grows,
-                            _subscriptions,
+                            _subscription,
                         },
                     );
                 }
@@ -218,16 +209,8 @@ impl Root {
                         entity.read(cx).accent.clone(),
                         entity.read(cx).inert.clone(),
                     );
-                    let _subscriptions = [
-                        cx.on_focus(&focus, window, move |root, _, cx| {
-                            root.focus_control(id, cx);
-                        }),
-                        cx.on_blur(&focus, window, move |root, _, cx| {
-                            root.bridge.event(id, "blur", json!({}));
-                            root.set_state(id, |s| s.focused = false, cx)
-                        }),
-                    ];
-                    self.ranges.insert(id, RangeEntry { entity, focus, accent, inert, _subscriptions });
+                    let _subscription = observe_control_focus(id, &focus, window, cx);
+                    self.ranges.insert(id, RangeEntry { entity, focus, accent, inert, _subscription });
                 }
             }
         }
@@ -502,9 +485,87 @@ impl Root {
     }
 }
 
+/// DOM focus belongs to the control within its document, regardless of OS window activation.
+fn observe_control_focus(
+    id: u64, handle: &FocusHandle, window: &mut Window, cx: &mut Context<Root>,
+) -> Subscription {
+    cx.observe_focus_target(handle, window, move |root, focused, _, cx| {
+        if focused {
+            root.focus_control(id, cx);
+        } else {
+            root.bridge.event(id, "blur", json!({}));
+            root.set_state(id, |s| s.focused = false, cx);
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn native_controls_keep_document_focus_in_an_inactive_window(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::net::UnixStream;
+        use std::time::Instant;
+
+        use crate::bench::WindowStart;
+        use crate::protocol::{Msg, Op};
+        use crate::tree::BODY;
+        use super::super::Bridge;
+
+        let (host, _client) = UnixStream::pair().unwrap();
+        let (_tx, rx) = futures::channel::mpsc::unbounded();
+        let now = Instant::now();
+        let start = WindowStart { received: now, requested: now };
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let sink = std::fs::OpenOptions::new().write(true).open("/dev/null").unwrap();
+            Root::new(Bridge::new(host), sink, rx, window, start, cx)
+        });
+        let mut slider = Props::default();
+        slider.attrs.insert("type".into(), "range".into());
+        root.update_in(cx, |root, _, cx| {
+            root.handle(Msg::Commit { ops: vec![
+                Op::El(2, "input".into(), Props::default()),
+                Op::Append(BODY, 2),
+                Op::El(3, "input".into(), slider.clone()),
+                Op::Append(BODY, 3),
+            ] }, cx);
+            cx.notify();
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(window.is_window_active());
+            window.draw_settled(cx).clear();
+            let input = root.read(cx).inputs[&2].focus.clone();
+            window.focus(&input);
+            window.draw_settled(cx).clear();
+            assert!(root.read(cx).states[&2].focused);
+        });
+        cx.deactivate_window();
+        cx.update(|window, cx| {
+            window.draw_settled(cx).clear();
+            assert!(!window.is_window_active());
+            assert!(root.read(cx).states[&2].focused);
+
+            let slider = root.read(cx).ranges[&3].focus.clone();
+            window.focus(&slider);
+            window.draw_settled(cx).clear();
+            assert!(!root.read(cx).states[&2].focused);
+            assert!(root.read(cx).states[&3].focused);
+        });
+
+        slider.disabled = true;
+        root.update_in(cx, |root, _, cx| {
+            root.handle(Msg::Commit { ops: vec![Op::Set(3, slider)] }, cx);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw_settled(cx).clear();
+            assert!(window.focused(cx).is_none());
+            assert!(!root.read(cx).states[&3].focused);
+        });
+    }
 
     #[test]
     fn input_types_read_case_insensitively_and_selections_wait_for_a_synced_field() {

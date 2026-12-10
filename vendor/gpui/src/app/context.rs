@@ -621,6 +621,28 @@ impl<'a, T: 'static> Context<'a, T> {
         subscription
     }
 
+    /// GPUiJS patch: observes whether the handle holds focus within the window. A window can
+    /// retain its focused element when another window receives keyboard input.
+    pub fn observe_focus_target(
+        &mut self,
+        handle: &FocusHandle,
+        window: &mut Window,
+        mut listener: impl FnMut(&mut T, bool, &mut Window, &mut Context<T>) + 'static,
+    ) -> Subscription {
+        let view = self.weak_entity();
+        let id = handle.id;
+        let (subscription, activate) = window.new_focus_listener(Box::new(move |event, window, cx| {
+            let was_focused = event.previous_focus_target == Some(id);
+            let focused = event.current_focus_target == Some(id);
+            if was_focused == focused {
+                return true;
+            }
+            view.update(cx, |view, cx| listener(view, focused, window, cx)).is_ok()
+        }));
+        self.defer(|_| activate());
+        subscription
+    }
+
     /// Register a listener to be called when the given focus handle or one of its descendants receives focus.
     /// This does not fire if the given focus handle - or one of its descendants - was previously focused.
     /// Returns a subscription and persists until the subscription is dropped.

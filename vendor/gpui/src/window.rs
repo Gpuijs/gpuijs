@@ -189,6 +189,9 @@ pub(crate) type AnyWindowFocusListener =
 pub(crate) struct WindowFocusEvent {
     pub(crate) previous_focus_path: SmallVec<[FocusId; 8]>,
     pub(crate) current_focus_path: SmallVec<[FocusId; 8]>,
+    /// GPUiJS patch: the focused element in each frame, independent of window activation.
+    pub(crate) previous_focus_target: Option<FocusId>,
+    pub(crate) current_focus_target: Option<FocusId>,
 }
 
 impl WindowFocusEvent {
@@ -2190,6 +2193,8 @@ impl Window {
             }
 
             let event = WindowFocusEvent {
+                previous_focus_target: previous_focus_path.last().copied(),
+                current_focus_target: current_focus_path.last().copied(),
                 previous_focus_path: if previous_window_active {
                     previous_focus_path
                 } else {

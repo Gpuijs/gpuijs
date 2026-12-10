@@ -9,6 +9,8 @@
 //!   `drawStartMs` and `presentStartMs` give the CPU milestones for that same frame. `ms` is null
 //!   with a `reason` if the window did not present or GPU completion could not be measured.
 //!   Set `"acknowledge":true` to receive `{"id":2,"injected":true}` immediately after injection.
+//!   With `"diagnostics":true`, this acknowledgement also includes native hit and focus state
+//!   before and after dispatch, sampled without another layout.
 //! - `{"id":3,"cmd":"screenshot","path":"/tmp/frame.png"}` →
 //!   `{"id":3,"screenshot":{"path":"/tmp/frame.png","width":1400,"height":1000}}`: the current
 //!   frame rendered offscreen by the host and written as a PNG (no compositor involved, so it
@@ -33,7 +35,7 @@ use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
     App, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
     point, px,
 };
 use serde::Deserialize;
@@ -69,6 +71,8 @@ pub enum What {
         input: Input,
         #[serde(default)]
         acknowledge: bool,
+        #[serde(default)]
+        diagnostics: bool,
     },
     /// Capture the current frame offscreen (see the module docs).
     Screenshot {
@@ -244,6 +248,15 @@ pub fn listen(window: u64) -> Option<(UnboundedReceiver<Request>, BenchServer)> 
 }
 
 impl Input {
+    pub(super) fn position(&self) -> Option<Point<Pixels>> {
+        match *self {
+            Self::Move { x, y } | Self::Click { x, y } | Self::Wheel { x, y, .. } | Self::Drag { x, y, .. } => {
+                Some(point(px(x), px(y)))
+            }
+            _ => None,
+        }
+    }
+
     /// Text the platform input handler inserts for this input, if any. Modified shortcuts and
     /// named keys are key events only.
     pub fn text_insertion(&self) -> Option<&str> {

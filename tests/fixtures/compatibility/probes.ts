@@ -939,8 +939,9 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       button.addEventListener("focus", () => focusEvents.push(button.matches(":focus-visible")));
       button.addEventListener("keydown", () => keyboardFocus.push(button.matches(":focus-visible")));
       const inject = async (input: Record<string, unknown>) => {
-        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 600);
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, diagnostics: true, input }, 600);
         equal(reply.injected, true);
+        return reply.diagnostics;
       };
       const click = (element: Element) => {
         const box = element.getBoundingClientRect();
@@ -991,8 +992,14 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         await waitFor(() => focusEvents.length >= 2, "Tab did not focus the first tab stop");
         equal(focusEvents, [false, true]);
         equal(document.activeElement === button, true);
-        await click(input);
-        await waitFor(() => document.activeElement === input, "Native text field did not receive focus");
+        const nativeFocus = await click(input) as {
+          before: { hit: { id: number; tag: string } | null };
+          after: { nativeFocus: { id: number } | null };
+        };
+        equal(nativeFocus?.before.hit?.tag, "input");
+        equal(nativeFocus.after.nativeFocus?.id, nativeFocus.before.hit?.id);
+        await waitFor(() => document.activeElement === input,
+          "Native text field did not publish focus to the DOM (" + JSON.stringify(nativeFocus) + ")");
         equal(input.matches(":focus-visible"), true);
         equal(panel.querySelector(":focus-visible") === input, true);
       } finally {
