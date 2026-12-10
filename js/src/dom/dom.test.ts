@@ -1,5 +1,6 @@
-// @ts-nocheck
-// These fixtures exercise partial host objects and synthetic browser events.
+import type { LayoutRect } from "../protocol/messages.ts";
+import type { HostElement } from "./host-node.ts";
+import type { RendererReport } from "./renderer.ts";
 import { expect, test } from "bun:test";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -7,8 +8,8 @@ import { join } from "node:path";
 
 // What plain-DOM code (vanilla JS, Solid, Vue) calls, under `@gpuijs/core/env` with a stand-in host.
 // env.ts replaces globals, so the checks run in a Bun process of their own (see the end).
-let host;
-const loaded = [];
+let host: net.Socket;
+const loaded: unknown[] = [];
 if (process.env.GPUIJS_DOM_CHECKS) {
   // Accepts the connection, sends font metrics, discards what JS sends; `host.write` sends events.
   const sock = join(tmpdir(), `gpuijs-dom-${process.pid}.sock`);
@@ -22,15 +23,21 @@ if (process.env.GPUIJS_DOM_CHECKS) {
   document.body.appendChild(document.createElement("main"));
   await new Promise((r) => setTimeout(r, 50));
 }
-const fromHost = async (msg) => {
+const fromHost = async (msg: RendererReport) => {
   host.write(JSON.stringify({ t: "event", ...msg }) + "\n");
   await new Promise((r) => setTimeout(r, 20));
 };
 
+// These globals point at gpuijs host objects during the subprocess checks.
+type HostBox = { hid: number; rect?: Partial<LayoutRect>; parent?: HTMLElement };
+function hostBox<T extends HTMLElement>(node: T): T & HostBox {
+  return node as T & HostBox;
+}
+
 const checks = {
   "documentElement styles the real root node": () => {
     document.documentElement.style.setProperty("zoom", "1.5");
-    return document.documentElement.style === document.body.parentNode.style && document.body.parentNode.style.getPropertyValue("zoom") === "1.5";
+    return document.documentElement.style === (document.body.parentNode as HTMLElement).style && (document.body.parentNode as HTMLElement).style.getPropertyValue("zoom") === "1.5";
   },
   "document.querySelector finds body content": () => {
     const d = document.createElement("div");
@@ -42,7 +49,7 @@ const checks = {
     const a = new Audio("/beep.mp3");
     return a instanceof HTMLAudioElement && a instanceof HTMLMediaElement && a.src === "/beep.mp3" && a.paused && a.canPlayType("audio/mpeg") === "maybe";
   },
-  "a detached canvas measures text": () => document.createElement("canvas").getContext("2d").measureText("hi").width > 0,
+  "a detached canvas measures text": () => document.createElement("canvas")!.getContext("2d")!.measureText("hi")!.width > 0,
   "document.getElementById": () => document.getElementById("app")?.id === "app",
   "getElementsByTagName on document": () => document.getElementsByTagName("div").length >= 1,
   "createComment": () => document.createComment("x").nodeType === 8,
@@ -54,17 +61,17 @@ const checks = {
   "template.content": () => {
     const t = document.createElement("template");
     t.innerHTML = "<div><span>a</span>b</div>";
-    return t.content.firstChild?.nodeName === "DIV" && t.content.firstChild.firstChild.nodeName === "SPAN";
+    return t.content.firstChild?.nodeName === "DIV" && t.content.firstChild.firstChild!.nodeName === "SPAN";
   },
   "innerHTML parses nested": () => {
     const d = document.createElement("div");
     d.innerHTML = "<ul><li class='a'>1</li><li>2</li></ul>";
-    return d.querySelectorAll("li").length === 2 && d.querySelector(".a").textContent === "1";
+    return d.querySelectorAll("li").length === 2 && d.querySelector(".a")!.textContent === "1";
   },
   "cloneNode(true) deep": () => {
     const d = document.createElement("div");
     d.innerHTML = "<p>x<b>y</b></p>";
-    const c = d.cloneNode(true);
+    const c = d.cloneNode(true) as Element;
     return c.querySelector("b")?.textContent === "y" && c !== d;
   },
   "append/prepend/before/after/replaceWith": () => {
@@ -75,7 +82,7 @@ const checks = {
     a.after(i);
     i.before(document.createElement("em"));
     i.replaceWith(document.createElement("s"));
-    return p.childNodes.map((n) => n.nodeName).join(",") === "B,A,EM,S,#text";
+    return Array.from(p.childNodes, (n) => n.nodeName).join(",") === "B,A,EM,S,#text";
   },
   "insertAdjacentHTML": () => {
     const d = document.createElement("div");
@@ -123,7 +130,7 @@ const checks = {
   "capture listeners and stopImmediatePropagation": () => {
     const p = document.createElement("div"), c = document.createElement("span");
     p.appendChild(c);
-    const seen = [];
+    const seen: unknown[] = [];
     p.addEventListener("x", () => seen.push("p-capture"), { capture: true });
     p.addEventListener("x", () => seen.push("p-bubble"));
     c.addEventListener("x", (e) => { seen.push("c1"); e.stopImmediatePropagation(); });
@@ -151,17 +158,17 @@ const checks = {
   "IntersectionObserver clips by nested overflow containers and crosses thresholds": async () => {
     const outer = document.createElement("div"), mid = document.createElement("div"), target = document.createElement("div");
     outer.appendChild(mid); mid.appendChild(target); document.body.appendChild(outer);
-    outer.rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
-    mid.rect = { x: 0, y: 0, width: 400, height: 400, overflow: [true, true] };
-    target.rect = { x: 50, y: 50, width: 100, height: 100 };
-    const seen = [];
-    const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, Math.round(e.intersectionRatio * 100) / 100, e.intersectionRect.width, e.rootBounds.width])), { threshold: [0, 0.5, 1] });
+    hostBox(outer).rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
+    hostBox(mid).rect = { x: 0, y: 0, width: 400, height: 400, overflow: [true, true] };
+    hostBox(target).rect = { x: 50, y: 50, width: 100, height: 100 };
+    const seen: unknown[] = [];
+    const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, Math.round(e.intersectionRatio * 100) / 100, e.intersectionRect.width, e.rootBounds!.width])), { threshold: [0, 0.5, 1] });
     io.observe(target);
     await new Promise((r) => setTimeout(r, 10));
     const initial = JSON.stringify(seen);
-    target.rect = { x: 0, y: 0, width: 100, height: 100 };
+    hostBox(target).rect = { x: 0, y: 0, width: 100, height: 100 };
     await fromHost({ type: "frame" });
-    target.rect = { x: 200, y: 200, width: 100, height: 100 };
+    hostBox(target).rect = { x: 200, y: 200, width: 100, height: 100 };
     await fromHost({ type: "frame" });
     io.disconnect();
     return initial === "[[true,0.25,50,1024]]" && JSON.stringify(seen) === "[[true,0.25,50,1024],[true,1,100,1024],[false,0,0,1024]]";
@@ -169,16 +176,16 @@ const checks = {
   "IntersectionObserver scroll root, rootMargin and validation": async () => {
     const root = document.createElement("div"), target = document.createElement("div");
     root.appendChild(target); document.body.appendChild(root);
-    root.rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
-    target.rect = { x: 150, y: 0, width: 50, height: 50 };
-    const seen = [], plain = [];
-    const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio, e.rootBounds.width, e.rootBounds.x])), { root, rootMargin: "0px 60px" });
+    hostBox(root).rect = { x: 0, y: 0, width: 100, height: 100, overflow: [true, true] };
+    hostBox(target).rect = { x: 150, y: 0, width: 50, height: 50 };
+    const seen: unknown[] = [], plain: unknown[] = [];
+    const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio, e.rootBounds!.width, e.rootBounds!.x])), { root, rootMargin: "0px 60px" });
     const io2 = new IntersectionObserver((es) => plain.push(...es.map((e) => e.isIntersecting)), { root });
     io.observe(target); io2.observe(target);
     await new Promise((r) => setTimeout(r, 10));
     let badThreshold = false, badMargin = false;
     try { new IntersectionObserver(() => {}, { threshold: 2 }); } catch (e) { badThreshold = e instanceof RangeError; }
-    try { new IntersectionObserver(() => {}, { rootMargin: "soon" }); } catch (e) { badMargin = e.name === "SyntaxError"; }
+    try { new IntersectionObserver(() => {}, { rootMargin: "soon" }); } catch (e) { badMargin = e instanceof Error && e.name === "SyntaxError"; }
     io.disconnect(); io2.disconnect();
     return JSON.stringify(seen) === "[[true,0.2,220,-60]]" && JSON.stringify(plain) === "[false]" && io.rootMargin === "0px 60px 0px 60px" && badThreshold && badMargin;
   },
@@ -187,22 +194,22 @@ const checks = {
     // viewport-sized scroll container) must not clip targets to the unexpanded
     // viewport before the margin-expanded root bounds are tested, or a target just
     // below the fold never intersects early.
-    const htmlEl = document.body.parent;
-    const prev = htmlEl.rect;
-    htmlEl.rect = { x: 0, y: 0, width: 1024, height: 768, overflow: [true, true] };
+    const htmlEl = hostBox(document.body).parent!;
+    const prev = hostBox(htmlEl).rect;
+    hostBox(htmlEl).rect = { x: 0, y: 0, width: 1024, height: 768, overflow: [true, true] };
     try {
       const target = document.createElement("div");
       document.body.appendChild(target);
-      target.rect = { x: 0, y: 800, width: 100, height: 50 };
-      const seen = [];
-      const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio, e.rootBounds.height])), { rootMargin: "100px 0px" });
+      hostBox(target).rect = { x: 0, y: 800, width: 100, height: 50 };
+      const seen: unknown[] = [];
+      const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio, e.rootBounds!.height])), { rootMargin: "100px 0px" });
       io.observe(target);
       await new Promise((r) => setTimeout(r, 10));
       io.disconnect();
       return JSON.stringify(seen) === "[[true,1,968]]";
     } finally {
-      if (prev === undefined) delete htmlEl.rect;
-      else htmlEl.rect = prev;
+      if (prev === undefined) delete hostBox(htmlEl).rect;
+      else hostBox(htmlEl).rect = prev;
     }
   },
   "IntersectionObserver hidden targets do not force layout every frame": async () => {
@@ -212,7 +219,7 @@ const checks = {
     let rectReads = 0;
     const orig = target.getBoundingClientRect.bind(target);
     target.getBoundingClientRect = (...a) => (rectReads++, orig(...a));
-    const seen = [];
+    const seen: unknown[] = [];
     const io = new IntersectionObserver((es) => seen.push(...es.map((e) => [e.isIntersecting, e.intersectionRatio])));
     io.observe(target);
     await new Promise((r) => setTimeout(r, 10));
@@ -223,7 +230,7 @@ const checks = {
     const hiddenOk = afterObserve === 0 && afterFrames === 0 && JSON.stringify(seen) === "[[false,0]]";
     // Becoming visible again is picked up from the host's resize report.
     target.style.display = "";
-    await fromHost({ id: target.hid, type: "resize", rect: { x: 10, y: 10, width: 50, height: 50 } });
+    await fromHost({ id: hostBox(target).hid, type: "resize", rect: { x: 10, y: 10, width: 50, height: 50 } });
     io.disconnect();
     return hiddenOk && JSON.stringify(seen) === "[[false,0],[true,1]]";
   },
@@ -240,7 +247,7 @@ const checks = {
   "elements: children/childElementCount/firstElementChild": () => {
     const d = document.createElement("div");
     d.innerHTML = "<a></a>t<b></b>";
-    return d.childElementCount === 2 && d.firstElementChild.nodeName === "A" && d.lastElementChild.nodeName === "B";
+    return d.childElementCount === 2 && d.firstElementChild!.nodeName === "A" && d.lastElementChild!.nodeName === "B";
   },
   "text node splitText/data": () => {
     const t = document.createTextNode("ab");
@@ -281,13 +288,13 @@ const checks = {
   "window and elements hear scrolls the host reports": async () => {
     const d = document.createElement("div");
     document.body.appendChild(d);
-    const heard = [];
+    const heard: unknown[] = [];
     addEventListener("scroll", () => heard.push(["window", scrollY]));
-    d.addEventListener("scroll", (e) => heard.push(["el", e.target.scrollTop, e.bubbles]));
-    await fromHost({ id: d.hid, type: "scroll", scrollLeft: 0, scrollTop: 0, init: true });
-    await fromHost({ id: d.hid, type: "scroll", scrollLeft: 0, scrollTop: 30 });
+    d.addEventListener("scroll", (e) => heard.push(["el", (e.target as HTMLElement).scrollTop, e.bubbles]));
+    await fromHost({ id: hostBox(d).hid, type: "scroll", scrollLeft: 0, scrollTop: 0, init: true });
+    await fromHost({ id: hostBox(d).hid, type: "scroll", scrollLeft: 0, scrollTop: 30 });
     await fromHost({ id: 0, type: "scroll", scrollLeft: 0, scrollTop: 120 });
-    return JSON.stringify(heard) === '[["el",30,false],["window",120]]' && document.scrollingElement.scrollTop === 120;
+    return JSON.stringify(heard) === '[["el",30,false],["window",120]]' && document.scrollingElement!.scrollTop === 120;
   },
   "DOMContentLoaded and load fire once modules ran": () => document.readyState === "complete" && loaded.join() === "DOMContentLoaded,load",
   "CSS.escape": () => CSS.escape("a:b") === "a\\:b" && CSS.escape("1x") === "\\31 x",
@@ -308,14 +315,14 @@ const checks = {
     const p = document.createElement("p");
     p.textContent = "hello";
     document.body.appendChild(p);
-    getSelection().setBaseAndExtent(p.firstChild, 1, p.firstChild, 4);
+    getSelection()!.setBaseAndExtent(p.firstChild!, 1, p.firstChild!, 4);
     const r = document.createRange();
     r.selectNodeContents(p);
-    return getSelection().toString() === "ell" && r.toString() === "hello" && r instanceof Range && getSelection().type === "Range";
+    return getSelection()!.toString() === "ell" && r.toString() === "hello" && r instanceof Range && getSelection()!.type === "Range";
   },
   "MutationObserver hears appended children": async () => {
     const d = document.createElement("div");
-    const seen = [];
+    const seen: MutationRecord[] = [];
     new MutationObserver((records) => seen.push(...records)).observe(d, { childList: true });
     d.appendChild(document.createElement("span"));
     await Promise.resolve();
@@ -336,17 +343,17 @@ const checks = {
   "host pointer and key events use their DOM classes and defaults": async () => {
     const d = document.createElement("div");
     document.body.appendChild(d);
-    const seen = [];
+    const seen: unknown[] = [];
     d.addEventListener("pointerdown", (e) => seen.push([e instanceof PointerEvent, e.pointerId, e.pressure, e.screenX, e.buttons]));
     d.addEventListener("pointermove", (e) => seen.push(["move", e.pressure, e.buttons]));
     d.addEventListener("keydown", (e) => seen.push([e instanceof KeyboardEvent, e.code, e.keyCode, e.which, e.getModifierState("Shift"), e.repeat]));
     d.addEventListener("keyup", (e) => seen.push(["up", e instanceof KeyboardEvent, e.key, e.repeat]));
     d.addEventListener("wheel", (e) => seen.push([e instanceof WheelEvent, e.deltaX, e.deltaY, e.deltaMode]));
-    await fromHost({ id: d.hid, type: "mousedown", clientX: 8, clientY: 9 });
-    await fromHost({ id: d.hid, type: "mousemove", clientX: 10, clientY: 11 });
-    await fromHost({ id: d.hid, type: "keydown", key: "a", shiftKey: true });
-    await fromHost({ id: d.hid, type: "keyup", key: "a", shiftKey: true });
-    await fromHost({ id: d.hid, type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 });
+    await fromHost({ id: hostBox(d).hid, type: "mousedown", clientX: 8, clientY: 9 });
+    await fromHost({ id: hostBox(d).hid, type: "mousemove", clientX: 10, clientY: 11 });
+    await fromHost({ id: hostBox(d).hid, type: "keydown", key: "a", shiftKey: true });
+    await fromHost({ id: hostBox(d).hid, type: "keyup", key: "a", shiftKey: true });
+    await fromHost({ id: hostBox(d).hid, type: "wheel", deltaX: -2, deltaY: 3, deltaMode: 1 });
     return JSON.stringify(seen) === JSON.stringify([[true, 1, 0.5, 8, 1], ["move", 0.5, 1], [true, "KeyA", 65, 65, true, false], ["up", true, "a", false], [true, -2, 3, 1]]);
   },
 };
@@ -356,7 +363,7 @@ if (process.env.GPUIJS_DOM_CHECKS) {
     try {
       if (!(await f())) failed.push(name);
     } catch (e) {
-      failed.push(`${name}: ${e.message}`);
+      failed.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   console.log(JSON.stringify(failed));
@@ -366,5 +373,5 @@ if (process.env.GPUIJS_DOM_CHECKS) {
 test("DOM APIs work as in a browser", () => {
   const p = Bun.spawnSync(["bun", import.meta.path], { env: { ...process.env, GPUIJS_DOM_CHECKS: "1" } });
   if (p.exitCode !== 0) throw new Error(p.stderr.toString());
-  expect(JSON.parse(p.stdout.toString().trim().split("\n").at(-1))).toEqual([]);
+  expect<unknown>(JSON.parse(p.stdout.toString().trim().split("\n").at(-1)!)).toEqual([]);
 });

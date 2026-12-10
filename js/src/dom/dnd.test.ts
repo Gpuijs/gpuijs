@@ -1,34 +1,33 @@
-// @ts-nocheck
-// These fixtures exercise partial host objects and synthetic browser events.
+import {
+  waitForRender as tick,
+  captureRender as setup,
+  testListener,
+  type TestEvent,
+  type CapturedFrame,
+  h,
+  opsOf,
+} from "../../test-fixtures.ts";
+import type { HostElement } from "./host-node.ts";
+import type { RendererReport } from "./renderer.ts";
 import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createElement as h } from "react";
 import { DataTransfer, osFileFromPath } from "./data-transfer.ts";
 import { createHead } from "./head.ts";
 import { createRenderer } from "./renderer.ts";
 
-const tick = () => new Promise((r) => setTimeout(r, 20));
-
-// `sent` holds commits/replies, not `settled` (as in renderer.test.ts).
-function setup(element) {
-  const sent = [];
-  const r = createRenderer((msg) => msg.t !== "settled" && sent.push(msg));
-  r.render(element);
-  return { r, sent };
-}
-
 // The host's message shapes (see src/render.rs): a press reports its innermost box
 // as `target`, a move its innermost wired element as `id`, and a release both (the
 // release's own element as `id`, the press box still as `target`).
-const down = (el, inner, x = 0, y = 0, extra = {}) => ({ t: "event", id: el.hid, target: inner.hid, type: "mousedown", clientX: x, clientY: y, ...extra });
-const move = (el, x, y = 0, extra = {}) => ({ t: "event", id: el.hid, type: "mousemove", clientX: x, clientY: y, ...extra });
-const up = (el, inner, x, y = 0, extra = {}) => ({ t: "event", id: el.hid, target: inner.hid, type: "mouseup", clientX: x, clientY: y, ...extra });
-const click = (el, inner) => ({ t: "event", id: el.hid, target: inner.hid, type: "click" });
+type Hit = { hid?: number };
+const down = (el: Hit, inner: Hit, x = 0, y = 0, extra: Partial<RendererReport> = {}): RendererReport => ({ t: "event", id: el.hid, target: inner.hid, type: "mousedown", clientX: x, clientY: y, ...extra });
+const move = (el: Hit, x: number, y = 0, extra: Partial<RendererReport> = {}): RendererReport => ({ t: "event", id: el.hid, type: "mousemove", clientX: x, clientY: y, ...extra });
+const up = (el: Hit, inner: Hit, x: number, y = 0, extra: Partial<RendererReport> = {}): RendererReport => ({ t: "event", id: el.hid, target: inner.hid, type: "mouseup", clientX: x, clientY: y, ...extra });
+const click = (el: Hit, inner: Hit): RendererReport => ({ t: "event", id: el.hid, target: inner.hid, type: "click" });
 // The host's OS file-drop steps (src/render.rs `filedrop`): id is `<html>`, the
 // deepest hit under the pointer rides along as `hit`, like a move's.
-const filedrop = (phase, hit, paths, x = 100, y = 0, extra = {}) => ({ t: "event", id: 0, type: "filedrop", phase, paths, hit: hit?.hid, clientX: x, clientY: y, ...extra });
+const filedrop = (phase: RendererReport["phase"], hit: Hit | null, paths: readonly string[], x = 100, y = 0, extra: Partial<RendererReport> = {}): RendererReport => ({ t: "event", id: 0, type: "filedrop", phase, paths, hit: hit?.hid, clientX: x, clientY: y, ...extra });
 
 test("DataTransfer carries data, types and items, with the drag modes", () => {
   const dt = new DataTransfer();
@@ -42,9 +41,9 @@ test("DataTransfer carries data, types and items, with the drag modes", () => {
   expect(dt.files).toEqual([]);
   expect(dt.items).toHaveLength(3);
   expect(dt.items[0]).toMatchObject({ kind: "string", type: "text/plain" });
-  let asString = null;
+  let asString: string | null = null;
   dt.items[0].getAsString((s) => (asString = s));
-  expect(asString).toBe("hello");
+  expect<string | null>(asString).toBe("hello");
   expect(dt.items[0].getAsFile()).toBeNull();
 
   dt.items.add("added", "text/plain");
@@ -69,7 +68,7 @@ test("DataTransfer carries data, types and items, with the drag modes", () => {
   dt.effectAllowed = "all";
   dt._dragMode("readwrite");
   expect(dt.getData("text/plain")).toBe("added");
-  expect(dt.effectAllowed).toBe("move");
+  expect<string>(dt.effectAllowed).toBe("move");
 
   // Readonly (drop): data reads, writes are ignored.
   dt._dragMode("readonly");
@@ -80,7 +79,7 @@ test("DataTransfer carries data, types and items, with the drag modes", () => {
 });
 
 test("draggable is a reflected property and wires press/move/release to the host", async () => {
-  let src, zone;
+  let src!: HostElement, zone!: HostElement;
   const { sent } = setup(
     h("div", null,
       h("span", { id: "src", draggable: true, ref: (n) => { src = n; } }, "x"),
@@ -95,16 +94,16 @@ test("draggable is a reflected property and wires press/move/release to the host
   src.draggable = true;
   expect(src.getAttribute("draggable")).toBe("true");
 
-  const eventsOf = (el) => sent.flatMap((m) => m.ops ?? []).find((op) => op.el?.[0] === el.hid)?.el[2].events ?? sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === el.hid).at(-1)?.set[1].events;
+  const eventsOf = (el: HostElement) => opsOf(sent).find((op) => op.el?.[0] === el.hid)?.el?.[2].events ?? opsOf(sent).filter((op) => op.set?.[0] === el.hid).at(-1)?.set?.[1].events;
   await tick();
   expect(eventsOf(src)).toEqual(expect.arrayContaining(["mousedown", "mousemove", "mouseup"]));
   expect(eventsOf(zone)).toEqual(expect.arrayContaining(["mousemove", "mouseup"]));
 });
 
 test("a full drag round-trips its data and suppresses the click", async () => {
-  const log = [];
-  let src, inner, zone, clicks = 0;
-  const name = (n) => n?.getAttribute?.("id");
+  const log: string[] = [];
+  let src!: HostElement, inner!: HostElement, zone!: HostElement, clicks = 0;
+  const name = (n: HostElement | null) => n?.getAttribute?.("id");
   function App() {
     return h("div", { onClick: () => clicks++ },
       h("span", {
@@ -144,8 +143,8 @@ test("a full drag round-trips its data and suppresses the click", async () => {
 });
 
 test("without a canceled dragover there is no drop, but dragend still fires", async () => {
-  const log = [];
-  let src, zone;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
   function App() {
     return h("div", null,
       h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x"), onDragEnd: (e) => log.push(`dragend:${e.dataTransfer.dropEffect}`) }),
@@ -160,8 +159,8 @@ test("without a canceled dragover there is no drop, but dragend still fires", as
 });
 
 test("canceling dragstart aborts the drag and leaves the press ordinary", async () => {
-  const log = [];
-  let src;
+  const log: string[] = [];
+  let src!: HostElement;
   function App() {
     return h("div", null,
       h("span", {
@@ -184,8 +183,8 @@ test("canceling dragstart aborts the drag and leaves the press ordinary", async 
 });
 
 test("canceling mousedown prevents the drag from starting", async () => {
-  const log = [];
-  let src;
+  const log: string[] = [];
+  let src!: HostElement;
   function App() {
     return h("span", {
       id: "src", draggable: true, ref: (n) => { src = n; },
@@ -202,10 +201,10 @@ test("canceling mousedown prevents the drag from starting", async () => {
 });
 
 test("dragleave/dragenter pair across nested targets, with relatedTarget", async () => {
-  const log = [];
-  let src, outer, innerZone;
-  const name = (n) => n?.getAttribute?.("id") ?? "null";
-  const rec = (type) => (e) => log.push(`${type}:t=${name(e.target)}:c=${name(e.currentTarget)}:r=${name(e.relatedTarget)}`);
+  const log: string[] = [];
+  let src!: HostElement, outer!: HostElement, innerZone!: HostElement;
+  const name = (n: HostElement | null) => n?.getAttribute?.("id") ?? "null";
+  const rec = (type: string) => (e: TestEvent) => log.push(`${type}:t=${name(e.target)}:c=${name(e.currentTarget)}:r=${name(e.relatedTarget)}`);
   function App() {
     return h("div", null,
       h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
@@ -236,8 +235,8 @@ test("dragleave/dragenter pair across nested targets, with relatedTarget", async
 });
 
 test("Escape cancels the drag: dragend fires, no drop, the click is suppressed", async () => {
-  const log = [];
-  let src, zone;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
   function App() {
     return h("div", null,
       h("span", {
@@ -261,8 +260,8 @@ test("Escape cancels the drag: dragend fires, no drop, the click is suppressed",
 });
 
 test("a dropEffect the source did not allow negotiates to no drop", async () => {
-  const log = [];
-  let src, zone;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
   function App() {
     return h("div", null,
       h("span", {
@@ -285,28 +284,28 @@ test("a dropEffect the source did not allow negotiates to no drop", async () => 
 });
 
 test("DOM drag listeners (Vue/Solid style) drive a drag", async () => {
-  const log = [];
-  let src, zone;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
   function App() {
     return h("div", null,
       h("span", {
         id: "src", draggable: true,
         ref: (n) => {
-          if (!n || n._dndWired) return;
-          n._dndWired = true;
+          if (!n || (n as HostElement & { _dndWired?: boolean })._dndWired) return;
+          (n as HostElement & { _dndWired?: boolean })._dndWired = true;
           src = n;
-          n.addEventListener("dragstart", (e) => { log.push("dragstart"); e.dataTransfer.setData("text/plain", "dom"); });
-          n.addEventListener("dragend", (e) => log.push(`dragend:${e.dataTransfer.dropEffect}`));
+          n.addEventListener("dragstart", testListener((e) => { log.push("dragstart"); e.dataTransfer.setData("text/plain", "dom"); }));
+          n.addEventListener("dragend", testListener((e) => log.push(`dragend:${e.dataTransfer.dropEffect}`)));
         },
       }),
       h("div", {
         id: "zone",
         ref: (n) => {
-          if (!n || n._dndWired) return;
-          n._dndWired = true;
+          if (!n || (n as HostElement & { _dndWired?: boolean })._dndWired) return;
+          (n as HostElement & { _dndWired?: boolean })._dndWired = true;
           zone = n;
-          n.addEventListener("dragover", (e) => { log.push("dragover"); e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
-          n.addEventListener("drop", (e) => { log.push(`drop:${e.dataTransfer.getData("text/plain")}`); e.preventDefault(); });
+          n.addEventListener("dragover", testListener((e) => { log.push("dragover"); e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }));
+          n.addEventListener("drop", testListener((e) => { log.push(`drop:${e.dataTransfer.getData("text/plain")}`); e.preventDefault(); }));
         },
       }));
   }
@@ -319,10 +318,10 @@ test("DOM drag listeners (Vue/Solid style) drive a drag", async () => {
 });
 
 test("the drag cursor sheet follows the negotiated effect and is removed after", async () => {
-  const styleSent = [];
-  const sent = [];
+  const styleSent: Parameters<Parameters<typeof createHead>[0]>[0][] = [];
+  const sent: CapturedFrame[] = [];
   const r = createRenderer((msg) => sent.push(msg), createHead((msg) => styleSent.push(msg)));
-  let src, zone;
+  let src!: HostElement, zone!: HostElement;
   r.render(
     h("div", null,
       h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => { e.dataTransfer.setData("text/plain", "x"); e.dataTransfer.effectAllowed = "move"; } }),
@@ -340,8 +339,8 @@ test("the drag cursor sheet follows the negotiated effect and is removed after",
 });
 
 test("a document release drops on the last dragover target", async () => {
-  const log = [];
-  let src, zone;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
   function App() {
     return h("div", null,
       h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
@@ -361,8 +360,8 @@ test("a document release drops on the last dragover target", async () => {
 });
 
 test("issue 1: a document release without a bundled click still suppresses the separate click", async () => {
-  const log = [];
-  let src, zone, ancestor;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement, ancestor!: HostElement;
   function App() {
     return h("div", { id: "ancestor", ref: (n) => { ancestor = n; }, onClick: () => log.push("ancestor-click") },
       h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
@@ -384,8 +383,8 @@ test("issue 1: a document release without a bundled click still suppresses the s
 });
 
 test("issue 1: a click bundled into the document release is swallowed once, not the next click", async () => {
-  const log = [];
-  let src, zone;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
   function App() {
     return h("div", { onClick: () => log.push("click") },
       h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
@@ -407,9 +406,9 @@ test("issue 1: a click bundled into the document release is swallowed once, not 
 });
 
 test("issue 2: delegated drag handlers see the deepest hit row as the target", async () => {
-  const log = [];
-  let src, list, rows = {};
-  const idOf = (n) => n?.getAttribute?.("id");
+  const log: string[] = [];
+  let src!: HostElement, list!: HostElement, rows: Record<string, HostElement> = {};
+  const idOf = (n: HostElement | null) => n?.getAttribute?.("id");
   function App() {
     return h("div", null,
       h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
@@ -439,9 +438,9 @@ test("issue 2: delegated drag handlers see the deepest hit row as the target", a
 });
 
 test("issue 2: a document release uses its hit as the release target", async () => {
-  const log = [];
-  let src, list, rows = {};
-  const idOf = (n) => n?.getAttribute?.("id");
+  const log: string[] = [];
+  let src!: HostElement, list!: HostElement, rows: Record<string, HostElement> = {};
+  const idOf = (n: HostElement | null) => n?.getAttribute?.("id");
   function App() {
     return h("div", null,
       h("span", { id: "src", draggable: true, ref: (n) => { src = n; }, onDragStart: (e) => e.dataTransfer.setData("text/plain", "x") }),
@@ -464,8 +463,8 @@ test("issue 2: a document release uses its hit as the release target", async () 
 });
 
 test("issue 3: an uncanceled drop reports dropEffect none at dragend", async () => {
-  const log = [];
-  let src, zone;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
   function App() {
     return h("div", null,
       h("span", {
@@ -490,9 +489,9 @@ test("issue 3: an uncanceled drop reports dropEffect none at dragend", async () 
 });
 
 test("issue 4: host modifier fields reach drag events and negotiate the operation", async () => {
-  const log = [];
-  let src, zone;
-  const mods = (e) => [e.ctrlKey, e.shiftKey, e.altKey, e.metaKey].join(",");
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
+  const mods = (e: TestEvent) => [e.ctrlKey, e.shiftKey, e.altKey, e.metaKey].join(",");
   function App() {
     return h("div", null,
       h("span", {
@@ -531,8 +530,8 @@ test("issue 4: host modifier fields reach drag events and negotiate the operatio
 });
 
 test("issue 5: withdrawing dragover acceptance on the same target cancels the drop", async () => {
-  const log = [];
-  let src, zone, overs = 0;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement, overs = 0;
   function App() {
     return h("div", null,
       h("span", {
@@ -556,8 +555,8 @@ test("issue 5: withdrawing dragover acceptance on the same target cancels the dr
 });
 
 test("stale modifiers: releasing Shift before mouse-up renegotiates the drop to copy", async () => {
-  const log = [];
-  let src, zone;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
   const noMods = { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false };
   const shiftMods = { ctrlKey: false, metaKey: false, shiftKey: true, altKey: false };
   function App() {
@@ -582,8 +581,8 @@ test("stale modifiers: releasing Shift before mouse-up renegotiates the drop to 
 });
 
 test("stale modifiers: pressing Shift just before mouse-up renegotiates the drop to move", async () => {
-  const log = [];
-  let src, zone;
+  const log: string[] = [];
+  let src!: HostElement, zone!: HostElement;
   const noMods = { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false };
   const shiftMods = { ctrlKey: false, metaKey: false, shiftKey: true, altKey: false };
   function App() {
@@ -630,9 +629,9 @@ test("an OS file drop fills dataTransfer.files and drops where dragover is cance
   const dir = mkdtempSync(join(tmpdir(), "gpuijs-dnd-"));
   const dropped = join(dir, "hello.txt");
   writeFileSync(dropped, "hello os drop");
-  const log = [];
-  let zone, clicks = 0;
-  const name = (n) => n?.getAttribute?.("id") ?? "null";
+  const log: string[] = [];
+  let zone!: HostElement, clicks = 0;
+  const name = (n: HostElement | null) => n?.getAttribute?.("id") ?? "null";
   function App() {
     return h("div", { onClick: () => clicks++ },
       h("div", {
@@ -672,8 +671,8 @@ test("an OS drag that leaves or is not accepted fires no drop", async () => {
   const dir = mkdtempSync(join(tmpdir(), "gpuijs-dnd-"));
   const dropped = join(dir, "hello.txt");
   writeFileSync(dropped, "hello os drop");
-  const log = [];
-  let zone;
+  const log: string[] = [];
+  let zone!: HostElement;
   function App() {
     return h("div", null,
       h("div", {

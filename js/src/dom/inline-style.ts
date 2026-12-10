@@ -43,7 +43,7 @@ export function writableClassList(n: StyledNode, later: () => void) {
 }
 // `el.style.left = "10px"`: imperative writes style the element over React's `style` prop, as in
 // a browser (Radix Select positions its list this way). They reach the host with the next flush.
-export function writableStyle(n: StyledNode, later: () => void): Record<string, unknown> & { cssText: unknown } {
+export function writableStyle(n: StyledNode, later: () => void) {
   const values: Record<PropertyKey, string> = (n.styleWrites = {});
   const camel = (name: string) => (name.startsWith("--") ? name : name.replace(/-([a-z])/g, (_, c) => c.toUpperCase()));
   // Emptying a property React also sets clears React's value too, as in the DOM, where both are
@@ -73,5 +73,5 @@ export function writableStyle(n: StyledNode, later: () => void): Record<string, 
   return new Proxy(values, {
     get: (target, key) => (key === "cssText" ? styleToCss(target) : ((methods as Record<PropertyKey, unknown>)[key] ?? target[prop(key)] ?? "")),
     set: (_, key, value) => (key === "cssText" ? setCssText(value) : write(prop(key), value), true),
-  }) as Record<string, unknown> & { cssText: unknown };
+  }) as unknown as Record<string, unknown> & { cssText: unknown } & typeof methods;
 }

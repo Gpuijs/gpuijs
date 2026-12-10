@@ -1,32 +1,34 @@
-// @ts-nocheck
-// These fixtures exercise partial host objects and synthetic browser events.
+import {
+  waitForRender as tick,
+  testListener,
+  captureRender,
+  h,
+  attachTestHost as attachHost,
+  reportHostEvent as hostEvent,
+} from "../../test-fixtures.ts";
+import type { HostElement } from "./host-node.ts";
+import type { RendererReport } from "./renderer.ts";
 import { expect, test } from "bun:test";
-import { createElement as h } from "react";
 import { MutationObserver, Range, selection } from "./editing.ts";
-import { createRenderer } from "./renderer.ts";
-import { attachHost, hostEvent } from "../native/native.ts";
-
-const tick = () => new Promise((r) => setTimeout(r, 20));
 
 // An editor's root as Lexical and ProseMirror make one: a React element with `contentEditable`,
 // filled by the library. `paragraphs` become <p>s of one text node each.
-async function editor(...paragraphs) {
-  const sent = [];
-  let root;
-  const r = createRenderer((msg) => msg.t !== "settled" && sent.push(msg));
-  r.render(h("div", { contentEditable: true, suppressContentEditableWarning: true, ref: (n) => (root = n) }));
+async function editor(...paragraphs: string[]) {
+  let ref: HostElement | null = null;
+  const { r, sent } = captureRender(h("div", { contentEditable: true, suppressContentEditableWarning: true, ref: (n: HostElement | null) => (ref = n) }));
   await tick();
+  const root: HostElement = ref!;
   for (const text of paragraphs) {
     const p = root.dom.createElement("p");
     p.appendChild(root.dom.createText(text));
     root.appendChild(p);
   }
-  const heard = [];
-  for (const type of ["beforeinput", "input"]) root.addEventListener(type, (e) => heard.push(`${type} ${e.inputType} ${e.data ?? ""}`.trim()));
-  const event = (type, fields) => r.dispatch({ t: "event", id: root.hid, type, ...fields });
-  const key = (key, mods = {}) => r.dispatch({ t: "event", id: 0, type: "keydown", key, ...mods });
+  const heard: unknown[] = [];
+  for (const type of ["beforeinput", "input"]) root.addEventListener(type, testListener((e) => heard.push(`${type} ${e.inputType} ${e.data ?? ""}`.trim())));
+  const event = (type: string, fields?: Partial<RendererReport>) => r.dispatch({ t: "event", id: root.hid, type, ...fields });
+  const key = (key: string, mods: Partial<RendererReport> = {}) => r.dispatch({ t: "event", id: 0, type: "keydown", key, ...mods });
   const html = () => root.innerHTML;
-  return { r, sent, root, heard, event, key, html, text: (i) => root.childNodes[i].firstChild };
+  return { r, sent, root, heard, event, key, html, text: (i: number) => root.childNodes[i].firstChild! };
 }
 
 test("a press in editable content focuses it and places the caret; typing inserts there", async () => {
@@ -54,7 +56,7 @@ test("Enter splits the block, Backspace at its start joins it back", async () =>
   expect(selection.focusOffset).toBe(1);
   // Shift+Enter breaks the line; at a block's end a second <br> holds the new line open.
   // The joined block holds both text nodes.
-  event("caret", { node: root.firstChild.lastChild.hid, offset: 2 });
+  event("caret", { node: root.firstChild!.lastChild!.hid, offset: 2 });
   key("Enter", { shiftKey: true });
   expect(html()).toBe("<p>abc<br><br></p>");
 });
@@ -67,7 +69,7 @@ test("an emptied block keeps a <br> for its line, which the next text replaces",
   event("textinput", { text: "c" });
   expect(html()).toBe("<p>a</p><p>c</p>");
   // Option+Backspace takes the word; a selection goes as one.
-  key("ArrowUp", { caretTo: [text(0).hid, 1] });
+  key("ArrowUp", { caretTo: [text(0).hid!, 1] });
   expect(selection.focusNode).toBe(text(0));
   selection.setBaseAndExtent(text(0), 0, text(1), 1);
   expect(selection.toString()).toBe("ac");
@@ -87,8 +89,8 @@ test("a cancelled beforeinput leaves the content to the editor", async () => {
 
 test("IME composition replaces its own text until committed", async () => {
   const { root, event, html, text } = await editor("a");
-  const phases = [];
-  for (const type of ["compositionstart", "compositionupdate", "compositionend"]) root.addEventListener(type, (e) => phases.push(`${type} ${e.data}`));
+  const phases: unknown[] = [];
+  for (const type of ["compositionstart", "compositionupdate", "compositionend"]) root.addEventListener(type, testListener((e) => phases.push(`${type} ${e.data}`)));
   event("caret", { node: text(0).hid, offset: 1 });
   event("composition", { text: "k" });
   event("composition", { text: "か" });
@@ -100,7 +102,7 @@ test("IME composition replaces its own text until committed", async () => {
 
 test("MutationObserver reports text and child changes in a microtask", async () => {
   const { root, event, key, text } = await editor("ab");
-  const records = [];
+  const records: ReturnType<MutationObserver["takeRecords"]> = [];
   new MutationObserver((list) => records.push(...list)).observe(root, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
   event("caret", { node: text(0).hid, offset: 2 });
   event("textinput", { text: "c" });
@@ -120,7 +122,7 @@ test("Range: text across nodes, deleting, comparing, and the selection kept live
   const r2 = r.cloneRange();
   r2.collapse(true);
   expect(r.compareBoundaryPoints(Range.START_TO_START, r2)).toBe(0);
-  expect(r.comparePoint(text(1), 4)).toBe(1);
+  expect<number>(r.comparePoint(text(1), 4)).toBe(1);
   r.deleteContents();
   expect(root.innerHTML).toBe("<p>hel</p><p>rld</p>");
   // A node inserted before the selection's point in the same parent moves the point along.
@@ -134,14 +136,14 @@ test("selection offsets mirror in UTF-16 units, and a stale host caret target cl
   const node = text(0);
   // Host offsets are UTF-16 units within the node (á: 1, 😀: 2, b: 1): the caret before "b" is 3,
   // and the mirrored range is those units, never UTF-8 bytes (which would end mid-😀 at 3 or 6).
-  event("caret", { node: node.hid, offset: 3 });
-  event("caret", { node: node.hid, offset: 1, extend: true });
+  event("caret", { node: node!.hid, offset: 3 });
+  event("caret", { node: node!.hid, offset: 1, extend: true });
   await tick();
-  expect(sent.filter((m) => m.t === "selection").at(-1)).toMatchObject({ caret: [node.hid, 1], ranges: [[node.hid, 1, 3]] });
+  expect(sent.filter((m) => m.t === "selection").at(-1)).toMatchObject({ caret: [node!.hid, 1], ranges: [[node!.hid, 1, 3]] });
   expect(selection.toString()).toBe("😀");
   // A host caret target past the node's end (its text shortened since layout) clamps to the end.
-  key("ArrowRight", { caretTo: [node.hid, 99] });
-  expect([selection.focusNode, selection.focusOffset]).toEqual([node, node.text.length]);
+  key("ArrowRight", { caretTo: [node!.hid!, 99] });
+  expect([selection.focusNode, selection.focusOffset]).toEqual([node, node!.text!.length]);
 });
 
 test("the host gets the caret and selected text of the focused editing host", async () => {
@@ -149,17 +151,17 @@ test("the host gets the caret and selected text of the focused editing host", as
   event("caret", { node: text(0).hid, offset: 1 });
   event("caret", { node: text(0).hid, offset: 4, extend: true });
   await tick();
-  expect(sent.filter((m) => m.t === "selection").at(-1)).toEqual({ t: "selection", host: root.hid, caret: [text(0).hid, 4], ranges: [[text(0).hid, 1, 4]] });
+  expect<unknown>(sent.filter((m) => m.t === "selection").at(-1)).toEqual({ t: "selection", host: root.hid, caret: [text(0).hid, 4], ranges: [[text(0).hid, 1, 4]] });
   root.blur();
   await tick();
   expect(sent.at(-1)).toMatchObject({ t: "selection", host: null, caret: null });
 });
 
 test("copy and paste in editable content go through the host's clipboard", async () => {
-  const writes = [];
+  const writes: unknown[] = [];
   attachHost({
     send: (msg) => {
-      if (msg.t !== "clipboard") return;
+      if (msg.t !== "clipboard" || !("op" in msg)) return;
       if (msg.op === "write") {
         writes.push(msg.text);
         hostEvent({ type: "clipboard", req: msg.req });

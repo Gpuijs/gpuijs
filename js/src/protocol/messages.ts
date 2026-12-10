@@ -138,7 +138,7 @@ export interface HostEventPayload extends InputFields {
   scrollLeft?: number;
   scrollTop?: number;
   value?: string;
-  text?: string;
+  text?: string | null;
   seq?: number;
   selStart?: number;
   selEnd?: number;
