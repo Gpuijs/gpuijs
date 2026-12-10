@@ -24082,7 +24082,7 @@ function createRendererDomEvents(body) {
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
     const pointer = type.startsWith("pointer") || type.endsWith("pointercapture");
-    const init = { button, buttons: msg.buttons ?? buttons, detail: pointer ? 0 : detail, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
+    const init = { button, buttons: msg.buttons ?? buttons, detail: pointer ? 0 : detail, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
     const event = makeDomEvent(type, { bubbles, cancelable }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     const path = [];
@@ -24131,6 +24131,7 @@ function createRendererDomEvents(body) {
       button: eventButton(type, msg),
       buttons: msg.buttons ?? buttons,
       detail: type.startsWith("pointer") || type.endsWith("pointercapture") ? 0 : msg.detail ?? 0,
+      pointerId: 1,
       pointerType: "mouse",
       ctrlKey: msg.ctrlKey ?? false,
       metaKey: msg.metaKey ?? false,
@@ -24450,6 +24451,7 @@ function pointerEventType(type, msg) {
 var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
+var CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu"]);
 var DOCUMENT_CAPTURE = Symbol("document pointer capture");
 function outermostSvg(n) {
   let svg = null;
@@ -24482,6 +24484,8 @@ function createRendererEvents({
   let effectiveCapture = null;
   let pendingCapture = null;
   let capturePointerId = 1;
+  let pointerButtons = 0;
+  let capturedClickTarget = null;
   function captureLifecycle(type, node, msg = {}) {
     if (node !== DOCUMENT_CAPTURE) {
       const dom = newDomEvent(type, node, msg, true, false);
@@ -24648,8 +24652,15 @@ function createRendererEvents({
       return;
     }
     const pointerInput = ["mousedown", "mousemove", "mouseup"].includes(msg.type) || msg.events?.some((type) => ["pointerdown", "pointermove", "pointerup"].includes(type));
-    if (pointerInput)
+    if (pointerInput) {
+      if (msg.buttons != null)
+        pointerButtons = msg.buttons;
+      else if (msg.type === "mousedown" || msg.events?.some((type) => type === "mousedown" || type === "pointerdown"))
+        pointerButtons = 1;
+      else if (msg.type === "mouseup" || msg.events?.some((type) => type === "mouseup" || type === "pointerup"))
+        pointerButtons = 0;
       processPendingCapture(msg);
+    }
     const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
     if (pendingCapture && (!instances.has(pendingCapture.hid) || move && msg.buttons === 0))
       clearPendingCapture(msg);
@@ -24678,22 +24689,33 @@ function createRendererEvents({
     }
     if (msg.type === "click" && (dnd.active() || (msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))
       return;
+    if (capturedClickTarget && CAPTURE_CLICKS.has(msg.type)) {
+      const clickTarget = capturedClickTarget;
+      capturedClickTarget = null;
+      return dispatchTo({ ...msg, id: clickTarget.hid, target: null });
+    }
+    if (capturedClickTarget && POINTER.has(msg.type))
+      capturedClickTarget = null;
     const capture = effectiveCapture;
     if (!capture || capture === DOCUMENT_CAPTURE)
       return dispatchTo(msg);
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || chordPress && msg.type === "mousedown") {
       dispatchTo({ ...msg, id: capture.hid, target: null });
-      if (msg.type === "mouseup" && pointerReleased)
+      if (msg.type === "mouseup" && pointerReleased) {
+        capturedClickTarget = capture;
         clearPendingCapture(msg);
+      }
     } else if (msg.type === "document" && msg.events) {
       const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
       const down = chordPress && msg.events.includes("mousedown");
       if (!up && !down && !move)
         return dispatchTo(msg);
       dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: capture.hid, target: null });
-      if (up && pointerReleased)
+      if (up && pointerReleased) {
+        capturedClickTarget = capture;
         clearPendingCapture(msg);
+      }
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length)
         dispatchTo({ ...msg, events: rest });
@@ -24794,7 +24816,7 @@ function createRendererEvents({
     try {
       if (msg.type === "document") {
         const from = msg.target != null && instances.get(msg.target) || body;
-        const clickTarget = hit ? commonAncestor(from, hit) : from;
+        const clickTarget = capturedClickTarget ?? (hit ? commonAncestor(from, hit) : from);
         const seen = [];
         for (const wireType of msg.events ?? []) {
           const type = pointerEventType(wireType, msg);
@@ -24802,8 +24824,10 @@ function createRendererEvents({
             continue;
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget)))
             continue;
+          if (CAPTURE_CLICKS.has(type))
+            capturedClickTarget = null;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
-          const eventTarget = type === "click" ? clickTarget : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
+          const eventTarget = CAPTURE_CLICKS.has(type) ? clickTarget : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
           const event = domEvent(type, eventTarget, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
@@ -24950,10 +24974,18 @@ function createRendererEvents({
     prefersDark: () => dark,
     viewportScale: () => scale,
     capture(node, pointerId = 1) {
+      if (pointerId !== 1)
+        throw new DOMException("The provided pointerId does not match any active pointer.", "NotFoundError");
+      if (!node.isConnected)
+        throw new DOMException("The element is not connected to the active document.", "InvalidStateError");
+      if (pointerButtons === 0)
+        return;
       pendingCapture = node;
       capturePointerId = pointerId;
     },
     releaseCapture(node, pointerId) {
+      if (pointerId !== undefined && pointerId !== 1)
+        throw new DOMException("The provided pointerId does not match any active pointer.", "NotFoundError");
       if (pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId))
         pendingCapture = null;
     },
@@ -25317,13 +25349,19 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       flush();
       syncLayout(this);
     },
-    setPointerCapture(pointerId = 1) {
+    setPointerCapture(pointerId) {
+      if (pointerId === undefined)
+        throw new TypeError("Failed to execute 'setPointerCapture' on 'Element': 1 argument required, but only 0 present.");
       events.capture(this, pointerId);
     },
     releasePointerCapture(pointerId) {
+      if (pointerId === undefined)
+        throw new TypeError("Failed to execute 'releasePointerCapture' on 'Element': 1 argument required, but only 0 present.");
       events.releaseCapture(this, pointerId);
     },
     hasPointerCapture(pointerId) {
+      if (pointerId === undefined)
+        throw new TypeError("Failed to execute 'hasPointerCapture' on 'Element': 1 argument required, but only 0 present.");
       return events.hasCapture(this, pointerId);
     },
     setFocus,

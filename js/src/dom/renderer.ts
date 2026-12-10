@@ -355,13 +355,16 @@ export function createRenderer(
         flush();
         syncLayout(this);
       },
-      setPointerCapture(pointerId = 1) {
+      setPointerCapture(pointerId: number) {
+        if (pointerId === undefined) throw new TypeError("Failed to execute 'setPointerCapture' on 'Element': 1 argument required, but only 0 present.");
         events.capture(this, pointerId);
       },
-      releasePointerCapture(pointerId?: number) {
+      releasePointerCapture(pointerId: number) {
+        if (pointerId === undefined) throw new TypeError("Failed to execute 'releasePointerCapture' on 'Element': 1 argument required, but only 0 present.");
         events.releaseCapture(this, pointerId);
       },
-      hasPointerCapture(pointerId?: number) {
+      hasPointerCapture(pointerId: number) {
+        if (pointerId === undefined) throw new TypeError("Failed to execute 'hasPointerCapture' on 'Element': 1 argument required, but only 0 present.");
         return events.hasCapture(this, pointerId);
       },
       setFocus,

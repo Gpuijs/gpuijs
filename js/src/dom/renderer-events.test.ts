@@ -399,6 +399,91 @@ test("pointer capture lifecycle reaches React handlers and DOM listeners", async
   expect(seen).toEqual(["down", "react got", "dom got false", "react lost", "dom lost false"]);
 });
 
+test("pointer capture validates active pointers, connectedness, and button state", async () => {
+  let handle!: HostElement, other!: HostElement;
+  const { r } = setup(h("div", null,
+    h("button", { ref: (n) => (handle = n) }),
+    h("button", { ref: (n) => (other = n) }),
+  ));
+  await tick();
+  const detached = r.createElement("button");
+  const errors: Record<string, string> = {};
+  handle.addEventListener("pointerdown", testListener((event) => {
+    const attempt = (key: string, fn: () => void) => {
+      try {
+        fn();
+        errors[key] = "no throw";
+      } catch (error) {
+        errors[key] = error instanceof Error ? error.name : String(error);
+      }
+    };
+    attempt("disconnectedSet", () => detached.setPointerCapture!(event.pointerId));
+    attempt("invalidSet", () => handle.setPointerCapture!(-39548));
+    attempt("invalidRelease", () => handle.releasePointerCapture!(-39548));
+    attempt("uncapturedRelease", () => other.releasePointerCapture!(event.pointerId));
+    attempt("disconnectedRelease", () => detached.releasePointerCapture!(event.pointerId));
+    attempt("missingSet", () => (handle as unknown as { setPointerCapture(): void }).setPointerCapture());
+    attempt("missingRelease", () => (handle as unknown as { releasePointerCapture(): void }).releasePointerCapture());
+    attempt("missingHas", () => (handle as unknown as { hasPointerCapture(): void }).hasPointerCapture());
+  }));
+  r.dispatch({ t: "event", type: "mousedown", id: handle.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  expect(errors).toEqual({
+    disconnectedSet: "InvalidStateError",
+    invalidSet: "NotFoundError",
+    invalidRelease: "NotFoundError",
+    uncapturedRelease: "no throw",
+    disconnectedRelease: "no throw",
+    missingSet: "TypeError",
+    missingRelease: "TypeError",
+    missingHas: "TypeError",
+  });
+
+  r.dispatch({ t: "event", type: "mouseup", id: handle.hid, button: 0, buttons: 0, pointerEvent: "pointerup" });
+  r.dispatch({ t: "event", type: "mousemove", id: handle.hid, button: -1, buttons: 0 });
+  handle.setPointerCapture!(1);
+  expect(handle.hasPointerCapture!(1)).toBe(false);
+});
+
+test("the activation click after a captured release targets the capturing element", async () => {
+  const seen: string[] = [];
+  let parent!: HostElement, target!: HostElement;
+  const { r } = setup(h("div", { ref: (n) => (parent = n) },
+    h("button", {
+      ref: (n) => (target = n),
+      onPointerDown: () => parent.setPointerCapture!(1),
+    }),
+  ));
+  await tick();
+  for (const type of ["gotpointercapture", "pointerup", "lostpointercapture", "click"] as const) {
+    parent.addEventListener(type, testListener((event) => {
+      if (type === "pointerup") parent.releasePointerCapture!(event.pointerId);
+      seen.push(`${type} ${event.target === parent ? "parent" : "other"}`);
+    }));
+  }
+  target.addEventListener("click", testListener(() => seen.push("click target")));
+
+  const press = () => r.dispatch({ t: "event", type: "mousedown", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  press();
+  r.dispatch({ t: "event", type: "mouseup", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 0, pointerEvent: "pointerup" });
+  r.dispatch({ t: "event", type: "click", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 0 });
+  expect(seen).toEqual([
+    "gotpointercapture parent",
+    "pointerup parent",
+    "lostpointercapture parent",
+    "click parent",
+  ]);
+
+  seen.length = 0;
+  press();
+  r.dispatch({ t: "event", type: "document", events: ["pointerup", "mouseup", "click"], id: 0, target: target.hid, hit: target.hid, button: 0, buttons: 0, pointerEvent: "pointerup" });
+  expect(seen).toEqual([
+    "gotpointercapture parent",
+    "pointerup parent",
+    "lostpointercapture parent",
+    "click parent",
+  ]);
+});
+
 test("a buttons-zero move after a release outside the window reports lostpointercapture", async () => {
   const seen: unknown[] = [];
   let handle!: HostElement;

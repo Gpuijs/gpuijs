@@ -34,6 +34,7 @@ const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSett
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
 const POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
+const CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu"]);
 
 // The effective capture target moves to the document when its element is disconnected, so the
 // deferred `lostpointercapture` still has somewhere live to go (WPT's disconnected-node case).
@@ -81,6 +82,8 @@ export function createRendererEvents({
   let effectiveCapture: CaptureTarget | null = null;
   let pendingCapture: HostElement | null = null;
   let capturePointerId = 1;
+  let pointerButtons = 0;
+  let capturedClickTarget: HostElement | null = null;
 
   // Capture lifecycle events bubble like the pointer events they belong to. They are
   // synthesized here because capture itself is a DOM behavior: the host only reports input.
@@ -282,7 +285,12 @@ export function createRendererEvents({
     }
     const pointerInput = ["mousedown", "mousemove", "mouseup"].includes(msg.type) ||
       msg.events?.some((type) => ["pointerdown", "pointermove", "pointerup"].includes(type));
-    if (pointerInput) processPendingCapture(msg);
+    if (pointerInput) {
+      if (msg.buttons != null) pointerButtons = msg.buttons;
+      else if (msg.type === "mousedown" || msg.events?.some((type) => type === "mousedown" || type === "pointerdown")) pointerButtons = 1;
+      else if (msg.type === "mouseup" || msg.events?.some((type) => type === "mouseup" || type === "pointerup")) pointerButtons = 0;
+      processPendingCapture(msg);
+    }
     const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
     if (pendingCapture && (!instances.has(pendingCapture.hid) || (move && msg.buttons === 0))) clearPendingCapture(msg);
     const pointerReleased = msg.pointerEvent === undefined || msg.pointerEvent === "pointerup";
@@ -320,19 +328,34 @@ export function createRendererEvents({
     // in `dispatchTo`, where the other events of its bundle still fire). A script's
     // own `el.click()` carries no host position/target and is not the drag's click.
     if (msg.type === "click" && (dnd.active() || ((msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))) return;
+    if (capturedClickTarget && CAPTURE_CLICKS.has(msg.type)) {
+      const clickTarget = capturedClickTarget;
+      capturedClickTarget = null;
+      return dispatchTo({ ...msg, id: clickTarget.hid, target: null });
+    }
+    // The activation click belongs to the release that produced it. If no click arrived,
+    // don't let the capture target leak into a later press or move.
+    if (capturedClickTarget && POINTER.has(msg.type)) capturedClickTarget = null;
     const capture = effectiveCapture;
     if (!capture || capture === DOCUMENT_CAPTURE) return dispatchTo(msg);
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || (chordPress && msg.type === "mousedown")) {
       dispatchTo({ ...msg, id: capture.hid, target: null });
-      if (msg.type === "mouseup" && pointerReleased) clearPendingCapture(msg);
+      if (msg.type === "mouseup" && pointerReleased) {
+        capturedClickTarget = capture;
+        clearPendingCapture(msg);
+      }
     } else if (msg.type === "document" && msg.events) {
       const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
       const down = chordPress && msg.events.includes("mousedown");
       if (!up && !down && !move) return dispatchTo(msg);
       dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: capture.hid, target: null });
-      // A browser releases capture right after pointerup, before the click that follows it.
-      if (up && pointerReleased) clearPendingCapture(msg);
+      // Capture is released before the activation click, but that click still belongs to
+      // the element that captured the release.
+      if (up && pointerReleased) {
+        capturedClickTarget = capture;
+        clearPendingCapture(msg);
+      }
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length) dispatchTo({ ...msg, events: rest });
     } else {
@@ -431,7 +454,7 @@ export function createRendererEvents({
         // boxes, so a press on a submit button released outside it clicks their shared
         // ancestor (the form), not the button: it must not submit or activate the button.
         // No recorded release keeps the press box as the click target, as before.
-        const clickTarget = hit ? commonAncestor(from, hit) : from;
+        const clickTarget = capturedClickTarget ?? (hit ? commonAncestor(from, hit) : from);
         const seen = [];
         for (const wireType of msg.events ?? []) {
           const type = pointerEventType(wireType, msg);
@@ -439,8 +462,9 @@ export function createRendererEvents({
           // A click bundled into a drag's release (or following an Escape-cancelled
           // drag as this bundle) must not fire, though its release still does.
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget))) continue;
+          if (CAPTURE_CLICKS.has(type)) capturedClickTarget = null;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
-          const eventTarget = type === "click" ? clickTarget
+          const eventTarget = CAPTURE_CLICKS.has(type) ? clickTarget
             : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
           const event = domEvent(type, eventTarget, msg, true);
           seen.push(event);
@@ -604,10 +628,15 @@ export function createRendererEvents({
     prefersDark: () => dark,
     viewportScale: () => scale,
     capture(node: HostElement, pointerId = 1) {
+      // GPUiJS currently exposes the one always-active mouse pointer as pointerId 1.
+      if (pointerId !== 1) throw new DOMException("The provided pointerId does not match any active pointer.", "NotFoundError");
+      if (!node.isConnected) throw new DOMException("The element is not connected to the active document.", "InvalidStateError");
+      if (pointerButtons === 0) return;
       pendingCapture = node;
       capturePointerId = pointerId;
     },
     releaseCapture(node: HostElement, pointerId?: number) {
+      if (pointerId !== undefined && pointerId !== 1) throw new DOMException("The provided pointerId does not match any active pointer.", "NotFoundError");
       if (pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId)) pendingCapture = null;
     },
     releaseWithin(root: HostElement) {
