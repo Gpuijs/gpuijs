@@ -1,13 +1,17 @@
+import { disabledState } from "./form-fields.ts";
+
 interface SelectorNode {
   tag?: string;
+  svg?: boolean;
   props: Record<string, unknown>;
   parent?: SelectorNode | null;
   children?: readonly SelectorNode[];
+  kids?: readonly SelectorNode[];
   getAttribute(name: string): string | null;
 }
 
 type Combinator = " " | ">" | "+" | "~";
-type Test = (node: SelectorNode) => boolean;
+type Test = (node: SelectorNode, scope: SelectorNode) => boolean;
 type Step = { test: Test; comb: Combinator | null };
 
 /** Serializes a string as a CSS identifier for CSS.escape(). */
@@ -102,14 +106,14 @@ const unescape = (s?: string) => s?.replace(decodeEscape, (escape: string) => {
 });
 const IDENT = String.raw`(?:[\w\u0080-\uffff-]|${ESCAPE})+`;
 const COMPOUND = new RegExp(
-  String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b`,
+  String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled)\b`,
   "iy",
 );
 function parseCompound(text: string): Test {
   const tests: Test[] = [];
   const re = new RegExp(COMPOUND);
   for (let m; re.lastIndex < text.length && (m = re.exec(text)); ) {
-    const [, tag, id, cls, attr, v1, v2, v3, not, child] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
+    const [, tag, id, cls, attr, v1, v2, v3, not, child, pseudo] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
     if (tag) tag !== "*" && tests.push((n) => n.tag?.toLowerCase() === tag.toLowerCase());
     else if (id) tests.push((n) => n.getAttribute("id") === id);
     else if (cls) tests.push((n) => String(n.props.className ?? "").split(/[\t\n\f\r ]+/).includes(cls));
@@ -121,37 +125,61 @@ function parseCompound(text: string): Test {
       });
     } else if (not !== undefined) {
       const inner = parseSelector(not);
-      tests.push((n) => !inner.some((c) => matchComplex(n, c)));
+      tests.push((n, scope) => !inner.some((c) => matchComplex(n, c, scope)));
     } else if (child) {
       // Among the parent's elements, as in the DOM (text nodes don't count).
+      const kind = child.toLowerCase();
       tests.push((n) => {
         const kin = n.parent?.children ?? [n];
-        return (child !== "last" ? kin[0] === n : true) && (child !== "first" ? kin.at(-1) === n : true);
+        return (kind === "last" || kin[0] === n) && (kind === "first" || kin.at(-1) === n);
       });
+    } else if (pseudo) {
+      const kind = pseudo.toLowerCase();
+      if (kind === "scope") tests.push((n, scope) => n === scope);
+      else tests.push((n) => disabledState(n) === (kind === "disabled"));
     }
   }
   if (re.lastIndex !== text.length) tests.push(() => false); // unsupported syntax matches nothing
-  return (n) => tests.every((t) => t(n));
+  // A fragment can anchor :scope but has no tag or attributes of its own, even for `*`.
+  const virtualScope = /^(?::scope)+$/i.test(text);
+  return (n, scope) => n.tag ? tests.every((t) => t(n, scope)) : virtualScope && n === scope;
 }
 // The last compound matches `node`, the others the nodes their combinators lead to. As in the
 // DOM, `el.querySelectorAll` checks ancestors above `el` too.
-export function matchComplex(node: SelectorNode, steps: readonly Step[], i = steps.length - 1): boolean {
-  if (!steps[i]?.test(node)) return false;
+export function matchComplex(node: SelectorNode, steps: readonly Step[], scope: SelectorNode = node, i = steps.length - 1): boolean {
+  if (!steps[i]?.test(node, scope)) return false;
   if (i === 0) return true;
-  const inScope = (n?: SelectorNode | null): n is SelectorNode => !!n?.tag;
+  const mayMatch = (n?: SelectorNode | null): n is SelectorNode => !!n?.tag || n === scope;
   const before = (n: SelectorNode) => {
     const kin = n.parent?.children ?? [];
     return kin.slice(0, kin.indexOf(n)).reverse();
   };
   switch (steps[i].comb) {
     case ">":
-      return inScope(node.parent) && matchComplex(node.parent, steps, i - 1);
+      return mayMatch(node.parent) && matchComplex(node.parent, steps, scope, i - 1);
     case "+":
-      return !!before(node)[0] && matchComplex(before(node)[0], steps, i - 1);
+      return !!before(node)[0] && matchComplex(before(node)[0], steps, scope, i - 1);
     case "~":
-      return before(node).some((s) => matchComplex(s, steps, i - 1));
+      return before(node).some((s) => matchComplex(s, steps, scope, i - 1));
     default:
-      for (let p = node.parent; inScope(p); p = p.parent) if (matchComplex(p, steps, i - 1)) return true;
+      for (let p = node.parent; mayMatch(p); p = p.parent) if (matchComplex(p, steps, scope, i - 1)) return true;
       return false;
   }
+}
+
+/** Document queries include the root element itself. Element queries only return descendants. */
+export function querySelectorTree<Node extends SelectorNode & { kids?: readonly Node[] }>(root: Node, selector: string, includeRoot = false): Node[] {
+  const list = parseSelector(selector);
+  const out: Node[] = [];
+  const matches = (n: Node) => list.some((complex) => matchComplex(n, complex, root));
+  const walk = (n: Node) => {
+    for (const child of n.kids ?? []) {
+      if (!child.tag) continue;
+      if (matches(child)) out.push(child);
+      walk(child);
+    }
+  };
+  if (includeRoot && matches(root)) out.push(root);
+  walk(root);
+  return out;
 }

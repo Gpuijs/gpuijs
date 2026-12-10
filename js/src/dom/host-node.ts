@@ -11,7 +11,7 @@ import type { createHead } from "./head.ts";
 import { isRawTextElement, parseMarkup, type MarkupNode } from "./markup.ts";
 import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
 import { domRect } from "./resize-observer.ts";
-import { matchComplex, parseSelector } from "./selectors.ts";
+import { matchComplex, parseSelector, querySelectorTree } from "./selectors.ts";
 import { styleToCss, type StyleDecl } from "./style.ts";
 import { layoutRect } from "./layout-rect.ts";
 import { offsetBox, offsetPosition, type OffsetBox } from "./offsets.ts";
@@ -812,27 +812,21 @@ export const HostNode = {
     return copy;
   },
   matches(selector: string) {
-    return parseSelector(selector).some((complex) => matchComplex(this, complex));
+    return !!this.tag && parseSelector(selector).some((complex) => matchComplex(this, complex));
   },
   closest(selector: string) {
-    for (let n: HostElement | null = this; n?.tag; n = n.parent) if (n.matches(selector)) return n;
+    const list = parseSelector(selector);
+    for (let n: HostElement | null = this; n?.tag; n = n.parent) {
+      const candidate = n;
+      if (list.some((complex) => matchComplex(candidate, complex, this))) return candidate;
+    }
     return null;
   },
   querySelector(selector: string) {
     return this.querySelectorAll(selector)[0] ?? null;
   },
   querySelectorAll(selector: string): HostElement[] {
-    const list = parseSelector(selector);
-    const out: HostElement[] = [];
-    const walk = (n: HostElement): void => {
-      for (const k of n.kids ?? []) {
-        if (!k.tag) continue;
-        if (list.some((complex) => matchComplex(k, complex))) out.push(k);
-        walk(k);
-      }
-    };
-    walk(this);
-    return out;
+    return querySelectorTree(this, selector);
   },
   getAttribute(name: string): string | null {
     if (name === "style") {

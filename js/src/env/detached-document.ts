@@ -4,7 +4,7 @@ import { phased } from "../dom/event-dispatch.ts";
 import type { HostElement } from "../dom/host-node.ts";
 import { liveNodeList } from "../dom/indexed-list.ts";
 import { createRenderer } from "../dom/renderer.ts";
-import { escapeIdentifier } from "../dom/selectors.ts";
+import { escapeIdentifier, querySelectorTree } from "../dom/selectors.ts";
 import { createTreeWalker } from "./tree-walker.ts";
 
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -16,7 +16,7 @@ export function createDetachedDocument(title?: string) {
   const head = renderer.createElement("head");
   const body = renderer.createElement("body");
   root.append(head, body);
-  const queryAll = (selector: string) => [...(root.matches(selector) ? [root] : []), ...root.querySelectorAll(selector)];
+  const queryAll = (selector: string) => querySelectorTree(root, selector, true);
   const document = phased(Object.assign(new EventTarget(), {
     nodeType: 9,
     nodeName: "#document",

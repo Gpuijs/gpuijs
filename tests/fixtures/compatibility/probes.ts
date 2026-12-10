@@ -20,6 +20,58 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       equal(document.getElementById(idTarget.id) === idTarget, true);
       equal(document.getElementById("unknown-incident"), null);
     } },
+    { name: "DOM · Scoped selectors find a dialog's own close button", run() {
+      const wrapper = document.createElement("div");
+      wrapper.id = "compat-dialog-scope";
+      wrapper.innerHTML = `<div><div class="dialog-header"><button class="close">Nested</button></div></div>
+        <div class="dialog-header"><button class="close">Own</button></div>`;
+      document.body.append(wrapper);
+      try {
+        const close = wrapper.querySelector(":scope > div.dialog-header button.close");
+        equal(close?.textContent, "Own");
+        equal(close?.matches(":SCOPE"), true);
+        equal(close?.closest(":scope > button"), null);
+        equal(close?.closest(":not(:scope)") === close?.parentElement, true);
+        equal(wrapper.querySelector(":scope"), null);
+        equal(wrapper.querySelector("body #compat-dialog-scope button")?.textContent, "Nested");
+        equal(document.querySelector(":scope"), document.documentElement);
+        equal(document.querySelector(":scope > body"), document.body);
+        equal(document.querySelector(":scope > #compat-dialog-scope"), null);
+        const detached = document.implementation.createHTMLDocument();
+        equal(detached.querySelector(":scope > head"), detached.head);
+        const fragment = document.createDocumentFragment();
+        const button = document.createElement("button");
+        fragment.append(button);
+        equal(fragment.querySelector(":scope > button") === button, true);
+        equal(fragment.querySelector(":scope"), null);
+        equal(fragment.querySelector("* > button"), null);
+      } finally {
+        wrapper.remove();
+      }
+    } },
+    { name: "DOM · Disabled controls are excluded from dialog focus selectors", run() {
+      const wrapper = document.createElement("div");
+      wrapper.innerHTML = `<button disabled>Unavailable</button><button>Save</button>
+        <fieldset disabled><legend><button>Legend</button></legend>
+          <legend><button>Second legend</button></legend><fieldset id="inherited"><button>Fieldset</button></fieldset></fieldset>
+        <select><optgroup disabled><option>Unavailable option</option></optgroup><option>Option</option></select>
+        <select disabled><optgroup><option>Unavailable select</option></optgroup></select>
+        <div disabled tabindex="0">Custom</div>`;
+      const selector = 'button:not(:disabled):not([tabindex="-1"]), [tabindex]:not(:disabled):not([tabindex="-1"])';
+      const labels = (selector: string) => Array.from(wrapper.querySelectorAll(selector), (node) => node.textContent);
+      equal(labels(selector), ["Save", "Legend", "Custom"]);
+      equal(labels("button:enabled"), ["Save", "Legend"]);
+      equal(labels("option:disabled"), ["Unavailable option", "Unavailable select"]);
+      equal(labels("option:enabled"), ["Option"]);
+      equal(labels("div:disabled, div:enabled"), []);
+      equal(wrapper.querySelector("#inherited")?.matches(":disabled"), true);
+      const nested = document.createElement("div");
+      nested.append(document.createElement("option"));
+      wrapper.querySelector("optgroup")!.append(nested);
+      equal(nested.firstElementChild?.matches(":disabled"), true);
+      wrapper.querySelector("fieldset")!.removeAttribute("disabled");
+      equal(labels("button:disabled"), ["Unavailable"]);
+    } },
     { name: "DOM · Detached HTML documents keep their own tree and ownership", run() {
       const liveRoot = document.createRange().startContainer;
       const detached = document.implementation.createHTMLDocument("Draft");

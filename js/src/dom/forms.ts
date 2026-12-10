@@ -1,4 +1,4 @@
-import { inputTypeOf } from "./form-fields.ts";
+import { disabledForForm, inputTypeOf } from "./form-fields.ts";
 import type { Props } from "./props.ts";
 import { subtree } from "./wire-props.ts";
 
@@ -36,19 +36,6 @@ export const controlType = (node: { tag?: string; props?: Props; getAttribute?(n
 function rootOf<Node extends FormNode<Node>>(node: Node): Node {
   while (node.parent) node = node.parent;
   return node;
-}
-
-export function disabledForForm<Node extends FormNode<Node>>(control: Node): boolean {
-  if (control.hasAttribute("disabled")) return true;
-  let branch = control;
-  for (let parent = control.parent; parent; parent = parent.parent) {
-    if (parent.tag === "fieldset" && parent.hasAttribute("disabled")) {
-      const legend = parent.kids?.find((child) => child.tag === "legend");
-      if (branch !== legend) return true;
-    }
-    branch = parent;
-  }
-  return false;
 }
 
 export function createForms<Node extends FormNode<Node>>({

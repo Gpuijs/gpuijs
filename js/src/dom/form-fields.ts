@@ -6,6 +6,66 @@ interface Control {
   getAttribute?(name: string): string | null;
 }
 
+interface ControlTree<Node> {
+  tag?: string;
+  svg?: boolean;
+  parent?: Node | null;
+  kids?: readonly Node[];
+  getAttribute(name: string): string | null;
+}
+
+export function disabledForForm<Node extends ControlTree<Node>>(control: Node): boolean {
+  if (control.getAttribute("disabled") !== null) return true;
+  let branch = control;
+  for (let parent = control.parent; parent; parent = parent.parent) {
+    if (parent.tag === "fieldset" && parent.getAttribute("disabled") !== null) {
+      const legend = parent.kids?.find((child) => child.tag === "legend");
+      if (branch !== legend) return true;
+    }
+    branch = parent;
+  }
+  return false;
+}
+
+export function optionDisabled<Node extends ControlTree<Node>>(option: Node): boolean {
+  if (option.getAttribute("disabled") !== null) return true;
+  for (let parent = option.parent; parent; parent = parent.parent) {
+    switch (parent.tag) {
+      case "select": case "datalist": case "hr": case "option": return false;
+      case "optgroup": return parent.getAttribute("disabled") !== null;
+    }
+  }
+  return false;
+}
+
+function nearestSelect<Node extends ControlTree<Node>>(node: Node): Node | undefined {
+  let inGroup = false;
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    switch (parent.tag) {
+      case "select": return parent;
+      case "datalist": case "hr": case "option": case "selectedcontent": return;
+      case "optgroup":
+        if (inGroup) return;
+        inGroup = true;
+        break;
+    }
+  }
+}
+
+/** Whether an HTML element participates in :disabled and :enabled, and its current state. */
+export function disabledState<Node extends ControlTree<Node>>(node: Node): boolean | undefined {
+  if (node.svg) return;
+  switch (node.tag) {
+    case "button": case "input": case "select": case "textarea": case "fieldset":
+      return disabledForForm(node);
+    case "optgroup": case "option": {
+      const disabled = node.tag === "option" ? optionDisabled(node) : node.getAttribute("disabled") !== null;
+      const select = nearestSelect(node);
+      return disabled || (select !== undefined && disabledForForm(select));
+    }
+  }
+}
+
 // Text selection (`selectionStart`/`setSelectionRange()`/…) and range-value sanitization,
 // shared by the control accessors on `HostNode` below. Offsets are JS string (UTF-16) units,
 // as the DOM's are; the host converts to and from its byte offsets.

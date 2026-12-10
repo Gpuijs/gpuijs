@@ -1,4 +1,4 @@
-import { disabledForForm } from "../dom/forms.ts";
+import { disabledForForm, optionDisabled } from "../dom/form-fields.ts";
 import type { HostElement } from "../dom/host-node.ts";
 
 type FormControl = HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -20,7 +20,7 @@ function controlType(control: FormControl) {
 function appendSelect(data: FormData, select: HTMLSelectElement, name: string) {
   const options = Array.from(select.querySelectorAll("option"));
   const selected = options.filter((option) => option.selected ?? option.hasAttribute("selected"));
-  const enabled = (option: HTMLOptionElement) => !option.hasAttribute("disabled") && !option.closest("optgroup[disabled]");
+  const enabled = (option: HTMLOptionElement) => !optionDisabled(option as unknown as HostElement);
   if (select.multiple || select.hasAttribute("multiple")) {
     for (const option of selected) if (enabled(option)) data.append(name, option.value);
     return;

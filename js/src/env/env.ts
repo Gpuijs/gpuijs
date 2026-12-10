@@ -46,7 +46,8 @@ import { getComputedStyle } from "./computed-style.ts";
 import { cssSupports } from "./css-supports.ts";
 import { FormDataEvent, formDataConstructor } from "./form-data.ts";
 import { createTreeWalker, nodeFilter } from "./tree-walker.ts";
-import { escapeIdentifier } from "../dom/selectors.ts";
+import { escapeIdentifier, querySelectorTree } from "../dom/selectors.ts";
+import type { HostElement } from "../dom/host-node.ts";
 import { DOMTokenListConstructor } from "../dom/inline-style.ts";
 import { phased } from "../dom/event-dispatch.ts";
 import { liveNodeList } from "../dom/indexed-list.ts";
@@ -301,7 +302,7 @@ Object.assign(g.Node, {
 globals.NodeFilter = nodeFilter;
 
 // Everything in the document a selector matches: <html>, <body> and what is under it.
-const queryAll = (selector: string) => [...[html(), body()].filter((n) => n.matches(selector)), ...body().querySelectorAll(selector)];
+const queryAll = (selector: string) => querySelectorTree<HostElement>(html(), selector, true);
 const createRange = () => new Range();
 
 function getElementsByName(name: string) {

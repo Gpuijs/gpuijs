@@ -20920,6 +20920,73 @@ HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
 
 // src/dom/form-fields.ts
+function disabledForForm(control) {
+  if (control.getAttribute("disabled") !== null)
+    return true;
+  let branch = control;
+  for (let parent = control.parent;parent; parent = parent.parent) {
+    if (parent.tag === "fieldset" && parent.getAttribute("disabled") !== null) {
+      const legend = parent.kids?.find((child) => child.tag === "legend");
+      if (branch !== legend)
+        return true;
+    }
+    branch = parent;
+  }
+  return false;
+}
+function optionDisabled(option) {
+  if (option.getAttribute("disabled") !== null)
+    return true;
+  for (let parent = option.parent;parent; parent = parent.parent) {
+    switch (parent.tag) {
+      case "select":
+      case "datalist":
+      case "hr":
+      case "option":
+        return false;
+      case "optgroup":
+        return parent.getAttribute("disabled") !== null;
+    }
+  }
+  return false;
+}
+function nearestSelect(node) {
+  let inGroup = false;
+  for (let parent = node.parent;parent; parent = parent.parent) {
+    switch (parent.tag) {
+      case "select":
+        return parent;
+      case "datalist":
+      case "hr":
+      case "option":
+      case "selectedcontent":
+        return;
+      case "optgroup":
+        if (inGroup)
+          return;
+        inGroup = true;
+        break;
+    }
+  }
+}
+function disabledState(node) {
+  if (node.svg)
+    return;
+  switch (node.tag) {
+    case "button":
+    case "input":
+    case "select":
+    case "textarea":
+    case "fieldset":
+      return disabledForForm(node);
+    case "optgroup":
+    case "option": {
+      const disabled = node.tag === "option" ? optionDisabled(node) : node.getAttribute("disabled") !== null;
+      const select = nearestSelect(node);
+      return disabled || select !== undefined && disabledForForm(select);
+    }
+  }
+}
 function inputTypeOf(n) {
   return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
 }
@@ -21179,20 +21246,6 @@ function rootOf(node) {
   while (node.parent)
     node = node.parent;
   return node;
-}
-function disabledForForm(control) {
-  if (control.hasAttribute("disabled"))
-    return true;
-  let branch = control;
-  for (let parent = control.parent;parent; parent = parent.parent) {
-    if (parent.tag === "fieldset" && parent.hasAttribute("disabled")) {
-      const legend = parent.kids?.find((child) => child.tag === "legend");
-      if (branch !== legend)
-        return true;
-    }
-    branch = parent;
-  }
-  return false;
 }
 function createForms({
   instances,
@@ -21943,12 +21996,12 @@ var unescape = (s) => s?.replace(decodeEscape, (escape) => {
   return code === 0 || code > 1114111 || code >= 55296 && code <= 57343 ? "\uFFFD" : String.fromCodePoint(code);
 });
 var IDENT = String.raw`(?:[\w\u0080-\uffff-]|${ESCAPE})+`;
-var COMPOUND = new RegExp(String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b`, "iy");
+var COMPOUND = new RegExp(String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled)\b`, "iy");
 function parseCompound(text) {
   const tests = [];
   const re = new RegExp(COMPOUND);
   for (let m;re.lastIndex < text.length && (m = re.exec(text)); ) {
-    const [, tag, id, cls, attr, v1, v2, v3, not, child] = m.map((v, i) => i >= 2 && i <= 4 ? unescape(v) : v);
+    const [, tag, id, cls, attr, v1, v2, v3, not, child, pseudo] = m.map((v, i) => i >= 2 && i <= 4 ? unescape(v) : v);
     if (tag)
       tag !== "*" && tests.push((n) => n.tag?.toLowerCase() === tag.toLowerCase());
     else if (id)
@@ -21963,41 +22016,67 @@ function parseCompound(text) {
       });
     } else if (not !== undefined) {
       const inner = parseSelector(not);
-      tests.push((n) => !inner.some((c) => matchComplex(n, c)));
+      tests.push((n, scope) => !inner.some((c) => matchComplex(n, c, scope)));
     } else if (child) {
+      const kind = child.toLowerCase();
       tests.push((n) => {
         const kin = n.parent?.children ?? [n];
-        return (child !== "last" ? kin[0] === n : true) && (child !== "first" ? kin.at(-1) === n : true);
+        return (kind === "last" || kin[0] === n) && (kind === "first" || kin.at(-1) === n);
       });
+    } else if (pseudo) {
+      const kind = pseudo.toLowerCase();
+      if (kind === "scope")
+        tests.push((n, scope) => n === scope);
+      else
+        tests.push((n) => disabledState(n) === (kind === "disabled"));
     }
   }
   if (re.lastIndex !== text.length)
     tests.push(() => false);
-  return (n) => tests.every((t) => t(n));
+  const virtualScope = /^(?::scope)+$/i.test(text);
+  return (n, scope) => n.tag ? tests.every((t) => t(n, scope)) : virtualScope && n === scope;
 }
-function matchComplex(node, steps, i = steps.length - 1) {
-  if (!steps[i]?.test(node))
+function matchComplex(node, steps, scope = node, i = steps.length - 1) {
+  if (!steps[i]?.test(node, scope))
     return false;
   if (i === 0)
     return true;
-  const inScope = (n) => !!n?.tag;
+  const mayMatch = (n) => !!n?.tag || n === scope;
   const before = (n) => {
     const kin = n.parent?.children ?? [];
     return kin.slice(0, kin.indexOf(n)).reverse();
   };
   switch (steps[i].comb) {
     case ">":
-      return inScope(node.parent) && matchComplex(node.parent, steps, i - 1);
+      return mayMatch(node.parent) && matchComplex(node.parent, steps, scope, i - 1);
     case "+":
-      return !!before(node)[0] && matchComplex(before(node)[0], steps, i - 1);
+      return !!before(node)[0] && matchComplex(before(node)[0], steps, scope, i - 1);
     case "~":
-      return before(node).some((s) => matchComplex(s, steps, i - 1));
+      return before(node).some((s) => matchComplex(s, steps, scope, i - 1));
     default:
-      for (let p = node.parent;inScope(p); p = p.parent)
-        if (matchComplex(p, steps, i - 1))
+      for (let p = node.parent;mayMatch(p); p = p.parent)
+        if (matchComplex(p, steps, scope, i - 1))
           return true;
       return false;
   }
+}
+function querySelectorTree(root, selector, includeRoot = false) {
+  const list = parseSelector(selector);
+  const out = [];
+  const matches = (n) => list.some((complex) => matchComplex(n, complex, root));
+  const walk = (n) => {
+    for (const child of n.kids ?? []) {
+      if (!child.tag)
+        continue;
+      if (matches(child))
+        out.push(child);
+      walk(child);
+    }
+  };
+  if (includeRoot && matches(root))
+    out.push(root);
+  walk(root);
+  return out;
 }
 
 // src/dom/offsets.ts
@@ -22751,31 +22830,22 @@ var HostNode = {
     return copy;
   },
   matches(selector) {
-    return parseSelector(selector).some((complex) => matchComplex(this, complex));
+    return !!this.tag && parseSelector(selector).some((complex) => matchComplex(this, complex));
   },
   closest(selector) {
-    for (let n = this;n?.tag; n = n.parent)
-      if (n.matches(selector))
-        return n;
+    const list = parseSelector(selector);
+    for (let n = this;n?.tag; n = n.parent) {
+      const candidate = n;
+      if (list.some((complex) => matchComplex(candidate, complex, this)))
+        return candidate;
+    }
     return null;
   },
   querySelector(selector) {
     return this.querySelectorAll(selector)[0] ?? null;
   },
   querySelectorAll(selector) {
-    const list = parseSelector(selector);
-    const out = [];
-    const walk = (n) => {
-      for (const k of n.kids ?? []) {
-        if (!k.tag)
-          continue;
-        if (list.some((complex) => matchComplex(k, complex)))
-          out.push(k);
-        walk(k);
-      }
-    };
-    walk(this);
-    return out;
+    return querySelectorTree(this, selector);
   },
   getAttribute(name) {
     if (name === "style") {
@@ -30579,7 +30649,7 @@ function controlType2(control) {
 function appendSelect(data, select, name) {
   const options = Array.from(select.querySelectorAll("option"));
   const selected = options.filter((option) => option.selected ?? option.hasAttribute("selected"));
-  const enabled = (option) => !option.hasAttribute("disabled") && !option.closest("optgroup[disabled]");
+  const enabled = (option) => !optionDisabled(option);
   if (select.multiple || select.hasAttribute("multiple")) {
     for (const option of selected)
       if (enabled(option))
@@ -30785,7 +30855,7 @@ function createDetachedDocument(title) {
   const head = renderer.createElement("head");
   const body = renderer.createElement("body");
   root.append(head, body);
-  const queryAll = (selector) => [...root.matches(selector) ? [root] : [], ...root.querySelectorAll(selector)];
+  const queryAll = (selector) => querySelectorTree(root, selector, true);
   const document2 = phased(Object.assign(new EventTarget, {
     nodeType: 9,
     nodeName: "#document",
@@ -31136,7 +31206,7 @@ Object.assign(g.Node, {
   DOCUMENT_POSITION_CONTAINED_BY: 16
 });
 globals.NodeFilter = nodeFilter;
-var queryAll = (selector) => [...[html(), body()].filter((n) => n.matches(selector)), ...body().querySelectorAll(selector)];
+var queryAll = (selector) => querySelectorTree(html(), selector, true);
 var createRange = () => new Range;
 function getElementsByName(name) {
   if (arguments.length === 0)
