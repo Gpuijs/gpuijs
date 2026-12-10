@@ -1,7 +1,7 @@
 use crate::{
     Bounds, DevicePixels, Font, FontFallbacks, FontFeatures, FontId, FontMetrics, FontRun,
     FontStyle, FontWeight, GlyphId, LineLayout, Pixels, PlatformTextSystem, Point,
-    RenderGlyphParams, Result, SUBPIXEL_VARIANTS_X, ShapedGlyph, ShapedRun, SharedString, Size,
+    RenderGlyphParams, Result, SUBPIXEL_VARIANTS_X, ShapedGlyph, ShapedRun, SharedString, Size, WordBreak,
     point, px, size, swap_rgba_pa_to_bgra,
 };
 use anyhow::anyhow;
@@ -730,7 +730,7 @@ mod tests {
             font_id,
             len: line.len(),
             letter_spacing: px(0.), word_spacing: px(0.),
-            break_words: false,
+            word_break: WordBreak::Normal,
         };
 
         let layout = fonts.layout_line(line, px(16.), &[style]);
@@ -753,13 +753,13 @@ mod tests {
                 len: "\u{feff}".len(),
                 font_id,
                 letter_spacing: px(0.), word_spacing: px(0.),
-                break_words: false,
+                word_break: WordBreak::Normal,
             },
             FontRun {
                 len: "ab".len(),
                 font_id,
                 letter_spacing: px(0.), word_spacing: px(0.),
-                break_words: false,
+                word_break: WordBreak::Normal,
             },
         ];
         let layout = fonts.layout_line(line, px(16.), font_runs);
@@ -778,8 +778,8 @@ mod tests {
 
         let text = "hello world";
         let font_runs = &[
-            FontRun { font_id, len: 5, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "hello"
-            FontRun { font_id, len: 6, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // " world"
+            FontRun { font_id, len: 5, letter_spacing: px(0.), word_spacing: px(0.), word_break: WordBreak::Normal }, // "hello"
+            FontRun { font_id, len: 6, letter_spacing: px(0.), word_spacing: px(0.), word_break: WordBreak::Normal }, // " world"
         ];
 
         let layout = fonts.layout_line(text, px(16.), font_runs);
@@ -799,13 +799,13 @@ mod tests {
         // Test with different font runs - should not insert ZWNJ
         let font_id2 = fonts.font_id(&font("Times")).unwrap_or(font_id);
         let font_runs_different = &[
-            FontRun { font_id, len: 5, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "hello"
+            FontRun { font_id, len: 5, letter_spacing: px(0.), word_spacing: px(0.), word_break: WordBreak::Normal }, // "hello"
             // " world"
             FontRun {
                 font_id: font_id2,
                 len: 6,
                 letter_spacing: px(0.), word_spacing: px(0.),
-                break_words: false,
+                word_break: WordBreak::Normal,
             },
         ];
 
@@ -830,15 +830,15 @@ mod tests {
         let font_id = fonts.font_id(&font("Helvetica")).unwrap();
 
         let text = "hello";
-        let font_runs = &[FontRun { font_id, len: 5, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }];
+        let font_runs = &[FontRun { font_id, len: 5, letter_spacing: px(0.), word_spacing: px(0.), word_break: WordBreak::Normal }];
         let layout = fonts.layout_line(text, px(16.), font_runs);
         assert_eq!(layout.len, text.len());
 
         let text = "abc";
         let font_runs = &[
-            FontRun { font_id, len: 1, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "a"
-            FontRun { font_id, len: 1, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "b"
-            FontRun { font_id, len: 1, letter_spacing: px(0.), word_spacing: px(0.), break_words: false }, // "c"
+            FontRun { font_id, len: 1, letter_spacing: px(0.), word_spacing: px(0.), word_break: WordBreak::Normal }, // "a"
+            FontRun { font_id, len: 1, letter_spacing: px(0.), word_spacing: px(0.), word_break: WordBreak::Normal }, // "b"
+            FontRun { font_id, len: 1, letter_spacing: px(0.), word_spacing: px(0.), word_break: WordBreak::Normal }, // "c"
         ];
         let layout = fonts.layout_line(text, px(16.), font_runs);
         assert_eq!(layout.len, text.len());

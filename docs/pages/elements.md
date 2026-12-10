@@ -26,7 +26,7 @@ Text children are drawn by GPUI's text system, with system fonts.
 
 **Inline boxes.** An inline element that's more than styled text (it has a click handler, a background or `:hover` styles, or contains an input or image) makes its line a wrapping row of boxes. Inline boxes don't break across lines.
 
-**White space** collapses as in CSS. `white-space: pre`, `pre-wrap`, `pre-line`, `nowrap` and `break-spaces` are honoured, along with `text-overflow: ellipsis`, `-webkit-line-clamp`, `overflow-wrap`, `word-break`, `letter-spacing`, `text-transform` and `text-align`.
+**White space** collapses as in CSS. `white-space: pre`, `pre-wrap`, `pre-line`, `nowrap` and `break-spaces` are honoured, along with `text-overflow: ellipsis`, `-webkit-line-clamp`, `overflow-wrap`, `word-break`, `letter-spacing`, `word-spacing`, `text-transform` and `text-align`.
 
 **Fonts** come from the system and from `@font-face`. `font-family` lists are matched against installed font names. `-apple-system`, `BlinkMacSystemFont` and `system-ui` map to the system UI font (San Francisco). An `@font-face` registers its font file before the next restyle, under the family name inside the file — so the `@font-face` name and the file's own name must agree, and a face that fails to load is logged once and skipped. Sources can be a local path, a `file:` URL or a `data:` URL; `http(s)` sources are fetched once by the runtime and inlined (the CSS is re-sent when the fetch completes). `woff` (1.0) fonts are decompressed and `woff2` fonts are decoded to sfnt first, both transparently.
 

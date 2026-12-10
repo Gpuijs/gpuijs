@@ -124,7 +124,8 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `text-overflow` | `ellipsis` and `clip` |
 | `white-space` | `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`, `break-spaces` |
 | `overflow-wrap`, `word-wrap`, `word-break` | `overflow-wrap: break-word` and `anywhere`, `word-break: break-all` and `break-word` |
-| `letter-spacing` | Yes |
+| `letter-spacing`, `word-spacing` | Yes |
+| `font-variant-caps` | OpenType small/petite/unicase/titling caps features; unlike a browser, lowercase is not scaled into synthetic small caps when the font lacks the feature |
 | `-webkit-line-clamp`, `line-clamp` | Yes, with `display: -webkit-box` and `-webkit-box-orient: vertical` |
 | `font-variant-numeric` | `tabular-nums`, `proportional-nums`, `lining-nums`, `oldstyle-nums`, `diagonal-fractions`, `stacked-fractions`, `ordinal`, `slashed-zero`, as OpenType features |
 | `font-feature-settings` | Yes |
@@ -201,7 +202,7 @@ A list composes as translate, rotate, scale, then any translate that came after 
 
 These parse without a warning but change nothing. Most have no effect in gpuijs, or are always effectively on:
 
-`box-sizing`, `appearance`, `user-select`, `resize`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `print-color-adjust`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
+`box-sizing`, `appearance`, `user-select`, `resize`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `print-color-adjust`, `background-origin`, `background-attachment`, `border-spacing: 0`, `font-stretch: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
 
 ## Known gaps
 

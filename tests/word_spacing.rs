@@ -1,7 +1,7 @@
 //! Guards the vendored gpui `word-spacing` patch: separator spaces add their run's
 //! extra width to the laid-out line, independently of the font's own metrics.
 
-use gpui::{TestAppContext, TextRun, black, font, px};
+use gpui::{TestAppContext, TextRun, WordBreak, black, font, px};
 
 #[gpui::test]
 fn word_spacing_widens_each_separator_space(cx: &mut TestAppContext) {
@@ -18,7 +18,7 @@ fn word_spacing_widens_each_separator_space(cx: &mut TestAppContext) {
             strikethrough: None,
             letter_spacing: px(0.),
             word_spacing: px(0.),
-            break_words: false,
+            word_break: WordBreak::Normal,
         };
         let normal = text_system.layout_line(text, px(16.), &[base.clone()], None);
         let spaced = text_system.layout_line(

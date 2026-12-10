@@ -710,7 +710,7 @@ pub struct TextGradient {
 }
 
 /// gpuijs patch: where a word too long for its line may break.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum WordBreak {
     /// It overflows (CSS `overflow-wrap: normal`).
     #[default]
@@ -819,7 +819,7 @@ impl TextStyle {
             strikethrough: self.strikethrough,
             letter_spacing: self.letter_spacing,
             word_spacing: self.word_spacing,
-            break_words: self.word_break != WordBreak::Normal,
+            word_break: self.word_break,
         }
     }
 }

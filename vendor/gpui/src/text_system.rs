@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
-    StrikethroughStyle, UnderlineStyle, px,
+    StrikethroughStyle, UnderlineStyle, WordBreak, px,
 };
 use anyhow::{Context as _, anyhow};
 use collections::FxHashMap;
@@ -479,7 +479,7 @@ impl WindowTextSystem {
                     && font_id == font_run.font_id
                     && font_run.letter_spacing == run.letter_spacing
                     && font_run.word_spacing == run.word_spacing
-                    && font_run.break_words == run.break_words
+                    && font_run.word_break == run.word_break
                     && !decoration_changed
                 {
                     font_run.len += run_len_within_line;
@@ -489,7 +489,7 @@ impl WindowTextSystem {
                         font_id,
                         letter_spacing: run.letter_spacing,
                         word_spacing: run.word_spacing,
-                        break_words: run.break_words,
+                        word_break: run.word_break,
                     });
                 }
 
@@ -600,7 +600,7 @@ impl WindowTextSystem {
                     font_id,
                     letter_spacing: run.letter_spacing,
                     word_spacing: run.word_spacing,
-                    break_words: run.break_words,
+                    word_break: run.word_break,
                 });
             }
         }
@@ -779,8 +779,8 @@ pub struct TextRun {
     pub letter_spacing: Pixels,
     /// gpuijs patch: CSS `word-spacing`.
     pub word_spacing: Pixels,
-    /// gpuijs patch: a word too long for its line may break inside (see `TextStyle::word_break`).
-    pub break_words: bool,
+    /// gpuijs patch: where a word too long for its line may break (see `TextStyle::word_break`).
+    pub word_break: WordBreak,
 }
 
 #[cfg(all(target_os = "macos", test))]
