@@ -216,6 +216,19 @@ impl Root {
                     reply.send(json!({ "error": "the gpuijs window is hidden" }));
                     return;
                 }
+                // A commit can reach the root just before a driver command or while drawing
+                // is deferred for a synchronous read. Pointer input needs that commit's hit
+                // boxes even when its first frame has not been presented.
+                if matches!(
+                    &input,
+                    bench::Input::Click { .. }
+                        | bench::Input::Move { .. }
+                        | bench::Input::Drag { .. }
+                        | bench::Input::Wheel { .. }
+                ) && (root.read(cx).dirty || window.needs_draw())
+                {
+                    window.draw_settled(cx).clear();
+                }
                 let focused = root
                     .read(cx)
                     .inputs
