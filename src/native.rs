@@ -1,4 +1,4 @@
-//! The app's native shell, driven from JS with Electron's API (`js/src/native.js`): the window's
+//! The app's native shell, driven from JS with Electron's API (`js/src/native/native.ts`): the window's
 //! options, the application, dock and context menus, window and app operations, and dialogs.
 
 use std::collections::HashMap;

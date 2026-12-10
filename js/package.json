@@ -28,20 +28,23 @@
   "files": [
     "bin",
     "src",
-    "!src/**/*.test.js"
+    "!src/**/*.test.ts"
   ],
   "type": "module",
   "scripts": {
-    "build:embedded": "bun build embedded-entry.js --target=bun --packages=bundle --external @napi-rs/canvas --outfile=embedded-runtime.js"
+    "test": "bun test src",
+    "check": "bun run typecheck && bun run test",
+    "typecheck": "tsc --noEmit",
+    "build:embedded": "bun build embedded-entry.ts --target=bun --packages=bundle --external @napi-rs/canvas --outfile=embedded-runtime.js"
   },
   "exports": {
-    ".": "./src/index.js",
-    "./env": "./src/env.js",
-    "./react": "./src/react.js",
-    "./vue": "./src/vue.js",
-    "./solid": "./src/solid.js"
+    ".": "./src/adapters/index.ts",
+    "./env": "./src/env/env.ts",
+    "./react": "./src/adapters/react.ts",
+    "./vue": "./src/adapters/vue.ts",
+    "./solid": "./src/adapters/solid.ts"
   },
-  "main": "src/index.js",
+  "main": "src/adapters/index.ts",
   "bin": {
     "gpuijs": "bin/gpuijs.js"
   },
@@ -66,8 +69,14 @@
     }
   },
   "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.3",
+    "@types/react-reconciler": "^0.34.1",
+    "fonteditor-core": "^2.6.3",
     "react": "19.3.1",
-    "fonteditor-core": "^2.6.3"
+    "solid-js": "^1.9",
+    "typescript": "^7.0.2",
+    "vue": "3.5.45"
   },
   "optionalDependencies": {
     "@gpuijs/darwin-arm64": "0.1.0",

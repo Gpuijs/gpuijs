@@ -258,7 +258,7 @@ impl Bridge {
     }
 
     /// One step of an OS file drag (`entered`/`pending`/`submit`/`exited`) for
-    /// JS to turn into HTML5 drag events (see dnd.js). `hit` is the deepest
+    /// JS to turn into HTML5 drag events (see dnd.ts). `hit` is the deepest
     /// element under the pointer when one was recorded for the step.
     fn filedrop(&self, window: &Window, phase: &str, paths: &[PathBuf], hit: Option<u64>) {
         let mut extra = at(window);

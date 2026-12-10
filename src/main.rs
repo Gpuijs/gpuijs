@@ -194,7 +194,7 @@ fn main() -> Result<()> {
     // window is opened by its `open-url` listener (host waiting for the
     // connection, JS waiting for the URL). The deferred bridge queues any
     // event sent before the socket attaches and flushes it in order; JS
-    // connects when its first `open-url` listener registers (native.js), and
+    // connects when its first `open-url` listener registers (native.ts), and
     // at the latest when it first sends. Accepting stays fail-fast on a sidecar
     // that dies before connecting, just on its own thread now.
     let (bridge, stream_tx) = Bridge::deferred();

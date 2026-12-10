@@ -6,9 +6,9 @@ gpuijs splits an app between a JavaScript process that runs the UI framework (Re
 ┌──────────────────────────── app process (Bun) ──────────────────────────┐
 │  your React, Vue or Solid app                                           │
 │      │                                                                  │
-│  React reconciler + gpuijs host config  (js/src/renderer.js)            │
+│  React reconciler + gpuijs host config  (js/src/dom/reconciler.ts)            │
 │      │ commits as ops            ▲ events, rects, metrics               │
-│  transport  (js/src/transport.js, wire.js)                              │
+│  transport  (js/src/protocol/transport.ts, wire.ts)                              │
 └──────┼───────────────────────────┼──────────────────────────────────────┘
        │ pipe GPUIJS_IN            │ socket GPUIJS_SOCKET
        │ (binary + JSON frames)    │ (NDJSON)      pipe GPUIJS_SYNC: layout answers
@@ -52,9 +52,9 @@ stdout and stderr stay free for your `console.log`. [Wire protocol](protocol.htm
 
 ### The renderer
 
-`js/src/renderer.js` is a host config for `react-reconciler`, React's renderer-building package, with a concurrent root. Host instances are plain JavaScript objects (host nodes) that keep their props, children and a fiber reference. They have no DOM behind them.
+`js/src/dom/reconciler.ts` defines gpuijs's host config for `react-reconciler`. `js/src/dom/renderer.ts` creates the concurrent root and manages the host tree. Host instances are plain JavaScript objects (host nodes) that keep their props, children and a fiber reference. They have no DOM behind them.
 
-As React commits, the renderer records **ops**: `el` (create an element), `txt` (create a text node), `set` (new props), `settext`, `append`, `insert`, `remove` and `detach`. At the end of each commit, it encodes the batch in binary (`js/src/wire.js`) and writes it to the pipe. Imperative edits (`setAttribute`, `el.style`, `innerHTML`) join the same batching. That's how Vue and Solid apps run: their DOM runtimes create and edit host nodes through `document`, without React rendering anything, and their edits are sent once per task.
+As React commits, the renderer records **ops**: `el` (create an element), `txt` (create a text node), `set` (new props), `settext`, `append`, `insert`, `remove` and `detach`. At the end of each commit, it encodes the batch in binary (`js/src/protocol/wire.ts`) and writes it to the pipe. Imperative edits (`setAttribute`, `el.style`, `innerHTML`) join the same batching. That's how Vue and Solid apps run: their DOM runtimes create and edit host nodes through `document`, without React rendering anything, and their edits are sent once per task.
 
 Props are turned into what the host needs:
 
@@ -66,7 +66,7 @@ Props are turned into what the host needs:
 
 ### Events
 
-The host reports events with the node id, type and coordinates. The renderer turns each into a browser-shaped dispatch: `document` capture listeners, React's capture and bubble handlers along the fiber path (so portals bubble to their owners), DOM listeners up the host tree to `document` and `window`, and then the default action (toggling a checkbox, clicking a label's control, submitting a form). Pointer events inside an `<svg>` are hit-tested by geometry in `js/src/svg-geometry.js`.
+The host reports events with the node id, type and coordinates. The renderer turns each into a browser-shaped dispatch: `document` capture listeners, React's capture and bubble handlers along the fiber path (so portals bubble to their owners), DOM listeners up the host tree to `document` and `window`, and then the default action (toggling a checkbox, clicking a label's control, submitting a form). Pointer events inside an `<svg>` are hit-tested by geometry in `js/src/env/svg-geometry.ts`.
 
 ### Settling
 

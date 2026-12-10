@@ -166,7 +166,7 @@ pointer clicks + pixel sampling + bench `checked` state):
   `change` during the click, reading the flipped value. gpuijs flipped
   after the click dispatch, so ReactDOM's synthetic `change` (and any
   handler reading `currentTarget.checked` during the click) saw the
-  old value. Fixed in `js/src/renderer.js`: clicks now pre-flip the
+  old value. Fixed in `js/src/dom/renderer.ts`: clicks now pre-flip the
   checkable under the target (`flipCheckable`/`preFlip`) before
   dispatch in both the element and document paths, revert when the
   click is canceled, and dispatch `input`/`change` afterwards

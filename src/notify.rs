@@ -1,4 +1,4 @@
-//! Desktop notifications for JS's web `Notification` (`js/src/native.js`).
+//! Desktop notifications for JS's web `Notification` (`js/src/native/native.ts`).
 //!
 //! Linux talks to `org.freedesktop.Notifications` on the session bus with zbus (the same
 //! version vendored gpui's ashpd portals already pull in): `Notify` shows, `CloseNotification`

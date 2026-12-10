@@ -1,5 +1,5 @@
 //! Editable content (`contenteditable`). JS owns the text and the selection
-//! (js/src/editing.js); the host draws the caret and the selected text over the paragraphs that
+//! (js/src/dom/editing.ts); the host draws the caret and the selected text over the paragraphs that
 //! show them, maps the pointer and vertical caret moves to (node, offset) points, and takes typed
 //! and composed text through gpui's input handler (`Root`'s `EntityInputHandler`). Offsets are
 //! UTF-16 code units, as DOM offsets count.

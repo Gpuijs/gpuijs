@@ -1,0 +1,189 @@
+// App-to-host payloads mirror src/protocol.rs and the native calls in src/native.rs.
+export interface WireProps {
+  class?: string;
+  id?: string | null;
+  style?: string | null;
+  events?: readonly string[];
+  attrs?: Readonly<Record<string, string>>;
+  value?: string | null;
+  placeholder?: string | null;
+  disabled?: boolean;
+  src?: string | null;
+  seq?: number | null;
+  measure?: boolean;
+  modal?: boolean;
+}
+
+type NodeId = number;
+type Edge = readonly [parent: NodeId, child: NodeId];
+
+export type CommitOp =
+  | { el: readonly [id: NodeId, tag: string, props: WireProps] }
+  | { txt: readonly [id: NodeId, text: string] }
+  | { set: readonly [id: NodeId, props: WireProps] }
+  | { settext: readonly [id: NodeId, text: string] }
+  | { append: Edge }
+  | { insert: readonly [parent: NodeId, child: NodeId, before: NodeId] }
+  | { remove: Edge }
+  | { detach: Edge }
+  | { focus: NodeId | null }
+  | { hover: NodeId | null }
+  | { scroll: readonly [id: NodeId, x: number, y: number] };
+
+export type JsonValue = null | boolean | number | string | readonly JsonValue[] | JsonObject;
+export type JsonObject = { readonly [key: string]: JsonValue | undefined };
+
+export interface WindowOptions {
+  width?: number | null;
+  height?: number | null;
+  minWidth?: number | null;
+  minHeight?: number | null;
+  title?: string | null;
+  resizable?: boolean | null;
+  minimizable?: boolean | null;
+  titleBarStyle?: string | null;
+  trafficLightPosition?: { x: number; y: number } | null;
+}
+
+export interface MenuItem {
+  id: number;
+  label: string;
+  role?: string | null;
+  type: string;
+  accelerator?: string | null;
+  checked: boolean;
+  enabled: boolean;
+  submenu?: readonly MenuItem[];
+}
+
+export type NativeCall =
+  | { t: "menu" | "dockmenu"; items: readonly MenuItem[] }
+  | { t: "popup"; req: number; items: readonly MenuItem[]; x?: number | null; y?: number | null }
+  | { t: "win" | "app"; op: string; arg?: JsonValue }
+  | { t: "dialog"; req: number; kind: string; options?: JsonValue }
+  | { t: "notification"; op: string; req?: number; nid?: number; title?: string; body?: string;
+      icon?: string; tag?: string; silent?: boolean; appName?: string }
+  | { t: "protocol"; op: string; req: number; scheme?: string; path?: string | null;
+      args?: readonly string[]; appName?: string }
+  | { t: "clipboard"; op: string; req: number; text?: string | null };
+
+export type AppFrame = { window?: number } & (
+  | { t: "commit"; ops: readonly CommitOp[] }
+  | { t: "pixels"; id: NodeId; width: number; height: number; data: Uint8Array | Uint8ClampedArray }
+  | { t: "css"; text: string }
+  | { t: "styles"; sheets: readonly string[] }
+  | { t: "sync" | "settled" | "frame" }
+  | { t: "wheel"; seq: number; prevented?: boolean }
+  | { t: "clipboard"; id: NodeId; seq: number; prevented?: boolean; text?: string | null }
+  | { t: "bench"; req: number; rect?: JsonValue }
+  | { t: "window"; options?: WindowOptions }
+  | { t: "media"; id: NodeId; op: "play" | "pause" | "seek" | "volume" | "rate"; value?: number }
+  | { t: "selection"; host?: NodeId | null; caret?: readonly [node: NodeId, offset: number] | null;
+      ranges?: readonly (readonly [node: NodeId, start: number, end: number])[] }
+  | { t: "setselection"; id: NodeId; start: number; end: number; backward?: boolean }
+  | NativeCall
+);
+
+// Input and layout are reported by the Rust renderer. Some reports carry only the
+// envelope and a small subset of these fields, depending on the host event type.
+type SelectionDirection = "none" | "forward" | "backward";
+type LayoutBox = Pick<LayoutRect, "x" | "y" | "width" | "height"> & Partial<LayoutRect>;
+
+type MediaEventName = "loadedmetadata" | "play" | "pause" | "timeupdate" | "seeked"
+  | "ended" | "error" | "volumechange" | "ratechange";
+
+export interface MediaReport {
+  event: MediaEventName;
+  currentTime?: number;
+  duration?: number;
+  videoWidth?: number;
+  videoHeight?: number;
+}
+
+export interface InputFields {
+  key?: string;
+  clientX?: number;
+  clientY?: number;
+  deltaX?: number;
+  deltaY?: number;
+  deltaZ?: number;
+  deltaMode?: number;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  repeat?: boolean;
+  animationName?: string;
+  propertyName?: string;
+  pseudoElement?: string;
+  elapsedTime?: number;
+}
+
+export interface HostEventPayload extends InputFields {
+  type: string;
+  id?: number;
+  hit?: number | null;
+  target?: number | null;
+  events?: readonly string[];
+  req?: number;
+  selector?: string;
+  index?: number;
+  phase?: "entered" | "pending" | "submit" | "exited";
+  paths?: readonly string[];
+  rect?: LayoutBox;
+  sync?: boolean;
+  init?: boolean;
+  hidden?: boolean;
+  dark?: boolean;
+  scrollLeft?: number;
+  scrollTop?: number;
+  value?: string;
+  text?: string;
+  seq?: number;
+  selStart?: number;
+  selEnd?: number;
+  selDirection?: SelectionDirection;
+  caretTo?: readonly [id: number, offset: number];
+  event?: MediaEventName;
+  currentTime?: number;
+  duration?: number;
+  videoWidth?: number;
+  videoHeight?: number;
+  node?: number;
+  offset?: number;
+  detail?: number;
+  extend?: boolean;
+  drag?: boolean;
+  replace?: readonly [number, number];
+}
+
+// Host events add a payload specific to `type` to the common event envelope.
+export interface FontMetrics {
+  regular: readonly number[];
+  bold: readonly number[];
+}
+
+export type HostMessage =
+  | (HostEventPayload & { t: "event"; id: NodeId; window?: number; [field: string]: unknown })
+  | ({ t: "metrics" } & FontMetrics);
+
+export interface LayoutAnswer {
+  rects: Record<string, LayoutRect>;
+}
+
+type Edges = readonly [top: number, right: number, bottom: number, left: number];
+
+export interface LayoutRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  padding: Edges;
+  border: Edges;
+  layoutPadding: Edges;
+  layoutBorder: Edges;
+  scale: number;
+  overflow: readonly [x: boolean, y: boolean];
+  deviceContentWidth?: number;
+  deviceContentHeight?: number;
+}

@@ -1,0 +1,72 @@
+export interface Listener {
+  capture: boolean;
+  once?: boolean;
+  listener: EventListenerOrEventListenerObject;
+}
+
+interface EventNode {
+  tag?: string;
+  parent?: EventNode | null;
+  listeners?: Record<string, Listener[]>;
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject, capture: boolean): void;
+}
+
+interface PhasedTarget {
+  dispatchCapture?(event: Event): boolean;
+  dispatchBubble?(event: Event): boolean;
+  dispatchEvent?(event: Event): boolean;
+}
+
+// Bun clears an event's stop flags when a native dispatch ends, and gpuijs dispatches one event
+// through several targets (window, document, host nodes): the flags are kept here instead.
+// 1: stopPropagation, 2: stopImmediatePropagation.
+export const STOPPED = Symbol("stopped");
+export type TrackedEvent = Event & { [STOPPED]?: 0 | 1 | 2 };
+
+export function trackStops<T extends TrackedEvent>(event: T): T {
+  if (event[STOPPED] !== undefined) return event;
+  event[STOPPED] = 0;
+  const { stopPropagation, stopImmediatePropagation } = event;
+  return Object.defineProperties(event, {
+    stopPropagation: { value: () => ((event[STOPPED] ||= 1), stopPropagation.call(event)), configurable: true },
+    stopImmediatePropagation: { value: () => ((event[STOPPED] = 2), stopImmediatePropagation.call(event)), configurable: true },
+    cancelBubble: { get: () => Boolean(event[STOPPED]), set: (v: boolean) => v && event.stopPropagation(), configurable: true },
+  });
+}
+export const setEventPhase = (event: Event, currentTarget: object | null, eventPhase: number) => Object.defineProperties(event, { currentTarget: { value: currentTarget, configurable: true }, eventPhase: { value: eventPhase, configurable: true } });
+// `node`'s listeners for one phase, unless propagation was stopped.
+function invoke(node: EventNode, event: TrackedEvent, capture: boolean, phase: number) {
+  const list = node.listeners?.[event.type];
+  if (!list?.length || event[STOPPED]) return;
+  setEventPhase(event, node, phase);
+  for (const l of [...list]) {
+    if ((event as TrackedEvent)[STOPPED] === 2) return;
+    if (l.capture !== capture || !node.listeners?.[event.type]?.includes(l)) continue;
+    if (l.once) node.removeEventListener(event.type, l.listener, l.capture);
+    typeof l.listener === "function" ? l.listener.call(node as unknown as EventTarget, event) : l.listener.handleEvent(event);
+  }
+}
+// `window`'s and `document`'s capture listeners, which hear an event before anything else.
+export function captureOutside(event: TrackedEvent) {
+  trackStops(event);
+  for (const o of [globalThis, globalThis.document] as PhasedTarget[]) if (o?.dispatchCapture && !event[STOPPED]) setEventPhase(event, o, 1), o.dispatchCapture(event);
+}
+// The DOM's dispatch: capture from `window` down to the target, the target, then bubbling back up.
+// `outerCaptured`: `window`'s and `document`'s capture listeners have heard it already (host events
+// run them before React's handlers).
+export function propagate(event: TrackedEvent, target: EventNode, outerCaptured = false) {
+  trackStops(event);
+  const path: EventNode[] = [];
+  for (let n: EventNode | null | undefined = target; n; n = n.parent) path.push(n);
+  const outer: PhasedTarget[] = path.at(-1)?.tag === "html" ? [globalThis.document, globalThis].filter(Boolean) : [];
+  Object.defineProperty(event, "target", { value: target, configurable: true });
+  if (!Object.hasOwn(event, "composedPath")) Object.defineProperty(event, "composedPath", { value: () => [...path, ...outer], configurable: true });
+  if (!outerCaptured && outer.length) captureOutside(event);
+  for (let i = path.length - 1; i > 0; i--) invoke(path[i], event, true, 1);
+  invoke(target, event, true, 2);
+  invoke(target, event, false, 2);
+  if (!event.bubbles) return setEventPhase(event, null, 0);
+  for (let i = 1; i < path.length; i++) invoke(path[i], event, false, 3);
+  for (const o of outer) if (!event[STOPPED]) setEventPhase(event, o, 3), (o.dispatchBubble ?? o.dispatchEvent)?.call(o, event);
+  setEventPhase(event, null, 0);
+}

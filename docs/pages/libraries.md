@@ -87,10 +87,10 @@ Libraries not listed here may well work. Try them, and watch the terminal for er
 
 Libraries that need these don't work yet:
 
-- **Exact `IntersectionObserver` edge cases**: the observer supports window and element roots with ancestor clipping, `rootMargin` and thresholds (see [Browser environment](environment.html#what-isnt-there)); only unlaid-out clipping ancestors are approximated.
+- **Exact `IntersectionObserver` edge cases**: the observer supports window and element roots with ancestor clipping, `rootMargin` and thresholds (see [Browser environment](environment.html#what-isn-t-there)); only unlaid-out clipping ancestors are approximated.
 - **Browser form internals**: `form.elements` and constraint validation.
 - **iframes**.
 
 ## Making a library work
 
-When a library fails, the error usually names the missing global or method. Most fixes are small additions to `js/src/env.js` (globals) or the `HostNode` object in `js/src/renderer.js` (element methods). The existing shims show the pattern: each says which library needs it and why. See [Contributing](contributing.html).
+When a library fails, the error usually names the missing global or method. Most fixes are small additions to `js/src/env/env.ts` (globals) or the `HostNode` object in `js/src/dom/renderer.ts` (element methods). The existing shims show the pattern: each says which library needs it and why. See [Contributing](contributing.html).

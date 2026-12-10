@@ -4,9 +4,9 @@
 // a macOS .app bundle, or a portable Linux directory with a desktop entry (--deb adds a .deb).
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
-import { cssImportsOf, importedCss } from "../src/css-imports.js";
-import { vueModule } from "../src/sfc.js";
-import { svgModule } from "../src/svgr.js";
+import { cssImportsOf, importedCss } from "../src/transforms/css-imports.ts";
+import { vueModule } from "../src/transforms/sfc.ts";
+import { svgModule } from "../src/transforms/svgr.ts";
 
 const [command, dir = ".", ...flags] = process.argv.slice(2);
 const sign = flags[0] === "--sign" ? flags[1] : undefined;
@@ -375,7 +375,7 @@ async function packageMacApp() {
   cpSync(host, path.join(app, "Contents/MacOS", name));
   run([process.execPath, "build", "--compile", path.join(out, "app.js"), "--outfile", path.join(resources, "app")]);
   // Native addons the bundle loads (Skia, for <canvas>) aren't embedded by this second compile: they
-  // ship beside it, and js/src/media.js finds Skia's there.
+  // ship beside it, and js/src/env/media.ts finds Skia's there.
   const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));
   for (const addon of addons) cpSync(path.join(out, path.basename(addon)), addon);
   if (env.GPUIJS_CSS) cpSync(env.GPUIJS_CSS, path.join(resources, "app.css"));

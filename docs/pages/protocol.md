@@ -2,7 +2,7 @@
 
 This page documents the messages between the app process and the host. You only need it to work on gpuijs itself, or to debug the bridge. The channels are described in [Architecture](architecture.html#three-channels).
 
-The authoritative definitions are `src/protocol.rs` (app → host), `js/src/wire.js` (the binary commit encoder) and the `dispatch` function in `js/src/renderer.js` (host → app).
+The authoritative definitions are `src/protocol.rs` (app → host), `js/src/protocol/wire.ts` (the binary commit encoder) and the `dispatch` function in `js/src/dom/renderer.ts` (host → app).
 
 ## Framing (app → host)
 
@@ -125,7 +125,7 @@ All other messages are events with a node `id` (0 is `<html>`), the source nativ
 | `notification` | `req` with `nid` and `nativeId`/`error`, or `nid` with `name` | A `show` was answered, or a desktop signal: `click` (with `action`) or `close` (with `reason`, or `replaced`) for the JS notification `nid` |
 | `clipboard` | `req`, `text` or `error` | A clipboard read or write finished |
 | `protocol` | `req`, `ok`, `error?` | A protocol registration finished |
-| `open-url` | `url` | LaunchServices handed the app a URL (macOS `on_open_urls`). On Linux the URL arrives as a sidecar argv entry instead, forwarded by the host, and `native.js`'s startup scan delivers it the same way |
+| `open-url` | `url` | LaunchServices handed the app a URL (macOS `on_open_urls`). On Linux the URL arrives as a sidecar argv entry instead, forwarded by the host, and `native.ts`'s startup scan delivers it the same way |
 | `benchQuery`, `benchSettle` | `req`, `selector?`, `index?` | Benchmark driver requests |
 
 ### Sync answers

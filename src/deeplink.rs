@@ -1,5 +1,5 @@
 //! Deep links: `app.setAsDefaultProtocolClient(scheme)` and the argv URLs a desktop
-//! launch arrives with (`js/src/native.js` turns those into `open-url` events).
+//! launch arrives with (`js/src/native/native.ts` turns those into `open-url` events).
 //!
 //! Linux has no runtime registration API: a scheme is claimed by writing a
 //! `.desktop` entry whose `MimeType` lists `x-scheme-handler/<scheme>` and making

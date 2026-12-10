@@ -1,0 +1,128 @@
+interface SelectorNode {
+  tag?: string;
+  props: Record<string, unknown>;
+  parent?: SelectorNode | null;
+  children?: readonly SelectorNode[];
+  getAttribute(name: string): string | null;
+}
+
+type Combinator = " " | ">" | "+" | "~";
+type Test = (node: SelectorNode) => boolean;
+type Step = { test: Test; comb: Combinator | null };
+
+const selectorCache = new Map<string, Step[][]>();
+export function parseSelector(selector: unknown) {
+  const text = String(selector); // as the DOM does: closest(undefined) looks for <undefined>
+  let list = selectorCache.get(text);
+  if (!list) {
+    list = splitTop(text, ",").map(parseComplex);
+    selectorCache.set(text, list);
+  }
+  return list;
+}
+// Walks `text` outside brackets, parentheses, quotes and escapes, calling `at(i, c)` per character.
+function scanTop(text: string, at: (index: number, char: string) => void) {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\\") i++;
+    else if (quote) quote = c === quote ? null : quote;
+    else if (c === '"' || c === "'") quote = c;
+    else if (c === "[" || c === "(") depth++;
+    else if (c === "]" || c === ")") depth--;
+    else if (depth === 0) at(i, c);
+  }
+}
+// Splits on `sep` at the top level.
+function splitTop(text: string, sep: string) {
+  const parts: string[] = [];
+  let start = 0;
+  scanTop(text, (i, c) => {
+    if (c !== sep) return;
+    parts.push(text.slice(start, i));
+    start = i + 1;
+  });
+  parts.push(text.slice(start));
+  return parts;
+}
+// `a > b c` -> compounds left to right, each with the combinator joining it to the one before.
+function parseComplex(text: string): Step[] {
+  const steps: Step[] = [];
+  let start = 0;
+  let comb: Combinator | null = null;
+  const cut = (end: number, next: Combinator | null) => {
+    const part = text.slice(start, end).trim();
+    if (part) {
+      steps.push({ test: parseCompound(part), comb: comb ?? " " });
+      comb = null;
+    }
+    if (next !== " " || !part) comb = next === " " ? comb : next;
+    else comb = " ";
+  };
+  scanTop(text, (i, c) => {
+    if (c === " " || c === ">" || c === "+" || c === "~") {
+      cut(i, c);
+      start = i + 1;
+    }
+  });
+  cut(text.length, null);
+  if (steps.length) steps[0].comb = null;
+  return steps;
+}
+const unescape = (s?: string) => s?.replace(/\\(.)/g, "$1");
+const IDENT = String.raw`(?:[\w-]|\\.)+`;
+const COMPOUND = new RegExp(
+  String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b`,
+  "y",
+);
+function parseCompound(text: string): Test {
+  const tests: Test[] = [];
+  const re = new RegExp(COMPOUND);
+  for (let m; re.lastIndex < text.length && (m = re.exec(text)); ) {
+    const [, tag, id, cls, attr, v1, v2, v3, not, child] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
+    if (tag) tag !== "*" && tests.push((n) => n.tag?.toLowerCase() === tag.toLowerCase());
+    else if (id) tests.push((n) => n.getAttribute("id") === id);
+    else if (cls) tests.push((n) => String(n.props.className ?? "").split(/\s+/).includes(cls));
+    else if (attr) {
+      const want = v1 ?? v2 ?? v3;
+      tests.push((n) => {
+        const v = n.getAttribute(attr);
+        return want === undefined ? v != null : v === want;
+      });
+    } else if (not !== undefined) {
+      const inner = parseSelector(not);
+      tests.push((n) => !inner.some((c) => matchComplex(n, c)));
+    } else if (child) {
+      // Among the parent's elements, as in the DOM (text nodes don't count).
+      tests.push((n) => {
+        const kin = n.parent?.children ?? [n];
+        return (child !== "last" ? kin[0] === n : true) && (child !== "first" ? kin.at(-1) === n : true);
+      });
+    }
+  }
+  if (re.lastIndex !== text.length) tests.push(() => false); // unsupported syntax matches nothing
+  return (n) => tests.every((t) => t(n));
+}
+// The last compound matches `node`, the others the nodes their combinators lead to. As in the
+// DOM, `el.querySelectorAll` checks ancestors above `el` too.
+export function matchComplex(node: SelectorNode, steps: readonly Step[], i = steps.length - 1): boolean {
+  if (!steps[i]?.test(node)) return false;
+  if (i === 0) return true;
+  const inScope = (n?: SelectorNode | null): n is SelectorNode => !!n?.tag;
+  const before = (n: SelectorNode) => {
+    const kin = n.parent?.children ?? [];
+    return kin.slice(0, kin.indexOf(n)).reverse();
+  };
+  switch (steps[i].comb) {
+    case ">":
+      return inScope(node.parent) && matchComplex(node.parent, steps, i - 1);
+    case "+":
+      return !!before(node)[0] && matchComplex(before(node)[0], steps, i - 1);
+    case "~":
+      return before(node).some((s) => matchComplex(s, steps, i - 1));
+    default:
+      for (let p = node.parent; inScope(p); p = p.parent) if (matchComplex(p, steps, i - 1)) return true;
+      return false;
+  }
+}

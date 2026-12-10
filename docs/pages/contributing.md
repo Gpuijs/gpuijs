@@ -30,20 +30,12 @@ gpuijs/
 │   ├── bin/gpuijs.js       the CLI (dev, build)
 │   ├── bin/entitlements.plist
 │   └── src/
-│       ├── index.js        public exports
-│       ├── env.js          @gpuijs/core/env: browser globals
-│       ├── renderer.js     the React host config, host nodes, event dispatch
-│       ├── native.js       Window, Menu, MenuItem, app, dialog
-│       ├── transport.js    socket and pipes
-│       ├── wire.js         binary commit encoder
-│       ├── head.js         document.head and runtime <style> elements
-│       ├── svg-geometry.js SVG bounding boxes and hit-testing
-│       ├── markup.js       small HTML/SVG parser (innerHTML, svg?react)
-│       ├── svgr.js         *.svg?react components
-│       ├── css-imports.js  CSS import order from the bundle's metafile
-│       ├── storage.js      localStorage and sessionStorage
-│       ├── style.js        React style objects → CSS text
-│       └── text.js         measureText
+│       ├── adapters/       public entry points for React, Vue, and Solid
+│       ├── dom/            host nodes, reconciliation, event dispatch, and markup
+│       ├── env/            browser globals, storage, fonts, media, SVG, and WebGL
+│       ├── native/         Window, Menu, MenuItem, app, and dialog
+│       ├── protocol/       host socket, pipes, message types, and binary commits
+│       └── transforms/     CSS imports, Vue components, and SVG imports
 ├── vendor/
 │   ├── gpui/               patched GPUI 0.2.2
 │   └── taffy/              patched Taffy 0.9.0
@@ -58,8 +50,12 @@ gpuijs/
 bun install
 cargo build              # debug host
 cargo test               # Rust tests: CSS, cascade, cull, transitions, native, taffy patches
-cd js && bun test        # JS tests: renderer, wire, head, storage, svg, markup, ...
+cd js
+bun run check           # Strict TypeScript check and the Bun test suite
 ```
+
+Bun loads the package's TypeScript source directly. After changing the runtime, run
+`bun run build:embedded` in `js/` to regenerate the bundle embedded in the Rust host.
 
 Run an example to check a change end to end:
 
@@ -75,7 +71,7 @@ The code follows a few habits worth keeping.
 - **Known limits are marked `shortcut:`.** When code knowingly handles only part of a feature, a comment says what's missing and when to do better: `// shortcut: px translations only (vaul's); any other transform reads 'none'.` Searching for `shortcut:` lists the known gaps.
 - **Unsupported CSS warns once.** Use `warn_once` in `src/css/` for anything skipped, so developers can see what was dropped.
 - **Match the browser.** When in doubt, do what a browser does, in the browser's order, and say which behaviour you're matching.
-- **Tests sit beside the code.** JS tests are `*.test.js` next to their module, and Rust tests are in `#[cfg(test)]` modules or `src/css/tests.rs`.
+- **Tests sit beside the code.** Bun tests are `*.test.ts` next to their module, and Rust tests are in `#[cfg(test)]` modules or `src/css/tests.rs`.
 
 ## Vendored dependencies
 
@@ -94,9 +90,9 @@ Dependencies build with `opt-level = 3` even in debug builds. CSS parsing, layou
 Most "library X doesn't work" problems are a missing global or DOM method.
 
 1. Run the library in an example and read the error. It usually names what's missing (`document.foo is not a function`).
-2. Add the smallest thing that makes it work: a global in `js/src/env.js`, or a method on `HostNode` in `js/src/renderer.js`.
+2. Add the smallest thing that makes it work: a global in `js/src/env/env.ts`, or a method on `HostNode` in `js/src/dom/host-node.ts`.
 3. Write the comment: which library needs it, and what it does with it.
-4. Add a test in `js/src/renderer.test.js` (or the relevant `*.test.js`).
+4. Add a test in `js/src/dom/renderer.test.ts` (or the relevant colocated test file).
 
 For CSS a library needs, add the property in `src/css/props.rs` and a test in `src/css/tests.rs`. Tests there build a small tree, run the cascade and check the computed GPUI style.
 

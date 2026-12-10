@@ -1,5 +1,5 @@
 //! Wire format between the Bun sidecar and the host: frames of a JSON `Msg`, of a commit in
-//! the binary form `js/src/wire.js` writes (`decode_commit`), or of a canvas's pixels (`decode_pixels`).
+//! the binary form `js/src/protocol/wire.ts` writes (`decode_commit`), or of a canvas's pixels (`decode_pixels`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -135,7 +135,7 @@ impl Props {
     }
 }
 
-/// The ops of a binary commit; see `js/src/wire.js` for the layout.
+/// The ops of a binary commit; see `js/src/protocol/wire.ts` for the layout.
 pub fn decode_commit(bytes: &[u8]) -> Result<Vec<Op>> {
     let mut r = Reader { bytes, at: 0 };
     let count = r.u32()? as usize;
@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn decodes_the_binary_commit_wire_js_writes() {
-        // The bytes `js/src/wire.test.js` checks the encoder writes.
+        // The bytes `js/src/protocol/wire.test.ts` checks the encoder writes.
         let hex = "0b000000010200000003000000646976ff0f03000000612062010000007809000000636f6c6f723a7265640105000000636c69636b010006000000646174612d6b02000000c3a90100000076010000007005000000732e706e6703000000020300000002000000686903020000000000040300000002000000796f0501000000020000000602000000030000000400000007010000000200000008020000000300000009000a01050000000b020000000a0000002c010000";
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)

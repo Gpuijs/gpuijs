@@ -15,6 +15,6 @@ jobs:
           bun-version: 1.4.3
       - run: bun install --frozen-lockfile
       - run: cargo test --locked
-      - run: bun test
+      - run: bun run check
         working-directory: js
       - run: bun docs/build.ts
