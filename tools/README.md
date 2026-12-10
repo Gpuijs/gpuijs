@@ -1,8 +1,14 @@
 # UI verification tools
 
-Everything here exists to compare gpuijs rendering against a real browser
-(Pixel/geometry level) without depending on external capture tools in the
-long run. Two pieces:
+## Native compatibility lab
+
+Build the host with `cargo build` and run `bun tools/run-compatibility.ts` in a native desktop session. The command opens the [compatibility fixture](../tests/fixtures/compatibility), runs its DOM, CSS and interaction checks, and exits with a failure status when a check fails. Use `--match ResizeObserver` to run matching checks, `--json` for results and stacks, or `GPUIJS_HOST` to select a different host binary. If the renderer stops responding, the CLI reports the last probe it started.
+
+To run the same fixture interactively, use `target/debug/gpuijs tests/fixtures/compatibility/main.ts` and select **Run checks**. Add a case to [probes.ts](../tests/fixtures/compatibility/probes.ts) to reproduce a browser API gap against the native runtime. The automated run also resizes the native window to check media query notifications.
+
+For JavaScript-only changes, rebuild the bundle with `cd js && bun run build:embedded`, then run `bun tools/run-compatibility.ts --runtime js/embedded-runtime.js` from the repository root. This loads the new bundle in the existing native host.
+
+The frame capture tools below support comparisons against a real browser at the pixel and geometry level.
 
 ## 1. In-host frame capture (no external tools)
 

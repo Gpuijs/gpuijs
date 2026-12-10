@@ -20,6 +20,7 @@ pub(super) fn generated(c: Cascaded) -> Computed {
         no_pointer: c.inherited.no_pointer,
         backdrop: c.inherited.backdrop,
         disp: c.disp,
+        overflow: c.overflow,
         hover: None,
         active: None,
         focus: None,

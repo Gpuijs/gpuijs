@@ -105,6 +105,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
   const { queue, flush, later, live, emitProps, markMeasured, syncLayout, flushStyleWrites, queueStyleWrite } = commits;
   const dom: HostDom = {
     stylesPending: commits.stylesPending,
+    inspectStyle: (id, custom) => commits.inspect({ kind: "style", id, custom }),
     paint: commits.paint,
     // `play()`, `pause()`, `currentTime = s`... after the commits that made the element.
     media(n, op, value = 0) {
@@ -432,6 +433,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
   }
   const html = node({ hid: 0, tag: "html", props: {}, parent: null, scrolled: [0, 0] });
   const body = node({ hid: 1, tag: "body", props: {}, parent: html });
+  html.kids = [body];
   const domEvents = createRendererDomEvents(body);
   const { fire, domEvent } = domEvents;
   const defaults = createRendererDefaults({
@@ -598,6 +600,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     },
     /** `document.activeElement`: the focused host node, or <body>. */
     activeElement: () => state.focused ?? body,
+    inspect: commits.inspect,
     elementFromPoint(x: number, y: number) {
       const hit = syncLayout(body, [x, y]);
       return hit == null ? null : instances.get(hit) ?? null;

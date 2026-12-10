@@ -39,7 +39,8 @@ test("ResizeObserver asks the host to measure and reports host sizes", async () 
   expect(commitOps(sent.at(-1))).toEqual([{ set: [hostId(node), expect.objectContaining({ measure: true })] }]);
   r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 1, y: 2, width: 30, height: 40, padding: [2, 4, 6, 8], border: [1, 2, 3, 4], scale: 2.5 } });
   r.dispatch({ t: "event", type: "resize", id: node.hid, rect: { x: 5, y: 2, width: 30, height: 40, padding: [2, 4, 6, 8], border: [1, 2, 3, 4], scale: 2.5 } });
-  expect(seen.map((e) => e.contentRect.width)).toEqual([30]); // a move alone is not a resize
+  expect(seen.map((e) => e.contentRect.width)).toEqual([12]); // a move alone is not a resize
+  expect(seen[0].contentRect).toMatchObject({ x: 8, y: 2, height: 28 });
   expect(seen[0].borderBoxSize).toEqual([{ inlineSize: 30, blockSize: 40 }]);
   expect(seen[0].contentBoxSize).toEqual([{ inlineSize: 12, blockSize: 28 }]);
   expect(seen[0].devicePixelContentBoxSize).toEqual([{ inlineSize: 30, blockSize: 70 }]);

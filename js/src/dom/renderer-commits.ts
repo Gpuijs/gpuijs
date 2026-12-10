@@ -92,6 +92,15 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
     for (const [id, rect] of entries) dispatch({ type: "resize", id: Number(id), rect, sync: true });
     return hit;
   }
+  function inspect<T>(request: Extract<AppFrame, { t: "inspect" }>["request"]): T | null {
+    if (hostClosed || !process.env.GPUIJS_SYNC) return null;
+    if (request.kind === "style") {
+      flushSheets();
+      flushStyleWrites();
+    }
+    send({ t: "inspect", request });
+    return waitForHost<{ value: T | null }>().value;
+  }
   function sendPixels() {
     flush();
     for (const n of painted) {
@@ -117,6 +126,7 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
     emitProps,
     markMeasured,
     syncLayout,
+    inspect,
     flushStyleWrites,
     queueStyleWrite,
     stylesPending: () => restyled.size > 0,

@@ -9,6 +9,7 @@ mod events;
 mod fonts;
 mod images;
 mod inline;
+mod inspection;
 mod layers;
 mod layout;
 mod media_view;
@@ -43,7 +44,7 @@ use crate::css::props::Disp;
 use crate::css::{Env, Stylesheet};
 use crate::cull::Cull;
 use crate::media::Player;
-use crate::protocol::Msg;
+use crate::protocol::{Inspection, Msg};
 use crate::transition::Look;
 use crate::tree::{HTML, IdMap, IdSet, Tree};
 use crate::{bench, cull, editing, native};
@@ -227,12 +228,7 @@ impl Render for Root {
         // share this cell, so their copy/paste/cut defer to JS exactly while listeners exist.
         self.clipboard_listening.set(false);
         self.track_bench_frame(cx);
-        let size = window.viewport_size();
-        let env = Env {
-            width: size.width.into(),
-            height: size.height.into(),
-            dark: dark_appearance(window.appearance()),
-        };
+        let env = inspection::environment(window);
         let resized = std::mem::take(&mut *self.resized_containers.borrow_mut());
         if !resized.is_empty() {
             self.changes.props.extend(resized);
@@ -379,6 +375,12 @@ impl Root {
                     });
                     continue;
                 }
+                if let Msg::Inspect { request } = msg {
+                    let _ = cx.update_window(window, |_, window, cx| {
+                        Root::inspect(&this, request, window, cx);
+                    });
+                    continue;
+                }
                 let alive = this.update(cx, |root, cx| {
                     // Between frames: `*` keeps it out of the next frame's total.
                     gpui::profile::time("apply*", || root.handle(msg, cx));
@@ -404,7 +406,10 @@ impl Root {
                     },
                     futures::future::Either::Right(_) => {}
                 }
-                if !matches!(queued, Some(Msg::Sync { .. })) {
+                if !matches!(
+                    queued,
+                    Some(Msg::Sync { .. } | Msg::Inspect { request: Inspection::Style { .. } })
+                ) {
                     let _ = this.update(cx, |_, cx| cx.notify());
                 }
             }

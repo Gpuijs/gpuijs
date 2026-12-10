@@ -1,7 +1,7 @@
 import type { Fiber } from "react-reconciler";
 import type { Image } from "@napi-rs/canvas";
 import { bbox, rootBox, type SvgNode } from "../env/svg-geometry.ts";
-import type { WireProps, LayoutRect } from "../protocol/messages.ts";
+import type { InspectedStyle, WireProps, LayoutRect } from "../protocol/messages.ts";
 import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, type EditingNode } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
@@ -14,7 +14,7 @@ import { domRect } from "./resize-observer.ts";
 import { matchComplex, parseSelector } from "./selectors.ts";
 import { styleToCss, type StyleDecl } from "./style.ts";
 import { layoutRect } from "./layout-rect.ts";
-import { SVG_TAGS } from "./wire-props.ts";
+import { className, SVG_TAGS } from "./wire-props.ts";
 
 type SelectionDirection = "none" | "forward" | "backward";
 type StyleElement = ReturnType<ReturnType<typeof createHead>["createStyle"]>;
@@ -46,6 +46,7 @@ export interface NodeOperations {
   release(node: HostElement): void;
   scroll(node: HostElement, where: [number, number]): void;
   stylesPending(): boolean;
+  inspectStyle?(id: number, custom?: string): InspectedStyle | string | null;
   touch(node: HostElement): void;
   setSelection(node: HostElement, start: number, end: number, backward: boolean): void;
   attributeChanged(node: HostElement, name: string, previous: unknown): void;
@@ -204,6 +205,8 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   getRootNode(): Document | HostElement;
   laidOut(children?: readonly HostElement[]): Partial<LayoutRect>;
   getAttribute(name: string): string | null;
+  getAttributeNames(): string[];
+  hasAttributes(): boolean;
   setAttribute(name: string, value: unknown): void;
   hasAttribute(name: string): boolean;
   removeAttribute(name: string): void;
@@ -811,12 +814,35 @@ export const HostNode = {
     return out;
   },
   getAttribute(name: string): string | null {
+    if (name === "style") {
+      if (!this.props.style && !this.styleWrites) return null;
+      if (typeof this.props.style === "string") return this.props.style;
+      return styleToCss({
+        ...(this.props.style as StyleDecl | undefined),
+        ...this.styleWrites,
+      }) || null;
+    }
+    if (name === "class" && this.classEdits?.size) return className(this);
     const prop = ATTR_PROPS[name] ?? name;
     let v = this.props?.[prop];
     if (v === undefined) for (const alias of PROP_SPELLINGS[prop] ?? []) if (this.props?.[alias] !== undefined) { v = this.props[alias]; break; }
     // react-dom drops `false` attributes, except data-*/aria-* which it writes as "false".
     const absent = v === false && !/^(data|aria)-/.test(prop);
     return v == null || absent || typeof v === "object" || typeof v === "function" ? null : String(v);
+  },
+  getAttributeNames() {
+    const names = new Set<string>();
+    for (const prop of Object.keys(this.props ?? {})) {
+      if (prop === "children" || prop === "ref" || prop === "key" || prop === "dangerouslySetInnerHTML") continue;
+      const name = prop === "className" ? "class" : ATTRS[prop] ?? prop;
+      if (this.hasAttribute(name)) names.add(name);
+    }
+    if (this.styleWrites && this.hasAttribute("style")) names.add("style");
+    if (this.classEdits?.size) names.add("class");
+    return [...names];
+  },
+  hasAttributes() {
+    return this.getAttributeNames().length > 0;
   },
   hasAttribute(name: string) {
     return this.getAttribute(name) != null;

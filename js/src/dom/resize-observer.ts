@@ -1,5 +1,4 @@
 import type { LayoutRect } from "../protocol/messages.ts";
-import { layoutRect } from "./layout-rect.ts";
 
 type Report = Partial<LayoutRect>;
 
@@ -10,7 +9,7 @@ interface ResizeTarget extends Element {
 }
 
 interface Observer {
-  observe(element: Element): void;
+  observe(element: Element, options?: ResizeObserverOptions): void;
   unobserve(element: Element): void;
   disconnect(): void;
   notify(element: ResizeTarget): void;
@@ -34,16 +33,18 @@ export function domRect({ x = 0, y = 0, width = 0, height = 0 }: Report = {}): D
 }
 
 export function makeResizeObserver({ emitProps, flush, isLive }: Hooks): new (callback: ObserverCallback) => Observer {
-  // shortcut: contentRect is the border box (no padding/border info in JS); fine for unpadded chart and scroll containers.
   return class ResizeObserver implements Observer {
     #callback: ObserverCallback;
-    #targets = new Set<ResizeTarget>();
+    #targets = new Map<ResizeTarget, {
+      box: ResizeObserverBoxOptions;
+      last?: ResizeObserverSize;
+    }>();
     constructor(callback: ObserverCallback) {
       this.#callback = callback;
     }
-    observe(target: Element | null | undefined) {
-      if (!isResizeTarget(target) || this.#targets.has(target)) return;
-      this.#targets.add(target);
+    observe(target: Element | null | undefined, { box = "content-box" }: ResizeObserverOptions = {}) {
+      if (!isResizeTarget(target) || this.#targets.get(target)?.box === box) return;
+      this.#targets.set(target, { box });
       (target.observers ??= new Set()).add(this);
       emitProps(target);
       flush();
@@ -59,25 +60,35 @@ export function makeResizeObserver({ emitProps, flush, isLive }: Hooks): new (ca
       }
     }
     disconnect() {
-      for (const t of [...this.#targets]) this.unobserve(t);
+      for (const t of this.#targets.keys()) this.unobserve(t);
     }
     notify(target: ResizeTarget) {
-      const rect = domRect(layoutRect(target));
-      const borderBox = [{ inlineSize: rect.width, blockSize: rect.height }];
-      const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = target.rect?.padding ?? [];
-      const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = target.rect?.border ?? [];
-      const contentWidth = Math.max(0, rect.width - padLeft - padRight - borderLeft - borderRight);
-      const contentHeight = Math.max(0, rect.height - padTop - padBottom - borderTop - borderBottom);
-      const contentBox = [{ inlineSize: contentWidth, blockSize: contentHeight }];
-      const [layoutPadTop = 0, layoutPadRight = 0, layoutPadBottom = 0, layoutPadLeft = 0] = target.rect?.layoutPadding ?? target.rect?.padding ?? [];
-      const [layoutBorderTop = 0, layoutBorderRight = 0, layoutBorderBottom = 0, layoutBorderLeft = 0] = target.rect?.layoutBorder ?? target.rect?.border ?? [];
-      const layoutWidth = Math.max(0, rect.width - layoutPadLeft - layoutPadRight - layoutBorderLeft - layoutBorderRight);
-      const layoutHeight = Math.max(0, rect.height - layoutPadTop - layoutPadBottom - layoutBorderTop - layoutBorderBottom);
-      const dpr = target.rect?.scale ?? globalThis.devicePixelRatio ?? 1;
-      const deviceWidth = target.rect?.deviceContentWidth ?? Math.round(layoutWidth * dpr);
-      const deviceHeight = target.rect?.deviceContentHeight ?? Math.round(layoutHeight * dpr);
-      const deviceBox = [{ inlineSize: deviceWidth, blockSize: deviceHeight }];
-      this.#callback([{ target, contentRect: rect, borderBoxSize: borderBox, contentBoxSize: contentBox, devicePixelContentBoxSize: deviceBox }], this);
+      const observation = this.#targets.get(target);
+      if (!observation || !target.rect) return;
+      const { width = 0, height = 0, padding = [], border = [], layoutPadding = padding, layoutBorder = border,
+        scale = globalThis.devicePixelRatio ?? 1, deviceContentWidth, deviceContentHeight } = target.rect;
+      const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = padding;
+      const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = border;
+      const contentWidth = Math.max(0, width - padLeft - padRight - borderLeft - borderRight);
+      const contentHeight = Math.max(0, height - padTop - padBottom - borderTop - borderBottom);
+      const [layoutPadTop = 0, layoutPadRight = 0, layoutPadBottom = 0, layoutPadLeft = 0] = layoutPadding;
+      const [layoutBorderTop = 0, layoutBorderRight = 0, layoutBorderBottom = 0, layoutBorderLeft = 0] = layoutBorder;
+      const layoutWidth = Math.max(0, width - layoutPadLeft - layoutPadRight - layoutBorderLeft - layoutBorderRight);
+      const layoutHeight = Math.max(0, height - layoutPadTop - layoutPadBottom - layoutBorderTop - layoutBorderBottom);
+      const deviceWidth = deviceContentWidth ?? Math.round(layoutWidth * scale);
+      const deviceHeight = deviceContentHeight ?? Math.round(layoutHeight * scale);
+      const size = observation.box === "border-box" ? { inlineSize: width, blockSize: height }
+        : observation.box === "device-pixel-content-box" ? { inlineSize: deviceWidth, blockSize: deviceHeight }
+        : { inlineSize: contentWidth, blockSize: contentHeight };
+      if (observation.last?.inlineSize === size.inlineSize && observation.last.blockSize === size.blockSize) return;
+      observation.last = size;
+      this.#callback([{
+        target,
+        contentRect: domRect({ x: padLeft, y: padTop, width: contentWidth, height: contentHeight }),
+        borderBoxSize: [{ inlineSize: width, blockSize: height }],
+        contentBoxSize: [{ inlineSize: contentWidth, blockSize: contentHeight }],
+        devicePixelContentBoxSize: [{ inlineSize: deviceWidth, blockSize: deviceHeight }],
+      }], this);
     }
   };
 }

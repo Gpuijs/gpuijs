@@ -13,6 +13,7 @@ use gpui::{
     SharedString, StyleRefinement, point, px,
 };
 use lightningcss::values::percentage::NumberOrPercentage;
+use lightningcss::properties::overflow::OverflowKeyword;
 use motion::{AnimationParts, TransitionParts};
 use transform::TransformParts;
 
@@ -39,6 +40,19 @@ pub enum Disp {
 }
 
 impl Disp {
+    pub fn css_name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Block => "block",
+            Self::Flex => "flex",
+            Self::Grid => "grid",
+            Self::Inline => "inline",
+            Self::InlineBlock => "inline-block",
+            Self::InlineFlex => "inline-flex",
+            Self::InlineGrid => "inline-grid",
+            Self::Contents => "contents",
+        }
+    }
     pub fn is_inline_level(self) -> bool {
         matches!(
             self,
@@ -227,6 +241,7 @@ pub struct Builder<'f> {
     pub container_names: Vec<String>,
     /// gpui has no static positioning; a relative box with insets ignored behaves the same.
     position_static: bool,
+    overflow_keywords: [OverflowKeyword; 2],
     /// Whether a control keeps its native chrome (`appearance` isn't `none`). Unlike the UA
     /// select chevron expressed as a CSS image, this survives an author `background` reset.
     pub native_appearance: bool,
@@ -551,6 +566,7 @@ impl<'f> Builder<'f> {
             contain_inline: false,
             container_names: Vec::new(),
             position_static: false,
+            overflow_keywords: [OverflowKeyword::Visible; 2],
             native_appearance: true,
             z_index: None,
             fill: None,
@@ -585,6 +601,18 @@ impl<'f> Builder<'f> {
             keyframe: false,
             transform_parts: None,
         }
+    }
+
+    /// CSS distinguishes keywords that map to the same GPUI scrolling mode.
+    pub(super) fn computed_overflow(&self) -> [OverflowKeyword; 2] {
+        let [x, y] = self.overflow_keywords;
+        let compute = |axis, other| match (axis, other) {
+            (_, OverflowKeyword::Visible | OverflowKeyword::Clip) => axis,
+            (OverflowKeyword::Visible, _) => OverflowKeyword::Auto,
+            (OverflowKeyword::Clip, _) => OverflowKeyword::Hidden,
+            _ => axis,
+        };
+        [compute(x, y), compute(y, x)]
     }
 
     pub fn finish(mut self) -> (StyleRefinement, Disp) {

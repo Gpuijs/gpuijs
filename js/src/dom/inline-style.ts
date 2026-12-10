@@ -36,6 +36,7 @@ export function writableClassList(n: StyledNode, later: () => void) {
       return list().length;
     },
     item: (i: number) => list()[i] ?? null,
+    forEach: (callback: (value: string, index: number) => void) => list().forEach(callback),
     *[Symbol.iterator]() {
       yield* list();
     },

@@ -24,7 +24,7 @@ pub(super) fn text_metrics(cx: &gpui::App) -> serde_json::Value {
             })
             .collect::<Vec<f32>>()
     };
-    json!({ "t": "metrics", "regular": widths(gpui::FontWeight::NORMAL), "bold": widths(gpui::FontWeight::BOLD) })
+    json!({ "t": "metrics", "regular": widths(gpui::FontWeight::NORMAL), "bold": widths(gpui::FontWeight::BOLD), "cssInspection": true })
 }
 
 /// A face's identity for "already loaded" purposes: its whole descriptor (family, srcs, weight,

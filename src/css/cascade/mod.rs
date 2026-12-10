@@ -66,6 +66,7 @@ pub struct WebkitScrollbar {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computed {
     pub disp: Disp,
+    pub overflow: [lightningcss::properties::overflow::OverflowKeyword; 2],
     pub base: StyleRefinement,
     /// The element's `color`, inherited or set; what `currentColor` means inside it.
     pub color: Hsla,
@@ -200,6 +201,7 @@ impl ParentLayout {
 
 #[derive(Clone)]
 struct Cascaded {
+    overflow: [lightningcss::properties::overflow::OverflowKeyword; 2],
     fixed: bool,
     sticky: bool,
     field_grows: bool,
@@ -804,6 +806,7 @@ impl Walk<'_> {
         let Cascaded {
             mut style,
             disp,
+            overflow,
             mut inherited,
             fit_block,
             float,
@@ -941,6 +944,7 @@ impl Walk<'_> {
             no_pointer: inherited.no_pointer,
             backdrop: inherited.backdrop,
             disp,
+            overflow,
             hover,
             active: with_state(HOVER | ACTIVE).map(|c| Box::new(c.style)),
             focus,

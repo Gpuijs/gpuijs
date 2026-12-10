@@ -12,7 +12,7 @@ export { assetPath, fetchAsset } from "../env/assets.ts";
 export { trackStops } from "../dom/renderer.ts";
 export { measureText } from "../dom/text.ts";
 import { connect } from "../protocol/transport.ts";
-import type { AppFrame, WindowOptions } from "../protocol/messages.ts";
+import type { AppFrame, InspectedMedia, InspectedStyle, WindowOptions } from "../protocol/messages.ts";
 import type { ShellHost, WindowRef } from "../native/host.ts";
 
 type Renderer = ReturnType<typeof createRenderer>;
@@ -29,6 +29,7 @@ const closed = new Set<number>();
 let send: ReturnType<typeof connect> | undefined;
 // The host's font metrics come first; rendering waits for them so measuring text works.
 let ready = false;
+let cssInspection = false;
 
 // The CLI compiles the app's CSS (Tailwind included) and points us at the result. Read once;
 // every window open and every font-resolution resend reuses the same text.
@@ -86,6 +87,7 @@ function connectOnce() {
     }
     if (msg.t === "metrics") {
       setMetrics(msg);
+      cssInspection = msg.cssInspection === true;
       ready = true;
       for (const [id, win] of windows) {
         if (win.pending) withWindow({ id }, () => win.renderer.render(win.pending));
@@ -183,6 +185,28 @@ export function elementFromPoint(x: number, y: number) {
   return opened.has(id) ? windows.get(id)?.renderer.elementFromPoint(x, y) ?? null : null;
 }
 
+/** Captures the current window so a MediaQueryList stays bound to its viewport. */
+export function mediaEnvironment() {
+  const id = currentWindow();
+  const target = renderer(id);
+  return {
+    inspect: (query: string): InspectedMedia | null => cssInspection && opened.has(id)
+      ? target.inspect<InspectedMedia>({ kind: "media", query })
+      : null,
+    dark: target.prefersDark,
+  };
+}
+
+/** Inspects an attached node in its own renderer. */
+type StyleNode = Partial<Pick<Renderer["body"], "hid" | "isConnected" | "dom">> | undefined;
+export function inspectStyle(element: StyleNode): InspectedStyle | null;
+export function inspectStyle(element: StyleNode, custom: string): string | null;
+export function inspectStyle(element: StyleNode, custom?: string): InspectedStyle | string | null {
+  return cssInspection && element?.isConnected && element.hid != null
+    ? element.dom?.inspectStyle?.(element.hid, custom) ?? null
+    : null;
+}
+
 /** Read several elements' border boxes in one native layout pass. */
 export function measureElements(elements: readonly Element[]): DOMRect[] {
   if (elements.length === 0) return [];
@@ -221,10 +245,10 @@ export class ResizeObserver {
     return inner;
   }
 
-  observe(target: Element) {
+  observe(target: Element, options?: ResizeObserverOptions) {
     const inner = this.#inner(this.#owner(target));
     this.#targets.set(target, inner);
-    inner.observe(target);
+    inner.observe(target, options);
   }
 
   unobserve(target: Element) {

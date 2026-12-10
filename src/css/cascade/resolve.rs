@@ -188,6 +188,7 @@ impl Walk<'_> {
             }
             (url, place)
         });
+        let overflow = b.computed_overflow();
         let (mut style, mut disp) = b.finish();
         // gpui has no float layout yet. Treating a floated block as inline-level is the
         // closest useful approximation for the common float-as-columns pattern: consecutive
@@ -254,6 +255,7 @@ impl Walk<'_> {
             style.background = Some(backdrop.into());
         }
         Cascaded {
+            overflow,
             fixed,
             sticky,
             field_grows,

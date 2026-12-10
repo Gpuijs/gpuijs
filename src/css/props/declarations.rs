@@ -347,8 +347,14 @@ impl Builder<'_> {
             P::BorderBottomRightRadius(r, _) | P::BorderEndEndRadius(r) => self.s.corner_radii.bottom_right = self.radius(&r.0),
             P::BorderBottomLeftRadius(r, _) | P::BorderEndStartRadius(r) => self.s.corner_radii.bottom_left = self.radius(&r.0),
 
-            P::OverflowX(o) => self.s.overflow.x = Some(overflow(o)),
-            P::OverflowY(o) => self.s.overflow.y = Some(overflow(o)),
+            P::OverflowX(o) => {
+                self.overflow_keywords[0] = *o;
+                self.s.overflow.x = Some(overflow(o));
+            }
+            P::OverflowY(o) => {
+                self.overflow_keywords[1] = *o;
+                self.s.overflow.y = Some(overflow(o));
+            }
             P::Cursor(c) => self.s.mouse_cursor = cursor(c.keyword),
 
             P::FontWeight(w) => {

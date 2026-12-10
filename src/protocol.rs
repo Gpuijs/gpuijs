@@ -8,6 +8,16 @@ use anyhow::{Context as _, Result, bail};
 use serde::Deserialize;
 
 #[derive(Deserialize, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Inspection {
+    Media { query: String },
+    Style {
+        id: u64,
+        custom: Option<String>,
+    },
+}
+
+#[derive(Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Msg {
     /// Replaces the app's stylesheet.
@@ -21,6 +31,7 @@ pub enum Msg {
         #[serde(default)]
         point: Option<[f32; 2]>,
     },
+    Inspect { request: Inspection },
     /// JS has done all it does for the input events it was sent (their commits came before this).
     Settled,
     /// JS's answer for a wheel event it was sent (`seq` as the host sent it): `prevented` is

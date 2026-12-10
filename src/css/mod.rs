@@ -572,6 +572,18 @@ pub fn media_matches(lists: &[MediaList], env: &Env) -> bool {
     })
 }
 
+pub(crate) fn inspect_media(query: &str, env: &Env) -> (String, bool) {
+    let query = query.trim();
+    if query.is_empty() {
+        return (String::new(), true);
+    }
+    // Use the same parser and feature evaluator as stylesheets.
+    let Some(list) = media_list(query).filter(|list| !list.media_queries.is_empty()) else {
+        return ("not all".into(), false);
+    };
+    (css_text(&list), media_matches(&[list], env))
+}
+
 fn query_matches(q: &MediaQuery, env: &Env) -> bool {
     let type_ok = matches!(q.media_type, MediaType::All | MediaType::Screen);
     let ok = type_ok

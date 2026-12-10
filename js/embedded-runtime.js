@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/home/meme/Documentos/GitHub/gpuijs/js/src/env";
+  var __dirname = "/tmp/gpuijs-compat-index.AA6AgI/js/src/env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -16969,6 +16969,7 @@ function writableClassList(n, later) {
       return list().length;
     },
     item: (i) => list()[i] ?? null,
+    forEach: (callback) => list().forEach(callback),
     *[Symbol.iterator]() {
       yield* list();
     }
@@ -20495,14 +20496,14 @@ function domRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
 function makeResizeObserver({ emitProps, flush, isLive }) {
   return class ResizeObserver {
     #callback;
-    #targets = new Set;
+    #targets = new Map;
     constructor(callback) {
       this.#callback = callback;
     }
-    observe(target) {
-      if (!isResizeTarget(target) || this.#targets.has(target))
+    observe(target, { box = "content-box" } = {}) {
+      if (!isResizeTarget(target) || this.#targets.get(target)?.box === box)
         return;
-      this.#targets.add(target);
+      this.#targets.set(target, { box });
       (target.observers ??= new Set).add(this);
       emitProps(target);
       flush();
@@ -20519,26 +20520,45 @@ function makeResizeObserver({ emitProps, flush, isLive }) {
       }
     }
     disconnect() {
-      for (const t of [...this.#targets])
+      for (const t of this.#targets.keys())
         this.unobserve(t);
     }
     notify(target) {
-      const rect = domRect(layoutRect(target));
-      const borderBox = [{ inlineSize: rect.width, blockSize: rect.height }];
-      const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = target.rect?.padding ?? [];
-      const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = target.rect?.border ?? [];
-      const contentWidth = Math.max(0, rect.width - padLeft - padRight - borderLeft - borderRight);
-      const contentHeight = Math.max(0, rect.height - padTop - padBottom - borderTop - borderBottom);
-      const contentBox = [{ inlineSize: contentWidth, blockSize: contentHeight }];
-      const [layoutPadTop = 0, layoutPadRight = 0, layoutPadBottom = 0, layoutPadLeft = 0] = target.rect?.layoutPadding ?? target.rect?.padding ?? [];
-      const [layoutBorderTop = 0, layoutBorderRight = 0, layoutBorderBottom = 0, layoutBorderLeft = 0] = target.rect?.layoutBorder ?? target.rect?.border ?? [];
-      const layoutWidth = Math.max(0, rect.width - layoutPadLeft - layoutPadRight - layoutBorderLeft - layoutBorderRight);
-      const layoutHeight = Math.max(0, rect.height - layoutPadTop - layoutPadBottom - layoutBorderTop - layoutBorderBottom);
-      const dpr = target.rect?.scale ?? globalThis.devicePixelRatio ?? 1;
-      const deviceWidth = target.rect?.deviceContentWidth ?? Math.round(layoutWidth * dpr);
-      const deviceHeight = target.rect?.deviceContentHeight ?? Math.round(layoutHeight * dpr);
-      const deviceBox = [{ inlineSize: deviceWidth, blockSize: deviceHeight }];
-      this.#callback([{ target, contentRect: rect, borderBoxSize: borderBox, contentBoxSize: contentBox, devicePixelContentBoxSize: deviceBox }], this);
+      const observation = this.#targets.get(target);
+      if (!observation || !target.rect)
+        return;
+      const {
+        width = 0,
+        height = 0,
+        padding = [],
+        border = [],
+        layoutPadding = padding,
+        layoutBorder = border,
+        scale = globalThis.devicePixelRatio ?? 1,
+        deviceContentWidth,
+        deviceContentHeight
+      } = target.rect;
+      const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = padding;
+      const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = border;
+      const contentWidth = Math.max(0, width - padLeft - padRight - borderLeft - borderRight);
+      const contentHeight = Math.max(0, height - padTop - padBottom - borderTop - borderBottom);
+      const [layoutPadTop = 0, layoutPadRight = 0, layoutPadBottom = 0, layoutPadLeft = 0] = layoutPadding;
+      const [layoutBorderTop = 0, layoutBorderRight = 0, layoutBorderBottom = 0, layoutBorderLeft = 0] = layoutBorder;
+      const layoutWidth = Math.max(0, width - layoutPadLeft - layoutPadRight - layoutBorderLeft - layoutBorderRight);
+      const layoutHeight = Math.max(0, height - layoutPadTop - layoutPadBottom - layoutBorderTop - layoutBorderBottom);
+      const deviceWidth = deviceContentWidth ?? Math.round(layoutWidth * scale);
+      const deviceHeight = deviceContentHeight ?? Math.round(layoutHeight * scale);
+      const size = observation.box === "border-box" ? { inlineSize: width, blockSize: height } : observation.box === "device-pixel-content-box" ? { inlineSize: deviceWidth, blockSize: deviceHeight } : { inlineSize: contentWidth, blockSize: contentHeight };
+      if (observation.last?.inlineSize === size.inlineSize && observation.last.blockSize === size.blockSize)
+        return;
+      observation.last = size;
+      this.#callback([{
+        target,
+        contentRect: domRect({ x: padLeft, y: padTop, width: contentWidth, height: contentHeight }),
+        borderBoxSize: [{ inlineSize: width, blockSize: height }],
+        contentBoxSize: [{ inlineSize: contentWidth, blockSize: contentHeight }],
+        devicePixelContentBoxSize: [{ inlineSize: deviceWidth, blockSize: deviceHeight }]
+      }], this);
     }
   };
 }
@@ -21142,6 +21162,23 @@ function parseMarkup(markup, exact = false) {
 }
 
 // src/dom/selectors.ts
+function escapeIdentifier(value) {
+  const text = String(value);
+  if (text === "-")
+    return "\\-";
+  return text.replace(/[\s\S]/g, (char, index) => {
+    const code = char.charCodeAt(0);
+    if (code === 0)
+      return "\uFFFD";
+    const digit = code >= 48 && code <= 57;
+    const leadingDigit = digit && (index === 0 || index === 1 && text[0] === "-");
+    if (code <= 31 || code === 127 || leadingDigit)
+      return "\\" + code.toString(16) + " ";
+    return code >= 128 || /[\w-]/.test(char) ? char : "\\" + char;
+  });
+}
+var ESCAPE = String.raw`\\(?:[\da-f]{1,6}(?:\r\n|[\t\n\f\r ])?|[^\r\n\f])`;
+var cssWhitespace = /[\t\n\f\r ]/;
 var selectorCache = new Map;
 function parseSelector(selector) {
   const text = String(selector);
@@ -21155,11 +21192,14 @@ function parseSelector(selector) {
 function scanTop(text, at) {
   let depth = 0;
   let quote = null;
+  const escape = new RegExp(ESCAPE, "iy");
   for (let i = 0;i < text.length; i++) {
     const c = text[i];
-    if (c === "\\")
-      i++;
-    else if (quote)
+    if (c === "\\") {
+      escape.lastIndex = i;
+      if (escape.test(text))
+        i = escape.lastIndex - 1;
+    } else if (quote)
       quote = c === quote ? null : quote;
     else if (c === '"' || c === "'")
       quote = c;
@@ -21188,7 +21228,7 @@ function parseComplex(text) {
   let start = 0;
   let comb = null;
   const cut = (end, next) => {
-    const part = text.slice(start, end).trim();
+    const part = text.slice(start, end);
     if (part) {
       steps.push({ test: parseCompound(part), comb: comb ?? " " });
       comb = null;
@@ -21199,7 +21239,10 @@ function parseComplex(text) {
       comb = " ";
   };
   scanTop(text, (i, c) => {
-    if (c === " " || c === ">" || c === "+" || c === "~") {
+    if (cssWhitespace.test(c)) {
+      cut(i, " ");
+      start = i + 1;
+    } else if (c === ">" || c === "+" || c === "~") {
       cut(i, c);
       start = i + 1;
     }
@@ -21209,9 +21252,16 @@ function parseComplex(text) {
     steps[0].comb = null;
   return steps;
 }
-var unescape = (s) => s?.replace(/\\(.)/g, "$1");
-var IDENT = String.raw`(?:[\w-]|\\.)+`;
-var COMPOUND = new RegExp(String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b`, "y");
+var decodeEscape = new RegExp(ESCAPE, "gi");
+var unescape = (s) => s?.replace(decodeEscape, (escape) => {
+  const value = escape.slice(1);
+  if (!/^[\da-f]/i.test(value))
+    return value;
+  const code = parseInt(value, 16);
+  return code === 0 || code > 1114111 || code >= 55296 && code <= 57343 ? "\uFFFD" : String.fromCodePoint(code);
+});
+var IDENT = String.raw`(?:[\w\u0080-\uffff-]|${ESCAPE})+`;
+var COMPOUND = new RegExp(String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b`, "iy");
 function parseCompound(text) {
   const tests = [];
   const re = new RegExp(COMPOUND);
@@ -21885,6 +21935,18 @@ var HostNode = {
     return out;
   },
   getAttribute(name) {
+    if (name === "style") {
+      if (!this.props.style && !this.styleWrites)
+        return null;
+      if (typeof this.props.style === "string")
+        return this.props.style;
+      return styleToCss({
+        ...this.props.style,
+        ...this.styleWrites
+      }) || null;
+    }
+    if (name === "class" && this.classEdits?.size)
+      return className(this);
     const prop = ATTR_PROPS[name] ?? name;
     let v = this.props?.[prop];
     if (v === undefined) {
@@ -21896,6 +21958,24 @@ var HostNode = {
     }
     const absent = v === false && !/^(data|aria)-/.test(prop);
     return v == null || absent || typeof v === "object" || typeof v === "function" ? null : String(v);
+  },
+  getAttributeNames() {
+    const names = new Set;
+    for (const prop of Object.keys(this.props ?? {})) {
+      if (prop === "children" || prop === "ref" || prop === "key" || prop === "dangerouslySetInnerHTML")
+        continue;
+      const name = prop === "className" ? "class" : ATTRS[prop] ?? prop;
+      if (this.hasAttribute(name))
+        names.add(name);
+    }
+    if (this.styleWrites && this.hasAttribute("style"))
+      names.add("style");
+    if (this.classEdits?.size)
+      names.add("class");
+    return [...names];
+  },
+  hasAttributes() {
+    return this.getAttributeNames().length > 0;
   },
   hasAttribute(name) {
     return this.getAttribute(name) != null;
@@ -22533,6 +22613,16 @@ ${stack}`);
       dispatch({ type: "resize", id: Number(id), rect, sync: true });
     return hit;
   }
+  function inspect(request) {
+    if (hostClosed || !process.env.GPUIJS_SYNC)
+      return null;
+    if (request.kind === "style") {
+      flushSheets();
+      flushStyleWrites();
+    }
+    send({ t: "inspect", request });
+    return waitForHost().value;
+  }
   function sendPixels() {
     flush();
     for (const n of painted) {
@@ -22561,6 +22651,7 @@ ${stack}`);
     emitProps,
     markMeasured,
     syncLayout,
+    inspect,
     flushStyleWrites,
     queueStyleWrite,
     stylesPending: () => restyled.size > 0,
@@ -23437,10 +23528,9 @@ function createRendererEvents({
       return editing.hostEvent(target, { ...msg, type: msg.type, text: msg.text });
     }
     if (msg.type === "resize" && msg.rect) {
-      const old = target.rect;
       if (!reportLayoutRect(target, msg.rect, instance))
         return;
-      if (old?.width !== msg.rect.width || old?.height !== msg.rect.height) {
+      if (target.observers?.size) {
         const notify = () => target.observers?.forEach((o) => o.notify(target));
         msg.sync ? queueMicrotask(notify) : notify();
       }
@@ -23764,6 +23854,7 @@ function createRenderer(send, sheets) {
   const { queue, flush, later, live, emitProps, markMeasured, syncLayout, flushStyleWrites, queueStyleWrite } = commits;
   const dom = {
     stylesPending: commits.stylesPending,
+    inspectStyle: (id, custom) => commits.inspect({ kind: "style", id, custom }),
     paint: commits.paint,
     media(n, op, value = 0) {
       flush();
@@ -24074,6 +24165,7 @@ function createRenderer(send, sheets) {
   }
   const html = node({ hid: 0, tag: "html", props: {}, parent: null, scrolled: [0, 0] });
   const body = node({ hid: 1, tag: "body", props: {}, parent: html });
+  html.kids = [body];
   const domEvents = createRendererDomEvents(body);
   const { fire, domEvent } = domEvents;
   const defaults = createRendererDefaults({
@@ -24253,6 +24345,7 @@ function createRenderer(send, sheets) {
       events.close();
     },
     activeElement: () => state.focused ?? body,
+    inspect: commits.inspect,
     elementFromPoint(x, y) {
       const hit = syncLayout(body, [x, y]);
       return hit == null ? null : instances.get(hit) ?? null;
@@ -24285,6 +24378,7 @@ var opened = new Set;
 var closed = new Set;
 var send;
 var ready = false;
+var cssInspection = false;
 var appCssText;
 var appCss = () => {
   if (appCssText === undefined) {
@@ -24333,6 +24427,7 @@ function connectOnce() {
     }
     if (msg.t === "metrics") {
       setMetrics(msg);
+      cssInspection = msg.cssInspection === true;
       ready = true;
       for (const [id, win] of windows2) {
         if (win.pending)
@@ -24406,6 +24501,17 @@ function elementFromPoint(x, y) {
   const id = currentWindow();
   return opened.has(id) ? windows2.get(id)?.renderer.elementFromPoint(x, y) ?? null : null;
 }
+function mediaEnvironment() {
+  const id = currentWindow();
+  const target = renderer(id);
+  return {
+    inspect: (query) => cssInspection && opened.has(id) ? target.inspect({ kind: "media", query }) : null,
+    dark: target.prefersDark
+  };
+}
+function inspectStyle(element, custom) {
+  return cssInspection && element?.isConnected && element.hid != null ? element.dom?.inspectStyle?.(element.hid, custom) ?? null : null;
+}
 function measureElements(elements) {
   if (elements.length === 0)
     return [];
@@ -24437,10 +24543,10 @@ class ResizeObserver {
     }
     return inner;
   }
-  observe(target) {
+  observe(target, options) {
     const inner = this.#inner(this.#owner(target));
     this.#targets.set(target, inner);
-    inner.observe(target);
+    inner.observe(target, options);
   }
   unobserve(target) {
     const inner = this.#targets.get(target);
@@ -29260,6 +29366,311 @@ function installEventConstructors(globals) {
   globals.InputEvent.prototype.getTargetRanges ??= () => [];
 }
 
+// src/env/media-query.ts
+var viewports = new WeakMap;
+var collected = new FinalizationRegistry(({ listeners, reference }) => listeners.delete(reference));
+
+class QueryList extends EventTarget {
+  read;
+  listeners;
+  #handler = null;
+  #lastMatch;
+  #handleChange = (event) => this.#handler?.call(this, event);
+  constructor(read2, listeners) {
+    super();
+    this.read = read2;
+    this.listeners = listeners;
+  }
+  get media() {
+    return this.read().media;
+  }
+  get matches() {
+    return this.read().matches;
+  }
+  get onchange() {
+    return this.#handler;
+  }
+  set onchange(handler) {
+    this.#handler = typeof handler === "function" ? handler : null;
+    if (this.#handler)
+      this.addEventListener("change", this.#handleChange);
+    else
+      this.removeEventListener("change", this.#handleChange);
+  }
+  addEventListener(type, listener, options) {
+    super.addEventListener(type, listener, options);
+    if (type !== "change" || !listener || this.#lastMatch !== undefined)
+      return;
+    this.#lastMatch = this.matches;
+    const reference = new WeakRef(this);
+    this.listeners.add(reference);
+    collected.register(this, { listeners: this.listeners, reference });
+  }
+  addListener(listener) {
+    this.addEventListener("change", listener);
+  }
+  removeListener(listener) {
+    this.removeEventListener("change", listener);
+  }
+  refresh() {
+    const { media, matches } = this.read();
+    if (this.#lastMatch === matches)
+      return;
+    this.#lastMatch = matches;
+    this.dispatchEvent(new MediaQueryListChange("change", { media, matches }));
+  }
+}
+
+class MediaQueryListChange extends Event {
+  media;
+  matches;
+  constructor(type, init = {}) {
+    super(type, init);
+    this.media = init.media ?? "";
+    this.matches = Boolean(init.matches);
+  }
+}
+function createMediaQueryList(root, media, inspect, dark) {
+  let viewport = viewports.get(root);
+  if (!viewport)
+    viewports.set(root, viewport = { cache: new Map, listeners: new Set });
+  const { cache, listeners } = viewport;
+  const query = String(media).trim().replace(/^@media\s+/i, "");
+  const staticScheme = /^\(prefers-color-scheme:\s*(dark|light)\)$/i.exec(query)?.[1].toLowerCase();
+  const inspectOrFallback = () => {
+    const result = cache.get(query) ?? inspect(query);
+    if (result) {
+      if (!cache.has(query)) {
+        if (cache.size >= 128)
+          cache.clear();
+        cache.set(query, result);
+      }
+      return result;
+    }
+    const matches = staticScheme ? staticScheme === "dark" === dark() : /^(?:all|screen|\((?:any-)?(?:pointer:\s*fine|hover:\s*hover)\))?$/i.test(query);
+    return { media: query, matches };
+  };
+  return new QueryList(inspectOrFallback, listeners);
+}
+function refreshMediaQueries(root) {
+  const viewport = viewports.get(root);
+  if (!viewport)
+    return;
+  viewport.cache.clear();
+  for (const reference of [...viewport.listeners]) {
+    const list = reference.deref();
+    if (list)
+      list.refresh();
+    else
+      viewport.listeners.delete(reference);
+  }
+}
+
+// src/env/computed-style.ts
+var edges = (prefix, suffix, px = []) => Object.fromEntries(["Top", "Right", "Bottom", "Left"].map((side, i) => [prefix + side + suffix, `${px[i] ?? 0}px`]));
+var matrix = (transform = "") => {
+  const m = transform.trim().match(/^translate(3d|X|Y)?\(([^)]*)\)$/);
+  const px = (m?.[2] ?? "").split(",").map((v) => v.trim());
+  if (!m || !px.every((v) => v === "0" || v.endsWith("px")))
+    return "none";
+  const [a = 0, b = 0] = px.map(parseFloat);
+  const [x, y] = m[1] === "Y" ? [0, a] : [a, m[1] === "X" ? 0 : b];
+  return `matrix(1, 0, 0, 1, ${x}, ${y})`;
+};
+function getComputedStyle(el) {
+  let snapshot;
+  let custom;
+  const computed = () => {
+    if (snapshot === undefined)
+      snapshot = inspectStyle(el);
+    return snapshot;
+  };
+  const style = {
+    ...edges("padding", "", el?.rect?.padding),
+    ...edges("border", "Width", el?.rect?.border),
+    get position() {
+      return computed()?.position || el?.style?.position || el?.props?.style?.position || "static";
+    },
+    get display() {
+      return computed()?.display ?? "block";
+    },
+    get direction() {
+      return computed()?.direction ?? "ltr";
+    },
+    get overflowX() {
+      return computed()?.overflowX ?? "visible";
+    },
+    get overflowY() {
+      return computed()?.overflowY ?? "visible";
+    },
+    get overflow() {
+      return this.overflowX === this.overflowY ? this.overflowX : `${this.overflowX} ${this.overflowY}`;
+    },
+    ...{ willChange: "auto", contain: "none", containerType: "normal" },
+    ...{ translate: "none", scale: "none", rotate: "none", perspective: "none" },
+    transform: matrix(el?.style?.transform || el?.props?.style?.transform),
+    ...{ filter: "none", backdropFilter: "none", animationName: "none" },
+    ...{ animationDuration: "0s", transitionDuration: "0s", transitionProperty: "none" },
+    maxHeight: el?.style?.maxHeight || el?.props?.style?.maxHeight || "none",
+    maxWidth: el?.style?.maxWidth || el?.props?.style?.maxWidth || "none",
+    get width() {
+      const w = el?.laidOut?.().width ?? el?.rect?.width;
+      return w == null ? "auto" : `${w}px`;
+    },
+    get height() {
+      const h = el?.laidOut?.().height ?? el?.rect?.height;
+      return h == null ? "auto" : `${h}px`;
+    },
+    getPropertyValue(name) {
+      if (name.startsWith("--")) {
+        custom ??= new Map;
+        let value = custom.get(name);
+        if (value === undefined) {
+          value = inspectStyle(el, name) ?? el?.style?.getPropertyValue?.(name) ?? "";
+          custom.set(name, value);
+        }
+        return value;
+      }
+      const key = name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+      const value = Object.hasOwn(style, key) ? style[key] : undefined;
+      return typeof value === "string" ? value : "";
+    }
+  };
+  return style;
+}
+
+// src/env/tree-walker.ts
+var nodeFilter = {
+  SHOW_ALL: 4294967295,
+  SHOW_ELEMENT: 1,
+  SHOW_ATTRIBUTE: 2,
+  SHOW_TEXT: 4,
+  SHOW_CDATA_SECTION: 8,
+  SHOW_ENTITY_REFERENCE: 16,
+  SHOW_ENTITY: 32,
+  SHOW_PROCESSING_INSTRUCTION: 64,
+  SHOW_COMMENT: 128,
+  SHOW_DOCUMENT: 256,
+  SHOW_DOCUMENT_TYPE: 512,
+  SHOW_DOCUMENT_FRAGMENT: 1024,
+  SHOW_NOTATION: 2048,
+  FILTER_ACCEPT: 1,
+  FILTER_REJECT: 2,
+  FILTER_SKIP: 3
+};
+var { FILTER_ACCEPT, FILTER_REJECT, FILTER_SKIP } = nodeFilter;
+function createTreeWalker(root, show = nodeFilter.SHOW_ALL, filter = null) {
+  const whatToShow = show >>> 0;
+  let filtering = false;
+  const accept = (node) => {
+    if (filtering)
+      throw new DOMException("TreeWalker filter is already running", "InvalidStateError");
+    if (!(whatToShow & 1 << node.nodeType - 1))
+      return FILTER_SKIP;
+    filtering = true;
+    try {
+      return typeof filter === "function" ? filter(node) : filter?.acceptNode(node) ?? FILTER_ACCEPT;
+    } finally {
+      filtering = false;
+    }
+  };
+  function visibleSibling(start, end, side, boundary) {
+    let node = start;
+    while (node) {
+      const verdict = accept(node);
+      if (verdict === FILTER_ACCEPT)
+        return node;
+      if (verdict === FILTER_SKIP && node[end]) {
+        node = node[end];
+        continue;
+      }
+      while (node && node !== boundary && !node[side])
+        node = node.parentNode;
+      node = node && node !== boundary ? node[side] : null;
+    }
+    return null;
+  }
+  function child(end, side) {
+    const current = walker.currentNode;
+    const next = visibleSibling(current[end], end, side, current);
+    if (next)
+      walker.currentNode = next;
+    return next;
+  }
+  function sibling(end, side) {
+    let node = walker.currentNode;
+    while (node !== root && node.parentNode) {
+      const parent = node.parentNode;
+      const next = visibleSibling(node[side], end, side, parent);
+      if (next)
+        return walker.currentNode = next;
+      if (parent === root || accept(parent) === FILTER_ACCEPT)
+        break;
+      node = parent;
+    }
+    return null;
+  }
+  const walker = {
+    root,
+    whatToShow,
+    filter,
+    currentNode: root,
+    firstChild: () => child("firstChild", "nextSibling"),
+    lastChild: () => child("lastChild", "previousSibling"),
+    nextSibling: () => sibling("firstChild", "nextSibling"),
+    previousSibling: () => sibling("lastChild", "previousSibling"),
+    parentNode() {
+      let node = this.currentNode;
+      while (node !== root && node.parentNode) {
+        node = node.parentNode;
+        if (accept(node) === FILTER_ACCEPT)
+          return this.currentNode = node;
+      }
+      return null;
+    },
+    nextNode() {
+      let node = this.currentNode;
+      let verdict = FILTER_ACCEPT;
+      for (;; ) {
+        if (verdict !== FILTER_REJECT && node.firstChild) {
+          node = node.firstChild;
+        } else {
+          while (node !== root && node.parentNode && !node.nextSibling)
+            node = node.parentNode;
+          if (node === root || !node.nextSibling)
+            return null;
+          node = node.nextSibling;
+        }
+        verdict = accept(node);
+        if (verdict === FILTER_ACCEPT)
+          return this.currentNode = node;
+      }
+    },
+    previousNode() {
+      let node = this.currentNode;
+      while (node !== root) {
+        while (node.previousSibling) {
+          node = node.previousSibling;
+          let verdict = accept(node);
+          while (verdict !== FILTER_REJECT && node.lastChild) {
+            node = node.lastChild;
+            verdict = accept(node);
+          }
+          if (verdict === FILTER_ACCEPT)
+            return this.currentNode = node;
+        }
+        if (!node.parentNode)
+          return null;
+        node = node.parentNode;
+        if (accept(node) === FILTER_ACCEPT)
+          return this.currentNode = node;
+      }
+      return null;
+    }
+  };
+  return walker;
+}
+
 // src/env/env.ts
 var g = globalThis;
 var globals = g;
@@ -29267,31 +29678,21 @@ var page = g;
 function target(props) {
   return Object.defineProperties(new EventTarget, Object.getOwnPropertyDescriptors(props));
 }
-var htmlNode;
+var observedRoots = new WeakSet;
+function observeViewport(root) {
+  if (!observedRoots.has(root)) {
+    observedRoots.add(root);
+    new ResizeObserver(() => {
+      refreshMediaQueries(root);
+      g.dispatchEvent(new Event("resize"));
+    }).observe(root);
+  }
+}
 var html = () => {
-  if (!htmlNode) {
-    htmlNode = body().parent;
-    new ResizeObserver(() => g.dispatchEvent(new Event("resize"))).observe(htmlNode);
-  }
-  return htmlNode;
+  const root = body().parent;
+  observeViewport(root);
+  return root;
 };
-var classes = new Set;
-var setClasses = () => setRootClass([...classes].join(" "));
-var classList = {
-  add: (...c) => (c.forEach((x) => classes.add(x)), setClasses()),
-  remove: (...c) => (c.forEach((x) => classes.delete(x)), setClasses()),
-  contains: (c) => classes.has(c),
-  forEach: (f) => [...classes].forEach(f),
-  get length() {
-    return classes.size;
-  },
-  item: (i) => [...classes][i] ?? null,
-  *[Symbol.iterator]() {
-    yield* classes;
-  }
-};
-var rootAttrs = new Map;
-var documentElement;
 function phased(obj, base = obj) {
   const bubble = { add: base.addEventListener.bind(base), remove: base.removeEventListener.bind(base), fire: base.dispatchEvent.bind(base) };
   const capture = new EventTarget;
@@ -29343,66 +29744,19 @@ g.DOMRect ??= class DOMRect {
     return { x: this.x, y: this.y, width: this.width, height: this.height };
   }
 };
-var mouse = /^(@media\s*)?\((any-)?(pointer:\s*fine|hover:\s*hover)\)$/;
-var scheme = /^(@media\s*)?\(prefers-color-scheme:\s*(dark|light)\)$/;
-globals.matchMedia = (media) => {
-  const want = media.trim().match(scheme)?.[2];
-  const listeners = new Map;
-  const list = {
-    media,
-    get matches() {
-      return want ? want === "dark" === prefersDark() : mouse.test(media.trim());
-    },
-    addEventListener(_type, f) {
-      if (!want || listeners.has(f))
-        return;
-      const heard = () => f({ media, matches: list.matches });
-      listeners.set(f, heard);
-      g.addEventListener("appearance", heard);
-    },
-    removeEventListener(_type, f) {
-      const heard = listeners.get(f);
-      if (heard)
-        g.removeEventListener("appearance", heard);
-      listeners.delete(f);
-    },
-    addListener: (f) => list.addEventListener("change", f),
-    removeListener: (f) => list.removeEventListener("change", f)
-  };
-  return list;
+globals.MediaQueryListEvent = MediaQueryListChange;
+globals.matchMedia = (query) => {
+  const root = body().parent;
+  const environment = mediaEnvironment();
+  return createMediaQueryList(root, query, (text) => {
+    const result = environment.inspect(text);
+    if (result)
+      observeViewport(root);
+    return result;
+  }, environment.dark);
 };
-var edges = (prefix, suffix, px = []) => Object.fromEntries(["Top", "Right", "Bottom", "Left"].map((side, i) => [prefix + side + suffix, `${px[i] ?? 0}px`]));
-var matrix = (transform = "") => {
-  const m = transform.trim().match(/^translate(3d|X|Y)?\(([^)]*)\)$/);
-  const px = (m?.[2] ?? "").split(",").map((v) => v.trim());
-  if (!m || !px.every((v) => v === "0" || v.endsWith("px")))
-    return "none";
-  const [a = 0, b = 0] = px.map(parseFloat);
-  const [x, y] = m[1] === "Y" ? [0, a] : [a, m[1] === "X" ? 0 : b];
-  return `matrix(1, 0, 0, 1, ${x}, ${y})`;
-};
-globals.getComputedStyle = (el) => ({
-  ...edges("padding", "", el?.rect?.padding),
-  ...edges("border", "Width", el?.rect?.border),
-  position: el?.style?.position || el?.props?.style?.position || "static",
-  ...{ display: "block", direction: "ltr", willChange: "auto", contain: "none" },
-  ...{ overflow: "visible", overflowX: "visible", overflowY: "visible", containerType: "normal" },
-  ...{ translate: "none", scale: "none", rotate: "none", perspective: "none" },
-  transform: matrix(el?.style?.transform || el?.props?.style?.transform),
-  ...{ filter: "none", backdropFilter: "none", animationName: "none" },
-  ...{ animationDuration: "0s", transitionDuration: "0s", transitionProperty: "none" },
-  maxHeight: el?.style?.maxHeight || el?.props?.style?.maxHeight || "none",
-  maxWidth: el?.style?.maxWidth || el?.props?.style?.maxWidth || "none",
-  get width() {
-    const w = el?.laidOut?.().width ?? el?.rect?.width;
-    return w == null ? "auto" : `${w}px`;
-  },
-  get height() {
-    const h = el?.laidOut?.().height ?? el?.rect?.height;
-    return h == null ? "auto" : `${h}px`;
-  },
-  getPropertyValue: () => ""
-});
+g.addEventListener("appearance", () => refreshMediaQueries(body().parent));
+globals.getComputedStyle = getComputedStyle;
 globals.getSelection = () => selection;
 g.requestAnimationFrame = requestAnimationFrame;
 g.cancelAnimationFrame = cancelAnimationFrame;
@@ -29426,13 +29780,13 @@ globals.screen ??= {
   pixelDepth: 24
 };
 globals.CSS ??= {
-  escape: (s) => String(s).replace(/[^\w-]/g, "\\$&").replace(/^(-?)(\d)/, (_, dash, d) => `${dash}\\3${d} `),
+  escape: escapeIdentifier,
   supports: () => true
 };
 globals.IntersectionObserver = createIntersectionObserver({
   html: () => html(),
   document: () => g.document,
-  documentElement: () => documentElement,
+  documentElement: () => g.document.documentElement,
   viewport: () => ({ width: g.innerWidth, height: g.innerHeight })
 });
 var isHostElement2 = (v) => v?.nodeType === 1;
@@ -29569,31 +29923,21 @@ Object.assign(g.Node, {
   DOCUMENT_POSITION_CONTAINS: 8,
   DOCUMENT_POSITION_CONTAINED_BY: 16
 });
-globals.NodeFilter = { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
-function createTreeWalker(root, _show, filter) {
-  const order = [];
-  const visit = (n) => {
-    for (const k of n.kids ?? []) {
-      if (!k.tag)
-        continue;
-      const verdict = filter?.acceptNode(k) ?? 1;
-      if (verdict === 1)
-        order.push(k);
-      if (verdict !== 2)
-        visit(k);
-    }
-  };
-  visit(root);
-  let i = -1;
-  return {
-    get currentNode() {
-      return order[i] ?? root;
-    },
-    nextNode: () => order[++i] ?? null
-  };
-}
+globals.NodeFilter = nodeFilter;
 var queryAll = (selector) => [...[html(), body()].filter((n) => n.matches(selector)), ...body().querySelectorAll(selector)];
 var createRange = () => new Range;
+function findById(root, id) {
+  if (root.id === id)
+    return root;
+  for (const child of root.kids ?? []) {
+    if (!child.tag)
+      continue;
+    const found = findById(child, id);
+    if (found)
+      return found;
+  }
+  return null;
+}
 function validatePoint(x, y) {
   const point = [+x, +y];
   if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
@@ -29631,23 +29975,7 @@ var doc = phased(target({
   },
   createRange,
   get documentElement() {
-    if (!documentElement) {
-      const element = Object.assign(Object.create(html()), {
-        classList,
-        setAttribute: (k, v) => (rootAttrs.set(k, String(v)), setRootAttribute(k, String(v))),
-        removeAttribute: (k) => (rootAttrs.delete(k), setRootAttribute(k, null)),
-        getAttribute: (k) => rootAttrs.get(k) ?? null,
-        hasAttribute: (k) => rootAttrs.has(k)
-      });
-      Object.defineProperty(element, "style", {
-        get: () => html().style,
-        set: (value) => {
-          html().style = value;
-        }
-      });
-      documentElement = element;
-    }
-    return documentElement;
+    return html();
   },
   get body() {
     return body();
@@ -29687,7 +30015,15 @@ var doc = phased(target({
     return element?.tag === "html" ? g.document.documentElement : element;
   },
   contains: (node) => html().contains(node),
-  getElementById: (id) => head().children.find((s) => s.id === id) ?? body().querySelector(`[id="${id}"]`),
+  getElementById(id) {
+    const key = String(id);
+    if (!key)
+      return null;
+    const root = body().parent;
+    if (root.id === key)
+      return root;
+    return head().children.find((style) => style.id === key) ?? findById(body(), key);
+  },
   getElementsByTagName: (tag) => String(tag).toLowerCase() === "head" ? [g.document.head] : queryAll(tag === "*" ? "*" : CSS.escape(tag)),
   implementation: {
     createHTMLDocument: () => {
@@ -29695,6 +30031,7 @@ var doc = phased(target({
       return Object.create(g.document, {
         body: { value: body },
         documentElement: { value: body },
+        getElementById: { value: (id) => String(id) ? findById(body, String(id)) : null },
         elementFromPoint: { value: (x, y) => {
           validatePoint(x, y);
           return null;
@@ -29892,8 +30229,10 @@ export {
   elementFromPoint,
   fetchAsset,
   head,
+  inspectStyle,
   measureElements,
   measureText,
+  mediaEnvironment,
   prefersDark,
   requestAnimationFrame,
   setRootAttribute,

@@ -1,0 +1,232 @@
+import { equal, requireMethod, untilFrame, type Probe } from "./diagnostics.ts";
+
+export interface Fixtures {
+  idTarget: HTMLElement;
+  form: HTMLFormElement;
+  filter: HTMLInputElement;
+  hitTarget: HTMLButtonElement;
+  scroller: HTMLElement;
+  dialog: HTMLDialogElement;
+}
+
+export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: Fixtures): Probe[] {
+  return [
+    { name: "DOM · Literal ID lookup", run() {
+      equal(document.getElementById(idTarget.id) === idTarget, true);
+      equal(document.getElementById("unknown-incident"), null);
+    } },
+    { name: "DOM · Enumerate and remove attributes", run() {
+      const ticket = document.createElement("article");
+      requireMethod(ticket, "getAttributeNames", "Element.getAttributeNames");
+      requireMethod(ticket, "hasAttributes", "Element.hasAttributes");
+      equal(ticket.hasAttributes(), false);
+      ticket.setAttribute("data-state", "open");
+      ticket.className = "ticket";
+      ticket.toggleAttribute("hidden", true);
+      equal(ticket.getAttributeNames().sort(), ["class", "data-state", "hidden"]);
+      ticket.removeAttribute("data-state");
+      equal(ticket.getAttributeNames().sort(), ["class", "hidden"]);
+      ticket.style.width = "20px";
+      equal(ticket.getAttributeNames().includes("style"), true);
+      equal(ticket.getAttribute("style")?.includes("20px"), true);
+    } },
+    { name: "DOM · Filter and traverse text nodes", run() {
+      const note = document.createElement("p");
+      note.append("A");
+      const marked = document.createElement("mark");
+      marked.append("B");
+      note.append(marked, document.createComment("editor anchor"), "C");
+      const mask = NodeFilter.SHOW_TEXT;
+      equal(mask, 4);
+      const seen: number[] = [];
+      const walker = document.createTreeWalker(note, mask, {
+        acceptNode(node) {
+          seen.push(node.nodeType);
+          return node.textContent === "B" ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT;
+        },
+      });
+      equal(walker.nextNode()?.textContent, "A");
+      note.append("D");
+      equal(walker.nextNode()?.textContent, "C");
+      equal(walker.nextNode()?.textContent, "D");
+      equal(walker.nextNode(), null);
+      equal(walker.currentNode.textContent, "D");
+      equal(seen, [3, 3, 3, 3]);
+      equal(document.createTreeWalker(note, NodeFilter.SHOW_COMMENT).nextNode()?.nodeValue, "editor anchor");
+    } },
+    { name: "DOM · TreeWalker navigation through skipped nodes", run() {
+      const root = document.createElement("article");
+      root.innerHTML = '<section><p id="first">One</p><aside><p id="rejected">Two</p></aside></section><p id="last">Three</p>';
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, (node) => {
+        if ((node as Element).matches("aside")) return NodeFilter.FILTER_REJECT;
+        return (node as Element).matches("p") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      });
+      requireMethod(walker, "firstChild", "TreeWalker.firstChild");
+      requireMethod(walker, "previousNode", "TreeWalker.previousNode");
+      equal((walker.firstChild() as Element)?.id, "first");
+      equal((walker.nextSibling() as Element)?.id, "last");
+      equal((walker.previousNode() as Element)?.id, "first");
+      equal(walker.parentNode(), null);
+      equal((walker.currentNode as Element).id, "first");
+      walker.currentNode = root;
+      equal((walker.lastChild() as Element)?.id, "last");
+      equal((walker.previousSibling() as Element)?.id, "first");
+    } },
+    { name: "DOM · Mutation observer delivery", async run() {
+      const note = document.createElement("aside");
+      const records: string[] = [];
+      const observer = new MutationObserver((events) => records.push(...events.map((e) => e.type)));
+      observer.observe(note, { childList: true, attributes: true });
+      try {
+        note.append(document.createElement("mark"));
+        note.setAttribute("data-state", "open");
+        await Promise.resolve();
+        equal(records, ["childList", "attributes"]);
+      } finally {
+        observer.disconnect();
+      }
+    } },
+    { name: "Events · Click capture and bubbling", run() {
+      const order: string[] = [];
+      const capture = () => order.push("capture");
+      const bubble = () => order.push("bubble");
+      const target = () => order.push("target");
+      document.addEventListener("click", capture, true);
+      document.addEventListener("click", bubble);
+      filter.addEventListener("click", target);
+      try {
+        filter.click();
+        equal(order, ["capture", "target", "bubble"]);
+      } finally {
+        document.removeEventListener("click", capture, true);
+        document.removeEventListener("click", bubble);
+        filter.removeEventListener("click", target);
+      }
+    } },
+    { name: "Layout · Detect the button at a point", run() {
+      const rect = hitTarget.getBoundingClientRect();
+      equal(rect.width > 0 && rect.height > 0, true);
+      equal(hitTarget.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)), true);
+    } },
+    { name: "Layout · Programmatic nested scrolling", async run(signal) {
+      const before = scroller.scrollTop;
+      try {
+        scroller.scrollTop = 0;
+        while (scroller.scrollTop !== 0) await untilFrame(signal);
+        scroller.scrollBy({ top: 55 });
+        while (scroller.scrollTop === 0) await untilFrame(signal);
+        equal(scroller.scrollTop, 55);
+      } finally {
+        scroller.scrollTop = before;
+      }
+    } },
+    { name: "Layout · ResizeObserver distinguishes content and border boxes", async run(signal) {
+      const observations: ResizeObserverEntry[] = [];
+      const borderObservations: ResizeObserverEntry[] = [];
+      const observer = new ResizeObserver(([entry]) => { observations.push(entry); });
+      const borderObserver = new ResizeObserver(([entry]) => { borderObservations.push(entry); });
+      observer.observe(scroller);
+      borderObserver.observe(scroller, { box: "border-box" });
+      try {
+        while (!observations.length || !borderObservations.length) await untilFrame(signal);
+        const first = observations[0];
+        equal(first.contentRect.width, first.borderBoxSize[0].inlineSize - 2);
+        equal(first.contentRect.x, 0);
+        scroller.style.paddingLeft = "12px";
+        scroller.style.paddingTop = "6px";
+        while (observations.length < 2) await untilFrame(signal);
+        const second = observations[1];
+        equal(second.borderBoxSize[0], first.borderBoxSize[0]);
+        equal(second.contentRect.x, 12);
+        equal(second.contentRect.y, 6);
+        equal(second.contentRect.width, first.contentRect.width - 12);
+        equal(second.contentRect.height, first.contentRect.height - 6);
+        equal(borderObservations.length, 1);
+      } finally {
+        observer.disconnect();
+        borderObserver.disconnect();
+        scroller.style.removeProperty("padding-left");
+        scroller.style.removeProperty("padding-top");
+      }
+    } },
+    { name: "CSS · Responsive width, height and query lists", run() {
+      const width = innerWidth;
+      const height = innerHeight;
+      equal(matchMedia(`screen and (min-width: ${width - 1}px) and (min-height: ${height - 1}px)`).matches, true);
+      equal(matchMedia(`(max-width: ${width - 1}px), (height: ${height}px)`).matches, true);
+      equal(matchMedia(`(min-width: ${width + 1}px)`).matches, false);
+      equal(matchMedia(`(width >= ${width}px)`).matches, true);
+    } },
+    { name: "CSS · MediaQueryList standard event interface", run() {
+      const query = matchMedia("(hover: hover)");
+      requireMethod(query, "dispatchEvent", "MediaQueryList.dispatchEvent");
+      let seen: Event | undefined;
+      query.onchange = (event) => { seen = event; };
+      const change = new MediaQueryListEvent("change", { media: query.media, matches: true });
+      query.dispatchEvent(change);
+      equal(seen === change, true);
+      query.onchange = null;
+    } },
+    { name: "CSS · Read computed display, overflow and custom properties", run() {
+      const style = getComputedStyle(scroller);
+      equal(style.getPropertyValue("display"), "block");
+      equal(style.getPropertyValue("overflow-y"), "auto");
+      equal(style.getPropertyValue("position"), "relative");
+      equal(style.getPropertyValue("--row-height").trim(), "42px");
+      equal(style.getPropertyValue("--row-size").trim(), "42px");
+      equal(getComputedStyle(idTarget).getPropertyValue("--row-height").trim(), "42px");
+      scroller.style.overflowY = "scroll";
+      try {
+        equal(getComputedStyle(scroller).overflowY, "scroll");
+      } finally {
+        scroller.style.removeProperty("overflow-y");
+      }
+    } },
+    { name: "CSS · Escape selector identifiers", run() {
+      equal(CSS.escape("-"), "\\-");
+      equal(CSS.escape("m\u0000ñ\u001f"), "m�ñ\\1f ");
+      equal(CSS.escape("2.queue"), "\\32 \\.queue");
+      const row = document.createElement("div");
+      row.innerHTML = '<span id="2.queue">Match</span>';
+      equal(row.querySelector("#" + CSS.escape("2.queue"))?.textContent, "Match");
+    } },
+    { name: "Forms · Serialize a named input", run() {
+      const previous = filter.value;
+      try {
+        filter.value = "renderer";
+        equal(new FormData(form).get(filter.name), "renderer");
+      } finally {
+        filter.value = previous;
+      }
+    } },
+    { name: "Forms · Preserve the selected text", run() {
+      const previous = filter.value;
+      try {
+        filter.value = "rendering";
+        filter.setSelectionRange(1, 4);
+        equal(filter.value.slice(filter.selectionStart ?? 0, filter.selectionEnd ?? 0), "end");
+      } finally {
+        filter.value = previous;
+      }
+    } },
+    { name: "Overlays · Open and close a modal dialog", run() {
+      requireMethod(dialog, "showModal", "HTMLDialogElement.showModal");
+      dialog.showModal();
+      try {
+        equal(dialog.open, true);
+      } finally {
+        dialog.close();
+      }
+      equal(dialog.open, false);
+    } },
+    { name: "Storage · Round-trip session data", run() {
+      const key = "gpuijs-compatibility-lab";
+      sessionStorage.setItem(key, "renderer");
+      try {
+        equal(sessionStorage.getItem(key), "renderer");
+      } finally {
+        sessionStorage.removeItem(key);
+      }
+    } },
+  ];
+}

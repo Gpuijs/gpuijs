@@ -97,7 +97,7 @@ useEffect(() => {
 `ResizeObserver` is a global, or import it from `@gpuijs/core`. The host reports an observed node's size after each layout that changes it, and an observation starts with the current size, as in the DOM. Entries have `target`, `contentRect`, `borderBoxSize`, `contentBoxSize` and `devicePixelContentBoxSize`.
 
 > [!NOTE]
-> `contentRect` is the border box, not the content box: padding and borders are included. This is fine for unpadded chart and scroll containers, which is the usual use.
+> `contentRect` reports the content box, excluding padding and borders. By default, observation fires when the content size changes. Pass `{ box: "border-box" }` or `{ box: "device-pixel-content-box" }` to observe those measurements.
 
 ## The viewport
 

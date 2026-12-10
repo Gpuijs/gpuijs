@@ -292,9 +292,8 @@ export function createRendererEvents({
       return editing.hostEvent(target, { ...msg, type: msg.type, text: msg.text });
     }
     if (msg.type === "resize" && msg.rect) {
-      const old = target.rect;
       if (!reportLayoutRect(target, msg.rect, instance)) return;
-      if (old?.width !== msg.rect.width || old?.height !== msg.rect.height) {
+      if (target.observers?.size) {
         // Observers hear about sizes a sync took after the code that asked has run, as in a browser.
         const notify = () => target.observers?.forEach((o) => o.notify(target));
         msg.sync ? queueMicrotask(notify) : notify();

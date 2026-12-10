@@ -30,7 +30,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | `getSelection()`, `Range`, `StaticRange` | The caret and selection in editable content. See [Elements: editable content](elements.html#editable-content). |
 | `DOMParser` | Parses markup into detached host nodes |
 | `DataTransfer`, `DragEvent` | The in-app HTML5 drag-and-drop transfer and event classes. A drag's `DataTransfer` supports `types`, `getData`/`setData`/`clearData`, string `items`, `effectAllowed` and `dropEffect` (with the spec's protected/read-only modes); `files` is always empty (no OS file drops). See [Events: drag and drop](events.html#drag-and-drop). |
-| `scrollTo()` | Does nothing |
+| `scrollTo()`, `scrollBy()`, `scroll()` | Scroll the document root |
 | `localStorage` | Persistent. See below. |
 | `sessionStorage` | In memory for this run only. See below. |
 | `location`, `history` | An in-memory history. See below. |
@@ -44,13 +44,11 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 
 | Query | `matches` |
 | --- | --- |
-| `(prefers-color-scheme: dark)` / `(prefers-color-scheme: light)` | Follows the system appearance (the `appearance` event above), and listeners hear changes |
-| `(hover: hover)`, `(pointer: fine)`, and `any-` forms | `true`, because a desktop pointer is a mouse |
-| Anything else | `false` |
+| Width and height | Uses the native viewport, with the same comparisons, ranges and query lists as CSS |
+| Color scheme | Follows the system appearance |
+| Hover and pointer | Uses the host's desktop pointer settings |
 
-Lists support `addEventListener("change", ...)`, `removeEventListener` and the deprecated `addListener`/`removeListener` (MUI still calls them). Only `prefers-color-scheme` lists ever fire.
-
-Width-based media queries in CSS respond to the window size. `matchMedia("(min-width: 768px)")` from JavaScript always reports `false`. Read `window.innerWidth` and listen for `resize` instead.
+Lists support `onchange`, the `EventTarget` interface and the legacy `addListener` and `removeListener` methods. A `change` event fires when a resize or appearance change flips `matches`. Full media evaluation starts once the native host is available.
 
 ### `getComputedStyle`
 
@@ -58,9 +56,9 @@ The cascade runs in the host, so `getComputedStyle(el)` can't report every compu
 
 - `width`, `height`: the measured size, laid out on the spot if needed (MUI X Charts sizes itself from these).
 - `paddingTop`/`Right`/`Bottom`/`Left` and `border*Width`: from the measured box.
-- `position`: the element's inline `position`, else `"static"`.
 - `transform`: a `matrix(1, 0, 0, 1, x, y)` for an inline px translation (vaul reads drag offsets this way), else `"none"`.
-- Everything else gets CSS initial values: `display: "block"`, `overflow: "visible"`, `direction: "ltr"`, `filter: "none"` and so on. `getPropertyValue()` returns `""`.
+- `display`, `direction`, `position`, `overflow`, `overflowX`, `overflowY` and custom properties read the host cascade. Values are cached on the returned style object after the first read. Call `getComputedStyle(el)` again after a change.
+- `getPropertyValue()` accepts CSS names such as `overflow-y` and `--accent`. Values such as `filter` that have no host read return the shim's defaults.
 
 ## `document`
 
@@ -75,7 +73,7 @@ The cascade runs in the host, so `getComputedStyle(el)` can't report every compu
 | `visibilityState`, `hidden` | `"hidden"` while the window is minimized, covered or on another Space. `visibilitychange` fires on `document`. |
 | `createElement(tag)`, `createElementNS(ns, tag)` | Host nodes for library-built DOM. `createElement("style")` makes a style element. |
 | `createTextNode`, `createDocumentFragment` | For library-built DOM |
-| `createTreeWalker(root, show, filter)` | Walks elements under `root` with `nextNode()` (Radix FocusScope uses it) |
+| `createTreeWalker(root, show, filter)` | Navigates elements, text and comments in both directions and through parents, children and siblings using `NodeFilter.SHOW_*` and filter decisions |
 | `createEvent()` | A plain `Event` |
 | `getElementById(id)` | Style elements in `head` by id, then elements under `body` |
 | `querySelector`, `querySelectorAll` | Search the document's host nodes with the same selector subset as element queries |

@@ -76,7 +76,7 @@ function pipePath(name: "GPUIJS_IN" | "GPUIJS_SYNC") {
 }
 
 /** Blocks until the host writes one line to the answer pipe; parsed. */
-export function waitForHost(): LayoutAnswer {
+export function waitForHost<T = LayoutAnswer>(): T {
   answers ??= openSync(pipePath("GPUIJS_SYNC"), "r");
   const chunks = [];
   const chunk = Buffer.alloc(64 * 1024);

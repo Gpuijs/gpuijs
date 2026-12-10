@@ -21,10 +21,8 @@ import {
   createTextNode,
   elementFromPoint,
   head,
-  prefersDark,
+  mediaEnvironment,
   requestAnimationFrame,
-  setRootAttribute,
-  setRootClass,
   trackStops,
   visibilityState,
 } from "../adapters/index.ts";
@@ -38,6 +36,10 @@ import { DataTransfer } from "../dom/data-transfer.ts";
 
 import { createIntersectionObserver } from "./intersection-observer.ts";
 import { installEventConstructors } from "./event-constructors.ts";
+import { createMediaQueryList, MediaQueryListChange, refreshMediaQueries } from "./media-query.ts";
+import { getComputedStyle } from "./computed-style.ts";
+import { createTreeWalker, nodeFilter } from "./tree-walker.ts";
+import { escapeIdentifier } from "../dom/selectors.ts";
 
 // The shim installs host-shaped objects under standard browser global names.
 type Phases = {
@@ -56,33 +58,22 @@ function target<Props extends object>(props: Props): EventTarget & Props {
 // <html>: the root host node, observed so its size (the viewport) is known. `window` hears a
 // `resize` each time it changes, the first too: it arrives after mount, when apps read
 // `innerWidth` (TailAdmin's sidebar decides mobile vs desktop then, and on resize).
-let htmlNode: NonNullable<ReturnType<typeof body>["parent"]> | undefined;
-const html = () => {
-  if (!htmlNode) {
-    htmlNode = body().parent!;
-    new ResizeObserver(() => g.dispatchEvent(new Event("resize"))).observe(htmlNode as unknown as Element);
+type HostRoot = NonNullable<ReturnType<typeof body>["parent"]>;
+const observedRoots = new WeakSet<HostRoot>();
+function observeViewport(root: HostRoot) {
+  if (!observedRoots.has(root)) {
+    observedRoots.add(root);
+    new ResizeObserver(() => {
+      refreshMediaQueries(root);
+      g.dispatchEvent(new Event("resize"));
+    }).observe(root as unknown as Element);
   }
-  return htmlNode;
+}
+const html = () => {
+  const root = body().parent!;
+  observeViewport(root);
+  return root;
 };
-// Classes on <html> (theme, font) go to the host's root node.
-const classes = new Set<string>();
-const setClasses = () => setRootClass([...classes].join(" "));
-const classList = {
-  add: (...c: string[]) => (c.forEach((x) => classes.add(x)), setClasses()),
-  remove: (...c: string[]) => (c.forEach((x) => classes.delete(x)), setClasses()),
-  contains: (c: string) => classes.has(c),
-  forEach: (f: (value: string, index: number, values: string[]) => void) => [...classes].forEach(f),
-  get length() {
-    return classes.size;
-  },
-  item: (i: number) => [...classes][i] ?? null,
-  *[Symbol.iterator]() {
-    yield* classes;
-  },
-};
-// Other attributes on <html> (MUI's `data-mui-color-scheme`) go there too.
-const rootAttrs = new Map<string, string>();
-let documentElement: HTMLElement | undefined;
 
 // `window`'s and `document`'s capture listeners are kept apart so gpuijs runs them before any element
 // hears an event, as a browser's capture phase does (Radix Select cancels the release of the press
@@ -134,84 +125,18 @@ g.DOMRect ??= class DOMRect {
   get bottom() { return this.y + this.height; }
   toJSON() { return { x: this.x, y: this.y, width: this.width, height: this.height }; }
 };
-// addListener/removeListener: the deprecated pair MUI's color-scheme provider still calls.
-// A desktop's pointer is a mouse, which hovers: MUI X Charts places its tooltip for one.
-// `prefers-color-scheme` follows the system appearance, and its lists hear when that changes.
-const mouse = /^(@media\s*)?\((any-)?(pointer:\s*fine|hover:\s*hover)\)$/;
-const scheme = /^(@media\s*)?\(prefers-color-scheme:\s*(dark|light)\)$/;
-type MediaListener = (event: { media: string; matches: boolean }) => void;
-
-globals.matchMedia = (media: string) => {
-  const want = media.trim().match(scheme)?.[2];
-  const listeners = new Map<MediaListener, EventListener>();
-  const list = {
-    media,
-    get matches() {
-      return want ? (want === "dark") === prefersDark() : mouse.test(media.trim());
-    },
-    addEventListener(_type: string, f: MediaListener) {
-      if (!want || listeners.has(f)) return;
-      const heard = () => f({ media, matches: list.matches });
-      listeners.set(f, heard);
-      g.addEventListener("appearance", heard);
-    },
-    removeEventListener(_type: string, f: MediaListener) {
-      const heard = listeners.get(f);
-      if (heard) g.removeEventListener("appearance", heard);
-      listeners.delete(f);
-    },
-    addListener: (f: MediaListener) => list.addEventListener("change", f),
-    removeListener: (f: MediaListener) => list.removeEventListener("change", f),
-  };
-  return list;
+globals.MediaQueryListEvent = MediaQueryListChange;
+globals.matchMedia = (query: string) => {
+  const root = body().parent!;
+  const environment = mediaEnvironment();
+  return createMediaQueryList(root, query, (text) => {
+    const result = environment.inspect(text);
+    if (result) observeViewport(root);
+    return result;
+  }, environment.dark);
 };
-// The cascade lives in the host, so this answers with CSS initial values, plus the size, padding and
-// border a host node knows once measured (`rect`) — what floating-ui and Radix Select position with.
-const edges = (prefix: string, suffix: string, px: readonly number[] = []) =>
-  Object.fromEntries(["Top", "Right", "Bottom", "Left"].map((side, i) => [prefix + side + suffix, `${px[i] ?? 0}px`]));
-// A translation as a browser computes it, `matrix(1, 0, 0, 1, x, y)`: vaul reads how far a drawer
-// was dragged from it. shortcut: px translations only (vaul's); any other transform reads 'none'.
-const matrix = (transform = "") => {
-  const m = transform.trim().match(/^translate(3d|X|Y)?\(([^)]*)\)$/);
-  const px = (m?.[2] ?? "").split(",").map((v) => v.trim());
-  if (!m || !px.every((v) => v === "0" || v.endsWith("px"))) return "none";
-  const [a = 0, b = 0] = px.map(parseFloat);
-  const [x, y] = m[1] === "Y" ? [0, a] : [a, m[1] === "X" ? 0 : b];
-  return `matrix(1, 0, 0, 1, ${x}, ${y})`;
-};
-interface StyleTarget {
-  rect?: { padding?: readonly number[]; border?: readonly number[]; width?: number; height?: number };
-  style?: Partial<CSSStyleDeclaration>;
-  props?: { style?: Partial<CSSStyleDeclaration> };
-  laidOut?(): { width?: number; height?: number };
-}
-
-globals.getComputedStyle = (el?: StyleTarget) => ({
-  ...edges("padding", "", el?.rect?.padding),
-  ...edges("border", "Width", el?.rect?.border),
-  // shortcut: an inline `position` only (Popper.js checks for a fixed tooltip); stylesheets' read 'static'.
-  position: el?.style?.position || el?.props?.style?.position || "static",
-  ...{ display: "block", direction: "ltr", willChange: "auto", contain: "none" },
-  ...{ overflow: "visible", overflowX: "visible", overflowY: "visible", containerType: "normal" },
-  ...{ translate: "none", scale: "none", rotate: "none", perspective: "none" },
-  transform: matrix(el?.style?.transform || el?.props?.style?.transform),
-  ...{ filter: "none", backdropFilter: "none", animationName: "none" },
-  // The host runs transitions and animations itself; to scripts (Base UI's Collapsible) none run.
-  ...{ animationDuration: "0s", transitionDuration: "0s", transitionProperty: "none" },
-  // shortcut: inline sizes only (Base UI's select reads its popup's max height); stylesheets' read 'none'.
-  maxHeight: el?.style?.maxHeight || el?.props?.style?.maxHeight || "none",
-  maxWidth: el?.style?.maxWidth || el?.props?.style?.maxWidth || "none",
-  // Lazy, and laid out on the spot like `offsetWidth`: MUI X Charts sizes itself from these on mount.
-  get width() {
-    const w = el?.laidOut?.().width ?? el?.rect?.width;
-    return w == null ? "auto" : `${w}px`;
-  },
-  get height() {
-    const h = el?.laidOut?.().height ?? el?.rect?.height;
-    return h == null ? "auto" : `${h}px`;
-  },
-  getPropertyValue: () => "",
-});
+g.addEventListener("appearance", () => refreshMediaQueries(body().parent!));
+globals.getComputedStyle = getComputedStyle;
 // The caret and selection in editable content (editing.ts).
 globals.getSelection = () => selection;
 // Paused while the window is hidden, as in a browser's background tab.
@@ -239,14 +164,14 @@ globals.screen ??= {
   pixelDepth: 24,
 };
 globals.CSS ??= {
-  escape: (s: string) => String(s).replace(/[^\w-]/g, "\\$&").replace(/^(-?)(\d)/, (_, dash, d) => `${dash}\\3${d} `),
+  escape: escapeIdentifier,
   // shortcut: claims support for everything; test against the host's cascade if a library branches on it.
   supports: () => true,
 };
 globals.IntersectionObserver = createIntersectionObserver({
   html: () => html() as unknown as Element,
   document: () => g.document,
-  documentElement: () => documentElement,
+  documentElement: () => g.document.documentElement,
   viewport: () => ({ width: g.innerWidth, height: g.innerHeight }),
 });
 
@@ -402,36 +327,21 @@ Object.assign(g.Node, {
   DOCUMENT_POSITION_CONTAINED_BY: 16,
 });
 
-// Radix FocusScope walks a container's elements to find what can take focus.
-globals.NodeFilter = { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 };
-interface TreeNode {
-  tag?: string;
-  kids?: readonly TreeNode[];
-}
-
-function createTreeWalker<T extends TreeNode>(root: T, _show?: number, filter?: { acceptNode(node: TreeNode): number }) {
-  const order: TreeNode[] = [];
-  const visit = (n: TreeNode) => {
-    for (const k of n.kids ?? []) {
-      if (!k.tag) continue;
-      const verdict = filter?.acceptNode(k) ?? 1;
-      if (verdict === 1) order.push(k);
-      if (verdict !== 2) visit(k);
-    }
-  };
-  visit(root);
-  let i = -1;
-  return {
-    get currentNode() {
-      return order[i] ?? root;
-    },
-    nextNode: () => order[++i] ?? null,
-  };
-}
+globals.NodeFilter = nodeFilter;
 
 // Everything in the document a selector matches: <html>, <body> and what is under it.
 const queryAll = (selector: string) => [...[html(), body()].filter((n) => n.matches(selector)), ...body().querySelectorAll(selector)];
 const createRange = () => new Range();
+
+function findById(root: ReturnType<typeof createElement>, id: string): ReturnType<typeof createElement> | null {
+  if (root.id === id) return root;
+  for (const child of root.kids ?? []) {
+    if (!child.tag) continue;
+    const found = findById(child, id);
+    if (found) return found;
+  }
+  return null;
+}
 
 function validatePoint(x: number, y: number): [number, number] {
   const point: [number, number] = [+x, +y];
@@ -476,27 +386,7 @@ const doc = phased(target({
   },
   createRange,
   get documentElement() {
-    // The real root node, with `classList` and attribute writes routed as above.
-    if (!documentElement) {
-      const element: HTMLElement = Object.assign(Object.create(html()), {
-        classList,
-        setAttribute: (k: string, v: unknown) => (rootAttrs.set(k, String(v)), setRootAttribute(k, String(v))),
-        removeAttribute: (k: string) => (rootAttrs.delete(k), setRootAttribute(k, null)),
-        getAttribute: (k: string) => rootAttrs.get(k) ?? null,
-        hasAttribute: (k: string) => rootAttrs.has(k),
-      });
-      // Accessors on the host node would otherwise run with this wrapper as
-      // their receiver, creating detached imperative style state instead of
-      // styling the real root. Page zoom uses this path.
-      Object.defineProperty(element, "style", {
-        get: () => html().style,
-        set: (value) => {
-          html().style = value;
-        },
-      });
-      documentElement = element;
-    }
-    return documentElement;
+    return html() as unknown as HTMLElement;
   },
   // Portals mount here.
   get body() {
@@ -545,7 +435,13 @@ const doc = phased(target({
   },
   contains: (node: Node | null) => html().contains(node as unknown as Parameters<ReturnType<typeof body>["contains"]>[0]),
   // Injected <style>s (ApexCharts checks for its own before adding it) and elements by id.
-  getElementById: (id: string) => head().children.find((s) => s.id === id) ?? body().querySelector(`[id="${id}"]`),
+  getElementById(id: string) {
+    const key = String(id);
+    if (!key) return null;
+    const root = body().parent!;
+    if (root.id === key) return root;
+    return head().children.find((style) => style.id === key) ?? findById(body(), key);
+  },
   // `<head>` is outside the body's tree: TipTap appends its styles to `getElementsByTagName("head")[0]`.
   getElementsByTagName: (tag: string) => (String(tag).toLowerCase() === "head" ? [g.document.head] : queryAll(tag === "*" ? "*" : CSS.escape(tag))),
   // A detached document (TipTap serializes HTML in one): document's factories, a body of its own.
@@ -555,6 +451,7 @@ const doc = phased(target({
       return Object.create(g.document, {
         body: { value: body },
         documentElement: { value: body },
+        getElementById: { value: (id: string) => String(id) ? findById(body, String(id)) : null },
         elementFromPoint: { value: (x: number, y: number) => { validatePoint(x, y); return null; } },
       });
     },

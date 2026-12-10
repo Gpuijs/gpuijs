@@ -73,6 +73,7 @@ export type AppFrame = { window?: number } & (
   | { t: "css"; text: string }
   | { t: "styles"; sheets: readonly string[] }
   | { t: "sync"; point?: readonly [number, number] }
+  | { t: "inspect"; request: { kind: "style"; id: NodeId; custom?: string } | { kind: "media"; query: string } }
   | { t: "settled" | "frame" }
   | { t: "wheel"; seq: number; prevented?: boolean }
   | { t: "clipboard"; id: NodeId; seq: number; prevented?: boolean; text?: string | null }
@@ -163,6 +164,20 @@ export interface HostEventPayload extends InputFields {
 export interface FontMetrics {
   regular: readonly number[];
   bold: readonly number[];
+  cssInspection?: boolean;
+}
+
+export interface InspectedStyle {
+  display: string;
+  direction: string;
+  position: string;
+  overflowX: string;
+  overflowY: string;
+}
+
+export interface InspectedMedia {
+  media: string;
+  matches: boolean;
 }
 
 export type HostMessage =

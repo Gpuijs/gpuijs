@@ -1,0 +1,80 @@
+export interface Probe {
+  name: string;
+  run(signal: AbortSignal): unknown;
+}
+
+export interface ProbeResult {
+  name: string;
+  status: "passed" | "missing" | "failed" | "timeout";
+  ms: number;
+  detail?: string;
+  stack?: string;
+}
+
+export interface Report {
+  viewport: { width: number; height: number };
+  results: ProbeResult[];
+  errors: string[];
+}
+
+export const reportPrefix = "[gpuijs compatibility] ";
+export const progressPrefix = "[gpuijs compatibility probe] ";
+
+class MissingAPI extends Error {}
+
+export function requireMethod<T extends object, K extends keyof T>(target: T, key: K, name: string): void {
+  if (typeof target[key] !== "function") throw new MissingAPI(name + " is unavailable");
+}
+
+export function equal(actual: unknown, expected: unknown): void {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+  }
+}
+
+export function untilFrame(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const id = requestAnimationFrame(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    });
+    const cancel = () => {
+      cancelAnimationFrame(id);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+export async function runProbes(probes: Probe[], onResult: (result: ProbeResult) => void, onStart?: (name: string) => void): Promise<ProbeResult[]> {
+  const results: ProbeResult[] = [];
+  for (const probe of probes) {
+    onStart?.(probe.name);
+    const start = performance.now();
+    const lifetime = new AbortController();
+    const deadline = new Error("No result within 1500 ms");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result: ProbeResult = { name: probe.name, status: "passed", ms: 0 };
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(deadline);
+          lifetime.abort(deadline);
+        }, 1500);
+      });
+      await Promise.race([Promise.resolve().then(() => probe.run(lifetime.signal)), timeout]);
+    } catch (error) {
+      result.status = error instanceof MissingAPI ? "missing" : error === deadline ? "timeout" : "failed";
+      result.detail = error instanceof Error ? error.message : String(error);
+      if (error instanceof Error) result.stack = error.stack;
+    } finally {
+      clearTimeout(timer);
+      lifetime.abort();
+    }
+    result.ms = Math.round(performance.now() - start);
+    results.push(result);
+    onResult(result);
+  }
+  return results;
+}
