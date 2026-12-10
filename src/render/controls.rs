@@ -108,9 +108,6 @@ impl Root {
         self.animation_clocks
             .borrow_mut()
             .retain(|id, _| tree.nodes.contains_key(id));
-        self.reveal
-            .borrow_mut()
-            .retain(|id, _| tree.nodes.contains_key(id));
         self.measured
             .borrow_mut()
             .retain(|id, _| tree.nodes.contains_key(id));

@@ -23179,6 +23179,7 @@ function createRendererCommits({ offscreen, send, instances, wire, syncEditing, 
   const restyled = new Set;
   const painted = new Set;
   let flushQueued = false;
+  let layoutSettledQueued = false;
   const offsets = new Map;
   const ranges = new Map;
   function later() {
@@ -23238,6 +23239,14 @@ function createRendererCommits({ offscreen, send, instances, wire, syncEditing, 
     flushForRead();
     send({ t: "sync", point, stack });
     const answer = waitForHost();
+    if (answer.deferredPresent && !layoutSettledQueued) {
+      layoutSettledQueued = true;
+      setImmediate(() => {
+        layoutSettledQueued = false;
+        if (!hostClosed)
+          send({ t: "layoutsettled" });
+      });
+    }
     const entries = Object.entries(answer.rects);
     if (started !== undefined) {
       const elapsed = performance.now() - started;

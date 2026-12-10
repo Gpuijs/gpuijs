@@ -11,6 +11,8 @@
 //!   `{"id":3,"screenshot":{"path":"/tmp/frame.png","width":1400,"height":1000}}`: the current
 //!   frame rendered offscreen by the host and written as a PNG (no compositor involved, so it
 //!   works while the window is occluded, minimized, or under a headless display server).
+//! - `{"id":4,"cmd":"renderstate"}` reports the last layout frame and whether its presentation
+//!   is held. It reads state without requesting a layout or drawing a frame.
 //!
 //! Inputs enter where the platform's do (`Window::simulate_platform_input`); typing also inserts the text
 //! into the focused field as macOS's text input does.
@@ -45,6 +47,7 @@ pub struct Command {
 #[derive(Deserialize, Debug)]
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum What {
+    RenderState,
     /// The `index`th match (default the first).
     Query {
         selector: String,

@@ -27,6 +27,7 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
   const restyled = new Set<HostElement>();
   const painted = new Set<HostElement>();
   let flushQueued = false;
+  let layoutSettledQueued = false;
   const offsets = new Map<number, OffsetBox>();
   const ranges = new Map<string, readonly RangeRect[]>();
 
@@ -91,6 +92,14 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
     flushForRead();
     send({ t: "sync", point, stack });
     const answer = waitForHost();
+    if (answer.deferredPresent && !layoutSettledQueued) {
+      layoutSettledQueued = true;
+      // Floating UI can continue through promise callbacks before writing its placement.
+      setImmediate(() => {
+        layoutSettledQueued = false;
+        if (!hostClosed) send({ t: "layoutsettled" });
+      });
+    }
     const entries = Object.entries(answer.rects);
     if (started !== undefined) {
       const elapsed = performance.now() - started;

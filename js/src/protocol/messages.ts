@@ -83,7 +83,7 @@ export type AppFrame = { window?: number } & (
       | { kind: "media"; query: string } | { kind: "range"; parts: readonly RangePart[] }
       | { kind: "caret"; point: readonly [number, number] } | { kind: "caretrect"; id: NodeId; offset: number } }
   | { t: "supports"; query: string; value?: string }
-  | { t: "settled" | "frame" }
+  | { t: "settled" | "frame" | "layoutsettled" }
   | { t: "wheel"; seq: number; prevented?: boolean }
   | { t: "clipboard"; id: NodeId; seq: number; prevented?: boolean; text?: string | null }
   | { t: "bench"; req: number; rect?: JsonValue }
@@ -199,6 +199,7 @@ export interface LayoutAnswer {
   rects: Record<string, LayoutRect>;
   hit?: NodeId | null;
   hits?: readonly NodeId[];
+  deferredPresent?: true;
 }
 
 type Edges = readonly [top: number, right: number, bottom: number, left: number];

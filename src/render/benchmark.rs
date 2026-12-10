@@ -20,6 +20,8 @@ pub(super) struct BenchState {
     pub(super) handled: Vec<(u64, Instant, Instant)>,
     /// When the last commit was applied.
     pub(super) last_commit: Option<Instant>,
+    /// JS turns that explicitly released a forced-layout presentation hold.
+    pub(super) layout_settlements: u64,
     /// Recent draws: when each began, and the frame number it is presented in.
     pub(super) draws: std::collections::VecDeque<(Instant, u64)>,
 }
@@ -38,6 +40,17 @@ impl Root {
         };
         let id = command.id;
         match command.what {
+            bench::What::RenderState => {
+                let root = root.read(cx);
+                if let Some(bench) = &root.bench {
+                    bench.replies.send(json!({
+                        "id": id,
+                        "frame": root.frame.get(),
+                        "presentationHeld": window.presentation_held(),
+                        "layoutSettlements": bench.layout_settlements,
+                    }));
+                }
+            }
             bench::What::Query { selector, index } => root.update(cx, |root, _| {
                 let query = json!({ "req": id, "selector": selector, "index": index });
                 root.bridge.event(HTML, "benchQuery", query);

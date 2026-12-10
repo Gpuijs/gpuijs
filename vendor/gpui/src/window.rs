@@ -1082,9 +1082,7 @@ impl Window {
                     request_frame_options.require_presentation || needs_present.get();
 
                 let held = handle
-                    .update(&mut cx, |_, window, _| {
-                        window.hold_present_until.get().is_some_and(|t| Instant::now() < t)
-                    })
+                    .update(&mut cx, |_, window, _| window.presentation_held())
                     .unwrap_or(false);
                 if held {
                     // Shown once the hold ends: the frame stays dirty or unpresented.
@@ -1465,6 +1463,11 @@ impl Window {
     /// change, which a browser never paints.
     pub fn hold_present(&self, until: Option<Instant>) {
         self.hold_present_until.set(until);
+    }
+
+    /// Whether the display link is waiting for a synchronous layout turn to finish.
+    pub fn presentation_held(&self) -> bool {
+        self.hold_present_until.get().is_some_and(|until| Instant::now() < until)
     }
 
     /// gpuijs patch: called while drawing, when what this draw laid out turns out to be stale (an

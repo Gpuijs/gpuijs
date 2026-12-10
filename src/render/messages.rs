@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::json;
 
@@ -39,7 +39,7 @@ impl Root {
                 }
                 self.register_fonts(cx, self.env);
             }
-            Msg::Sync { .. } | Msg::Inspect { .. } => unreachable!("handled before it reaches the root"),
+            Msg::Sync { .. } | Msg::Inspect { .. } | Msg::LayoutSettled => unreachable!("handled before it reaches the root"),
             Msg::Supports { .. } => unreachable!("handled on the input thread"),
             Msg::Settled => self.bridge.settled(),
             // Before the `Settled` behind it in the pipe, so the undo lands before that
@@ -131,24 +131,6 @@ impl Root {
                 if let Some(bench) = &mut self.bench {
                     bench.last_commit = Some(Instant::now());
                 }
-                // A commit after an overlay's size was reported is JS's answer to it.
-                let measured = self.measured.borrow();
-                for (id, (first, ready)) in self.reveal.borrow_mut().iter_mut() {
-                    if !*ready && measured.contains_key(id) {
-                        *ready = true;
-                        if first.elapsed() >= Duration::from_millis(100) {
-                            continue; // Already shown by the timeout; its animation is underway.
-                        }
-                        // Its enter animation plays from now, when it's actually seen.
-                        let mut clocks = self.animation_clocks.borrow_mut();
-                        let mut stack = vec![*id];
-                        while let Some(n) = stack.pop() {
-                            clocks.remove(&n);
-                            stack.extend(self.tree.get(n).children.iter().copied());
-                        }
-                    }
-                }
-                drop(measured);
                 let mut cull = self.cull.borrow_mut();
                 // What a commit changes must be laid out again before it can be culled.
                 let mut touched = IdSet::default();

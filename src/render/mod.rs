@@ -157,10 +157,6 @@ pub struct Root {
     animation_clocks: RefCell<IdMap<(String, Instant, bool)>>,
     /// The transition start instants whose `transitionend` already went to JS.
     transition_reported: RefCell<IdMap<Instant>>,
-    /// Newly shown overlays JS positions from their size (floating-ui popovers): kept invisible
-    /// until that size reached JS and JS answered, as a browser lays out before it paints.
-    /// Value: when first built, and whether it may show.
-    reveal: RefCell<IdMap<(Instant, bool)>>,
     /// Fixed boxes with fixed ones inside, as of the last build (see `fixed_layers`).
     fixed_wrappers: RefCell<IdSet>,
     /// Bounds last reported to JS per measured node.
@@ -391,6 +387,15 @@ impl Root {
                     });
                     continue;
                 }
+                if matches!(msg, Msg::LayoutSettled) {
+                    let _ = cx.update_window(window, |_, window, _| window.hold_present(None));
+                    let _ = this.update(cx, |root, _| {
+                        if let Some(bench) = &mut root.bench {
+                            bench.layout_settlements += 1;
+                        }
+                    });
+                    continue;
+                }
                 let alive = this.update(cx, |root, cx| {
                     // Between frames: `*` keeps it out of the next frame's total.
                     gpui::profile::time("apply*", || root.handle(msg, cx));
@@ -443,6 +448,7 @@ impl Root {
                 injected: HashMap::new(),
                 handled: Vec::new(),
                 last_commit: None,
+                layout_settlements: 0,
                 draws: Default::default(),
             }
         });
@@ -556,7 +562,6 @@ impl Root {
             resized_containers: Rc::default(),
             animation_clocks: RefCell::default(),
             transition_reported: RefCell::default(),
-            reveal: RefCell::default(),
             fixed_wrappers: RefCell::default(),
             open_select: None,
             reported: Rc::default(),

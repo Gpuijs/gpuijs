@@ -53,6 +53,8 @@ pub enum Msg {
         #[serde(default)]
         stack: bool,
     },
+    /// JS has finished the turn that forced layout and sent any resulting writes.
+    LayoutSettled,
     Inspect { request: Inspection },
     /// CSS syntax checks don't use window state and can run before the first window opens.
     Supports { query: String, value: Option<String> },

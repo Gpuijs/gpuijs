@@ -8,6 +8,8 @@ To run the same fixture interactively, use `target/debug/gpuijs tests/fixtures/c
 
 The automated fixture can inject native input through the bench socket. Send an `input` command with `"acknowledge": true` to get a reply after dispatch, then assert the resulting UI state inside the probe. Use `Bench.connect(path, window.id)` to target a specific window. The first window listens at `path`, and each later window appends `.<id>`.
 
+The bench `renderstate` command returns the window's layout frame, whether presentation is held, and how many JavaScript turns explicitly released a hold. Reading it leaves the current frame intact, so it can verify presentation after a geometry query.
+
 For JavaScript-only changes, rebuild the bundle with `cd js && bun run build:embedded`, then run `bun tools/run-compatibility.ts --runtime js/embedded-runtime.js` from the repository root. This loads the new bundle in the existing native host.
 
 The frame capture tools below support comparisons against a real browser at the pixel and geometry level.

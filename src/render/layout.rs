@@ -115,10 +115,12 @@ impl Root {
         let Ok((before, reuse)) = this.update(cx, |root, cx| {
             // Point queries read the rendered hitboxes after drawing has finished. A rect-only
             // request can still be answered by the final layout probe during the draw.
-            root.sync_pending = hit_at.is_none().then_some(request);
             let reuse = root.can_reuse_layout(window);
+            root.sync_pending = (!reuse && hit_at.is_none()).then_some(request);
             if reuse {
-                root.answer_sync();
+                if hit_at.is_none() {
+                    root.write_sync(None, None, false);
+                }
             } else {
                 cx.notify();
             }
@@ -127,10 +129,12 @@ impl Root {
             return;
         };
         if !reuse {
-            // JS is blocked on geometry. Draw now and hold presentation long enough for
-            // its follow-up writes (Radix Select positions its list from this layout).
             window.draw_settled(cx).clear();
-            window.hold_present(Some(Instant::now() + Duration::from_millis(100)));
+            if hit_at.is_none() {
+                // A measurement may be followed by writes that position an overlay. JS releases
+                // the hold at the end of its turn. The deadline also supports older runtimes.
+                window.hold_present(Some(Instant::now() + Duration::from_millis(100)));
+            }
             let _ = this.update(cx, |root, cx| {
                 if root.sync_pending == Some(request) {
                     // Hidden windows may not reach the final probe. The timer belongs to
@@ -163,10 +167,10 @@ impl Root {
                                 .filter(|id| seen.insert(*id)),
                         );
                     }
-                    root.write_sync(hits.first().copied(), Some(&hits));
+                    root.write_sync(hits.first().copied(), Some(&hits), false);
                 } else {
                     let hit = inside.then(|| window.hitbox_tag_at(position).map(owner).unwrap_or(HTML));
-                    root.write_sync(hit, None);
+                    root.write_sync(hit, None, false);
                 }
             });
         }
@@ -184,14 +188,17 @@ impl Root {
         if self.sync_pending.take().is_none() {
             return;
         }
-        self.write_sync(None, None);
+        self.write_sync(None, None, true);
     }
 
-    fn write_sync(&self, hit: Option<u64>, hits: Option<&[u64]>) {
+    fn write_sync(&self, hit: Option<u64>, hits: Option<&[u64]>, deferred_present: bool) {
         let mut reply = json!({ "hit": hit });
         reply["rects"] = self.rects.borrow_mut().take_pending();
         if let Some(hits) = hits {
             reply["hits"] = json!(hits);
+        }
+        if deferred_present {
+            reply["deferredPresent"] = json!(true);
         }
         if let Err(e) = writeln!(self.sync_pipe.borrow_mut(), "{reply}") {
             eprintln!("[gpuijs] failed to answer a layout sync: {e}");

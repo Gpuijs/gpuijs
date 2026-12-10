@@ -1,5 +1,4 @@
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, DefiniteLength, Div, ImageSource, InteractiveElement, IntoElement, Length,
@@ -274,17 +273,6 @@ impl Root {
         // shortcut: a body taller than the window still places them against its own height.
         if id == BODY && c.base.position.is_none() && el.style().min_size.height.is_none() {
             el.style().min_size.height = Some(gpui::relative(1.).into());
-        }
-        if c.fixed {
-            let mut reveal = self.reveal.borrow_mut();
-            // Timed from when the box first shows: one measured later (a field read inside an open
-            // modal) has been seen already, and hiding it would also drop its pointer listeners.
-            let (first, ready) = *reveal.entry(id).or_insert((Instant::now(), false));
-            // shortcut: 100 ms cap in case JS never answers (its position didn't change).
-            if props.measure && !ready && first.elapsed() < Duration::from_millis(100) {
-                el.style().visibility = Some(gpui::Visibility::Hidden);
-                self.animating.set(true);
-            }
         }
         if let Some(a) = c.active.as_deref().cloned().map(visible_shadows)
             && !no_pointer

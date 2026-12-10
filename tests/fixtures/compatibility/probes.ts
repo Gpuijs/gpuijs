@@ -1,5 +1,8 @@
 import { equal, requireMethod, untilFrame, type Probe } from "./diagnostics.ts";
 import { Bench } from "../../../tools/capture-frame.ts";
+import { decodePng } from "../../../tools/png.ts";
+import { unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 export interface Fixtures {
   idTarget: HTMLElement;
@@ -546,6 +549,74 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
       equal(document.elementFromPoint(1, innerHeight) === null, true);
     } },
+    { name: "Layout · Newly measured fixed panels receive the first native hover", async run(signal) {
+      const bench = socket ? await Bench.connect(socket) : undefined;
+      const png = socket === undefined ? undefined : join(dirname(socket), "compat-fixed-hover.png");
+      const sheet = document.createElement("style");
+      sheet.textContent = "#compat-fixed-hover { background: #2354b8; } #compat-fixed-hover:hover { background: #118a5d; }";
+      const panel = document.createElement("div");
+      panel.id = "compat-fixed-hover";
+      panel.style.cssText = "position:fixed;left:26px;top:84px;width:160px;height:48px;z-index:30";
+      let entered = false;
+      panel.addEventListener("mouseenter", () => { entered = true; });
+      const move = async (x: number, y: number) => {
+        const reply = await bench!.cmd({ cmd: "input", acknowledge: true, input: { kind: "move", x, y } }, 500);
+        if (reply.injected !== true) throw new Error(String(reply.error ?? "Native pointer move was not injected"));
+      };
+      try {
+        if (bench) await move(2, 2);
+        document.head.append(sheet);
+        document.body.append(panel);
+        const box = panel.getBoundingClientRect();
+        const x = box.left + 12;
+        const y = box.top + 12;
+        equal(document.elementFromPoint(x, y) === panel, true);
+        if (bench && png) {
+          const pixel = async () => {
+            const reply = await bench.cmd({ cmd: "screenshot", path: png }, 700);
+            if (!reply.screenshot) throw new Error(String(reply.error ?? "GPUiJS frame capture failed"));
+            const frame = decodePng(new Uint8Array(await Bun.file(png).arrayBuffer()));
+            const scale = devicePixelRatio;
+            const offset = (Math.floor(y * scale) * frame.width + Math.floor(x * scale)) * 4;
+            return Array.from(frame.data.subarray(offset, offset + 4));
+          };
+          await move(x, y);
+          while (!entered) await untilFrame(signal);
+          equal(await pixel(), [17, 138, 93, 255]);
+          await move(2, 2);
+          equal(await pixel(), [35, 84, 184, 255]);
+        }
+        panel.style.visibility = "hidden";
+        equal(document.elementFromPoint(x, y) === panel, false);
+      } finally {
+        bench?.close();
+        if (png) await unlink(png).catch(() => {});
+        panel.remove();
+        sheet.remove();
+      }
+    } },
+    ...(socket ? [{ name: "Layout · A measured frame presents when its JS turn ends", async run() {
+      const bench = await Bench.connect(socket);
+      const panel = document.createElement("div");
+      panel.style.cssText = "position:fixed;left:20px;top:80px;width:90px;height:24px";
+      try {
+        const before = await bench.cmd({ cmd: "renderstate" }, 500);
+        document.body.append(panel);
+        equal(panel.getBoundingClientRect().left, 20);
+        await Promise.resolve();
+        panel.style.left = "45px";
+        equal(panel.getBoundingClientRect().left, 45);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        equal(document.elementFromPoint(50, 85) === panel, true);
+        const after = await bench.cmd({ cmd: "renderstate" }, 500);
+        equal(after.presentationHeld, false);
+        equal(Number(after.frame) > Number(before.frame), true);
+        equal(Number(after.layoutSettlements) > Number(before.layoutSettlements), true);
+      } finally {
+        bench.close();
+        panel.remove();
+      }
+    } }] : []),
     { name: "Layout · Native hit stack includes overlapping elements", run() {
       requireMethod(document, "elementsFromPoint", "Document.elementsFromPoint");
       const stack = document.createElement("div");
@@ -710,9 +781,6 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       try {
         const box = scroller.getBoundingClientRect();
         const { x, y } = { x: box.left + 12, y: box.top + 12 };
-        for (let attempt = 0; attempt < 3 && !scroller.contains(document.elementFromPoint(x, y)); attempt++) {
-          await untilFrame(signal);
-        }
         equal(scroller.contains(document.elementFromPoint(x, y)), true);
         scroller.scrollTo({ top: 590, behavior: "smooth" });
         while (scroller.scrollTop === 0) await untilFrame(signal);
