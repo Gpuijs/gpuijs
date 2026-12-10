@@ -80,6 +80,10 @@ impl Bridge {
         Bridge(self.0.clone(), Rc::default(), window)
     }
 
+    pub(super) fn window_id(&self) -> u64 {
+        self.2
+    }
+
     /// JS was sent input it hasn't reported done with (`Msg::Settled`).
     pub(super) fn unsettled(&self) -> bool {
         self.1.get()

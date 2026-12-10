@@ -1,6 +1,9 @@
 import type { AppFrame } from "../protocol/messages.ts";
 
-export function createRendererFrames(send: (frame: AppFrame) => void) {
+export function createRendererFrames(
+  send: (frame: AppFrame) => void,
+  dispatchSelectionChange = () => { globalThis.document?.dispatchEvent?.(new Event("selectionchange")); },
+) {
   // `requestAnimationFrame`: every callback asked for runs as the display's next frame begins (the
   // host says when), with one timestamp, as in a browser; what they change is drawn in the frame
   // after. Timed by JS alone, they drifted against the display and an
@@ -49,7 +52,7 @@ export function createRendererFrames(send: (frame: AppFrame) => void) {
   function notifySelection() {
     selectionNotice ??= setTimeout(() => {
       selectionNotice = null;
-      globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
+      dispatchSelectionChange();
     }, 0);
   }
   function setHidden(next: boolean) {
@@ -76,6 +79,8 @@ export function createRendererFrames(send: (frame: AppFrame) => void) {
     },
     close() {
       frameCallbacks.clear();
+      if (selectionNotice !== null) clearTimeout(selectionNotice);
+      selectionNotice = null;
     },
   };
 }

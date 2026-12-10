@@ -17253,7 +17253,6 @@ function makeResizeObserver({ emitProps, flush, isLive }) {
 }
 
 // src/dom/editing.ts
-var dom;
 var currentRangeRoot;
 function setRangeRoot(resolve) {
   currentRangeRoot = resolve;
@@ -17263,7 +17262,11 @@ var kidsOf = (n) => n?.kids ?? [];
 var nodeLength = (n) => isText(n) ? n.text.length : kidsOf(n).length;
 var indexOf = (n) => kidsOf(n.parent).indexOf(n);
 var domError = (message, name) => new DOMException(message, name);
-var operationsFor = (node) => node?.dom ?? dom;
+function operationsFor(node) {
+  if (!node?.dom)
+    throw domError("the range has no associated document", "InvalidStateError");
+  return node.dom;
+}
 function isInclusiveAncestor(a, n) {
   for (;n; n = n.parent)
     if (n === a)
@@ -17387,13 +17390,19 @@ function afterRemoval(start, offset, end) {
     ref = ref.parent;
   return [ref.parent, indexOf(ref) + 1];
 }
+var selectionOwners = new WeakMap;
+function rangeChanged(range) {
+  selectionOwners.get(range)?.forEach((owner) => owner.touched(range));
+}
 
 class Range {
+  #root;
   static START_TO_START = 0;
   static START_TO_END = 1;
   static END_TO_END = 2;
   static END_TO_START = 3;
-  constructor(root = currentRangeRoot?.() ?? dom?.root() ?? null) {
+  constructor(root = currentRangeRoot?.() ?? null) {
+    this.#root = root;
     this.startContainer = this.endContainer = root;
     this.startOffset = this.endOffset = 0;
   }
@@ -17413,7 +17422,7 @@ class Range {
       this.endContainer = node;
       this.endOffset = offset;
     }
-    selection.touched(this);
+    rangeChanged(this);
   }
   setEnd(node, offset) {
     offset >>>= 0;
@@ -17425,7 +17434,7 @@ class Range {
       this.startContainer = node;
       this.startOffset = offset;
     }
-    selection.touched(this);
+    rangeChanged(this);
   }
   setStartBefore(n) {
     this.setStart(n.parent, indexOf(n));
@@ -17444,7 +17453,7 @@ class Range {
       [this.endContainer, this.endOffset] = [this.startContainer, this.startOffset];
     else
       [this.startContainer, this.startOffset] = [this.endContainer, this.endOffset];
-    selection.touched(this);
+    rangeChanged(this);
   }
   selectNode(n) {
     const i = indexOf(n);
@@ -17456,7 +17465,7 @@ class Range {
     this.setEnd(n, nodeLength(n));
   }
   cloneRange() {
-    const r = new Range;
+    const r = new Range(this.#root);
     Object.assign(r, { startContainer: this.startContainer, startOffset: this.startOffset, endContainer: this.endContainer, endOffset: this.endOffset });
     return r;
   }
@@ -17538,7 +17547,7 @@ class Range {
   copyContents(extract) {
     const { startContainer: start, startOffset, endContainer: end, endOffset } = this;
     const top = this.commonAncestorContainer;
-    const operations = operationsFor(top);
+    const operations = operationsFor(top ?? this.#root);
     const frag = operations.createFragment();
     if (this.collapsed)
       return frag;
@@ -17656,7 +17665,7 @@ class Range {
     return Object.assign(rects, { item: (index) => rects[index >>> 0] ?? null });
   }
   createContextualFragment(markup) {
-    const t = (this.startContainer?.ownerDocument ?? globalThis.document).createElement("template");
+    const t = operationsFor(this.startContainer ?? this.#root).createElement("template");
     t.innerHTML = markup;
     return t.content;
   }
@@ -17674,6 +17683,15 @@ class StaticRange {
 class Selection {
   #range = null;
   #backward = false;
+  #root;
+  #changed;
+  constructor(root, changed) {
+    this.#root = root;
+    this.#changed = changed;
+  }
+  #owns(node) {
+    return node !== null && (!this.#root || isInclusiveAncestor(this.#root(), node));
+  }
   #anchor() {
     const r = this.#range;
     if (!r)
@@ -17716,7 +17734,7 @@ class Selection {
     return this.#range;
   }
   addRange(r) {
-    if (this.#range)
+    if (this.#range || !this.#owns(r.startContainer) || !this.#owns(r.endContainer))
       return;
     this.#set(r, false);
   }
@@ -17734,7 +17752,9 @@ class Selection {
   collapse(node, offset = 0) {
     if (!node)
       return this.removeAllRanges();
-    const r = new Range;
+    if (!this.#owns(node))
+      return;
+    const r = new Range(node);
     r.setStart(node, offset);
     r.setEnd(node, offset);
     this.#set(r, false);
@@ -17757,7 +17777,9 @@ class Selection {
     this.setBaseAndExtent(an, ao, node, offset);
   }
   setBaseAndExtent(an, ao, fn, fo) {
-    const r = new Range;
+    if (!this.#owns(an) || !this.#owns(fn))
+      return;
+    const r = new Range(an);
     const backward = comparePoints(fn, fo, an, ao) < 0;
     r.setStart(backward ? fn : an, backward ? fo : ao);
     r.setEnd(backward ? an : fn, backward ? ao : fo);
@@ -17795,29 +17817,31 @@ class Selection {
     return this.#range?.toString() ?? "";
   }
   #set(r, backward) {
+    if (this.#range)
+      selectionOwners.get(this.#range)?.delete(this);
     this.#range = r;
     this.#backward = backward;
-    changed();
+    if (r) {
+      let owners = selectionOwners.get(r);
+      if (!owners)
+        selectionOwners.set(r, owners = new Set);
+      owners.add(this);
+    }
+    this.#changed?.();
   }
   touched(r) {
-    if (r === this.#range)
-      changed();
+    if (r !== this.#range)
+      return;
+    if (!this.#owns(r.startContainer) || !this.#owns(r.endContainer))
+      this.#set(null, false);
+    else
+      this.#changed?.();
   }
   get live() {
     return this.#range;
   }
 }
-var selection = new Selection;
-var selectionNotice = null;
-function changed() {
-  mirrorDirty = true;
-  dom?.later();
-  selectionNotice ??= setTimeout(() => {
-    selectionNotice = null;
-    globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
-  });
-}
-function adjust(fix) {
+function adjust(selection, fix) {
   const r = selection.live;
   if (!r)
     return;
@@ -17827,9 +17851,9 @@ function adjust(fix) {
   if (e)
     [r.endContainer, r.endOffset] = e;
   if (s || e)
-    changed();
+    selection.touched(r);
 }
-function removing(parent, child) {
+function removing(selection, parent, child) {
   if (hasMutationObservers())
     recordMutation("childList", parent, () => ({ removedNodes: [child], previousSibling: child.previousSibling ?? null, nextSibling: child.nextSibling ?? null }));
   const r = selection.live;
@@ -17839,18 +17863,18 @@ function removing(parent, child) {
   if (!touches(r.startContainer, r.startOffset) && !touches(r.endContainer, r.endOffset))
     return;
   const i = indexOf(child);
-  adjust((n, o) => isInclusiveAncestor(child, n) ? [parent, i] : n === parent && o > i ? [n, o - 1] : null);
+  adjust(selection, (n, o) => isInclusiveAncestor(child, n) ? [parent, i] : n === parent && o > i ? [n, o - 1] : null);
 }
-function inserted(parent, child) {
+function inserted(selection, parent, child) {
   if (hasMutationObservers())
     recordMutation("childList", parent, () => ({ addedNodes: [child], previousSibling: child.previousSibling ?? null, nextSibling: child.nextSibling ?? null }));
   const r = selection.live;
   if (!r || r.startContainer !== parent && r.endContainer !== parent)
     return;
   const i = indexOf(child);
-  adjust((n, o) => n === parent && o > i ? [n, o + 1] : null);
+  adjust(selection, (n, o) => n === parent && o > i ? [n, o + 1] : null);
 }
-function textChanged(n, old) {
+function textChanged(selection, n, old) {
   if (hasMutationObservers())
     recordMutation("characterData", n, () => ({ oldValue: old }));
   const r = selection.live;
@@ -17864,7 +17888,7 @@ function textChanged(n, old) {
   while (s < old.length - p && s < now.length - p && old[old.length - 1 - s] === now[now.length - 1 - s])
     s++;
   const [count, added] = [old.length - p - s, now.length - p - s];
-  adjust((node, o) => node !== n ? null : o > p && o <= p + count ? [n, p] : o > p + count ? [n, o + added - count] : null);
+  adjust(selection, (node, o) => node !== n ? null : o > p && o <= p + count ? [n, p] : o > p + count ? [n, o + added - count] : null);
 }
 function attributeChanged(n, name, old) {
   if (hasMutationObservers())
@@ -17978,6 +18002,8 @@ function moved([node, offset], forward, granularity, host) {
   }
   return null;
 }
+
+// src/dom/editing-controller.ts
 var inputEvent = (type, fields) => {
   const { cancelable = false, ranges = [], ...rest } = fields;
   return Object.assign(new Event(type, { bubbles: true, cancelable, composed: true }), {
@@ -17989,143 +18015,6 @@ var inputEvent = (type, fields) => {
   });
 };
 var staticRange = (r) => new StaticRange(r);
-function beforeInput(host, inputType, fields = {}) {
-  const r = selection.live;
-  const e = inputEvent("beforeinput", { inputType, cancelable: !fields.isComposing, ranges: r ? [staticRange(r)] : [], ...fields });
-  dom.propagate(e, host);
-  return !e.defaultPrevented;
-}
-function input(host, inputType, fields = {}) {
-  dom.propagate(inputEvent("input", { inputType, ...fields }), host);
-  dom.fire(host, "input");
-}
-function edit(host, inputType, fields, run) {
-  if (!beforeInput(host, inputType, fields))
-    return;
-  run();
-  input(host, inputType, fields);
-}
-function deleteSelection(host) {
-  const r = selection.live;
-  if (!r || r.collapsed)
-    return;
-  const firstCovered = isText(r.startContainer) ? r.startContainer : kidsOf(r.startContainer)[r.startOffset];
-  const startBlock = firstCovered ? blockOf(firstCovered, host) : blockOf(r.startContainer, host);
-  const endBlock = blockOf(r.endContainer, host);
-  r.deleteContents();
-  const [node, offset] = [r.startContainer, r.startOffset];
-  if (startBlock !== endBlock && isInclusiveAncestor(host, endBlock) && isInclusiveAncestor(host, startBlock))
-    mergeBlocks(startBlock, endBlock);
-  if (startBlock !== host && !isInclusiveAncestor(host, startBlock)) {
-    const clone = shallowClone(startBlock);
-    insertAt(node, offset, clone);
-    dom.insert(clone, dom.createElement("br"), null);
-    selection.collapse(clone, 0);
-    return;
-  }
-  if (!hasContent(startBlock))
-    dom.insert(startBlock, dom.createElement("br"), null);
-  selection.collapse(node?.parent || node === host ? node : startBlock, Math.min(offset, nodeLength(node)));
-}
-function mergeBlocks(into, from) {
-  const last = kidsOf(into).at(-1);
-  if (last?.tag === "br")
-    removeNode(last);
-  for (const k of [...kidsOf(from)])
-    dom.insert(into, k, null);
-  let gone = from;
-  while (gone.parent && kidsOf(gone.parent).length === 1 && !isInclusiveAncestor(gone.parent, into))
-    gone = gone.parent;
-  removeNode(gone);
-}
-function insertText(host, text) {
-  deleteSelection(host);
-  let [node, offset] = [selection.focusNode, selection.focusOffset];
-  if (!node)
-    return;
-  const block = blockOf(node, host);
-  const last = leaves(block).at(-1);
-  const placeholder = text && last?.tag === "br" && !hasText(block) ? last : null;
-  if (!isText(node)) {
-    const kids = kidsOf(node);
-    const [before, after] = [kids[offset - 1], kids[offset]];
-    if (isText(before))
-      [node, offset] = [before, before.text.length];
-    else if (isText(after))
-      [node, offset] = [after, 0];
-    else {
-      const t = dom.createText("");
-      insertAt(node, offset, t);
-      [node, offset] = [t, 0];
-    }
-  }
-  if (!isText(node))
-    return;
-  setData(node, node.text.slice(0, offset) + text + node.text.slice(offset));
-  if (placeholder)
-    removeNode(placeholder);
-  selection.collapse(node, offset + text.length);
-}
-var hasText = (block) => leaves(block).some((n) => isText(n) && n.text.length);
-function insertParagraph(host) {
-  deleteSelection(host);
-  const [node, offset] = [selection.focusNode, selection.focusOffset];
-  const block = blockOf(node, host);
-  if (block === host || plainOnly(host))
-    return insertLineBreak(host);
-  let cur = node;
-  let off = offset;
-  let right = null;
-  if (isText(cur)) {
-    const tail = cur.text.slice(off);
-    setData(cur, cur.text.slice(0, off));
-    right = tail ? dom.createText(tail) : null;
-    [off, cur] = [indexOf(cur) + 1, cur.parent];
-  }
-  while (cur) {
-    const clone = shallowClone(cur);
-    if (right)
-      dom.insert(clone, right, null);
-    for (const k of kidsOf(cur).slice(off))
-      dom.insert(clone, k, null);
-    if (cur === block) {
-      insertAt(block.parent, indexOf(block) + 1, clone);
-      for (const b of [block, clone])
-        if (!hasContent(b))
-          dom.insert(b, dom.createElement("br"), null);
-      const [leaf, at] = leafPoint(clone, 0);
-      return selection.collapse(...domPoint(leaf, at));
-    }
-    [right, off, cur] = [clone, indexOf(cur) + 1, cur.parent];
-  }
-}
-function insertLineBreak(host) {
-  deleteSelection(host);
-  let [node, offset] = [selection.focusNode, selection.focusOffset];
-  if (isText(node)) {
-    if (offset < node.text.length) {
-      const tail = dom.createText(node.text.slice(offset));
-      setData(node, node.text.slice(0, offset));
-      insertAt(node.parent, indexOf(node) + 1, tail);
-    }
-    [node, offset] = [node.parent, indexOf(node) + (offset > 0 ? 1 : 0)];
-  }
-  const br = dom.createElement("br");
-  insertAt(node, offset, br);
-  const block = blockOf(br, host);
-  if (leaves(block).at(-1) === br)
-    dom.insert(br.parent, dom.createElement("br"), kidsOf(br.parent)[indexOf(br) + 1] ?? null);
-  selection.collapse(node, offset + 1);
-}
-function deleteStep(host, forward, granularity) {
-  if (selection.isCollapsed) {
-    const to = moved([selection.focusNode, selection.focusOffset], forward, granularity, host);
-    if (!to)
-      return;
-    selection.extend(...to);
-  }
-  deleteSelection(host);
-}
 var LINE = "lineboundary";
 var DELETIONS = {
   deleteContentBackward: [false, "character"],
@@ -18135,21 +18024,6 @@ var DELETIONS = {
   deleteSoftLineBackward: [false, LINE],
   deleteSoftLineForward: [true, LINE]
 };
-function deletion(host, inputType) {
-  const [forward, granularity] = DELETIONS[inputType];
-  if (!selection.isCollapsed)
-    return edit(host, inputType, {}, () => deleteSelection(host));
-  const to = moved([selection.focusNode, selection.focusOffset], forward, granularity, host);
-  if (!to)
-    return;
-  const r = new Range;
-  const [fn, fo] = [selection.focusNode, selection.focusOffset];
-  if (forward)
-    r.setStart(fn, fo), r.setEnd(...to);
-  else
-    r.setStart(...to), r.setEnd(fn, fo);
-  edit(host, inputType, { ranges: [staticRange(r)] }, () => deleteStep(host, forward, granularity));
-}
 var copied = null;
 async function readClipboard() {
   const data = new DataTransfer;
@@ -18168,114 +18042,277 @@ function writeClipboard(data) {
   clipboard.writeText(text).catch(() => {});
   copied = Object.fromEntries(data.types.map((t) => [t, data.getData(t)]));
 }
-function selectionHtml() {
-  const frag = selection.live?.cloneContents();
-  return kidsOf(frag).map((k) => isText(k) ? k.text.replace(/&/g, "&amp;").replace(/</g, "&lt;") : k.outerHTML ?? "").join("");
-}
-function clipboardEvent(host, type, data) {
-  const e = Object.assign(new Event(type, { bubbles: true, cancelable: true, composed: true }), { clipboardData: data });
-  dom.propagate(e, host);
-  return !e.defaultPrevented;
-}
-function copy(host, cut) {
-  if (selection.isCollapsed)
-    return;
-  const data = new DataTransfer;
-  if (clipboardEvent(host, cut ? "cut" : "copy", data)) {
-    data.setData("text/plain", selection.toString());
-    data.setData("text/html", selectionHtml());
-    writeClipboard(data);
-    if (cut)
-      edit(host, "deleteByCut", {}, () => deleteSelection(host));
-  } else if (data.types.length) {
-    writeClipboard(data);
-  }
-}
-async function paste(host) {
-  const data = await readClipboard();
-  if (!clipboardEvent(host, "paste", data))
-    return;
-  edit(host, "insertFromPaste", { dataTransfer: data }, () => {
-    const lines = data.getData("text/plain").replace(/\r\n?/g, `
-`).split(`
-`);
-    lines.forEach((line, i) => {
-      if (i)
-        insertParagraph(host);
-      if (line)
-        insertText(host, line);
-    });
+function createEditing(dom, notifySelection, offscreen = false) {
+  let closed = false;
+  let mirrorDirty = false;
+  let mirrored = "";
+  const selection = new Selection(dom.root, () => {
+    if (closed || offscreen)
+      return;
+    mirrorDirty = true;
+    dom.later();
+    notifySelection();
   });
-}
-var composing = null;
-function compose(host, text, done) {
-  if (!composing) {
-    if (done)
-      return edit(host, "insertText", { data: text }, () => insertText(host, text));
-    dom.propagate(Object.assign(new Event("compositionstart", { bubbles: true }), { data: selection.toString() }), host);
-    insertText(host, "");
-    composing = { node: selection.focusNode, start: selection.focusOffset, length: 0 };
+  function beforeInput(host, inputType, fields = {}) {
+    const r = selection.live;
+    const e = inputEvent("beforeinput", { inputType, cancelable: !fields.isComposing, ranges: r ? [staticRange(r)] : [], ...fields });
+    dom.propagate(e, host);
+    return !e.defaultPrevented;
   }
-  const { node, start, length } = composing;
-  const fields = { data: text, isComposing: !done };
-  beforeInput(host, "insertCompositionText", { ...fields, isComposing: true });
-  if (isText(node)) {
-    setData(node, node.text.slice(0, start) + text + node.text.slice(start + length));
-    selection.collapse(node, start + text.length);
+  function input(host, inputType, fields = {}) {
+    dom.propagate(inputEvent("input", { inputType, ...fields }), host);
+    dom.fire(host, "input");
   }
-  composing.length = text.length;
-  if (!done)
-    dom.propagate(Object.assign(new Event("compositionupdate", { bubbles: true }), { data: text }), host);
-  input(host, "insertCompositionText", fields);
-  if (done) {
-    composing = null;
-    dom.propagate(Object.assign(new Event("compositionend", { bubbles: true }), { data: text }), host);
+  function edit(host, inputType, fields, run) {
+    if (!beforeInput(host, inputType, fields))
+      return;
+    run();
+    input(host, inputType, fields);
   }
-}
-var mirrorDirty = true;
-var mirrored = "";
-function mirror() {
-  const focused = dom.focused();
-  const host = focused && isContentEditable(focused) ? editingHost(focused) : null;
-  const r = selection.live;
-  const ranges = [];
-  const msg = { t: "selection", host: host?.hid ?? null, caret: null, ranges };
-  const focus = selection.focusNode;
-  if (host && r && focus && isInclusiveAncestor(host, r.startContainer) && isInclusiveAncestor(host, r.endContainer)) {
-    const [leaf, at] = leafPoint(focus, selection.focusOffset);
-    if (leaf.hid != null)
-      msg.caret = [leaf.hid, at];
-    if (!r.collapsed) {
-      for (const [n, a, b] of textPieces(r))
-        if (b > a && n.hid != null)
-          ranges.push([n.hid, a, b]);
+  function deleteSelection(host) {
+    const r = selection.live;
+    if (!r || r.collapsed)
+      return;
+    const firstCovered = isText(r.startContainer) ? r.startContainer : kidsOf(r.startContainer)[r.startOffset];
+    const startBlock = firstCovered ? blockOf(firstCovered, host) : blockOf(r.startContainer, host);
+    const endBlock = blockOf(r.endContainer, host);
+    r.deleteContents();
+    const [node, offset] = [r.startContainer, r.startOffset];
+    if (startBlock !== endBlock && isInclusiveAncestor(host, endBlock) && isInclusiveAncestor(host, startBlock))
+      mergeBlocks(startBlock, endBlock);
+    if (startBlock !== host && !isInclusiveAncestor(host, startBlock)) {
+      const clone = shallowClone(startBlock);
+      insertAt(node, offset, clone);
+      dom.insert(clone, dom.createElement("br"), null);
+      selection.collapse(clone, 0);
+      return;
+    }
+    if (!hasContent(startBlock))
+      dom.insert(startBlock, dom.createElement("br"), null);
+    selection.collapse(node?.parent || node === host ? node : startBlock, Math.min(offset, nodeLength(node)));
+  }
+  function mergeBlocks(into, from) {
+    const last = kidsOf(into).at(-1);
+    if (last?.tag === "br")
+      removeNode(last);
+    for (const k of [...kidsOf(from)])
+      dom.insert(into, k, null);
+    let gone = from;
+    while (gone.parent && kidsOf(gone.parent).length === 1 && !isInclusiveAncestor(gone.parent, into))
+      gone = gone.parent;
+    removeNode(gone);
+  }
+  function insertText(host, text) {
+    deleteSelection(host);
+    let [node, offset] = [selection.focusNode, selection.focusOffset];
+    if (!node)
+      return;
+    const block = blockOf(node, host);
+    const last = leaves(block).at(-1);
+    const placeholder = text && last?.tag === "br" && !hasText(block) ? last : null;
+    if (!isText(node)) {
+      const kids = kidsOf(node);
+      const [before, after] = [kids[offset - 1], kids[offset]];
+      if (isText(before))
+        [node, offset] = [before, before.text.length];
+      else if (isText(after))
+        [node, offset] = [after, 0];
+      else {
+        const t = dom.createText("");
+        insertAt(node, offset, t);
+        [node, offset] = [t, 0];
+      }
+    }
+    if (!isText(node))
+      return;
+    setData(node, node.text.slice(0, offset) + text + node.text.slice(offset));
+    if (placeholder)
+      removeNode(placeholder);
+    selection.collapse(node, offset + text.length);
+  }
+  const hasText = (block) => leaves(block).some((n) => isText(n) && n.text.length);
+  function insertParagraph(host) {
+    deleteSelection(host);
+    const [node, offset] = [selection.focusNode, selection.focusOffset];
+    const block = blockOf(node, host);
+    if (block === host || plainOnly(host))
+      return insertLineBreak(host);
+    let cur = node;
+    let off = offset;
+    let right = null;
+    if (isText(cur)) {
+      const tail = cur.text.slice(off);
+      setData(cur, cur.text.slice(0, off));
+      right = tail ? dom.createText(tail) : null;
+      [off, cur] = [indexOf(cur) + 1, cur.parent];
+    }
+    while (cur) {
+      const clone = shallowClone(cur);
+      if (right)
+        dom.insert(clone, right, null);
+      for (const k of kidsOf(cur).slice(off))
+        dom.insert(clone, k, null);
+      if (cur === block) {
+        insertAt(block.parent, indexOf(block) + 1, clone);
+        for (const b of [block, clone])
+          if (!hasContent(b))
+            dom.insert(b, dom.createElement("br"), null);
+        const [leaf, at] = leafPoint(clone, 0);
+        return selection.collapse(...domPoint(leaf, at));
+      }
+      [right, off, cur] = [clone, indexOf(cur) + 1, cur.parent];
     }
   }
-  return msg;
-}
-function selectAround(host, node, offset, detail) {
-  if (detail >= 3) {
-    const block = blockOf(node, host);
-    return selection.setBaseAndExtent(block, 0, block, nodeLength(block));
+  function insertLineBreak(host) {
+    deleteSelection(host);
+    let [node, offset] = [selection.focusNode, selection.focusOffset];
+    if (isText(node)) {
+      if (offset < node.text.length) {
+        const tail = dom.createText(node.text.slice(offset));
+        setData(node, node.text.slice(0, offset));
+        insertAt(node.parent, indexOf(node) + 1, tail);
+      }
+      [node, offset] = [node.parent, indexOf(node) + (offset > 0 ? 1 : 0)];
+    }
+    const br = dom.createElement("br");
+    insertAt(node, offset, br);
+    const block = blockOf(br, host);
+    if (leaves(block).at(-1) === br)
+      dom.insert(br.parent, dom.createElement("br"), kidsOf(br.parent)[indexOf(br) + 1] ?? null);
+    selection.collapse(node, offset + 1);
   }
-  if (!isText(node))
-    return selection.collapse(node, offset);
-  const word = [...segmenter("word").segment(node.text)].find((s) => s.index <= offset && offset <= s.index + s.segment.length && (s.isWordLike || s.index + s.segment.length > offset));
-  if (!word)
-    return selection.collapse(node, offset);
-  selection.setBaseAndExtent(node, word.index, node, word.index + word.segment.length);
-}
-function createEditing(primitives, offscreen = false) {
-  if (!offscreen)
-    dom = primitives;
+  function deleteStep(host, forward, granularity) {
+    if (selection.isCollapsed) {
+      const to = moved([selection.focusNode, selection.focusOffset], forward, granularity, host);
+      if (!to)
+        return;
+      selection.extend(...to);
+    }
+    deleteSelection(host);
+  }
+  function deletion(host, inputType) {
+    const [forward, granularity] = DELETIONS[inputType];
+    if (!selection.isCollapsed)
+      return edit(host, inputType, {}, () => deleteSelection(host));
+    const to = moved([selection.focusNode, selection.focusOffset], forward, granularity, host);
+    if (!to)
+      return;
+    const r = new Range;
+    const [fn, fo] = [selection.focusNode, selection.focusOffset];
+    if (forward)
+      r.setStart(fn, fo), r.setEnd(...to);
+    else
+      r.setStart(...to), r.setEnd(fn, fo);
+    edit(host, inputType, { ranges: [staticRange(r)] }, () => deleteStep(host, forward, granularity));
+  }
+  function selectionHtml() {
+    const frag = selection.live?.cloneContents();
+    return kidsOf(frag).map((k) => isText(k) ? k.text.replace(/&/g, "&amp;").replace(/</g, "&lt;") : k.outerHTML ?? "").join("");
+  }
+  function clipboardEvent(host, type, data) {
+    const e = Object.assign(new Event(type, { bubbles: true, cancelable: true, composed: true }), { clipboardData: data });
+    dom.propagate(e, host);
+    return !e.defaultPrevented;
+  }
+  function copy(host, cut) {
+    if (selection.isCollapsed)
+      return;
+    const data = new DataTransfer;
+    if (clipboardEvent(host, cut ? "cut" : "copy", data)) {
+      data.setData("text/plain", selection.toString());
+      data.setData("text/html", selectionHtml());
+      writeClipboard(data);
+      if (cut)
+        edit(host, "deleteByCut", {}, () => deleteSelection(host));
+    } else if (data.types.length) {
+      writeClipboard(data);
+    }
+  }
+  async function paste(host) {
+    const data = await readClipboard();
+    if (closed || editingHost(dom.focused()) !== host || !clipboardEvent(host, "paste", data))
+      return;
+    edit(host, "insertFromPaste", { dataTransfer: data }, () => {
+      const lines = data.getData("text/plain").replace(/\r\n?/g, `
+`).split(`
+`);
+      lines.forEach((line, i) => {
+        if (i)
+          insertParagraph(host);
+        if (line)
+          insertText(host, line);
+      });
+    });
+  }
+  let composing = null;
+  function compose(host, text, done) {
+    if (!composing) {
+      if (done)
+        return edit(host, "insertText", { data: text }, () => insertText(host, text));
+      dom.propagate(Object.assign(new Event("compositionstart", { bubbles: true }), { data: selection.toString() }), host);
+      insertText(host, "");
+      composing = { host, node: selection.focusNode, start: selection.focusOffset, length: 0 };
+    }
+    const { node, start, length } = composing;
+    const fields = { data: text, isComposing: !done };
+    beforeInput(host, "insertCompositionText", { ...fields, isComposing: true });
+    if (isText(node)) {
+      setData(node, node.text.slice(0, start) + text + node.text.slice(start + length));
+      selection.collapse(node, start + text.length);
+    }
+    composing.length = text.length;
+    if (!done)
+      dom.propagate(Object.assign(new Event("compositionupdate", { bubbles: true }), { data: text }), host);
+    input(host, "insertCompositionText", fields);
+    if (done) {
+      composing = null;
+      dom.propagate(Object.assign(new Event("compositionend", { bubbles: true }), { data: text }), host);
+    }
+  }
+  function mirror() {
+    const focused = dom.focused();
+    const host = focused && isContentEditable(focused) ? editingHost(focused) : null;
+    const r = selection.live;
+    const ranges = [];
+    const msg = { t: "selection", host: host?.hid ?? null, caret: null, ranges };
+    const focus = selection.focusNode;
+    if (host && r && focus && isInclusiveAncestor(host, r.startContainer) && isInclusiveAncestor(host, r.endContainer)) {
+      const [leaf, at] = leafPoint(focus, selection.focusOffset);
+      if (leaf.hid != null)
+        msg.caret = [leaf.hid, at];
+      if (!r.collapsed) {
+        for (const [n, a, b] of textPieces(r))
+          if (b > a && n.hid != null)
+            ranges.push([n.hid, a, b]);
+      }
+    }
+    return msg;
+  }
+  function selectAround(host, node, offset, detail) {
+    if (detail >= 3) {
+      const block = blockOf(node, host);
+      return selection.setBaseAndExtent(block, 0, block, nodeLength(block));
+    }
+    if (!isText(node))
+      return selection.collapse(node, offset);
+    const word = [...segmenter("word").segment(node.text)].find((s) => s.index <= offset && offset <= s.index + s.segment.length && (s.isWordLike || s.index + s.segment.length > offset));
+    if (!word)
+      return selection.collapse(node, offset);
+    selection.setBaseAndExtent(node, word.index, node, word.index + word.segment.length);
+  }
   return {
     selection,
-    removing,
-    inserted,
-    textChanged,
+    removing: (parent, child) => removing(selection, parent, child),
+    inserted: (parent, child) => inserted(selection, parent, child),
+    textChanged: (node, old) => textChanged(selection, node, old),
     attributeChanged,
+    close() {
+      closed = true;
+      composing = null;
+      selection.removeAllRanges();
+    },
     sync() {
-      if (offscreen || !mirrorDirty)
+      if (closed || offscreen || !mirrorDirty)
         return;
       mirrorDirty = false;
       const msg = mirror();
@@ -18286,10 +18323,12 @@ function createEditing(primitives, offscreen = false) {
       }
     },
     focusChanged(node) {
-      if (offscreen)
+      if (closed || offscreen)
         return;
       mirrorDirty = true;
-      const host = node && isContentEditable(node) ? editingHost(node) : null;
+      const host = editingHost(node);
+      if (composing && composing.host !== host)
+        composing = null;
       const r = selection.live;
       if (host && !(r && isInclusiveAncestor(host, r.startContainer))) {
         const [leaf, at] = leafPoint(host, 0);
@@ -18297,7 +18336,7 @@ function createEditing(primitives, offscreen = false) {
       }
     },
     hostEvent(target, msg) {
-      if (offscreen)
+      if (closed || offscreen)
         return;
       const host = editingHost(target) ?? target;
       if (msg.type === "caret") {
@@ -18330,7 +18369,7 @@ function createEditing(primitives, offscreen = false) {
       edit(host, "insertText", { data: msg.text }, () => insertText(host, msg.text));
     },
     keydown(msg) {
-      if (offscreen)
+      if (closed || offscreen)
         return false;
       const host = editingHost(dom.focused());
       if (!host || composing)
@@ -20478,17 +20517,37 @@ function trackStops(event) {
   });
 }
 var setEventPhase = (event, currentTarget, eventPhase) => Object.defineProperties(event, { currentTarget: { value: currentTarget, configurable: true }, eventPhase: { value: eventPhase, configurable: true } });
-function phased(obj, base = obj) {
-  const bubble = { add: base.addEventListener.bind(base), remove: base.removeEventListener.bind(base), fire: base.dispatchEvent.bind(base) };
-  const capture = new EventTarget;
+function phased(obj, base = obj, scope) {
+  const targets = (bubble) => ({
+    capture: new EventTarget,
+    bubble: { add: bubble.addEventListener.bind(bubble), remove: bubble.removeEventListener.bind(bubble), fire: bubble.dispatchEvent.bind(bubble) }
+  });
+  const defaults = targets(base);
+  const scoped = new WeakMap;
+  const listeners = (type) => {
+    const owner = scope?.(type);
+    if (!owner)
+      return defaults;
+    let phases = scoped.get(owner);
+    if (!phases)
+      scoped.set(owner, phases = targets(new EventTarget));
+    return phases;
+  };
   const inCapture = (o) => o === true || typeof o === "object" && o?.capture === true;
   return Object.assign(obj, {
-    addEventListener: (type, l, o) => inCapture(o) ? capture.addEventListener(type, l, o) : bubble.add(type, l, o),
-    removeEventListener: (type, l, o) => inCapture(o) ? capture.removeEventListener(type, l, o) : bubble.remove(type, l, o),
-    dispatchCapture: (e) => capture.dispatchEvent(e),
-    dispatchBubble: (e) => bubble.fire(e),
+    addEventListener: (type, l, o) => {
+      const { capture, bubble } = listeners(type);
+      return inCapture(o) ? capture.addEventListener(type, l, o) : bubble.add(type, l, o);
+    },
+    removeEventListener: (type, l, o) => {
+      const { capture, bubble } = listeners(type);
+      return inCapture(o) ? capture.removeEventListener(type, l, o) : bubble.remove(type, l, o);
+    },
+    dispatchCapture: (e) => listeners(e.type).capture.dispatchEvent(e),
+    dispatchBubble: (e) => listeners(e.type).bubble.fire(e),
     dispatchEvent: (e) => {
       trackStops(e);
+      const { capture, bubble } = listeners(e.type);
       capture.dispatchEvent(e);
       return e.cancelBubble ? !e.defaultPrevented : bubble.fire(e);
     }
@@ -24350,7 +24409,9 @@ function createRendererEvents({
 }
 
 // src/dom/renderer-frames.ts
-function createRendererFrames(send) {
+function createRendererFrames(send, dispatchSelectionChange = () => {
+  globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
+}) {
   let hidden = false;
   const frameCallbacks = new Map;
   let nextFrameId = 1;
@@ -24392,7 +24453,7 @@ function createRendererFrames(send) {
   function notifySelection() {
     selectionNotice ??= setTimeout(() => {
       selectionNotice = null;
-      globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
+      dispatchSelectionChange();
     }, 0);
   }
   function setHidden(next) {
@@ -24419,6 +24480,9 @@ function createRendererFrames(send) {
     },
     close() {
       frameCallbacks.clear();
+      if (selectionNotice !== null)
+        clearTimeout(selectionNotice);
+      selectionNotice = null;
     }
   };
 }
@@ -24436,7 +24500,7 @@ function sizeOf(bytes) {
     return null;
   }
 }
-function createRenderer(send, sheets, { offscreen = false } = {}) {
+function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChange } = {}) {
   let nextId = 2;
   const instances = new Map;
   const state = { priority: import_constants3.NoEventPriority, focused: null };
@@ -24451,7 +24515,7 @@ function createRenderer(send, sheets, { offscreen = false } = {}) {
     resetFormControls: (form) => defaults.resetFormControls(form)
   });
   const { addControlApi, addFormApi } = forms;
-  const frames = createRendererFrames(send);
+  const frames = createRendererFrames(send, dispatchSelectionChange);
   const commits = createRendererCommits({
     offscreen,
     send,
@@ -24665,7 +24729,7 @@ function createRenderer(send, sheets, { offscreen = false } = {}) {
     fire: (target, type) => fire(target, type),
     send: (msg) => send(msg),
     later
-  }, offscreen);
+  }, frames.notifySelection, offscreen);
   const Shared = Object.create(HostNode, Object.getOwnPropertyDescriptors({
     dom,
     dispatchHost: (report) => events.dispatch(report),
@@ -24969,11 +25033,13 @@ function createRenderer(send, sheets, { offscreen = false } = {}) {
       return nodes.map((node) => domRect(layoutRect(node)));
     },
     close() {
+      editing.close();
       commits.close();
       frames.close();
       events.close();
     },
     activeElement: () => state.focused ?? body,
+    selection: editing.selection,
     inspect: commits.inspect,
     elementFromPoint(x, y) {
       const hit = syncLayout(body, [x, y])?.hit;
@@ -25046,7 +25112,12 @@ function instance(id = 1) {
         toHost({ ...msg, window: id });
     };
     const styles = createHead(forward, (css) => fonts.rewrite(css));
-    state = { renderer: createRenderer(forward, styles), styles, pending: null };
+    const renderer = createRenderer(forward, styles, {
+      dispatchSelectionChange: () => withWindow({ id }, () => {
+        globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
+      })
+    });
+    state = { renderer, styles, pending: null };
     windows2.set(id, state);
   }
   return state;
@@ -25138,6 +25209,9 @@ function bodyForWindow(win) {
 }
 function activeElement() {
   return renderer().activeElement();
+}
+function documentSelection() {
+  return renderer().selection;
 }
 function elementFromPoint(x, y) {
   const id = currentWindow();
@@ -30588,7 +30662,8 @@ var html = () => {
   return root;
 };
 globals.window = globals.self = globalThis;
-phased(g, new EventTarget);
+var selectionScope = (type) => type === "selectionchange" ? documentSelection() : undefined;
+phased(g, new EventTarget, selectionScope);
 Object.defineProperty(g, "innerWidth", { get: () => html().rect?.width ?? 1024 });
 Object.defineProperty(g, "innerHeight", { get: () => html().rect?.height ?? 768 });
 for (const [names, axis] of [[["scrollX", "pageXOffset"], "scrollLeft"], [["scrollY", "pageYOffset"], "scrollTop"]]) {
@@ -30637,7 +30712,7 @@ globals.matchMedia = (query) => {
 g.addEventListener("appearance", () => refreshMediaQueries(body().parent));
 g.addEventListener("viewportscale", () => refreshMediaQueries(body().parent));
 globals.getComputedStyle = getComputedStyle;
-globals.getSelection = () => selection;
+globals.getSelection = documentSelection;
 g.requestAnimationFrame = requestAnimationFrame;
 g.cancelAnimationFrame = cancelAnimationFrame;
 globals.requestIdleCallback = (callback, { timeout } = {}) => setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 16 }), Math.min(timeout ?? 1, 1));
@@ -30864,7 +30939,7 @@ var doc = phased(target({
   get styleSheets() {
     return styleSheets();
   },
-  getSelection: () => selection,
+  getSelection: documentSelection,
   get activeElement() {
     return activeElement();
   },
@@ -30914,7 +30989,7 @@ var doc = phased(target({
     else
       cookies.set(k.trim(), v);
   }
-}));
+}), undefined, selectionScope);
 globals.document = doc;
 {
   const add = doc.addEventListener.bind(doc);
@@ -30925,10 +31000,29 @@ globals.document = doc;
     return add(type, listener, options);
   };
 }
-for (const type of "input change click keydown keyup focus blur submit selectionchange".split(" ")) {
+for (const type of "input change click keydown keyup focus blur submit".split(" ")) {
   const prop = "on" + type;
   if (!(prop in doc))
     doc[prop] = null;
+}
+{
+  const handlers = new WeakMap;
+  const listener = (event) => handlers.get(documentSelection())?.call(g.document, event);
+  Object.defineProperty(doc, "onselectionchange", {
+    configurable: true,
+    enumerable: true,
+    get: () => handlers.get(documentSelection()) ?? null,
+    set: (handler) => {
+      const selection = documentSelection();
+      if (typeof handler === "function") {
+        if (!handlers.has(selection))
+          doc.addEventListener("selectionchange", listener);
+        handlers.set(selection, handler);
+      } else if (handlers.delete(selection)) {
+        doc.removeEventListener("selectionchange", listener);
+      }
+    }
+  });
 }
 {
   let handler = null;
@@ -31087,6 +31181,7 @@ export {
   createStyleElement,
   createTextNode,
   dialog,
+  documentSelection,
   elementFromPoint,
   elementsFromPoint,
   fetchAsset,

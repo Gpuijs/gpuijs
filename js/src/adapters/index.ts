@@ -64,7 +64,12 @@ function instance(id = 1) {
       if (!closed.has(id) && windows.has(id)) toHost({ ...msg, window: id });
     };
     const styles = createHead(forward, (css) => fonts.rewrite(css));
-    state = { renderer: createRenderer(forward, styles), styles, pending: null };
+    const renderer = createRenderer(forward, styles, {
+      dispatchSelectionChange: () => withWindow({ id }, () => {
+        globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
+      }),
+    });
+    state = { renderer, styles, pending: null };
     windows.set(id, state);
   }
   return state;
@@ -180,6 +185,11 @@ export function bodyForWindow(win?: WindowRef | null) {
 /** The focused host node, or `<body>`, as `document.activeElement` reports it. */
 export function activeElement() {
   return renderer().activeElement();
+}
+
+/** The selection of the current window's document. */
+export function documentSelection() {
+  return renderer().selection;
 }
 
 export function elementFromPoint(x: number, y: number) {

@@ -10,7 +10,7 @@ import {
 import type { HostElement } from "./host-node.ts";
 import type { RendererReport } from "./renderer.ts";
 import { expect, test } from "bun:test";
-import { MutationObserver, Range, selection } from "./editing.ts";
+import { MutationObserver, Range } from "./editing.ts";
 
 // An editor's root as Lexical and ProseMirror make one: a React element with `contentEditable`,
 // filled by the library. `paragraphs` become <p>s of one text node each.
@@ -29,11 +29,11 @@ async function editor(...paragraphs: string[]) {
   const event = (type: string, fields?: Partial<RendererReport>) => r.dispatch({ t: "event", id: root.hid, type, ...fields });
   const key = (key: string, mods: Partial<RendererReport> = {}) => r.dispatch({ t: "event", id: 0, type: "keydown", key, ...mods });
   const html = () => root.innerHTML;
-  return { r, sent, root, heard, event, key, html, text: (i: number) => root.childNodes[i].firstChild! };
+  return { r, sent, root, heard, event, key, html, selection: r.selection, text: (i: number) => root.childNodes[i].firstChild! };
 }
 
 test("a press in editable content focuses it and places the caret; typing inserts there", async () => {
-  const { root, heard, event, html, text } = await editor("ab");
+  const { root, heard, event, html, text, selection } = await editor("ab");
   event("caret", { node: text(0).hid, offset: 1 });
   expect(root.isFocused()).toBe(true);
   expect([selection.focusNode, selection.focusOffset]).toEqual([text(0), 1]);
@@ -47,7 +47,7 @@ test("a press in editable content focuses it and places the caret; typing insert
 });
 
 test("Enter splits the block, Backspace at its start joins it back", async () => {
-  const { root, event, key, html, text } = await editor("abc");
+  const { root, event, key, html, text, selection } = await editor("abc");
   event("caret", { node: text(0).hid, offset: 1 });
   key("Enter");
   expect(html()).toBe("<p>a</p><p>bc</p>");
@@ -63,7 +63,7 @@ test("Enter splits the block, Backspace at its start joins it back", async () =>
 });
 
 test("an emptied block keeps a <br> for its line, which the next text replaces", async () => {
-  const { event, key, html, text } = await editor("a", "b");
+  const { event, key, html, text, selection } = await editor("a", "b");
   event("caret", { node: text(1).hid, offset: 1 });
   key("Backspace");
   expect(html()).toBe("<p>a</p><p><br></p>");
@@ -101,6 +101,25 @@ test("IME composition replaces its own text until committed", async () => {
   expect(phases).toEqual(["compositionstart ", "compositionupdate k", "compositionupdate か", "compositionend 化"]);
 });
 
+test("the native caret, composition and selection mirror stay with each renderer", async () => {
+  const first = await editor("A");
+  const second = await editor("B");
+  expect(first.text(0).hid).toBe(second.text(0).hid);
+  first.event("caret", { node: first.text(0).hid, offset: 1 });
+  second.event("caret", { node: second.text(0).hid, offset: 1 });
+  first.event("composition", { text: "k" });
+  second.event("textinput", { text: "!" });
+  first.event("textinput", { text: "か" });
+  expect([first.html(), second.html()]).toEqual(["<p>Aか</p>", "<p>B!</p>"]);
+  expect(first.selection.focusNode).toBe(first.text(0));
+  expect(second.selection.focusNode).toBe(second.text(0));
+  await tick();
+  expect(first.sent.findLast(isFrame("selection"))).toMatchObject({ caret: [first.text(0).hid, 2] });
+  expect(second.sent.findLast(isFrame("selection"))).toMatchObject({ caret: [second.text(0).hid, 2] });
+  first.selection.collapse(second.text(0), 0);
+  expect(first.selection.focusNode).toBe(first.text(0));
+});
+
 test("MutationObserver reports text and child changes in a microtask", async () => {
   const { root, event, key, text } = await editor("ab");
   const records: ReturnType<MutationObserver["takeRecords"]> = [];
@@ -114,7 +133,7 @@ test("MutationObserver reports text and child changes in a microtask", async () 
 });
 
 test("Range: text across nodes, deleting, comparing, and the selection kept live", async () => {
-  const { root, text } = await editor("hello", "world");
+  const { root, text, selection } = await editor("hello", "world");
   const r = new Range();
   r.setStart(text(0), 3);
   r.setEnd(text(1), 2);
@@ -133,7 +152,7 @@ test("Range: text across nodes, deleting, comparing, and the selection kept live
 });
 
 test("selection offsets mirror in UTF-16 units, and a stale host caret target clamps", async () => {
-  const { sent, event, key, text } = await editor("á😀b");
+  const { sent, event, key, text, selection } = await editor("á😀b");
   const node = text(0);
   // Host offsets are UTF-16 units within the node (á: 1, 😀: 2, b: 1): the caret before "b" is 3,
   // and the mirrored range is those units, never UTF-8 bytes (which would end mid-😀 at 3 or 6).

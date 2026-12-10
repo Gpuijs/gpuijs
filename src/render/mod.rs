@@ -426,7 +426,7 @@ impl Root {
             // A closed window's channel ends here; the dispatcher in main.rs watches JS itself.
         })
         .detach();
-        let bench = bench::listen().map(|(mut commands, replies)| {
+        let bench = bench::listen(bridge.window_id()).map(|(mut commands, replies, server)| {
             gpui::profile::track_frames();
             let this = cx.weak_entity();
             cx.spawn(async move |_, cx| {
@@ -439,6 +439,7 @@ impl Root {
             .detach();
             BenchState {
                 replies,
+                _server: server,
                 injected: HashMap::new(),
                 handled: Vec::new(),
                 last_commit: None,

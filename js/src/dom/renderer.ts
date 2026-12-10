@@ -9,7 +9,7 @@ import { assetPath, dataBytes, fetchAsset, imageBytes, isRemote } from "../env/a
 import type { Props } from "./props.ts";
 import { ConcurrentRoot, DiscreteEventPriority, NoEventPriority } from "react-reconciler/constants.js";
 import { writableClassList, writableStyle } from "./inline-style.ts";
-import { createEditing } from "./editing.ts";
+import { createEditing } from "./editing-controller.ts";
 import { DetailsNode, DialogNode, ImageNode, imageSize } from "./elements.ts";
 import { CanvasNode, MediaNode, mediaUpdate, skia } from "../env/media.ts";
 import { decodeImage } from "../env/webgl.ts";
@@ -79,7 +79,14 @@ function sizeOf(bytes: Buffer) {
 }
 
 /** `sheets` (from `createHead`) lets React-rendered `<style>` elements style the window. */
-export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostSheets, { offscreen = false } = {}) {
+export function createRenderer(
+  send: (frame: AppFrame) => void,
+  sheets?: HostSheets,
+  { offscreen = false, dispatchSelectionChange }: {
+    offscreen?: boolean;
+    dispatchSelectionChange?: () => void;
+  } = {},
+) {
   let nextId = 2;
   const instances = new Map<number | null | undefined, HostElement>();
   const state: RendererEventState = { priority: NoEventPriority, focused: null };
@@ -94,7 +101,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     resetFormControls: (form) => defaults.resetFormControls(form),
   });
   const { addControlApi, addFormApi } = forms;
-  const frames = createRendererFrames(send);
+  const frames = createRendererFrames(send, dispatchSelectionChange);
   const commits = createRendererCommits({
     offscreen,
     send,
@@ -317,7 +324,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     fire: (target, type) => fire(target as HostElement, type),
     send: (msg) => send(msg),
     later,
-  }, offscreen);
+  }, frames.notifySelection, offscreen);
 
   // What all of this renderer's nodes share, so a node holds only its own fields. `style` and
   // `classList` are made on first use: few nodes touch them, and a big mount makes tens of thousands.
@@ -609,12 +616,14 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     },
     /** Marks the native window closed: pending callbacks stop and forced layout becomes a no-op. */
     close() {
+      editing.close();
       commits.close();
       frames.close();
       events.close();
     },
     /** `document.activeElement`: the focused host node, or <body>. */
     activeElement: () => state.focused ?? body,
+    selection: editing.selection,
     inspect: commits.inspect,
     elementFromPoint(x: number, y: number) {
       const hit = syncLayout(body, [x, y])?.hit;

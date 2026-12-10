@@ -13,6 +13,7 @@ use super::Root;
 /// A benchmark driver's inputs on their way to the screen (see `bench`).
 pub(super) struct BenchState {
     pub(super) replies: Replies,
+    pub(super) _server: bench::BenchServer,
     /// Injected, waiting for JS to have handled them: when each was injected.
     pub(super) injected: HashMap<u64, Instant>,
     /// Handled by JS: when each was injected, and since when the window holds all it changed.

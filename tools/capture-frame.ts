@@ -52,9 +52,9 @@ export class Bench {
     });
   }
 
-  static connect(path: string): Promise<Bench> {
+  static connect(path: string, windowId = 1): Promise<Bench> {
     return new Promise((res, rej) => {
-      const sock = connect(path);
+      const sock = connect(windowId === 1 ? path : `${path}.${windowId}`);
       sock.once("connect", () => res(new Bench(sock)));
       sock.once("error", rej);
     });

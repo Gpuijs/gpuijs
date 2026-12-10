@@ -1,5 +1,5 @@
 import type { StyleDecl } from "./style.ts";
-import { createEditing } from "./editing.ts";
+import type { createEditing } from "./editing-controller.ts";
 import { captureOutside, setEventPhase, STOPPED, type TrackedEvent } from "./event-dispatch.ts";
 import { DOM_EVENTS } from "./event-mapping.ts";
 import { checkable, inputTypeOf, on } from "./form-fields.ts";

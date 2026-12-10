@@ -41,17 +41,39 @@ export const setEventPhase = (event: Event, currentTarget: object | null, eventP
 // `window`'s and `document`'s capture listeners are kept apart so gpuijs runs them before any element
 // hears an event, as a browser's capture phase does (Radix Select cancels the release of the press
 // that opened it).
-export function phased<T extends object>(obj: T, base: EventTarget = obj as T & EventTarget) {
-  const bubble = { add: base.addEventListener.bind(base), remove: base.removeEventListener.bind(base), fire: base.dispatchEvent.bind(base) };
-  const capture = new EventTarget();
+export function phased<T extends object>(
+  obj: T,
+  base: EventTarget = obj as T & EventTarget,
+  scope?: (type: string) => object | undefined,
+) {
+  const targets = (bubble: EventTarget) => ({
+    capture: new EventTarget(),
+    bubble: { add: bubble.addEventListener.bind(bubble), remove: bubble.removeEventListener.bind(bubble), fire: bubble.dispatchEvent.bind(bubble) },
+  });
+  const defaults = targets(base);
+  const scoped = new WeakMap<object, ReturnType<typeof targets>>();
+  const listeners = (type: string) => {
+    const owner = scope?.(type);
+    if (!owner) return defaults;
+    let phases = scoped.get(owner);
+    if (!phases) scoped.set(owner, phases = targets(new EventTarget()));
+    return phases;
+  };
   const inCapture = (o?: boolean | EventListenerOptions) => o === true || (typeof o === "object" && o?.capture === true);
   return Object.assign(obj, {
-    addEventListener: (type: string, l: EventListenerOrEventListenerObject | null, o?: boolean | AddEventListenerOptions) => (inCapture(o) ? capture.addEventListener(type, l, o) : bubble.add(type, l, o)),
-    removeEventListener: (type: string, l: EventListenerOrEventListenerObject | null, o?: boolean | AddEventListenerOptions) => (inCapture(o) ? capture.removeEventListener(type, l, o) : bubble.remove(type, l, o)),
-    dispatchCapture: (e: Event) => capture.dispatchEvent(e),
-    dispatchBubble: (e: Event) => bubble.fire(e),
+    addEventListener: (type: string, l: EventListenerOrEventListenerObject | null, o?: boolean | AddEventListenerOptions) => {
+      const { capture, bubble } = listeners(type);
+      return inCapture(o) ? capture.addEventListener(type, l, o) : bubble.add(type, l, o);
+    },
+    removeEventListener: (type: string, l: EventListenerOrEventListenerObject | null, o?: boolean | EventListenerOptions) => {
+      const { capture, bubble } = listeners(type);
+      return inCapture(o) ? capture.removeEventListener(type, l, o) : bubble.remove(type, l, o);
+    },
+    dispatchCapture: (e: Event) => listeners(e.type).capture.dispatchEvent(e),
+    dispatchBubble: (e: Event) => listeners(e.type).bubble.fire(e),
     dispatchEvent: (e: Event) => {
       trackStops(e);
+      const { capture, bubble } = listeners(e.type);
       capture.dispatchEvent(e);
       return e.cancelBubble ? !e.defaultPrevented : bubble.fire(e);
     },

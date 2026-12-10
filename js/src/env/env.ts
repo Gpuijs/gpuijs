@@ -19,6 +19,7 @@ import {
   createElement,
   createStyleElement,
   createTextNode,
+  documentSelection,
   elementFromPoint,
   elementsFromPoint,
   head,
@@ -34,7 +35,7 @@ import { createStorage } from "./storage.ts";
 import { installPersistentIndexedDB } from "react-native-indexeddb-sqlite";
 import { nodeSqlite } from "react-native-indexeddb-sqlite/node";
 import * as webgl from "./webgl.ts";
-import { MutationObserver, Range, Selection, StaticRange, selection, setRangeRoot, type EditingNode } from "../dom/editing.ts";
+import { MutationObserver, Range, Selection, StaticRange, setRangeRoot, type EditingNode } from "../dom/editing.ts";
 import { DataTransfer } from "../dom/data-transfer.ts";
 
 import { createIntersectionObserver } from "./intersection-observer.ts";
@@ -85,7 +86,8 @@ const html = () => {
 };
 
 globals.window = globals.self = globalThis;
-phased(g, new EventTarget());
+const selectionScope = (type: string) => type === "selectionchange" ? documentSelection() : undefined;
+phased(g, new EventTarget(), selectionScope);
 Object.defineProperty(g, "innerWidth", { get: () => html().rect?.width ?? 1024 });
 Object.defineProperty(g, "innerHeight", { get: () => html().rect?.height ?? 768 });
 // How far the page is scrolled (Popper.js adds these to a tooltip's viewport): <html> is the
@@ -129,7 +131,7 @@ g.addEventListener("appearance", () => refreshMediaQueries(body().parent!));
 g.addEventListener("viewportscale", () => refreshMediaQueries(body().parent!));
 globals.getComputedStyle = getComputedStyle;
 // The caret and selection in editable content (editing.ts).
-globals.getSelection = () => selection;
+globals.getSelection = documentSelection;
 // Paused while the window is hidden, as in a browser's background tab.
 g.requestAnimationFrame = requestAnimationFrame;
 g.cancelAnimationFrame = cancelAnimationFrame;
@@ -394,7 +396,7 @@ const doc = phased(target({
   get styleSheets() {
     return styleSheets();
   },
-  getSelection: () => selection,
+  getSelection: documentSelection,
   get activeElement() {
     return activeElement();
   },
@@ -443,7 +445,7 @@ const doc = phased(target({
     if (attrs.some((a) => a.trim() === "max-age=0")) cookies.delete(k.trim());
     else cookies.set(k.trim(), v);
   },
-}));
+}), undefined, selectionScope);
 globals.document = doc;
 // react-dom delegates most events at the document instead of putting props on host nodes. gpuijs
 // only asks the host for events something in the tree listens for, so mirror document listener
@@ -459,9 +461,27 @@ globals.document = doc;
 // DOM event handler properties exist (initially null) on a browser document. React 16 uses
 // `"oninput" in document` to decide whether input events are supported; without it it selects an
 // IE propertychange/selectionchange polyfill and controlled inputs never update here.
-for (const type of "input change click keydown keyup focus blur submit selectionchange".split(" ")) {
+for (const type of "input change click keydown keyup focus blur submit".split(" ")) {
   const prop = "on" + type;
   if (!(prop in doc)) (doc as unknown as Record<string, unknown>)[prop] = null;
+}
+{
+  const handlers = new WeakMap<Selection, NonNullable<Document["onselectionchange"]>>();
+  const listener = (event: Event) => handlers.get(documentSelection())?.call(g.document, event);
+  Object.defineProperty(doc, "onselectionchange", {
+    configurable: true,
+    enumerable: true,
+    get: () => handlers.get(documentSelection()) ?? null,
+    set: (handler: Document["onselectionchange"]) => {
+      const selection = documentSelection();
+      if (typeof handler === "function") {
+        if (!handlers.has(selection)) doc.addEventListener("selectionchange", listener);
+        handlers.set(selection, handler);
+      } else if (handlers.delete(selection)) {
+        doc.removeEventListener("selectionchange", listener);
+      }
+    },
+  });
 }
 // The document's mouseup handler shares the same bubble phase as addEventListener.
 {

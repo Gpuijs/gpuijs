@@ -16,8 +16,11 @@
 //! into the focused field as macOS's text input does.
 
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -121,10 +124,34 @@ impl Replies {
     }
 }
 
-/// With `GPUIJS_BENCH_SOCKET` set, listens there, and returns the driver's commands (once it
-/// connects, in the background) and where to reply.
-pub fn listen() -> Option<(UnboundedReceiver<Command>, Replies)> {
-    let path = std::env::var_os("GPUIJS_BENCH_SOCKET")?;
+pub struct BenchServer {
+    path: PathBuf,
+    stopped: Arc<AtomicBool>,
+    replies: Replies,
+}
+
+impl Drop for BenchServer {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        if let Ok(mut active) = self.replies.0.lock()
+            && let Some(stream) = active.take()
+        {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        // Wake the listener if no client is currently connected.
+        let _ = UnixStream::connect(&self.path);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The first window uses the configured socket. Later windows use the same path
+/// with their numeric window ID appended, keeping the first driver's connection alive.
+pub fn listen(window: u64) -> Option<(UnboundedReceiver<Command>, Replies, BenchServer)> {
+    let mut path = std::env::var_os("GPUIJS_BENCH_SOCKET")?;
+    if window != 1 {
+        path.push(format!(".{window}"));
+    }
+    let path = PathBuf::from(path);
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(listener) => listener,
@@ -138,6 +165,8 @@ pub fn listen() -> Option<(UnboundedReceiver<Command>, Replies)> {
     };
     let replies = Replies::default();
     let writer = replies.clone();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let shutdown = stopped.clone();
     let (tx, rx) = unbounded();
     std::thread::spawn(move || {
         // One driver often performs several independent probes. Keep accepting after one
@@ -145,6 +174,9 @@ pub fn listen() -> Option<(UnboundedReceiver<Command>, Replies)> {
         for accepted in listener.incoming() {
             let Ok(stream) = accepted else { break };
             if let Ok(mut slot) = writer.0.lock() {
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
                 *slot = stream.try_clone().ok();
             }
             for line in BufReader::new(stream).lines() {
@@ -158,9 +190,16 @@ pub fn listen() -> Option<(UnboundedReceiver<Command>, Replies)> {
                     Err(e) => eprintln!("[gpuijs bench] bad command {line:?}: {e}"),
                 }
             }
+            if let Ok(mut slot) = writer.0.lock() {
+                slot.take();
+            }
+            if shutdown.load(Ordering::Relaxed) {
+                break;
+            }
         }
     });
-    Some((rx, replies))
+    let server = BenchServer { path, stopped, replies: replies.clone() };
+    Some((rx, replies, server))
 }
 
 impl Input {

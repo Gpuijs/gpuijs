@@ -1,6 +1,7 @@
 import { equal, progressPrefix, reportPrefix, untilFrame, type Probe } from "./diagnostics.ts";
 import { mountLab } from "./page.ts";
 import { readFileSync } from "node:fs";
+import { Bench } from "../../../tools/capture-frame.ts";
 
 const bundle = process.env.GPUIJS_COMPAT_RUNTIME || process.env.GPUIJS_EMBEDDED_BUNDLE;
 if (!bundle) throw new Error("Launch this entry with the GPUiJS host");
@@ -65,6 +66,63 @@ await withWindow(window, async () => {
         } finally {
           second.close();
         }
+      } }, { name: "DOM · Selection and editing stay in their native window", async run(signal) {
+        const firstSelection = document.getSelection()!;
+        const first = mountEditor("First");
+        const secondWindow = new Window({ width: 480, height: 360, title: "Second editor" });
+        const second = withWindow(secondWindow, () => mountEditor("Second"));
+        const secondSelection = withWindow(secondWindow, () => document.getSelection()!);
+        const notices: string[] = [];
+        const firstNotice = () => notices.push("first:" + document.getSelection());
+        const secondNotice = () => notices.push("second:" + document.getSelection());
+        document.addEventListener("selectionchange", firstNotice);
+        withWindow(secondWindow, () => { document.onselectionchange = secondNotice; });
+        const clients: Bench[] = [];
+        try {
+          equal(firstSelection === secondSelection, false);
+          firstSelection.selectAllChildren(first);
+          secondSelection.selectAllChildren(second);
+          equal([firstSelection.toString(), secondSelection.toString()], ["First", "Second"]);
+          equal(globalThis.getSelection() === firstSelection, true);
+          equal(withWindow(secondWindow, () => globalThis.getSelection()) === secondSelection, true);
+          while (notices.length < 2) await untilFrame(signal);
+          equal(notices.sort(), ["first:First", "second:Second"]);
+          firstSelection.collapse(second.firstChild!, 0);
+          equal(firstSelection.toString(), "First");
+
+          const socket = process.env.GPUIJS_BENCH_SOCKET;
+          if (socket) {
+            first.getBoundingClientRect();
+            withWindow(secondWindow, () => second.getBoundingClientRect());
+            const left = await Bench.connect(socket, window.id);
+            clients.push(left);
+            const right = await Bench.connect(socket, secondWindow.id);
+            clients.push(right);
+            const typeIn = async (win: typeof window, node: HTMLElement, bench: Bench, key: string) => {
+              withWindow(win, () => {
+                win.focus();
+                node.focus({ preventScroll: true });
+                const box = node.getBoundingClientRect();
+                document.elementFromPoint(box.left + 4, box.top + 4);
+              });
+              const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "key", text: key } }, 800);
+              if (reply.injected !== true) throw new Error(String(reply.error ?? "Native key was not injected"));
+            };
+            await typeIn(secondWindow, second, right, "b");
+            while (second.textContent !== "b") await withWindow(secondWindow, () => untilFrame(signal));
+            equal(first.textContent, "First");
+            await typeIn(window, first, left, "a");
+            while (first.textContent !== "a") await untilFrame(signal);
+            equal(second.textContent, "b");
+          }
+        } finally {
+          for (const bench of clients) bench.close();
+          document.removeEventListener("selectionchange", firstNotice);
+          withWindow(secondWindow, () => { document.onselectionchange = null; });
+          firstSelection.removeAllRanges();
+          first.remove();
+          secondWindow.close();
+        }
       } }],
       match: process.env.GPUIJS_COMPAT_MATCH,
       onStart: (name) => process.stdout.write(progressPrefix + name + "\n"),
@@ -73,3 +131,12 @@ await withWindow(window, async () => {
     app.quit();
   }
 });
+
+function mountEditor(text: string) {
+  const editor = document.createElement("div");
+  editor.contentEditable = "true";
+  editor.style.cssText = "position:fixed;left:18px;top:80px;width:200px;height:28px;z-index:20";
+  editor.textContent = text;
+  document.body.append(editor);
+  return editor;
+}

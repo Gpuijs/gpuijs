@@ -4,7 +4,7 @@ import type { SvgNode } from "../env/svg-geometry.ts";
 import { hitTest } from "../env/svg-geometry.ts";
 import { ContinuousEventPriority, DiscreteEventPriority } from "react-reconciler/constants.js";
 import { createDragSession } from "./dnd.ts";
-import type { createEditing } from "./editing.ts";
+import type { createEditing } from "./editing-controller.ts";
 import { DataTransfer } from "./data-transfer.ts";
 import type { mediaUpdate } from "../env/media.ts";
 import { captureOutside, propagate } from "./event-dispatch.ts";
