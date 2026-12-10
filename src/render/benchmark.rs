@@ -173,6 +173,8 @@ impl Root {
             "frame": self.frame.get(),
             "windowActive": window.is_window_active(),
             "hit": position.and_then(|position| window.hitbox_tag_at(position)).map(describe),
+            "hoverTarget": window.hover_target().map(describe),
+            "cssHover": self.css_hover.iter().copied().map(describe).collect::<Vec<_>>(),
             "downTarget": self.reported.down_target.get().map(describe),
             "nativeFocus": native_focus.map(describe),
             "jsFocus": self.js_focused.map(describe),

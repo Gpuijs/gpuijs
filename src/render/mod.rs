@@ -7,6 +7,7 @@ mod editable;
 mod elements;
 mod events;
 mod fonts;
+mod hover;
 mod images;
 mod inline;
 mod inspection;
@@ -90,6 +91,9 @@ pub struct Root {
     /// What commits changed since the last restyle.
     changes: Changes,
     states: IdMap<UiState>,
+    hover_styled: IdSet,
+    css_hover: Vec<u64>,
+    hover_redraw: bool,
     /// Elements whose hover restyles a descendant (`group-hover:`), so their hover is tracked:
     /// how many styled nodes name each.
     groups: IdMap<u32>,
@@ -289,6 +293,7 @@ impl Render for Root {
         let keep: Vec<u64> = focused
             .chain(native)
             .chain(self.hovered.borrow().iter().copied())
+            .chain(self.css_hover.iter().copied())
             .chain(std::mem::take(&mut *self.animated.borrow_mut()))
             .chain(self.js_focused)
             .chain(self.open_select)
@@ -334,6 +339,10 @@ impl Render for Root {
                             return;
                         }
                         let _ = this.update(cx, |root, _| {
+                            if root.reconcile_css_hover(window) {
+                                window.redraw_before_present();
+                                return;
+                            }
                             root.answer_sync();
                             root.drop_garbage();
                         });
@@ -520,6 +529,9 @@ impl Root {
             style_cache: StyleCache::default(),
             changes: Changes::default(),
             states: IdMap::default(),
+            hover_styled: IdSet::default(),
+            css_hover: Vec::new(),
+            hover_redraw: false,
             groups: IdMap::default(),
             group_of: IdMap::default(),
             transitioning: IdSet::default(),

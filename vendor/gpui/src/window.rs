@@ -818,6 +818,20 @@ impl Frame {
         self.hitbox_tags_at(position).next()
     }
 
+    fn hover_target_at(&self, position: Point<Pixels>) -> Option<u64> {
+        for hitbox in self.hitboxes.iter().rev() {
+            if hitbox_contains(hitbox, position) {
+                if let Some(tag) = hitbox.tag {
+                    return Some(tag);
+                }
+                if hitbox.behavior != HitboxBehavior::Normal {
+                    break;
+                }
+            }
+        }
+        None
+    }
+
     fn hitbox_tags_at(&self, position: Point<Pixels>) -> impl Iterator<Item = u64> + '_ {
         self.hitboxes
             .iter()
@@ -886,6 +900,7 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
+    pointer_inside: bool,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -1189,10 +1204,14 @@ impl Window {
         }));
         platform_window.on_hover_status_change(Box::new({
             let mut cx = cx.to_async();
-            move |active| {
+            move |hovered| {
                 handle
                     .update(&mut cx, |_, window, _| {
-                        window.hovered.set(active);
+                        window.hovered.set(hovered);
+                        window.pointer_inside = hovered;
+                        if hovered {
+                            window.mouse_position = window.platform_window.mouse_position();
+                        }
                         window.refresh();
                     })
                     .log_err();
@@ -1313,6 +1332,7 @@ impl Window {
             focus_lost_listeners: SubscriberSet::new(),
             default_prevented: true,
             mouse_position,
+            pointer_inside: hovered.get(),
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -3946,6 +3966,24 @@ impl Window {
             .flatten()
     }
 
+    /// The topmost tagged hitbox eligible for hover at the current pointer.
+    pub fn hover_target(&self) -> Option<u64> {
+        self.hover_in_frame(&self.rendered_frame)
+    }
+
+    /// The hover target in the scene being laid out. Call after the last hitbox is inserted.
+    pub fn prepaint_hover_target(&self) -> Option<u64> {
+        self.invalidator.debug_assert_prepaint();
+        self.hover_in_frame(&self.next_frame)
+    }
+
+    fn hover_in_frame(&self, frame: &Frame) -> Option<u64> {
+        if !self.pointer_inside || !self.contains_hit_test_point(self.mouse_position) {
+            return None;
+        }
+        frame.hover_target_at(self.mouse_position)
+    }
+
     fn contains_hit_test_point(&self, position: Point<Pixels>) -> bool {
         let size = self.viewport_size();
         position.x >= px(0.)
@@ -4231,21 +4269,25 @@ impl Window {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
             PlatformInput::MouseMove(mouse_move) => {
+                self.pointer_inside = true;
                 self.mouse_position = mouse_move.position;
                 self.modifiers = mouse_move.modifiers;
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
+                self.pointer_inside = true;
                 self.mouse_position = mouse_down.position;
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)
             }
             PlatformInput::MouseUp(mouse_up) => {
+                self.pointer_inside = true;
                 self.mouse_position = mouse_up.position;
                 self.modifiers = mouse_up.modifiers;
                 PlatformInput::MouseUp(mouse_up)
             }
             PlatformInput::MouseExited(mouse_exited) => {
+                self.pointer_inside = false;
                 self.modifiers = mouse_exited.modifiers;
                 PlatformInput::MouseExited(mouse_exited)
             }
@@ -4255,6 +4297,7 @@ impl Window {
                 PlatformInput::ModifiersChanged(modifiers_changed)
             }
             PlatformInput::ScrollWheel(scroll_wheel) => {
+                self.pointer_inside = true;
                 self.mouse_position = scroll_wheel.position;
                 self.modifiers = scroll_wheel.modifiers;
                 PlatformInput::ScrollWheel(scroll_wheel)
@@ -4263,6 +4306,7 @@ impl Window {
             // to internal drag and drop events.
             PlatformInput::FileDrop(file_drop) => match file_drop {
                 FileDropEvent::Entered { position, paths } => {
+                    self.pointer_inside = true;
                     self.mouse_position = position;
                     if cx.active_drag.is_none() {
                         cx.active_drag = Some(AnyDrag {
@@ -4279,6 +4323,7 @@ impl Window {
                     })
                 }
                 FileDropEvent::Pending { position } => {
+                    self.pointer_inside = true;
                     self.mouse_position = position;
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
@@ -4287,6 +4332,7 @@ impl Window {
                     })
                 }
                 FileDropEvent::Submit { position } => {
+                    self.pointer_inside = true;
                     cx.activate(true);
                     self.mouse_position = position;
                     PlatformInput::MouseUp(MouseUpEvent {
@@ -4297,6 +4343,7 @@ impl Window {
                     })
                 }
                 FileDropEvent::Exited => {
+                    self.pointer_inside = self.is_window_hovered();
                     cx.active_drag.take();
                     PlatformInput::FileDrop(FileDropEvent::Exited)
                 }

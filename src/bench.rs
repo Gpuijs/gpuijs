@@ -9,7 +9,8 @@
 //!   `drawStartMs` and `presentStartMs` give the CPU milestones for that same frame. `ms` is null
 //!   with a `reason` if the window did not present or GPU completion could not be measured.
 //!   Set `"acknowledge":true` to receive `{"id":2,"injected":true}` immediately after injection.
-//!   With `"diagnostics":true`, this acknowledgement also includes native hit and focus state
+//!   An input of `{"kind":"leave"}` simulates the pointer leaving the window.
+//!   With `"diagnostics":true`, this acknowledgement also includes native hit, hover and focus state
 //!   before and after dispatch, sampled without another layout.
 //! - `{"id":3,"cmd":"screenshot","path":"/tmp/frame.png"}` →
 //!   `{"id":3,"screenshot":{"path":"/tmp/frame.png","width":1400,"height":1000}}`: the current
@@ -34,7 +35,7 @@ use std::time::Instant;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
     App, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent,
+    MouseDownEvent, MouseExitEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
     point, px,
 };
@@ -102,6 +103,7 @@ pub enum Input {
         x: f32,
         y: f32,
     },
+    Leave,
     /// A press and release; timed from the release, when `click` fires.
     Click {
         x: f32,
@@ -291,6 +293,16 @@ pub fn inject(
                     position: point(px(x), px(y)),
                     pressed_button: None,
                     modifiers,
+                }),
+                cx,
+            );
+        }
+        Input::Leave => {
+            window.simulate_platform_input(
+                PlatformInput::MouseExited(MouseExitEvent {
+                    position: window.mouse_position(),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
                 }),
                 cx,
             );

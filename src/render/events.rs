@@ -346,7 +346,7 @@ impl Root {
     }
 
     pub(super) fn wire_box_pointer(
-        &self, mut el: Stateful<Div>, id: u64, c: &Computed,
+        &self, mut el: Stateful<Div>, id: u64,
     ) -> Stateful<Div> {
         let props = &self.tree.get(id).props;
         let disabled = self.tree.disabled_state(id) == Some(true);
@@ -413,25 +413,16 @@ impl Root {
                 }
             });
         }
-        let js_hover = props.listens("mouseenter") || props.listens("mouseleave");
-        let styled_hover = c.hover.is_some() || self.groups.contains_key(&id);
-        if js_hover || styled_hover {
-            let (this, bridge) = (self.this.clone(), self.bridge.clone());
+        if props.listens("mouseenter") || props.listens("mouseleave") {
+            let bridge = self.bridge.clone();
             let tracked = self.hovered.clone();
-            el = el.on_hover(move |&hovered, window, cx| {
+            el = el.on_hover(move |&hovered, window, _| {
                 match hovered {
                     true => tracked.borrow_mut().insert(id),
                     false => tracked.borrow_mut().remove(&id),
                 };
-                if js_hover {
-                    let kind = if hovered { "mouseenter" } else { "mouseleave" };
-                    bridge.event(id, kind, at(window));
-                }
-                if styled_hover {
-                    let _ = this.update(cx, |root, cx| {
-                        root.set_state(id, |s| s.hovered = hovered, cx)
-                    });
-                }
+                let kind = if hovered { "mouseenter" } else { "mouseleave" };
+                bridge.event(id, kind, at(window));
             });
         }
         el
@@ -486,6 +477,7 @@ impl Root {
             self.reported.clone(),
         );
         let (this, bridge) = (self.this.clone(), self.bridge.clone());
+        let css_hover = self.has_css_hover();
         let (wheel_pending_cap, scrolls_cap) = (self.wheel_pending.clone(), self.scrolls.clone());
         let (bridge_up, bridge_move) = (self.bridge.clone(), self.bridge.clone());
         let bridge_present = self.bridge.clone();
@@ -503,6 +495,9 @@ impl Root {
             move |bounds, _, window, cx| {
                 if let Some((focus, root)) = typing {
                     window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, root), cx);
+                }
+                if css_hover {
+                    Self::install_css_hover_events(&this, window);
                 }
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| match phase {
                     DispatchPhase::Capture => {

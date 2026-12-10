@@ -1362,7 +1362,8 @@ impl PlatformWindow for X11Window {
         )
         .log_err()
         .map_or(Point::new(Pixels::ZERO, Pixels::ZERO), |reply| {
-            Point::new((reply.root_x as u32).into(), (reply.root_y as u32).into())
+            let scale = self.scale_factor();
+            point(px(reply.win_x as f32 / scale), px(reply.win_y as f32 / scale))
         })
     }
 

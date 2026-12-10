@@ -892,7 +892,56 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         sheet.remove();
       }
     } },
-    ...(socket ? [{ name: "Rendering · Native input reports GPU frame completion", timeoutMs: 3000, async run() {
+    ...(socket ? [{ name: "Layout · Native hover follows layout under a stationary pointer", timeoutMs: 3000, async run() {
+      const bench = await Bench.connect(socket);
+      const png = join(dirname(socket), "compat-stationary-hover.png");
+      const sheet = document.createElement("style");
+      sheet.textContent = "#compat-stationary-hover { background: #2354b8 } #compat-stationary-hover:hover { background: #118a5d }";
+      const panel = document.createElement("div");
+      panel.id = "compat-stationary-hover";
+      panel.style.cssText = "position:fixed;left:26px;top:84px;width:160px;height:48px;z-index:30";
+      const child = document.createElement("div");
+      child.style.cssText = "position:absolute;inset:0";
+      panel.append(child);
+      const cover = document.createElement("div");
+      cover.style.cssText = "position:fixed;left:26px;top:84px;width:160px;height:48px;z-index:31;background:#a93751";
+      const point = { x: 40, y: 100 };
+      const inject = async (input: { kind: "move"; x: number; y: number } | { kind: "leave" }) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, diagnostics: true, input }, 600);
+        equal(reply.injected, true);
+        return (reply.diagnostics as { after: { cssHover: { elementId: string | null }[] } }).after.cssHover;
+      };
+      const pixel = () => capturePixel(bench, png, point.x, point.y);
+      try {
+        document.head.append(sheet);
+        await inject({ kind: "move", ...point });
+        document.body.append(panel);
+        equal(document.elementFromPoint(point.x, point.y) === child, true);
+        equal(await pixel(), [17, 138, 93, 255]);
+
+        document.body.append(cover);
+        equal(document.elementFromPoint(point.x, point.y) === cover, true);
+        equal(await pixel(), [169, 55, 81, 255]);
+        cover.style.backgroundColor = "transparent";
+        equal(document.elementFromPoint(point.x, point.y) === cover, true);
+        equal(await pixel(), [35, 84, 184, 255]);
+        cover.style.pointerEvents = "none";
+        equal(document.elementFromPoint(point.x, point.y) === child, true);
+        equal(await pixel(), [17, 138, 93, 255]);
+
+        equal(await inject({ kind: "leave" }), []);
+        equal(await pixel(), [35, 84, 184, 255]);
+        const hovered = await inject({ kind: "move", ...point });
+        equal(hovered.some(({ elementId }) => elementId === panel.id), true);
+        equal(await pixel(), [17, 138, 93, 255]);
+      } finally {
+        bench.close();
+        await unlink(png).catch(() => {});
+        cover.remove();
+        panel.remove();
+        sheet.remove();
+      }
+    } }, { name: "Rendering · Native input reports GPU frame completion", timeoutMs: 3000, async run() {
       const bench = await Bench.connect(socket);
       const button = document.createElement("button");
       button.style.cssText = "position:fixed;top:84px;left:26px;width:140px;height:40px;z-index:30";

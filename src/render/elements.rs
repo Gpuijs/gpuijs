@@ -284,6 +284,6 @@ impl Root {
         if no_pointer {
             return el;
         }
-        self.wire_box_pointer(el.hitbox_tag(id), id, c)
+        self.wire_box_pointer(el.hitbox_tag(id), id)
     }
 }

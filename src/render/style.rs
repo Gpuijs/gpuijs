@@ -341,6 +341,12 @@ impl Root {
     }
 
     pub(super) fn set_state(&mut self, id: u64, update: impl FnOnce(&mut UiState), cx: &mut Context<Self>) {
+        if self.change_state(id, update) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn change_state(&mut self, id: u64, update: impl FnOnce(&mut UiState)) -> bool {
         let shown = self
             .styles
             .get(&id)
@@ -350,21 +356,25 @@ impl Root {
         update(state);
         // gpui reports focus a frame after we already applied it; a repeat must not restart the transition.
         if before == (state.hovered, state.focused) {
-            return;
+            return false;
         }
         state.changed = shown.map(|look| (Instant::now(), look));
         self.cull
             .borrow_mut()
             .invalidate(&self.tree, [id], &|n| self.cullable(n));
-        cx.notify();
+        true
     }
 
-    /// Brings what is kept per styled node (`groups`, `transitioning`, generated boxes) up to
-    /// date with `styles` for a node restyled or gone.
+    /// Updates the state styles, transition tracking and generated boxes for a restyled or removed node.
     pub(super) fn track_style(&mut self, id: u64) {
         let c = self.styles.get(&id);
         let group = c.and_then(|c| Some(c.group.as_ref()?.0));
         let transition = c.is_some_and(|c| c.transition.is_some());
+        if c.is_some_and(|c| c.hover.is_some() || c.hover_focus.is_some()) {
+            self.hover_styled.insert(id);
+        } else {
+            self.hover_styled.remove(&id);
+        }
         let old = match group {
             Some(g) => self.group_of.insert(id, g),
             None => self.group_of.remove(&id),
@@ -393,6 +403,7 @@ impl Root {
 
     /// `track_style` for every node, after a full restyle.
     pub(super) fn track_all_styles(&mut self) {
+        self.hover_styled.clear();
         self.groups.clear();
         self.group_of.clear();
         self.transitioning.clear();
