@@ -114,6 +114,9 @@ export interface MediaReport {
 
 export interface InputFields {
   key?: string;
+  button?: number;
+  buttons?: number;
+  detail?: number;
   clientX?: number;
   clientY?: number;
   deltaX?: number;

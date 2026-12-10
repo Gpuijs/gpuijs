@@ -20946,6 +20946,7 @@ function propagate(event, target, outerCaptured = false) {
 // src/dom/event-mapping.ts
 var EVENTS = {
   onClick: "click",
+  onAuxClick: "auxclick",
   onMouseDown: "mousedown",
   onPointerDown: "mousedown",
   onMouseUp: "mouseup",
@@ -21003,6 +21004,8 @@ var DOM_EVENTS = {
   mouseenter: [["pointerover", true], ["pointerenter", false], ["mouseover", true], ["mouseenter", false]],
   mouseleave: [["pointerout", true], ["pointerleave", false], ["mouseout", true], ["mouseleave", false]],
   dblclick: [["dblclick", true]],
+  contextmenu: [["contextmenu", true]],
+  auxclick: [["auxclick", true]],
   wheel: [["wheel", true]]
 };
 var WIRE_FOR_DOM = { keydown: "keydown" };
@@ -24016,10 +24019,10 @@ function createRendererDomEvents(body) {
     return event;
   }
   function newDomEvent(type, target, msg, bubbles) {
-    const pressed = pressButtons[type];
+    const pressed = msg.buttons ?? pressButtons[type];
     if (pressed != null)
       buttons = pressed;
-    const { clientX = 0, clientY = 0 } = msg;
+    const { clientX = 0, clientY = 0, button = 0, detail } = msg;
     if (!body.measured)
       body.measure?.();
     const rect = layoutRect(body);
@@ -24027,7 +24030,7 @@ function createRendererDomEvents(body) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
+    const init = { button, buttons, detail: type.startsWith("pointer") ? 0 : detail, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     const path = [];
@@ -24069,7 +24072,9 @@ function createRendererDomEvents(body) {
       deltaMode,
       target,
       currentTarget: target,
-      button: 0,
+      button: msg.button ?? 0,
+      buttons: msg.buttons ?? buttons,
+      detail: msg.detail ?? 0,
       pointerType: "mouse",
       ctrlKey: msg.ctrlKey ?? false,
       metaKey: msg.metaKey ?? false,
@@ -24379,10 +24384,10 @@ function createDragSession(hooks) {
 }
 
 // src/dom/renderer-events.ts
-var PRESSES = new Set(["mousedown", "mouseup", "click"]);
+var PRESSES = new Set(["mousedown", "mouseup", "click", "auxclick", "dblclick"]);
 var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
-var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "mouseenter", "mouseleave"]);
+var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
 function outermostSvg(n) {
   let svg = null;
   for (let e = n;e?.tag; e = e.parent)
@@ -24547,7 +24552,8 @@ function createRendererEvents({
     }
     if (captured && !instances.has(captured.hid))
       captured = null;
-    if (msg.type === "mousedown") {
+    const primary = (msg.button ?? 0) === 0;
+    if (primary && msg.type === "mousedown") {
       if (dnd.interested())
         dnd.reset();
       dnd.notePress();
@@ -24555,7 +24561,7 @@ function createRendererEvents({
     if (msg.type === "keydown" && msg.key === "Escape" && dnd.escape(msg))
       return;
     {
-      const up = msg.type === "mouseup" || msg.type === "document" && msg.events?.includes("pointerup");
+      const up = primary && (msg.type === "mouseup" || msg.type === "document" && msg.events?.includes("pointerup"));
       const move = msg.type === "mousemove" || msg.type === "document" && !up && msg.events?.includes("pointermove");
       if ((up || move) && dnd.interested()) {
         const done = up ? dnd.up(dragTargetOf(msg), msg, {
@@ -24697,7 +24703,7 @@ function createRendererEvents({
           } else if (preToggle)
             preToggle.undo();
         }
-        if (msg.events?.includes("mousedown") && !seen.some((e) => e.defaultPrevented))
+        if ((msg.button ?? 0) === 0 && msg.events?.includes("mousedown") && !seen.some((e) => e.defaultPrevented))
           dnd.begin(from, msg);
         return;
       }
@@ -24764,7 +24770,7 @@ function createRendererEvents({
         activate(target, preToggle?.input ?? null);
       else if (preToggle)
         preToggle.undo();
-      if (msg.type === "mousedown" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
+      if (msg.type === "mousedown" && (msg.button ?? 0) === 0 && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
         dnd.begin(target, msg);
     } finally {
       state.priority = prev;

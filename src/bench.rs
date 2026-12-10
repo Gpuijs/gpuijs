@@ -109,10 +109,15 @@ pub enum Input {
         y: f32,
     },
     Leave,
-    /// A press and release; timed from the release, when `click` fires.
+    /// A press and release for the given button, timed from the release.
     Click {
         x: f32,
         y: f32,
+        #[serde(default)]
+        button: ClickButton,
+        /// Native click count for this press and release (one by default).
+        #[serde(default, rename = "clickCount")]
+        click_count: Option<usize>,
     },
     /// `dy` as a DOM wheel event's `deltaY`: positive scrolls down.
     Wheel {
@@ -149,6 +154,15 @@ pub enum Input {
         #[serde(default)]
         modifiers: Modifiers,
     },
+}
+
+#[derive(Debug, Default, Deserialize, Copy, Clone)]
+#[serde(rename_all = "lowercase")]
+pub enum ClickButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
 }
 
 struct Client {
@@ -260,7 +274,7 @@ pub fn listen(window: u64) -> Option<(UnboundedReceiver<Request>, BenchServer)> 
 impl Input {
     pub(super) fn position(&self) -> Option<Point<Pixels>> {
         match *self {
-            Self::Move { x, y } | Self::Click { x, y } | Self::Wheel { x, y, .. } | Self::Drag { x, y, .. } => {
+            Self::Move { x, y } | Self::Click { x, y, .. } | Self::Wheel { x, y, .. } | Self::Drag { x, y, .. } => {
                 Some(point(px(x), px(y)))
             }
             _ => None,
@@ -315,9 +329,15 @@ pub fn inject(
                 cx,
             );
         }
-        Input::Click { x, y } => {
+        Input::Click { x, y, button, click_count } => {
             let modifiers = Modifiers::default();
             let position = point(px(x), px(y));
+            let button = match button {
+                ClickButton::Left => MouseButton::Left,
+                ClickButton::Right => MouseButton::Right,
+                ClickButton::Middle => MouseButton::Middle,
+            };
+            let click_count = click_count.unwrap_or(1);
             // A real pointer arrives at the clicked position before the press. gpui's click
             // recognizer uses hover state at release, so synthesize that arrival too.
             window.simulate_platform_input(
@@ -330,10 +350,10 @@ pub fn inject(
             );
             window.simulate_platform_input(
                 PlatformInput::MouseDown(MouseDownEvent {
-                    button: MouseButton::Left,
+                    button,
                     position,
                     modifiers,
-                    click_count: 1,
+                    click_count,
                     first_mouse: false,
                 }),
                 cx,
@@ -341,10 +361,10 @@ pub fn inject(
             start = Instant::now();
             window.simulate_platform_input(
                 PlatformInput::MouseUp(MouseUpEvent {
-                    button: MouseButton::Left,
+                    button,
                     position,
                     modifiers,
-                    click_count: 1,
+                    click_count,
                 }),
                 cx,
             );

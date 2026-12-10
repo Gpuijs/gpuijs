@@ -914,6 +914,65 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         panel.remove();
       }
     } }] : []),
+    ...(socket ? [{ name: "DOM · Native mouse buttons and click counts", async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      const image = document.createElement("img");
+      checkbox.id = "compat-mouse-checkbox";
+      label.setAttribute("for", checkbox.id);
+      checkbox.type = "checkbox";
+      checkbox.style.display = "none";
+      label.style.cssText = "position:fixed;left:26px;top:84px;width:70px;height:60px;z-index:30";
+      image.src = transparentImage;
+      image.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+      label.append(image);
+      document.body.append(label, checkbox);
+      const received: [string, boolean, number, number, number][] = [];
+      for (const type of ["mousedown", "mouseup", "click", "dblclick", "contextmenu", "auxclick"] as const) {
+        label.addEventListener(type, e => received.push([type, e.target === image, e.button, e.buttons, e.detail]));
+      }
+      try {
+        equal(document.elementFromPoint(40, 100) === image, true);
+        const click = async (button: "left" | "right" | "middle", clickCount: number) => {
+          received.length = 0;
+          const input = { kind: "click", x: 40, y: 100, button, clickCount };
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 700);
+          equal(reply.injected, true);
+          await untilFrame(signal);
+          await untilFrame(signal);
+          return { events: received.slice(), checked: checkbox.checked };
+        };
+        const secondary = await click("right", 1);
+        const middle = await click("middle", 1);
+        const primary = await click("left", 1);
+        const double = await click("left", 2);
+        const actual = { secondary, middle, primary, double };
+        const expected = {
+          secondary: { checked: false, events: [
+            ["mousedown", true, 2, 2, 1], ["contextmenu", true, 2, 2, 0],
+            ["mouseup", true, 2, 0, 1], ["auxclick", true, 2, 0, 1],
+          ] },
+          middle: { checked: false, events: [
+            ["mousedown", true, 1, 4, 1], ["mouseup", true, 1, 0, 1], ["auxclick", true, 1, 0, 1],
+          ] },
+          primary: { checked: true, events: [
+            ["mousedown", true, 0, 1, 1], ["mouseup", true, 0, 0, 1], ["click", true, 0, 0, 1],
+          ] },
+          double: { checked: false, events: [
+            ["mousedown", true, 0, 1, 2], ["mouseup", true, 0, 0, 2], ["click", true, 0, 0, 2],
+            ["dblclick", true, 0, 0, 2],
+          ] },
+        };
+        if (!Bun.deepEquals(actual, expected, true)) {
+          throw new Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+        }
+      } finally {
+        bench.close();
+        label.remove();
+        checkbox.remove();
+      }
+    } }] : []),
     { name: "Layout · Hit testing excludes the edge outside the viewport", run() {
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
       equal(document.elementFromPoint(1, innerHeight) === null, true);

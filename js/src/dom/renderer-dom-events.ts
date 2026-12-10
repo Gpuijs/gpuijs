@@ -21,7 +21,7 @@ const noop = () => {};
 const pressButtons: Partial<Record<string, number>> = { pointerdown: 1, mousedown: 1, pointerup: 0, mouseup: 0 };
 
 export function createRendererDomEvents(body: HostElement) {
-  // Presses seen by JS update the primary mouse button for later pointer events.
+  // Movement and wheel events can reuse the state from the last native button event.
   let buttons = 0;
 
   // A DOM event at `target`: its listeners, then (if it bubbles) its ancestors', `document`'s and `window`'s.
@@ -31,9 +31,9 @@ export function createRendererDomEvents(body: HostElement) {
     return event;
   }
   function newDomEvent(type: string, target: HostElement, msg: EventFields, bubbles: boolean) {
-    const pressed = pressButtons[type];
+    const pressed = msg.buttons ?? pressButtons[type];
     if (pressed != null) buttons = pressed;
-    const { clientX = 0, clientY = 0 } = msg;
+    const { clientX = 0, clientY = 0, button = 0, detail } = msg;
     // Page coordinates are <body>'s, which scrolls with the page: what an absolutely positioned
     // child of <body> is placed by (jsVectorMap's tooltip follows `pageY`). Measured from the
     // first pointer event on.
@@ -43,7 +43,7 @@ export function createRendererDomEvents(body: HostElement) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button: 0, buttons, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...(msg.clipboardData ? { clipboardData: msg.clipboardData } : {}) };
+    const init = { button, buttons, detail: type.startsWith("pointer") ? 0 : detail, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...(msg.clipboardData ? { clipboardData: msg.clipboardData } : {}) };
     const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
@@ -92,8 +92,9 @@ export function createRendererDomEvents(body: HostElement) {
       deltaMode,
       target,
       currentTarget: target,
-      // Primary-button press with no modifiers: what routers' links and Radix triggers check for.
-      button: 0,
+      button: msg.button ?? 0,
+      buttons: msg.buttons ?? buttons,
+      detail: msg.detail ?? 0,
       pointerType: "mouse",
       ctrlKey: msg.ctrlKey ?? false,
       metaKey: msg.metaKey ?? false,

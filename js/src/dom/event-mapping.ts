@@ -1,6 +1,7 @@
 // React prop -> wire event name. Functions stay in JS; the host only learns which events to report.
 const EVENTS: Record<string, string> = {
   onClick: "click",
+  onAuxClick: "auxclick",
   onMouseDown: "mousedown",
   onPointerDown: "mousedown",
   onMouseUp: "mouseup",
@@ -69,6 +70,8 @@ export const DOM_EVENTS: Record<string, [type: string, bubbles: boolean][]> = {
   mouseenter: [["pointerover", true], ["pointerenter", false], ["mouseover", true], ["mouseenter", false]],
   mouseleave: [["pointerout", true], ["pointerleave", false], ["mouseout", true], ["mouseleave", false]],
   dblclick: [["dblclick", true]],
+  contextmenu: [["contextmenu", true]],
+  auxclick: [["auxclick", true]],
   wheel: [["wheel", true]],
 };
 // DOM listener type -> the host event that produces it, so DOM-only listeners get reported too.

@@ -9,12 +9,12 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, ScrollWheelEvent, Window, canvas, point,
     px,
 };
-use gpui::{MouseButton, ScrollDelta, StatefulInteractiveElement};
+use gpui::{MouseButton, NavigationDirection, ScrollDelta, StatefulInteractiveElement};
 use serde_json::json;
 
 use crate::css::cascade::{Computed, PSEUDO_TEXT};
 use crate::css::props::AppRegion;
-use crate::tree::HTML;
+use crate::tree::{BODY, HTML};
 
 use super::Bridge;
 use super::Root;
@@ -22,8 +22,7 @@ use super::Root;
 impl Bridge {
     /// Pointer events no element reported, dispatched from `target` (else `<body>`),
     /// with `hit` the deepest element under the pointer when one was recorded.
-    pub(super) fn document_from(&self, window: &Window, target: Option<u64>, hit: Option<u64>, events: &[&str]) {
-        let mut extra = at(window);
+    fn document_from(&self, mut extra: serde_json::Value, target: Option<u64>, hit: Option<u64>, events: &[&str]) {
         extra["events"] = json!(events);
         if let Some(target) = target {
             extra["target"] = json!(target);
@@ -61,6 +60,32 @@ pub(super) fn at(window: &Window) -> serde_json::Value {
     extra
 }
 
+fn dom_button(button: MouseButton) -> usize {
+    match button {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+        MouseButton::Navigate(NavigationDirection::Back) => 3,
+        MouseButton::Navigate(NavigationDirection::Forward) => 4,
+    }
+}
+
+const BUTTON_MASKS: [u8; 5] = [1, 4, 2, 8, 16];
+
+fn button_at(window: &Window, button: usize, buttons: u8, detail: usize) -> serde_json::Value {
+    let mut extra = at(window);
+    extra["button"] = json!(button);
+    extra["buttons"] = json!(buttons);
+    extra["detail"] = json!(detail);
+    extra
+}
+
+fn move_at(window: &Window, buttons: u8) -> serde_json::Value {
+    let mut extra = at(window);
+    extra["buttons"] = json!(buttons);
+    extra
+}
+
 /// The window-space `p` in the hit element's local layout space: inside a transformed
 /// container the layout geometry the caret math compares against is untransformed, so
 /// the press is inverse-mapped the way hit-testing already inverse-maps it for picking.
@@ -89,11 +114,9 @@ pub(super) fn deepest(hit: Option<u64>, reporter: u64) -> u64 {
     hit.unwrap_or(reporter)
 }
 
-/// `at`, plus the innermost node under the press: the DOM target, which JS bubbles the press from
-/// up to the listener that reports it, plus the deepest hit for this event (`hit`).
-pub(super) fn pressed_at(window: &Window, reported: &Reported, hit: Option<u64>) -> serde_json::Value {
-    let mut extra = at(window);
-    if let Some(target) = reported.down_target.get() {
+/// The node pressed, plus the deepest hit for the current event.
+fn pressed_at(mut extra: serde_json::Value, pressed: Option<u64>, hit: Option<u64>) -> serde_json::Value {
+    if let Some(target) = pressed {
         extra["target"] = json!(target);
     }
     with_hit(extra, hit)
@@ -121,6 +144,8 @@ pub(super) struct Reported {
     pub(super) down: Cell<bool>,
     pub(super) up: Cell<bool>,
     pub(super) click: Cell<bool>,
+    buttons: Cell<u8>,
+    secondary_targets: [Cell<Option<u64>>; BUTTON_MASKS.len()],
     /// An element reported the current pointer move; `document` hears it from JS then.
     pub(super) moved: Cell<bool>,
     /// The innermost node under the current press: the target of a press no element reported.
@@ -132,8 +157,6 @@ pub(super) struct Reported {
     pub(super) on_select: Cell<bool>,
     /// The innermost `app-region` box under the press took it (see `AppRegion`).
     pub(super) region: Cell<bool>,
-    /// The innermost `contextmenu` listener under a right press reported it.
-    pub(super) context: Cell<bool>,
     /// The innermost `dblclick` listener under a second click reported it.
     pub(super) dblclick: Cell<bool>,
     /// The innermost `wheel` listener under the pointer reported the current wheel event.
@@ -245,15 +268,6 @@ impl Root {
     ) -> E {
         let props = &self.tree.get(id).props;
         let disabled = self.tree.disabled_state(id) == Some(true);
-        // A right press opens a context menu (`menu.popup()` in an `onContextMenu`); JS bubbles it.
-        if props.listens("contextmenu") && !no_pointer {
-            let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
-            el = el.on_mouse_down(MouseButton::Right, move |_, window, _| {
-                if !reported.context.replace(true) {
-                    bridge.event(id, "contextmenu", at(window));
-                }
-            });
-        }
         // A custom title bar: the innermost `app-region` box under a press decides. Dragging one
         // moves the window, and a double-click does what the system's title bar does.
         if let Some(region) = c.app_region
@@ -276,7 +290,16 @@ impl Root {
         if props.listens("click") && !disabled && !no_pointer {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             let up_too = props.listens("mouseup");
-            el = el.on_click(move |_, window, _| {
+            el = el.on_click(move |e, window, _| {
+                if !e.standard_click() {
+                    return;
+                }
+                if e.mouse_position().is_none() {
+                    bridge.event(id, "click", json!({ "detail": 0 }));
+                    return;
+                }
+                let init = button_at(window, 0, reported.buttons.get(), e.click_count());
+                let pressed = reported.down_target.get();
                 // gpui runs click before mouse-up listeners; browsers send pointerup first.
                 let hit = Some(deepest(reported.up_target.get(), id));
                 if reported.ext_up.get() && reported.ext_hit.get().is_none() {
@@ -286,26 +309,26 @@ impl Root {
                 // as a mouseup/click (the flags still claim the event, below).
                 if !reported.up.replace(true) && !reported.ext_up.get() {
                     match up_too {
-                        true => bridge.event(id, "mouseup", pressed_at(window, &reported, hit)),
-                        false => bridge.document_from(
-                            window,
-                            reported.down_target.get(),
-                            hit,
-                            &["pointerup", "mouseup"],
-                        ),
+                        true => bridge.event(id, "mouseup", pressed_at(init.clone(), pressed, hit)),
+                        false => bridge.document_from(init.clone(), pressed, hit, &["pointerup", "mouseup"]),
                     }
                 }
                 if !reported.click.replace(true) && !reported.ext_up.get() {
-                    bridge.event(id, "click", pressed_at(window, &reported, hit));
+                    bridge.event(id, "click", pressed_at(init, pressed, hit));
                 }
             });
         }
         // gpui counts clicks: the second of a pair is a double-click.
         if props.listens("dblclick") && !disabled && !no_pointer {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
-            el = el.on_click(move |e, window, _| {
-                if e.click_count() == 2 && !reported.dblclick.replace(true) {
-                    bridge.event(id, "dblclick", pressed_at(window, &reported, Some(deepest(reported.up_target.get(), id))));
+            el = el.on_click(move |e, window, cx| {
+                if e.click_count() == 2 && e.standard_click() && !reported.ext_up.get() && !reported.dblclick.replace(true) {
+                    let hit = Some(deepest(reported.up_target.get(), id));
+                    let init = button_at(window, 0, reported.buttons.get(), 2);
+                    let init = pressed_at(init, reported.down_target.get(), hit);
+                    let bridge = bridge.clone();
+                    // The release's document fallback can still owe JS a click.
+                    window.defer(cx, move |_, _| bridge.event(id, "dblclick", init));
                 }
             });
         }
@@ -347,9 +370,11 @@ impl Root {
         let disabled = self.tree.disabled_state(id) == Some(true);
         if props.listens("mousedown") && !disabled {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
-            el = el.on_mouse_down(MouseButton::Left, move |_, window, _| {
+            el = el.on_mouse_down(MouseButton::Left, move |e, window, _| {
                 if !reported.down.replace(true) {
-                    bridge.event(id, "mousedown", pressed_at(window, &reported, reported.down_target.get()));
+                    let init = button_at(window, 0, reported.buttons.get(), e.click_count);
+                    let target = reported.down_target.get();
+                    bridge.event(id, "mousedown", pressed_at(init, target, target));
                 }
             });
         }
@@ -358,13 +383,14 @@ impl Root {
         }
         if props.listens("mouseup") && !disabled {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
-            el = el.on_mouse_up(MouseButton::Left, move |_, window, _| {
+            el = el.on_mouse_up(MouseButton::Left, move |e, window, _| {
                 let hit = Some(deepest(reported.up_target.get(), id));
                 if reported.ext_up.get() && reported.ext_hit.get().is_none() {
                     reported.ext_hit.set(hit);
                 }
                 if !reported.up.replace(true) && !reported.ext_up.get() {
-                    bridge.event(id, "mouseup", pressed_at(window, &reported, hit));
+                    let init = button_at(window, 0, reported.buttons.get(), e.click_count);
+                    bridge.event(id, "mouseup", pressed_at(init, reported.down_target.get(), hit));
                 }
             });
         }
@@ -377,7 +403,7 @@ impl Root {
                     reported.ext_hit.set(Some(hit));
                 }
                 if !reported.moved.replace(true) && !reported.ext_move.get() {
-                    bridge.event(hit, "mousemove", with_hit(at(window), Some(hit)));
+                    bridge.event(hit, "mousemove", with_hit(move_at(window, reported.buttons.get()), Some(hit)));
                 }
             });
         }
@@ -467,31 +493,46 @@ impl Root {
                 if css_hover {
                     Self::install_css_hover_events(&this, window);
                 }
-                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| match phase {
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| match phase {
                     DispatchPhase::Capture => {
                         if !down.pointer_focus.get() {
                             let _ = this.update(cx, |root, cx| root.set_pointer_focus(true, cx));
                         }
+                        let target = pointer_target(window);
+                        let button = dom_button(e.button);
+                        let buttons = down.buttons.get() | BUTTON_MASKS[button];
+                        down.buttons.set(buttons);
+                        if e.button != MouseButton::Left {
+                            let target = target.unwrap_or(BODY);
+                            down.secondary_targets[button].set(Some(target));
+                            let init = button_at(window, button, buttons, e.click_count);
+                            bridge.event(target, "mousedown", init);
+                            // A right press opens a context menu even if the up event goes to it.
+                            if e.button == MouseButton::Right {
+                                bridge.event(target, "contextmenu", button_at(window, button, buttons, 0));
+                            }
+                            return;
+                        }
                         down.down.set(false);
-                        down.down_target.set(pointer_target(window));
+                        down.down_target.set(target);
                         down.on_select.set(false);
                         down.region.set(false);
-                        down.context.set(false);
                         down.editing.set(false);
                         // `document` hears every press (Radix dismisses on outside presses). JS
                         // tells it right after an element's own events; ones no element reported
                         // are sent here once the press has gone everywhere.
-                        let (down, bridge) = (down.clone(), bridge.clone());
+                        let (down, bridge, count) = (down.clone(), bridge.clone(), e.click_count);
                         window.defer(cx, move |window, _| {
                             if !down.down.get() {
                                 let target = down.down_target.get();
-                                bridge.document_from(window, target, target, &["pointerdown", "mousedown"]);
+                                let init = button_at(window, 0, buttons, count);
+                                bridge.document_from(init, target, target, &["pointerdown", "mousedown"]);
                             }
                         });
                     }
                     // A press that gets here missed every input: blur, as a browser does.
                     DispatchPhase::Bubble => {
-                        if pressed.editing.get() {
+                        if e.button != MouseButton::Left || pressed.editing.get() {
                             return;
                         }
                         window.blur();
@@ -516,12 +557,25 @@ impl Root {
                     }
                 });
                 let bridge = bridge_up;
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
+                    let hit = pointer_target(window);
+                    let button = dom_button(e.button);
+                    let buttons = up.buttons.get() & !BUTTON_MASKS[button];
+                    up.buttons.set(buttons);
+                    if e.button != MouseButton::Left {
+                        let target = hit.unwrap_or(BODY);
+                        let init = button_at(window, button, buttons, e.click_count);
+                        bridge.event(target, "mouseup", init.clone());
+                        if let Some(pressed) = up.secondary_targets[button].take() {
+                            bridge.event(target, "auxclick", pressed_at(init, Some(pressed), Some(target)));
+                        }
+                        return;
+                    }
                     up.up.set(false);
-                    up.up_target.set(pointer_target(window));
+                    up.up_target.set(hit);
                     up.click.set(false);
                     up.dblclick.set(false);
                     // gpui's synthetic release for an OS file drop: snapshot the
@@ -533,7 +587,7 @@ impl Root {
                     if let Some(paths) = &ext_paths {
                         up.ext_paths.borrow_mut().replace(paths.clone());
                     }
-                    let (up, bridge) = (up.clone(), bridge.clone());
+                    let (up, bridge, count) = (up.clone(), bridge.clone(), e.click_count);
                     window.defer(cx, move |window, _| {
                         if up.ext_up.get() {
                             let paths = up.ext_paths.borrow().clone().unwrap_or_default();
@@ -557,7 +611,8 @@ impl Root {
                         // does not submit, while a click there may still check a box or its
                         // label's radio when press and release share the label.
                         if !events.is_empty() {
-                            bridge.document_from(window, up.down_target.get(), up.up_target.get(), &events);
+                            let init = button_at(window, 0, buttons, count);
+                            bridge.document_from(init, up.down_target.get(), up.up_target.get(), &events);
                         }
                     });
                 });
@@ -566,10 +621,16 @@ impl Root {
                 // the flag is cleared for the next one.
                 let bridge = bridge_move.clone();
                 let moved_exit = moved.clone();
-                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     match phase {
                         // Save the native hit before any element reports this move.
                         DispatchPhase::Capture => {
+                            // A menu or another window may have received the release.
+                            if e.pressed_button.is_none() && moved.buttons.replace(0) != 0 {
+                                for target in &moved.secondary_targets {
+                                    target.set(None);
+                                }
+                            }
                             moved.move_target.set(pointer_target(window));
                             moved.ext_hit.set(None);
                             // gpui's synthetic move for an OS file drag: snapshot
@@ -593,7 +654,8 @@ impl Root {
                         DispatchPhase::Bubble => {
                             if !moved.moved.replace(false) && !moved.ext_move.get() {
                                 let target = moved.move_target.get();
-                            bridge.document_from(window, target, target, &["pointermove", "mousemove"])
+                                let init = move_at(window, moved.buttons.get());
+                                bridge.document_from(init, target, target, &["pointermove", "mousemove"]);
                             }
                         }
                     }

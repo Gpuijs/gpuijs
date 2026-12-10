@@ -75,11 +75,12 @@ The reply is `"rect": null` when nothing matches. `value` is a text field's cont
 | `kind` | Fields | Notes |
 | --- | --- | --- |
 | `move` | `x`, `y` | Pointer move |
-| `click` | `x`, `y` | Press and release, timed from the release |
+| `click` | `x`, `y`, optional `button` and `clickCount` | Press and release, timed from the release. The button is `left` by default and can also be `right` or `middle`. |
 | `wheel` | `x`, `y`, `dy` | Scroll. Positive `dy` scrolls down. |
 | `key` | `text` | One key: its key event, then its text into the focused field |
 
 Coordinates are window coordinates in CSS pixels.
+For a double-click, inject one click with the default count of 1 followed by one with `clickCount: 2` at the same location.
 
 ## The `bench` example
 

@@ -23,13 +23,13 @@ export interface RendererEventState {
   pointerFocus: boolean;
 }
 
-const PRESSES = new Set(["mousedown", "mouseup", "click"]);
+const PRESSES = new Set(["mousedown", "mouseup", "click", "auxclick", "dblclick"]);
 // Host events that aren't input; the rest get a `settled` once handled (`NOT_INPUT` in render/bridge.rs).
 const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
-const POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "mouseenter", "mouseleave"]);
+const POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
 
 export function outermostSvg(n: HostElement | null) {
   let svg: HostElement | null = null;
@@ -233,7 +233,8 @@ export function createRendererEvents({
     // HTML5 drag (dnd.ts) sees pointer messages before pointer capture rewrites them,
     // with their real targets — the capture node is not the element under the pointer.
     // Moves/releases it consumes become drag events; everything else falls through.
-    if (msg.type === "mousedown") {
+    const primary = (msg.button ?? 0) === 0;
+    if (primary && msg.type === "mousedown") {
       // A press while a drag is pending/running means its release was never delivered
       // here (released over another window, say): abandon the stale session.
       if (dnd.interested()) dnd.reset();
@@ -241,7 +242,7 @@ export function createRendererEvents({
     }
     if (msg.type === "keydown" && msg.key === "Escape" && dnd.escape(msg)) return;
     {
-      const up = msg.type === "mouseup" || (msg.type === "document" && msg.events?.includes("pointerup"));
+      const up = primary && (msg.type === "mouseup" || (msg.type === "document" && msg.events?.includes("pointerup")));
       const move = msg.type === "mousemove" || (msg.type === "document" && !up && msg.events?.includes("pointermove"));
       if ((up || move) && dnd.interested()) {
         const done = up
@@ -388,7 +389,7 @@ export function createRendererEvents({
         }
         // A press no element reported can still start a drag (its innermost box is
         // the stamp): pending like any other, unless a listener canceled it.
-        if (msg.events?.includes("mousedown") && !seen.some((e) => e.defaultPrevented)) dnd.begin(from, msg);
+        if ((msg.button ?? 0) === 0 && msg.events?.includes("mousedown") && !seen.some((e) => e.defaultPrevented)) dnd.begin(from, msg);
         return;
       }
       if (target === html) {
@@ -471,7 +472,7 @@ export function createRendererEvents({
       else if (preToggle) preToggle.undo();
       // An uncanceled press on a draggable element may become a drag (dnd.ts);
       // canceling `mousedown` (React or DOM) is the opt-out, as in a browser.
-      if (msg.type === "mousedown" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) dnd.begin(target, msg);
+      if (msg.type === "mousedown" && (msg.button ?? 0) === 0 && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) dnd.begin(target, msg);
     } finally {
       state.priority = prev;
     }
