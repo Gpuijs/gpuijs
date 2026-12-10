@@ -170,9 +170,9 @@ pub struct Root {
     wheel_pending: Rc<RefCell<VecDeque<WheelPending>>>,
     /// Those changed since the last sync, as JS sees them (rect, padding, border): the answer
     /// carries them. JS has the others already (each change is also sent as a `resize` event).
-    rects: Rc<RefCell<IdMap<serde_json::Value>>>,
+    rects: Rc<RefCell<layout::LayoutRects>>,
     /// JS is blocked until the next layout's rects come through `sync_pipe`.
-    sync_pending: Rc<Cell<bool>>,
+    sync_pending: Option<u64>,
     sync_pipe: Rc<RefCell<std::fs::File>>,
     /// Query containers' laid-out sizes, which `@container` rules read.
     container_sizes: Rc<RefCell<IdMap<(f32, f32)>>>,
@@ -352,6 +352,7 @@ impl Root {
         let shell = bridge.clone();
         cx.spawn(async move |this, cx| {
             let mut queued = None;
+            let mut sync_request = 0_u64;
             loop {
                 let msg = match queued.take() {
                     Some(msg) => msg,
@@ -360,7 +361,6 @@ impl Root {
                         None => break,
                     },
                 };
-                let sync = matches!(msg, Msg::Sync);
                 let settled = matches!(msg, Msg::Settled);
                 // JS's animation callbacks run as the display's next frame begins, as a browser
                 // runs them, whether or not anything is redrawn then; what they change is drawn in
@@ -372,37 +372,19 @@ impl Root {
                     });
                     continue;
                 }
+                if matches!(msg, Msg::Sync) {
+                    sync_request += 1;
+                    let _ = cx.update_window(window, |_, window, cx| {
+                        Root::sync_layout(&this, sync_request, window, cx);
+                    });
+                    continue;
+                }
                 let alive = this.update(cx, |root, cx| {
-                    if sync {
-                        root.sync_pending.set(true);
-                        // A window that draws no frames (hidden) still answers, with the rects it has.
-                        cx.spawn(async |this, cx| {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(250))
-                                .await;
-                            let _ = this.update(cx, |root, _| root.answer_sync());
-                        })
-                        .detach();
-                    }
                     // Between frames: `*` keeps it out of the next frame's total.
                     gpui::profile::time("apply*", || root.handle(msg, cx));
-                    if sync {
-                        cx.notify();
-                    }
                 });
                 if alive.is_err() {
                     return;
-                }
-                // JS waits for this layout: draw it now, not at the next display refresh (it is
-                // presented then, as usual).
-                if sync {
-                    // Not shown until JS has used it (its next message, or 100ms): Radix Select
-                    // places its list from this layout, which has the list where it mounted.
-                    let _ = cx.update_window(window, |_, window, cx| {
-                        window.draw_settled(cx).clear();
-                        window.hold_present(Some(Instant::now() + Duration::from_millis(100)));
-                    });
-                    continue;
                 }
                 let _ = cx.update_window(window, |_, window, _| window.hold_present(None));
                 // JS is done with an input: all it changed (and the host's own changes for it)
@@ -550,7 +532,7 @@ impl Root {
             scrolls: Rc::default(),
             wheel_pending: Rc::default(),
             rects: Rc::default(),
-            sync_pending: Rc::default(),
+            sync_pending: None,
             sync_pipe: Rc::new(RefCell::new(sync_pipe)),
             container_sizes: Rc::default(),
             containing_blocks: Rc::default(),

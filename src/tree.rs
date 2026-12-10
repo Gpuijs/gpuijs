@@ -84,7 +84,7 @@ pub struct Tree {
     pub editable: IdSet,
 }
 
-/// A parent with this many child edits in a batch has them made on a `Chain`.
+/// A parent with this many child edits that can shift siblings uses a `Chain`.
 const CHAIN_AFTER: u32 = 16;
 
 /// A parent's children as a linked list while a batch edits many of them: a removal or move is
@@ -293,10 +293,15 @@ impl Tree {
             eprintln!("[gpuijs] attach of unknown node {child} to {parent}");
             return;
         }
-        if let Some(old) = self.nodes[&child].parent {
+        let old = self.nodes[&child].parent;
+        if let Some(old) = old {
             self.detach(old, child);
         }
-        if let Some(chain) = self.chain(parent) {
+        // A mount usually appends new children in order. Vec::push is amortized O(1);
+        // only switch representations for edits that can search or shift siblings.
+        if old.is_none() && before.is_none() && !self.chains.contains_key(&parent) {
+            self.nodes.get_mut(&parent).unwrap().children.push(child);
+        } else if let Some(chain) = self.chain(parent) {
             chain.link(child, before);
         } else {
             let siblings = &mut self.nodes.get_mut(&parent).unwrap().children;
@@ -391,6 +396,8 @@ mod tests {
             t.apply_deferred(el(id));
             t.apply_deferred(Op::Append(BODY, id));
         }
+        assert!(t.chains.is_empty(), "append-only mounts keep the child vector");
+        assert!(t.get(BODY).children.iter().copied().eq(2..42));
         for id in 2..32 {
             t.apply_deferred(Op::Remove(BODY, id));
         }
@@ -398,10 +405,12 @@ mod tests {
         t.apply_deferred(Op::Append(BODY, 32));
         t.apply_deferred(Op::Insert(BODY, 41, 33));
         t.apply_deferred(Op::Insert(BODY, 40, 99));
+        t.apply_deferred(el(42));
+        t.apply_deferred(Op::Append(BODY, 42));
         t.settle();
         assert_eq!(
             t.get(BODY).children,
-            [41, 33, 34, 35, 36, 37, 38, 39, 32, 40]
+            [41, 33, 34, 35, 36, 37, 38, 39, 32, 40, 42]
         );
         assert!(!t.nodes.contains_key(&2));
     }

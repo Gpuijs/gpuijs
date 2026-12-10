@@ -129,14 +129,13 @@ impl Root {
             });
             let mut cull = self.cull.borrow_mut();
             if changes.all {
-                cull.kids.clear();
+                cull.invalidate_all();
             }
             cull.invalidate(&self.tree, restyled.changed, &|n| {
                 self.flows(n) && self.cullable(n)
             });
             for id in &changes.gone {
-                cull.kids.remove(id);
-                cull.lists.remove(id);
+                cull.forget_node(*id);
             }
             drop(cull);
             let styles = &self.styles;

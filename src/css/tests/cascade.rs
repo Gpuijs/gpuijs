@@ -474,7 +474,7 @@ fn incremental_restyle_matches_full_restyle() {
             vec![Op::Set(5, set("c on", &[]))],
             Changes {
                 props: vec![5, 5],
-                children: vec![2, 2],
+                children: [2, 2].into_iter().collect(),
                 ..Default::default()
             },
         ),
@@ -482,7 +482,7 @@ fn incremental_restyle_matches_full_restyle() {
         (
             vec![Op::Remove(2, 6)],
             Changes {
-                children: vec![2],
+                children: [2].into_iter().collect(),
                 gone: vec![6],
                 ..Default::default()
             },
@@ -491,7 +491,7 @@ fn incremental_restyle_matches_full_restyle() {
         (
             vec![Op::Detach(BODY, 7)],
             Changes {
-                children: vec![BODY],
+                children: [BODY].into_iter().collect(),
                 gone: vec![7, 8],
                 ..Default::default()
             },
@@ -506,7 +506,7 @@ fn incremental_restyle_matches_full_restyle() {
         (
             vec![Op::Append(BODY, 7)],
             Changes {
-                children: vec![BODY],
+                children: [BODY].into_iter().collect(),
                 ..Default::default()
             },
         ),
@@ -574,7 +574,7 @@ fn incremental_restyle_without_sibling_selectors() {
         (
             Op::Append(5, 3),
             Changes {
-                children: vec![5],
+                children: [5].into_iter().collect(),
                 attached: vec![3],
                 ..Default::default()
             },
@@ -584,7 +584,7 @@ fn incremental_restyle_without_sibling_selectors() {
         (
             Op::Insert(5, 7, 6),
             Changes {
-                children: vec![5],
+                children: [5].into_iter().collect(),
                 attached: vec![7],
                 ..Default::default()
             },
@@ -593,7 +593,7 @@ fn incremental_restyle_without_sibling_selectors() {
         (
             Op::Remove(5, 6),
             Changes {
-                children: vec![5],
+                children: [5].into_iter().collect(),
                 gone: vec![6],
                 ..Default::default()
             },

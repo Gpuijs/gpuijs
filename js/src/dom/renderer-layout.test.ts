@@ -306,3 +306,51 @@ test("scrollIntoView scrolls the nearest reported container into place", async (
     { scroll: [hostId(box), 0, 150] },
   ]);
 });
+
+test("scroll offsets project nested boxes but keep viewport-fixed boxes in place", async () => {
+  const { r } = setup(h("div", { id: "outer" },
+    h("div", { id: "inner" }, h("div", { id: "row" })),
+    h("div", { id: "fixed", style: { position: "fixed" } }),
+  ));
+  await tick();
+  const outer = r.body.querySelector("#outer")!;
+  const inner = r.body.querySelector("#inner")!;
+  const row = r.body.querySelector("#row")!;
+  const fixed = r.body.querySelector("#fixed")!;
+  r.dispatch({ type: "resize", id: row.hid, rect: {
+    x: 10, y: 80, width: 20, height: 30, layoutFrame: 3,
+    scrollAncestors: [[hostId(inner), 0, 10], [hostId(outer), 0, 15]],
+  } });
+  r.dispatch({ type: "resize", id: fixed.hid, rect: {
+    x: 5, y: 6, width: 20, height: 20, layoutFrame: 3, scrollAncestors: [],
+  } });
+  r.dispatch({ type: "scroll", id: outer.hid, scrollLeft: 0, scrollTop: 15, layoutFrame: 3, init: true });
+  r.dispatch({ type: "scroll", id: inner.hid, scrollLeft: 0, scrollTop: 10, layoutFrame: 3, init: true });
+  r.dispatch({ type: "scroll", id: inner.hid, scrollLeft: 0, scrollTop: 25, layoutFrame: 4 });
+  r.dispatch({ type: "scroll", id: outer.hid, scrollLeft: 2, scrollTop: 45, layoutFrame: 4 });
+
+  expect(row.getBoundingClientRect()).toMatchObject({ x: 8, y: 35 });
+  expect(fixed.getBoundingClientRect()).toMatchObject({ x: 5, y: 6 });
+  expect(row.rect?.y).toBe(80); // Scrolling leaves the cached measurement intact.
+});
+
+test("a sync rectangle already includes scroll reports queued on the socket", async () => {
+  const { r } = setup(h("div", { id: "scroll" }, h("div", { id: "row" })));
+  await tick();
+  const scroll = r.body.querySelector("#scroll")!;
+  const row = r.body.querySelector("#row")!;
+  const position = (y: number, offset: number, frame: number) => ({
+    x: 0, y, width: 20, height: 30, layoutFrame: frame,
+    scrollAncestors: [[hostId(scroll), 0, offset]] as const,
+  });
+
+  r.dispatch({ type: "scroll", id: scroll.hid, scrollLeft: 0, scrollTop: 0, layoutFrame: 1, init: true });
+  r.dispatch({ type: "resize", id: row.hid, rect: position(30, 50, 3), sync: true });
+  r.dispatch({ type: "scroll", id: scroll.hid, scrollLeft: 0, scrollTop: 20, layoutFrame: 2 });
+  r.dispatch({ type: "resize", id: row.hid, rect: position(60, 20, 2) });
+  r.dispatch({ type: "scroll", id: scroll.hid, scrollLeft: 0, scrollTop: 50, layoutFrame: 3 });
+  expect(row.getBoundingClientRect().y).toBe(30);
+
+  r.dispatch({ type: "scroll", id: scroll.hid, scrollLeft: 0, scrollTop: 60, layoutFrame: 4 });
+  expect(row.getBoundingClientRect().y).toBe(20);
+});

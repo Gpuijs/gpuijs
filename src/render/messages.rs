@@ -6,6 +6,7 @@ use serde_json::json;
 use crate::css::cascade::StyleCache;
 use crate::css::{Stylesheet, warn_once};
 use crate::protocol::{Msg, Op};
+use crate::tree::IdSet;
 
 use super::Root;
 use super::controls::selection_applies_now;
@@ -39,13 +40,15 @@ impl Root {
                 }
                 self.register_fonts(cx, self.env);
             }
-            Msg::Sync => {}
+            Msg::Sync => unreachable!("handled before it reaches the root"),
             Msg::Settled => self.bridge.settled(),
             // Before the `Settled` behind it in the pipe, so the undo lands before that
             // settled draw presents the scrolled frame. No dirty flag: the settled draw is
             // the one that shows it (or its absence).
             Msg::Wheel { seq, prevented } => {
-                wheel_answer(&mut self.wheel_pending.borrow_mut(), seq, prevented);
+                if wheel_answer(&mut self.wheel_pending.borrow_mut(), seq, prevented) {
+                    self.dirty = true;
+                }
                 return;
             }
             Msg::Clipboard { id, seq, prevented, text } => {
@@ -148,7 +151,7 @@ impl Root {
                 drop(measured);
                 let mut cull = self.cull.borrow_mut();
                 // What a commit changes must be laid out again before it can be culled.
-                let mut touched = Vec::new();
+                let mut touched = IdSet::default();
                 for op in ops {
                     // A node moved among its siblings keeps its ancestors, so its style and size.
                     let moved_from = match &op {
@@ -158,15 +161,19 @@ impl Root {
                         _ => None,
                     };
                     match &op {
-                        Op::Set(id, _) | Op::Settext(id, _) => touched.push(*id),
+                        Op::Set(id, _) | Op::Settext(id, _) => {
+                            touched.insert(*id);
+                        }
                         Op::Append(parent, child) | Op::Insert(parent, child, _) => {
-                            touched.push(*parent);
+                            touched.insert(*parent);
                             touched.extend(moved_from);
                             if moved_from != Some(*parent) {
-                                cull.kids.remove(child);
+                                cull.forget_kid(moved_from.unwrap_or(*parent), *child);
                             }
                         }
-                        Op::Remove(parent, _) | Op::Detach(parent, _) => touched.push(*parent),
+                        Op::Remove(parent, _) | Op::Detach(parent, _) => {
+                            touched.insert(*parent);
+                        }
                         _ => {}
                     }
                     match &op {
@@ -190,7 +197,7 @@ impl Root {
                         }
                         Op::Set(id, _) => self.changes.props.push(*id),
                         Op::Append(parent, child) | Op::Insert(parent, child, _) => {
-                            self.changes.children.push(*parent);
+                            self.changes.children.insert(*parent);
                             if moved_from != Some(*parent) {
                                 self.changes.attached.push(*child);
                                 // The parent it left lost a child (`:last-child` there may move).
@@ -198,9 +205,11 @@ impl Root {
                             }
                         }
                         // A removed subtree is freed, and the tree reports it (`take_freed`).
-                        Op::Remove(parent, _) => self.changes.children.push(*parent),
+                        Op::Remove(parent, _) => {
+                            self.changes.children.insert(*parent);
+                        }
                         Op::Detach(parent, child) => {
-                            self.changes.children.push(*parent);
+                            self.changes.children.insert(*parent);
                             let mut stack = vec![*child];
                             while let Some(n) = stack.pop() {
                                 if let Some(node) = self.tree.nodes.get(&n) {
@@ -219,7 +228,10 @@ impl Root {
                 }
                 self.tree.settle();
                 let freed = self.tree.take_freed();
+                let (mut measured, mut rects) = (self.measured.borrow_mut(), self.rects.borrow_mut());
                 for id in &freed {
+                    measured.remove(id);
+                    rects.forget(*id);
                     self.scrolls.borrow_mut().remove(id);
                     self.svg_shown.get_mut().remove(id);
                     self.svg_parts.get_mut().remove(id);
@@ -227,6 +239,7 @@ impl Root {
                     self.media.remove(id);
                     self.stale_images.extend(self.canvases.remove(id));
                 }
+                drop((measured, rects));
                 self.changes.gone.extend(freed);
                 cull.invalidate(&self.tree, touched, &|n| self.cullable(n));
                 drop(cull);

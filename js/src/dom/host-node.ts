@@ -13,6 +13,7 @@ import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
 import { domRect } from "./resize-observer.ts";
 import { matchComplex, parseSelector } from "./selectors.ts";
 import { styleToCss, type StyleDecl } from "./style.ts";
+import { layoutRect } from "./layout-rect.ts";
 import { SVG_TAGS } from "./wire-props.ts";
 
 type SelectionDirection = "none" | "forward" | "backward";
@@ -890,7 +891,7 @@ export const HostNode = {
     if (!this.rect || this.dom?.stylesPending() || children.some((child) => !child.rect)) {
       this.measureNow?.(children);
     }
-    return this.rect ?? {};
+    return layoutRect(this) ?? {};
   },
   getBoundingClientRect(): DOMRect {
     // Inside an <svg> (drawn as one image) a box comes from its attributes, placed in the svg's.
@@ -901,7 +902,7 @@ export const HostNode = {
       const b = rootBox(this as unknown as SvgNode) ?? { x: 0, y: 0, width: 0, height: 0 };
       return domRect({ x: at.x + (b.x - ox) * k, y: at.y + (b.y - oy) * k, width: b.width * k, height: b.height * k });
     }
-    return domRect(this.rect && !this.dom?.stylesPending() ? this.rect : this.laidOut());
+    return domRect(this.rect && !this.dom?.stylesPending() ? layoutRect(this) : this.laidOut());
   },
   closestSvg() {
     for (let n = this.parent; n?.tag; n = n.parent) if (n.tag === "svg") return n;
@@ -935,10 +936,12 @@ export const HostNode = {
     return (r.layoutBorder ?? r.border)?.[0] ?? 0;
   },
   get offsetTop() {
-    return (this.laidOut().y ?? 0) - (this.parent?.rect?.y ?? 0);
+    const { y = 0 } = this.laidOut();
+    return y - (this.parent ? layoutRect(this.parent)?.y ?? 0 : 0);
   },
   get offsetLeft() {
-    return (this.laidOut().x ?? 0) - (this.parent?.rect?.x ?? 0);
+    const { x = 0 } = this.laidOut();
+    return x - (this.parent ? layoutRect(this.parent)?.x ?? 0 : 0);
   },
   // The padding box: the border box less its borders.
   get clientWidth() {
@@ -955,7 +958,7 @@ export const HostNode = {
     const children = this.children;
     const r = this.laidOut(children);
     const rights = children.map((k) => {
-      const c = k.rect ?? {};
+      const c = layoutRect(k) ?? {};
       return (c.x ?? 0) + (c.width ?? 0) - (r.x ?? 0) + this.scrollLeft;
     });
     return Math.max(r.width ?? 0, ...rights);
@@ -966,7 +969,7 @@ export const HostNode = {
     const children = this.children;
     const r = this.laidOut(children);
     const bottoms = children.map((k) => {
-      const c = k.rect ?? {};
+      const c = layoutRect(k) ?? {};
       return (c.y ?? 0) + (c.height ?? 0) - (r.y ?? 0) + this.scrollTop;
     });
     return Math.max(r.height ?? 0, ...bottoms);

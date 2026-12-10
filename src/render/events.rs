@@ -182,13 +182,12 @@ pub(super) struct WheelPending {
 /// queue front: an unreported wheel ahead of it (over a region nothing listens on) is
 /// still queued there, and reading its older before as the after would subtract the wrong
 /// delta and scroll farther instead of restoring.
-pub(super) fn wheel_answer(pending: &mut VecDeque<WheelPending>, seq: u64, prevented: bool) {
+pub(super) fn wheel_answer(pending: &mut VecDeque<WheelPending>, seq: u64, prevented: bool) -> bool {
     let Some(pos) = pending.iter().position(|p| p.seq == seq) else {
-        return;
+        return false;
     };
-    let Some(entry) = pending.remove(pos) else {
-        return;
-    };
+    let entry = pending.remove(pos).unwrap();
+    let mut changed = false;
     if prevented {
         let next: HashMap<u64, gpui::Point<Pixels>> = pending
             .get(pos)
@@ -205,6 +204,7 @@ pub(super) fn wheel_answer(pending: &mut VecDeque<WheelPending>, seq: u64, preve
             }
         }
         if !delta.is_empty() {
+            changed = true;
             for later in pending.iter_mut().skip(pos) {
                 for (id, _, o) in &mut later.before {
                     if let Some(d) = delta.get(id) {
@@ -216,6 +216,7 @@ pub(super) fn wheel_answer(pending: &mut VecDeque<WheelPending>, seq: u64, preve
         }
     }
     pending.drain(..pos);
+    changed
 }
 
 /// gpui's key name -> the DOM's `KeyboardEvent.key`.

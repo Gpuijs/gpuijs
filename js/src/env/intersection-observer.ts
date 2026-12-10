@@ -1,5 +1,6 @@
 import { cancelAnimationFrame, requestAnimationFrame, ResizeObserver } from "../adapters/index.ts";
 import type { LayoutRect } from "../protocol/messages.ts";
+import { layoutRect } from "../dom/layout-rect.ts";
 import type { StyleDecl } from "../dom/style.ts";
 
 type Bounds = Pick<LayoutRect, "x" | "y" | "width" | "height">;
@@ -62,11 +63,11 @@ const ioRect = (x: number, y: number, width: number, height: number) => ({ x, y,
 // answer zeros for an unmeasured node, which must not read as a 0×0 clipping ancestor.
 const ioBox = (el?: IntersectionTarget | null) => {
   if (!el) return null;
-  if (el.rect) return el.rect;
+  if (el.rect) return layoutRect(el) ?? null;
   try {
     el.getBoundingClientRect?.();
   } catch {}
-  return el.rect ?? null;
+  return layoutRect(el) ?? null;
 };
 // The padding box (the border box less borders): the box a clipping ancestor clips to.
 const ioClipBox = (el: IntersectionTarget) => {
@@ -153,7 +154,7 @@ export function createIntersectionObserver(env: Environment) {
     // `rectOnly`: the bounds from boxes already reported, for a hidden target's entry —
     // measuring the root for it would force the layout this path exists to avoid.
     #rootBounds(rectOnly = false) {
-      const base = this.#rootEl ? (rectOnly ? this.#rootEl.rect ?? null : ioBox(this.#rootEl)) : null;
+      const base = this.#rootEl ? (rectOnly ? layoutRect(this.#rootEl) : ioBox(this.#rootEl)) : null;
       const fallback = { x: 0, y: 0, ...env.viewport() };
       const r = base ?? fallback;
       const [top, right, bottom, left] = this.#margins.map((m, i) => (m.unit === "%" ? (m.value / 100) * (i % 2 ? r.width : r.height) : m.value));

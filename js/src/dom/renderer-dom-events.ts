@@ -4,6 +4,7 @@ import { DataTransfer } from "./data-transfer.ts";
 import { propagate } from "./event-dispatch.ts";
 import { HANDLERS, NON_BUBBLING, makeDomEvent } from "./event-mapping.ts";
 import { type HostElement } from "./host-node.ts";
+import { layoutRect } from "./layout-rect.ts";
 
 export type EventFields = InputFields & {
   dataTransfer?: DataTransfer;
@@ -37,7 +38,8 @@ export function createRendererDomEvents(body: HostElement) {
     // child of <body> is placed by (jsVectorMap's tooltip follows `pageY`). Measured from the
     // first pointer event on.
     if (!body.measured) body.measure?.();
-    const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
+    const rect = layoutRect(body);
+    const [pageX, pageY] = [clientX - (rect?.x ?? 0), clientY - (rect?.y ?? 0)];
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;

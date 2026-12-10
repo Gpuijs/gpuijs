@@ -1516,6 +1516,11 @@ impl Window {
         self.redraw_before_present.get()
     }
 
+    /// gpuijs patch: whether a layout read needs a new draw to get current geometry.
+    pub fn needs_draw(&self) -> bool {
+        self.invalidator.is_dirty() || self.redraw_pending()
+    }
+
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
     pub fn refresh(&mut self) {
         if self.invalidator.not_drawing() {

@@ -58,15 +58,47 @@ impl Kid {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Estimate {
+    width: Option<f32>,
+    height: f32,
+    gap: f32,
+    guessed: bool,
+}
+
 #[derive(Default)]
 pub struct Cull {
     /// Increments with every draw.
     pub frame: u64,
     pub lists: IdMap<List>,
-    pub kids: IdMap<Kid>,
+    kids: IdMap<Kid>,
+    estimates: IdMap<Estimate>,
 }
 
 impl Cull {
+    pub fn record_kid(&mut self, list: u64, id: u64, kid: Kid) {
+        if self.kids.insert(id, kid) != Some(kid) {
+            self.estimates.remove(&list);
+        }
+    }
+
+    pub fn forget_kid(&mut self, list: u64, id: u64) {
+        if self.kids.remove(&id).is_some_and(|kid| !kid.estimated) {
+            self.estimates.remove(&list);
+        }
+    }
+
+    pub fn forget_node(&mut self, id: u64) {
+        self.lists.remove(&id);
+        self.kids.remove(&id);
+        self.estimates.remove(&id);
+    }
+
+    pub fn invalidate_all(&mut self) {
+        self.kids.clear();
+        self.estimates.clear();
+    }
+
     /// These nodes or something inside them changed: they and their ancestors must be laid out
     /// again before they can be culled, except a list's children, which keep the size they had as
     /// an estimate while they stay off screen, unless they can't be left out now (`cullable`).
@@ -81,6 +113,7 @@ impl Cull {
         for id in ids {
             let mut at = Some(id);
             while let Some(n) = at.filter(|n| seen.insert(*n)) {
+                self.estimates.remove(&n);
                 at = tree.nodes.get(&n).and_then(|node| node.parent);
                 if !(at.is_some_and(|p| self.lists.contains_key(&p)) && cullable(n)) {
                     self.kids.remove(&n);
@@ -108,26 +141,7 @@ impl Cull {
         let margin = (visible.1 - visible.0).max(200.0);
         let (top, bottom) = (visible.0 - margin, visible.1 + margin);
         let measured = |k: &&Kid| !k.estimated && Some(k.list_width) == width;
-        // Unmeasured children take their measured siblings' typical height and spacing.
-        let (mut heights, mut gaps) = (Vec::new(), Vec::new());
-        let mut last: Option<(u64, Kid)> = None;
-        for &id in kids {
-            let k = self.kids.get(&id).filter(measured).copied();
-            if let Some(k) = k {
-                heights.push(k.height);
-                if let Some((_, pk)) = last.filter(|(p, _)| k.prev == *p) {
-                    gaps.push(k.top - pk.bottom());
-                }
-            }
-            last = k.map(|k| (id, k));
-        }
-        let guess = heights.is_empty();
-        let height = if guess { GUESS } else { median(&mut heights) };
-        let gap = if gaps.is_empty() {
-            0.0
-        } else {
-            median(&mut gaps)
-        };
+        let Estimate { height, gap, guessed, .. } = self.estimate(list, kids, width);
 
         let mut out = Runs::default();
         let (mut prev, mut prev_measured, mut open) = (0, false, false);
@@ -171,7 +185,7 @@ impl Cull {
                 } else {
                     out.runs.push((i, vec![id]));
                 }
-                out.guessed |= guess && k.estimated;
+                out.guessed |= guessed && k.estimated;
                 open = true;
             } else {
                 open = false;
@@ -182,6 +196,36 @@ impl Cull {
         out
     }
 
+    fn estimate(&mut self, list: u64, kids: &[u64], width: Option<f32>) -> Estimate {
+        if let Some(&cached) = self.estimates.get(&list).filter(|e| e.width == width) {
+            return cached;
+        }
+        // Unmeasured children take their measured siblings' typical height and spacing.
+        let (mut heights, mut gaps) = (Vec::new(), Vec::new());
+        if let Some(width) = width {
+            let mut last: Option<(u64, Kid)> = None;
+            for &id in kids {
+                let kid = self.kids.get(&id).filter(|k| !k.estimated && k.list_width == width).copied();
+                if let Some(kid) = kid {
+                    heights.push(kid.height);
+                    if let Some((_, previous)) = last.filter(|(prev, _)| kid.prev == *prev) {
+                        gaps.push(kid.top - previous.bottom());
+                    }
+                }
+                last = kid.map(|kid| (id, kid));
+            }
+        }
+        let guessed = heights.is_empty();
+        let estimate = Estimate {
+            width,
+            height: if guessed { GUESS } else { median(&mut heights) },
+            gap: if gaps.is_empty() { 0.0 } else { median(&mut gaps) },
+            guessed,
+        };
+        self.estimates.insert(list, estimate);
+        estimate
+    }
+
     /// The extent of a run: (top, height).
     pub fn extent(&self, run: &[u64]) -> (f32, f32) {
         let first = self.kids[&run[0]];
@@ -190,7 +234,7 @@ impl Cull {
     }
 
     /// A run's spacer was laid out at `top`: content above it moved, and its children with it.
-    pub fn moved(&mut self, run: &[u64], top: f32) {
+    pub fn moved(&mut self, list: u64, run: &[u64], top: f32) {
         let Some(first) = self.kids.get(&run[0]) else {
             return;
         };
@@ -198,6 +242,7 @@ impl Cull {
         if delta.abs() < 0.01 {
             return;
         }
+        self.estimates.remove(&list);
         for id in run {
             if let Some(k) = self.kids.get_mut(id) {
                 k.top += delta;
@@ -261,6 +306,24 @@ mod tests {
 
     fn ids(runs: Runs) -> Vec<Vec<u64>> {
         runs.runs.into_iter().map(|(_, run)| run).collect()
+    }
+
+    #[test]
+    fn cached_estimates_follow_sample_changes_order_and_width() {
+        let mut c = cull(&[(2, 0.0, 10.0, 0), (3, 12.0, 10.0, 2), (4, 31.0, 10.0, 3)]);
+        let original = [2, 3, 4];
+        assert_eq!(c.estimate(1, &original, Some(50.0)).gap, 9.0);
+        assert!(c.estimates.contains_key(&1));
+
+        let resized = Kid { height: 18.0, ..c.kids[&3] };
+        c.record_kid(1, 3, resized);
+        assert_eq!(c.estimate(1, &original, Some(50.0)).gap, 2.0);
+
+        c.invalidate(&Tree::default(), [1], &|_| true);
+        let reordered = [3, 2, 4];
+        assert_eq!(c.estimate(1, &reordered, Some(50.0)).gap, 0.0);
+        assert!(c.estimate(1, &reordered, Some(40.0)).guessed);
+        assert!(!c.estimate(1, &reordered, Some(50.0)).guessed);
     }
 
     #[test]
@@ -371,7 +434,7 @@ mod tests {
     #[test]
     fn moved_runs_shift_their_children() {
         let mut c = cull(&[(5, 400.0, 100.0, 4), (6, 500.0, 100.0, 5)]);
-        c.moved(&[5, 6], 350.0);
+        c.moved(1, &[5, 6], 350.0);
         assert_eq!((c.kids[&5].top, c.kids[&6].top), (350.0, 450.0));
     }
 }

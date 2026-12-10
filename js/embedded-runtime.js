@@ -20410,6 +20410,79 @@ function propagate(event, target, outerCaptured = false) {
   setEventPhase(event, null, 0);
 }
 
+// src/dom/layout-rect.ts
+var scrollReports = new WeakMap;
+var snapshots = new WeakMap;
+function reportScroll(node, [left, top], init, frame) {
+  const last = scrollReports.get(node);
+  if (last?.frame != null && frame != null && frame < last.frame)
+    return false;
+  const beforeLeft = last?.left ?? node.scrolled?.[0] ?? left;
+  const beforeTop = last?.top ?? node.scrolled?.[1] ?? top;
+  scrollReports.set(node, {
+    left,
+    top,
+    frame,
+    dx: (last?.dx ?? 0) + (init ? 0 : left - beforeLeft),
+    dy: (last?.dy ?? 0) + (init ? 0 : top - beforeTop)
+  });
+  const offset = node.scrolled ??= [0, 0];
+  offset[0] = left;
+  offset[1] = top;
+  return true;
+}
+function reportLayoutRect(node, rect, instance) {
+  const frame = rect.layoutFrame;
+  const previous = snapshots.get(node)?.frame;
+  if (frame != null && previous != null && frame < previous)
+    return false;
+  const scrolls = [];
+  if (rect.scrollAncestors) {
+    for (const [id, x, y] of rect.scrollAncestors) {
+      const ancestor = instance(id);
+      if (ancestor)
+        scrolls.push([ancestor, x, y]);
+    }
+  } else {
+    for (let ancestor = node.parent;ancestor; ancestor = ancestor.parent) {
+      const offset = scrollReports.get(ancestor);
+      scrolls.push([ancestor, offset?.dx ?? 0, offset?.dy ?? 0]);
+    }
+  }
+  snapshots.set(node, { frame, scrolls });
+  node.rect = rect;
+  return true;
+}
+function layoutRect(node) {
+  const rect = node.rect;
+  if (rect?.x == null || rect.y == null)
+    return rect ?? undefined;
+  const snapshot = snapshots.get(node);
+  if (!snapshot)
+    return rect;
+  let dx = 0;
+  let dy = 0;
+  for (const [ancestor, x, y] of snapshot.scrolls) {
+    const scroll = scrollReports.get(ancestor);
+    if (!scroll)
+      continue;
+    if (snapshot.frame == null) {
+      dx += scroll.dx - x;
+      dy += scroll.dy - y;
+    } else if (scroll.frame != null && scroll.frame > snapshot.frame) {
+      dx += scroll.left - x;
+      dy += scroll.top - y;
+    }
+  }
+  return dx || dy ? { ...rect, x: rect.x - dx, y: rect.y - dy } : rect;
+}
+function forgetLayoutRect(node) {
+  snapshots.delete(node);
+  scrollReports.delete(node);
+  delete node.rect;
+  delete node.scrolled;
+}
+
 // src/dom/resize-observer.ts
 function isResizeTarget(element) {
   return typeof element?.hid === "number" && element.hid >= 0;
@@ -20450,7 +20523,7 @@ function makeResizeObserver({ emitProps, flush, isLive }) {
         this.unobserve(t);
     }
     notify(target) {
-      const rect = domRect(target.rect);
+      const rect = domRect(layoutRect(target));
       const borderBox = [{ inlineSize: rect.width, blockSize: rect.height }];
       const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = target.rect?.padding ?? [];
       const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = target.rect?.border ?? [];
@@ -21901,7 +21974,7 @@ var HostNode = {
     if (!this.rect || this.dom?.stylesPending() || children.some((child) => !child.rect)) {
       this.measureNow?.(children);
     }
-    return this.rect ?? {};
+    return layoutRect(this) ?? {};
   },
   getBoundingClientRect() {
     const svg = this.tag !== "svg" && this.closestSvg();
@@ -21911,7 +21984,7 @@ var HostNode = {
       const b = rootBox(this) ?? { x: 0, y: 0, width: 0, height: 0 };
       return domRect({ x: at.x + (b.x - ox) * k, y: at.y + (b.y - oy) * k, width: b.width * k, height: b.height * k });
     }
-    return domRect(this.rect && !this.dom?.stylesPending() ? this.rect : this.laidOut());
+    return domRect(this.rect && !this.dom?.stylesPending() ? layoutRect(this) : this.laidOut());
   },
   closestSvg() {
     for (let n = this.parent;n?.tag; n = n.parent)
@@ -21943,10 +22016,12 @@ var HostNode = {
     return (r.layoutBorder ?? r.border)?.[0] ?? 0;
   },
   get offsetTop() {
-    return (this.laidOut().y ?? 0) - (this.parent?.rect?.y ?? 0);
+    const { y = 0 } = this.laidOut();
+    return y - (this.parent ? layoutRect(this.parent)?.y ?? 0 : 0);
   },
   get offsetLeft() {
-    return (this.laidOut().x ?? 0) - (this.parent?.rect?.x ?? 0);
+    const { x = 0 } = this.laidOut();
+    return x - (this.parent ? layoutRect(this.parent)?.x ?? 0 : 0);
   },
   get clientWidth() {
     const { width = 0, border, layoutBorder } = this.laidOut();
@@ -21962,7 +22037,7 @@ var HostNode = {
     const children = this.children;
     const r = this.laidOut(children);
     const rights = children.map((k) => {
-      const c = k.rect ?? {};
+      const c = layoutRect(k) ?? {};
       return (c.x ?? 0) + (c.width ?? 0) - (r.x ?? 0) + this.scrollLeft;
     });
     return Math.max(r.width ?? 0, ...rights);
@@ -21971,7 +22046,7 @@ var HostNode = {
     const children = this.children;
     const r = this.laidOut(children);
     const bottoms = children.map((k) => {
-      const c = k.rect ?? {};
+      const c = layoutRect(k) ?? {};
       return (c.y ?? 0) + (c.height ?? 0) - (r.y ?? 0) + this.scrollTop;
     });
     return Math.max(r.height ?? 0, ...bottoms);
@@ -22779,7 +22854,8 @@ function createRendererDomEvents(body) {
     const { clientX = 0, clientY = 0 } = msg;
     if (!body.measured)
       body.measure?.();
-    const [pageX, pageY] = [clientX - (body.rect?.x ?? 0), clientY - (body.rect?.y ?? 0)];
+    const rect = layoutRect(body);
+    const [pageX, pageY] = [clientX - (rect?.x ?? 0), clientY - (rect?.y ?? 0)];
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
@@ -23161,6 +23237,7 @@ function createRendererEvents({
   setSvgHover
 }) {
   const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
+  const instance = (id) => instances.get(id);
   const { activate, preFlip, suppressKey, keyDefault, submitFrom } = defaults;
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
@@ -23360,7 +23437,8 @@ function createRendererEvents({
     }
     if (msg.type === "resize" && msg.rect) {
       const old = target.rect;
-      target.rect = msg.rect;
+      if (!reportLayoutRect(target, msg.rect, instance))
+        return;
       if (old?.width !== msg.rect.width || old?.height !== msg.rect.height) {
         const notify = () => target.observers?.forEach((o) => o.notify(target));
         msg.sync ? queueMicrotask(notify) : notify();
@@ -23375,18 +23453,8 @@ function createRendererEvents({
         target = inner;
     }
     if (msg.type === "scroll" && msg.scrollLeft != null && msg.scrollTop != null) {
-      const before = [...target.scrolled ?? [msg.scrollLeft, msg.scrollTop]];
-      const at = [msg.scrollLeft, msg.scrollTop];
-      target.scrolled ? target.scrolled.splice(0, 2, ...at) : target.scrolled = at;
-      if (msg.init)
+      if (!reportScroll(target, [msg.scrollLeft, msg.scrollTop], msg.init, msg.layoutFrame) || msg.init)
         return;
-      const [dx, dy] = [at[0] - before[0], at[1] - before[1]];
-      if (dx || dy) {
-        for (const n of subtree(target).slice(1)) {
-          if (n.rect?.x != null && n.rect.y != null)
-            n.rect = { ...n.rect, x: n.rect.x - dx, y: n.rect.y - dy };
-        }
-      }
       if (target === html)
         return void globalThis.document?.dispatchEvent?.(new Event("scroll", { bubbles: true }));
     }
@@ -23523,7 +23591,7 @@ function createRendererEvents({
     for (const svg of svgs.reverse()) {
       if (!svg.rect)
         svg.measure?.();
-      const r = svg.rect ?? {};
+      const r = layoutRect(svg) ?? {};
       if (r.x == null || r.y == null || r.width == null || r.height == null || x < r.x || y < r.y || x > r.x + r.width || y > r.y + r.height)
         continue;
       const [k, ox, oy] = viewBoxScale(svg, r);
@@ -23968,6 +24036,7 @@ function createRenderer(send, sheets) {
       if (n.dom === dom && instances.has(n.hid))
         return;
       n.dom?.release?.(n);
+      forgetLayoutRect(n);
       if (n.nodeType === 8) {
         n.dom = dom;
         return;
@@ -24175,7 +24244,7 @@ function createRenderer(send, sheets) {
         flush();
         syncLayout(nodes[0]);
       }
-      return nodes.map((node) => domRect(node.rect ?? {}));
+      return nodes.map((node) => domRect(layoutRect(node)));
     },
     close() {
       commits.close();
@@ -28846,11 +28915,11 @@ var ioBox = (el) => {
   if (!el)
     return null;
   if (el.rect)
-    return el.rect;
+    return layoutRect(el) ?? null;
   try {
     el.getBoundingClientRect?.();
   } catch {}
-  return el.rect ?? null;
+  return layoutRect(el) ?? null;
 };
 var ioClipBox = (el) => {
   const r = ioBox(el);
@@ -28936,7 +29005,7 @@ function createIntersectionObserver(env) {
       this.#observer = new ResizeObserver(() => this.#pump());
     }
     #rootBounds(rectOnly = false) {
-      const base = this.#rootEl ? rectOnly ? this.#rootEl.rect ?? null : ioBox(this.#rootEl) : null;
+      const base = this.#rootEl ? rectOnly ? layoutRect(this.#rootEl) : ioBox(this.#rootEl) : null;
       const fallback = { x: 0, y: 0, ...env.viewport() };
       const r = base ?? fallback;
       const [top, right, bottom, left] = this.#margins.map((m, i) => m.unit === "%" ? m.value / 100 * (i % 2 ? r.width : r.height) : m.value);

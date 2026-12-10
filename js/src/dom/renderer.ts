@@ -17,6 +17,7 @@ import { editChildren } from "./child-list.ts";
 import { propagate } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
 import { on } from "./form-fields.ts";
+import { forgetLayoutRect, layoutRect } from "./layout-rect.ts";
 import { domRect, makeResizeObserver } from "./resize-observer.ts";
 import { createForms } from "./forms.ts";
 import { reflectLibraryAttributes, reflectReactAttributes } from "./reflect-attributes.ts";
@@ -397,6 +398,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     const migrate = (n: HostElement) => {
       if (n.dom === dom && instances.has(n.hid)) return;
       n.dom?.release?.(n);
+      forgetLayoutRect(n);
       if (n.nodeType === 8) {
         n.dom = dom;
         return;
@@ -586,7 +588,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
         flush();
         syncLayout(nodes[0]);
       }
-      return nodes.map((node) => domRect(node.rect ?? {}));
+      return nodes.map((node) => domRect(layoutRect(node)));
     },
     /** Marks the native window closed: pending callbacks stop and forced layout becomes a no-op. */
     close() {

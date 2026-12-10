@@ -11,6 +11,7 @@ import { captureOutside, propagate } from "./event-dispatch.ts";
 import { DOM_EVENTS, makeDomEvent } from "./event-mapping.ts";
 import { isDraggableNode, isRangeInput } from "./form-fields.ts";
 import { viewBoxScale, type HostElement } from "./host-node.ts";
+import { layoutRect, reportLayoutRect, reportScroll } from "./layout-rect.ts";
 import { subtree } from "./wire-props.ts";
 import type { createRendererFrames } from "./renderer-frames.ts";
 import type { createRendererDomEvents, EventFields, RendererReport } from "./renderer-dom-events.ts";
@@ -58,6 +59,7 @@ export function createRendererEvents({
   send, instances, html, body, state, editing, frames, domEvents, defaults, sheets, mediaEvent, setSvgHover,
 }: EventRoutingOptions) {
   const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
+  const instance = (id: number) => instances.get(id);
   const { activate, preFlip, suppressKey, keyDefault, submitFrom } = defaults;
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
@@ -291,7 +293,7 @@ export function createRendererEvents({
     }
     if (msg.type === "resize" && msg.rect) {
       const old = target.rect;
-      target.rect = msg.rect;
+      if (!reportLayoutRect(target, msg.rect, instance)) return;
       if (old?.width !== msg.rect.width || old?.height !== msg.rect.height) {
         // Observers hear about sizes a sync took after the code that asked has run, as in a browser.
         const notify = () => target.observers?.forEach((o) => o.notify(target));
@@ -305,19 +307,8 @@ export function createRendererEvents({
       if (inner && msg.type !== "mouseenter" && msg.type !== "mouseleave") target = inner;
     }
     if (msg.type === "scroll" && msg.scrollLeft != null && msg.scrollTop != null) {
-      const before = [...(target.scrolled ?? [msg.scrollLeft, msg.scrollTop])];
-      const at: [number, number] = [msg.scrollLeft, msg.scrollTop];
-      target.scrolled ? target.scrolled.splice(0, 2, ...at) : (target.scrolled = at);
-      // The first report only says the box scrolls; the page's scroll is `document`'s, heard by `window`.
-      if (msg.init) return;
-      // The content moved in the window by exactly the scroll delta: shift cached boxes with it,
-      // keeping them valid for synchronous readers (svg hit-testing) without a re-measure.
-      const [dx, dy] = [at[0] - before[0], at[1] - before[1]];
-      if (dx || dy) {
-        for (const n of subtree(target).slice(1)) {
-          if (n.rect?.x != null && n.rect.y != null) n.rect = { ...n.rect, x: n.rect.x - dx, y: n.rect.y - dy };
-        }
-      }
+      // The first report only says the box scrolls; the page's scroll is heard on document.
+      if (!reportScroll(target, [msg.scrollLeft, msg.scrollTop], msg.init, msg.layoutFrame) || msg.init) return;
       if (target === html) return void globalThis.document?.dispatchEvent?.(new Event("scroll", { bubbles: true }));
     }
     if (msg.type === "change") {
@@ -482,7 +473,7 @@ export function createRendererEvents({
       // its box is asked for and reported by the next frame. Laying out on the spot would block
       // every move, as drawings mount under the pointer (a chart tooltip's marks) or stay hidden.
       if (!svg.rect) svg.measure?.();
-      const r = svg.rect ?? {};
+      const r = layoutRect(svg) ?? {};
       if (r.x == null || r.y == null || r.width == null || r.height == null || x < r.x || y < r.y || x > r.x + r.width || y > r.y + r.height) continue;
       const [k, ox, oy] = viewBoxScale(svg, r);
       return (hitTest(svg as unknown as SvgNode, (x - r.x) / k + ox, (y - r.y) / k + oy) as HostElement | null) ?? svg;

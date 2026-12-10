@@ -344,7 +344,9 @@ test("pointer events over a library-built <svg> reach the element under the poin
   const wired = (id: number | undefined) => requireValue(lastSetProps(opsOf(sent), id), "updated wire props");
   expect(wired(box.hid).events).toContain("mousemove");
   expect(wired(svg.hid).measure).toBe(true);
-  r.dispatch({ t: "event", type: "resize", id: svg.hid, rect: { x: 100, y: 100, width: 50, height: 20 } });
+  r.dispatch({ t: "event", type: "resize", id: svg.hid, rect: {
+    x: 100, y: 100, width: 50, height: 20, layoutFrame: 1, scrollAncestors: [[hostId(box), 0, 0]],
+  } });
   const move = (x: number, y: number) => r.dispatch({ t: "event", type: "mousemove", id: box.hid, clientX: x, clientY: y });
   move(115, 105);
   move(116, 106);
@@ -354,6 +356,11 @@ test("pointer events over a library-built <svg> reach the element under the poin
   const hovers = opsOf(sent).filter((op) => "hover" in op).map((op) => op.hover);
   expect(hovers).toEqual([hostId(requireValue(svg.querySelector(".bar"), "the bar")), hostId(requireValue(svg.querySelector(".dot"), "the dot"))]);
   expect(svg!.querySelector(".bar")!.getBoundingClientRect!()).toMatchObject({ x: 110, y: 100, width: 10 });
+  r.dispatch({ type: "scroll", id: box.hid, scrollLeft: 0, scrollTop: 0, layoutFrame: 1, init: true });
+  r.dispatch({ type: "scroll", id: box.hid, scrollLeft: 0, scrollTop: 20, layoutFrame: 2 });
+  move(115, 85);
+  expect(seen.slice(-3)).toEqual(["out dot", "over bar", "move rect"]);
+  expect(svg.querySelector(".bar")!.getBoundingClientRect()).toMatchObject({ x: 110, y: 80, width: 10 });
 });
 
 test("the pointer over a container measures an <svg> nothing measured yet", async () => {

@@ -1,16 +1,20 @@
 //! Layout probes, scrollbars, culling, and synchronous geometry replies.
 
 use std::io::Write;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AbsoluteLength, AnyElement, DefiniteLength, Div, IntoElement, ParentElement, Pixels,
-    ScrollHandle, Stateful, StyleRefinement, Styled, canvas, div, point, px,
+    AbsoluteLength, AnyElement, App, DefiniteLength, Div, IntoElement, ParentElement,
+    Pixels, ScrollHandle, Stateful, StyleRefinement, Styled, WeakEntity, Window, canvas, div,
+    point, px,
 };
+use serde::Serialize;
 use serde_json::json;
 
 use crate::css::cascade::Computed;
 use crate::css::props::{Disp, REM, ScrollbarWidth};
 use crate::cull::{Kid, List};
+use crate::tree::{IdMap, IdSet};
 use crate::{cull, scrollbar};
 
 use super::Root;
@@ -19,6 +23,35 @@ use super::images::{bg_image, mask_image};
 /// A culled list's children left out of this build: each run's first child maps to the run.
 /// A list's left-out children: each run's index among its children, and the run.
 pub(super) type Runs = Vec<(usize, Vec<u64>)>;
+
+#[derive(Serialize)]
+struct LayoutRect {
+    #[serde(flatten)]
+    geometry: serde_json::Value,
+    #[serde(rename = "layoutFrame")]
+    frame: u64,
+}
+
+#[derive(Default)]
+pub(super) struct LayoutRects {
+    latest: IdMap<LayoutRect>,
+    pending: IdSet,
+}
+
+impl LayoutRects {
+    fn report(&mut self, id: u64, frame: u64, geometry: serde_json::Value) -> Option<&LayoutRect> {
+        if self.latest.get(&id).is_some_and(|old| old.geometry == geometry) {
+            return None;
+        }
+        self.pending.insert(id);
+        Some(self.latest.entry(id).insert_entry(LayoutRect { geometry, frame }).into_mut())
+    }
+
+    pub(super) fn forget(&mut self, id: u64) {
+        self.latest.remove(&id);
+        self.pending.remove(&id);
+    }
+}
 
 /// A scroll container's handle before its offset first went to JS.
 pub(super) fn unreported() -> (ScrollHandle, gpui::Point<Pixels>) {
@@ -56,17 +89,100 @@ pub(super) fn box_edges(s: &StyleRefinement) -> ([f32; 4], [f32; 4]) {
 }
 
 impl Root {
-    /// `position: fixed` boxes, lifted out of the scrolling page into layers that fill the window
-    /// (their containing block). Each layer carries the text style the box inherits where it sits.
-    /// Unblocks JS waiting on a sync with every rect measured so far, once per request.
-    pub(super) fn answer_sync(&self) {
-        if !self.sync_pending.replace(false) {
+    pub(super) fn sync_layout(this: &WeakEntity<Self>, request: u64, window: &mut Window, cx: &mut App) {
+        let started = gpui::profile::enabled().then(Instant::now);
+        let Ok((before, reuse)) = this.update(cx, |root, cx| {
+            root.sync_pending = Some(request);
+            let reuse = root.frame.get() != 0
+                && !root.dirty
+                && !root.animating.get()
+                && root.resized_containers.borrow().is_empty()
+                && !window.needs_draw();
+            if reuse {
+                root.answer_sync();
+            } else {
+                cx.notify();
+            }
+            (root.frame.get(), reuse)
+        }) else {
+            return;
+        };
+        if !reuse {
+            // JS is blocked on geometry. Draw now and hold presentation long enough for
+            // its follow-up writes (Radix Select positions its list from this layout).
+            window.draw_settled(cx).clear();
+            window.hold_present(Some(Instant::now() + Duration::from_millis(100)));
+            let _ = this.update(cx, |root, cx| {
+                if root.sync_pending == Some(request) {
+                    // Hidden windows may not reach the final probe. The timer belongs to
+                    // this request only, even if another read arrived after a redraw.
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(250)).await;
+                        let _ = this.update(cx, |root, _| {
+                            if root.sync_pending == Some(request) {
+                                root.answer_sync();
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            });
+        }
+        if let Some(started) = started {
+            let draws = this.update(cx, |root, _| root.frame.get() - before).unwrap_or(0);
+            eprintln!(
+                "[gpuijs profile] host layout sync {:.2} ms ({draws} draws)",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    /// Unblocks JS with each rectangle changed since its last synchronous read.
+    pub(super) fn answer_sync(&mut self) {
+        if self.sync_pending.take().is_none() {
             return;
         }
-        let reply = json!({ "rects": std::mem::take(&mut *self.rects.borrow_mut()) });
+        let mut rects = self.rects.borrow_mut();
+        let pending = std::mem::take(&mut rects.pending);
+        let changed: IdMap<_> = pending.into_iter().map(|id| (id, &rects.latest[&id])).collect();
+        let reply = json!({ "rects": changed });
         if let Err(e) = writeln!(self.sync_pipe.borrow_mut(), "{reply}") {
             eprintln!("[gpuijs] failed to answer a layout sync: {e}");
         }
+    }
+
+    /// The scrolls that translate this box. Fixed layers follow their containing
+    /// block's origin, so scrolls inside that block do not move the layer.
+    fn layout_scrolls(&self, id: u64) -> Vec<(u64, ScrollHandle)> {
+        let mut scrolls = Vec::new();
+        let handles = self.scrolls.borrow();
+        let mut node = id;
+        let mut include_scroll = false;
+        loop {
+            let el = self.tree.get(node);
+            if include_scroll && let Some((handle, _)) = handles.get(&node) {
+                scrolls.push((node, handle.clone()));
+            }
+            if let Some(style) = self.styles.get(&node) {
+                // Sticky offsets depend on the native layout after scrolling.
+                if style.sticky {
+                    break;
+                }
+                if style.fixed {
+                    if el.props.modal {
+                        break;
+                    }
+                    let Some(anchor) = self.fixed_containing_block(node) else { break };
+                    node = anchor;
+                    include_scroll = false;
+                    continue;
+                }
+            }
+            let Some(parent) = el.parent else { break };
+            node = parent;
+            include_scroll = true;
+        }
+        scrolls
     }
 
     /// A scroll container's host-painted overlay scrollbar (see `scrollbar`), added as the
@@ -268,7 +384,7 @@ impl Root {
         let transformed =
             c.base.translate.is_some() || c.base.rotate.is_some() || c.base.scale.is_some();
         if offset || transformed || !self.cullable(id) {
-            self.cull.borrow_mut().kids.remove(&id);
+            self.cull.borrow_mut().forget_kid(list, id);
             return el;
         }
         let (_, border) = box_edges(&c.base);
@@ -286,7 +402,7 @@ impl Root {
                     prev,
                     estimated: false,
                 };
-                c.kids.insert(id, kid);
+                c.record_kid(list, id, kid);
             },
             |_, _, _, _| {},
         );
@@ -330,7 +446,7 @@ impl Root {
             move |bounds, _, window, _| {
                 let mut c = cull.borrow_mut();
                 if let Some(l) = c.lists.get(&list).filter(|l| l.frame == c.frame).copied() {
-                    c.moved(&run, f32::from(bounds.origin.y) - l.origin);
+                    c.moved(list, &run, f32::from(bounds.origin.y) - l.origin);
                 }
                 if bounds.intersects(&window.content_mask().bounds) {
                     window.redraw_before_present();
@@ -542,6 +658,8 @@ impl Root {
             el = el.child(probe.absolute().top_0().left_0().size_full());
         }
         if self.tree.get(id).props.measure {
+            let frame = self.frame.get();
+            let scrolls = self.layout_scrolls(id);
             let (bridge, measured, rects, scale) = (
                 self.bridge.clone(),
                 self.measured.clone(),
@@ -585,10 +703,14 @@ impl Root {
                         rect["deviceContentWidth"] = json!(width);
                         rect["deviceContentHeight"] = json!(height);
                     }
+                    // Keep the offsets that were already baked into this rect. A synchronous
+                    // reply can arrive before the async scroll report for the same draw.
+                    rect["scrollAncestors"] = json!(scrolls.iter().map(|(id, handle)| {
+                        let offset = handle.offset();
+                        (*id, -f32::from(offset.x), -f32::from(offset.y))
+                    }).collect::<Vec<_>>());
                     let mut rects = rects.borrow_mut();
-                    let changed = rects.insert(id, rect.clone()).as_ref() != Some(&rect);
-                    drop(rects);
-                    if changed {
+                    if let Some(rect) = rects.report(id, frame, rect) {
                         bridge.event(id, "resize", json!({ "rect": rect }));
                     }
                 },
@@ -603,6 +725,19 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_layouts_only_queue_rectangles_that_changed() {
+        let mut rects = LayoutRects::default();
+        assert!(rects.report(2, 1, json!({ "x": 10 })).is_some());
+        assert!(rects.pending.remove(&2));
+        assert!(rects.report(2, 2, json!({ "x": 10 })).is_none());
+        assert!(rects.pending.is_empty());
+        let rect = rects.report(2, 3, json!({ "x": 20 })).unwrap();
+        assert_eq!(json!(rect), json!({ "x": 20, "layoutFrame": 3 }));
+        rects.forget(2);
+        assert!(rects.latest.is_empty() && rects.pending.is_empty());
+    }
 
     #[test]
     fn reported_padding_keeps_exact_absolute_lengths_and_uses_layout_for_relative_ones() {

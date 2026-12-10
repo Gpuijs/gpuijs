@@ -1,4 +1,5 @@
 import type { LayoutRect } from "../protocol/messages.ts";
+import { layoutRect } from "./layout-rect.ts";
 
 type Report = Partial<LayoutRect>;
 
@@ -61,7 +62,7 @@ export function makeResizeObserver({ emitProps, flush, isLive }: Hooks): new (ca
       for (const t of [...this.#targets]) this.unobserve(t);
     }
     notify(target: ResizeTarget) {
-      const rect = domRect(target.rect);
+      const rect = domRect(layoutRect(target));
       const borderBox = [{ inlineSize: rect.width, blockSize: rect.height }];
       const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = target.rect?.padding ?? [];
       const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = target.rect?.border ?? [];

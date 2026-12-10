@@ -283,7 +283,7 @@ pub struct Changes {
     /// Nodes whose class, attributes or inline style changed.
     pub props: Vec<u64>,
     /// Nodes that gained, lost or reordered children.
-    pub children: Vec<u64>,
+    pub children: IdSet,
     /// Nodes appended or inserted (maybe moved from elsewhere); their subtrees restyle.
     pub attached: Vec<u64>,
     /// Nodes (whole subtrees) detached or removed; they keep no styles unless back in the tree.
@@ -442,8 +442,8 @@ pub fn restyle_in_place(
     }
     // An attached node may have moved under new ancestors, which descendant selectors read.
     subtrees.extend(changes.attached.iter().filter(alive));
-    let reparented: IdSet = changes.children.iter().filter(alive).copied().collect();
-    for &id in sibling_parents.iter().chain(&reparented) {
+    let reparented = || changes.children.iter().filter(alive).copied();
+    for id in sibling_parents.iter().copied().chain(reparented()) {
         // Without sibling selectors, siblings can't restyle: an unchanged child (a row next to
         // the one that changed or moved) keeps its style.
         if sheet.reads_siblings {
@@ -453,7 +453,7 @@ pub fn restyle_in_place(
             nodes.extend(ancestors(id));
         }
     }
-    nodes.extend(&reparented);
+    nodes.extend(reparented());
     if sheet.has_has {
         // A changed node's own ancestors start at its parent.
         nodes.extend(&sibling_parents);

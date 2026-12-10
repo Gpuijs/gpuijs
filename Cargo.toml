@@ -72,7 +72,8 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   back under its background (style.rs, scene.rs, window.rs, elements/div.rs,
 #   platform/mac/metal_renderer.rs, shaders.metal); window visibility (`is_window_visible`,
 #   `observe_window_visibility`) from macOS occlusion (platform.rs, platform/mac/window.rs,
-#   window.rs, app/context.rs); `GPUIJS_PROFILE` frame timings (profile.rs and the frame phases);
+#   window.rs, app/context.rs); reuse settled geometry for synchronous layout reads (window.rs);
+#   `GPUIJS_PROFILE` frame timings (profile.rs and the frame phases);
 #   checked and disabled menu items and an About item (platform/app_menu.rs, platform/mac/platform.rs);
 #   native context menus positioned at the pointer or given screen coordinates, `App::popup_menu` (platform.rs, app.rs, platform/mac/platform.rs); dock badge and icon attention requests (platform.rs, app.rs, platform/mac/platform.rs); runtime window moves, z-level and concealment (platform.rs, window.rs, platform/mac/window.rs); file-type filters, titles and starting folders in open panels, label/title/filter options in save panels (`NewPathPromptOptions`), windowless alerts and Enter/Escape handling in the fallback prompt, and the Enter default
 #   button in native alerts — the Ok button's Return key equivalent on macOS

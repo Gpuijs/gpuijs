@@ -39,6 +39,7 @@ GPUIJS_PROFILE=1 GPUIJS_PRODUCTION=1 bun js/bin/gpuijs.js dev examples/mui-dashb
 - A **draw** line covers a frame's work on the main thread: `restyle` (the cascade over changed nodes), `build` (styles to GPUI elements), `layout`, `prepaint` and `paint`.
 - A **present** line covers handing the scene to the GPU: `scene`, `drawable wait` and `encode`.
 - A **gpu** line is printed when the GPU finishes a frame.
+- A `host layout sync` line gives the draw count for a forced geometry read. A count of zero means the host reused settled geometry.
 - Spans with a trailing `*`, like `apply*` (applying commits to the tree), ran between frames and aren't counted in the line's total.
 
 The numbers above are illustrative, and a span only appears when the frame did that work. `other` is time not covered by a named span.

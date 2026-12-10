@@ -137,6 +137,7 @@ export interface HostEventPayload extends InputFields {
   dark?: boolean;
   scrollLeft?: number;
   scrollTop?: number;
+  layoutFrame?: number;
   value?: string;
   text?: string | null;
   seq?: number;
@@ -186,4 +187,6 @@ export interface LayoutRect {
   overflow: readonly [x: boolean, y: boolean];
   deviceContentWidth?: number;
   deviceContentHeight?: number;
+  layoutFrame?: number;
+  scrollAncestors?: readonly (readonly [id: number, left: number, top: number])[];
 }

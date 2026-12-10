@@ -248,6 +248,7 @@ impl Root {
             el = el.track_scroll(&handle);
             own_scroll = Some(handle);
             let (scrolls, bridge) = (self.scrolls.clone(), self.bridge.clone());
+            let frame = self.frame.get();
             let probe = canvas(
                 move |_, _, _, _| {
                     if let Some((handle, last)) = scrolls.borrow_mut().get_mut(&id) {
@@ -257,7 +258,7 @@ impl Root {
                             let init = f32::from(last.x).is_nan();
                             *last = now;
                             let (left, top) = (-f32::from(now.x), -f32::from(now.y));
-                            bridge.event(id, "scroll", json!({ "scrollLeft": left, "scrollTop": top, "init": init }));
+                            bridge.event(id, "scroll", json!({ "scrollLeft": left, "scrollTop": top, "init": init, "layoutFrame": frame }));
                         }
                     }
                 },
