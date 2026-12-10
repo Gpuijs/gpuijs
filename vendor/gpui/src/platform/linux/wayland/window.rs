@@ -1044,7 +1044,11 @@ impl PlatformWindow for WaylandWindow {
 
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
-        state.renderer.draw(scene);
+        state.renderer.draw(scene, None);
+    }
+
+    fn draw_with_completion(&self, scene: &Scene, completion: crate::profile::FrameCompletion) {
+        self.borrow_mut().renderer.draw(scene, Some(completion));
     }
 
     fn capture_frame(&self, scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {

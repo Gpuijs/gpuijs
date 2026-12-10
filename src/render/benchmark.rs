@@ -1,29 +1,67 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, WeakEntity, Window};
+use gpui::profile::{Completion, FrameTimings};
+use gpui::{App, WeakEntity, Window};
 use serde_json::json;
 
 use crate::bench;
-use crate::bench::Replies;
+use crate::bench::Reply;
 use crate::tree::HTML;
 
 use super::Root;
 
 /// A benchmark driver's inputs on their way to the screen (see `bench`).
 pub(super) struct BenchState {
-    pub(super) replies: Replies,
     pub(super) _server: bench::BenchServer,
-    /// Injected, waiting for JS to have handled them: when each was injected.
-    pub(super) injected: HashMap<u64, Instant>,
-    /// Handled by JS: when each was injected, and since when the window holds all it changed.
-    pub(super) handled: Vec<(u64, Instant, Instant)>,
+    pub(super) queries: HashMap<u64, Reply>,
+    pub(super) injected: HashMap<u64, InputMeasurement>,
     /// When the last commit was applied.
     pub(super) last_commit: Option<Instant>,
     /// JS turns that explicitly released a forced-layout presentation hold.
     pub(super) layout_settlements: u64,
-    /// Recent draws: when each began, and the frame number it is presented in.
-    pub(super) draws: std::collections::VecDeque<(Instant, u64)>,
+}
+
+pub(super) struct InputMeasurement {
+    started: Instant,
+    timings: FrameTimings,
+    reply: Reply,
+}
+
+impl BenchState {
+    pub(super) fn input_handled(&self, sample: InputMeasurement, cx: &App) {
+        let effects = self
+            .last_commit
+            .filter(|at| *at > sample.started)
+            .unwrap_or(sample.started);
+        cx.spawn(async move |cx| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut frame = None;
+            let completion = loop {
+                if frame.is_none() {
+                    frame = sample.timings.presented_since(effects);
+                }
+                if let Some(completion) = frame.as_ref().and_then(|frame| frame.completion()) {
+                    break Some(completion);
+                }
+                if Instant::now() >= deadline {
+                    break None;
+                }
+                cx.background_executor().timer(Duration::from_millis(1)).await;
+            };
+            let elapsed_ms = |at: Instant| at.duration_since(sample.started).as_secs_f64() * 1000.0;
+            let mut reply = match completion {
+                Some(Completion::Finished(at)) => json!({ "ms": elapsed_ms(at) }),
+                Some(Completion::Unavailable) => json!({ "ms": null, "reason": "gpu-unavailable" }),
+                None => json!({ "ms": null, "reason": if frame.is_some() { "gpu-timeout" } else { "no-frame" } }),
+            };
+            if let Some(frame) = frame {
+                reply["drawStartMs"] = json!(elapsed_ms(frame.draw_started));
+                reply["presentStartMs"] = json!(elapsed_ms(frame.present_started));
+            }
+            sample.reply.send(reply);
+        }).detach();
+    }
 }
 
 impl Root {
@@ -31,20 +69,19 @@ impl Root {
     /// input runs the window's listeners, which update the root.
     pub(super) fn bench_command(
         this: &WeakEntity<Root>,
-        command: bench::Command,
+        request: bench::Request,
         window: &mut Window,
         cx: &mut gpui::App,
     ) {
         let Some(root) = this.upgrade() else {
             return;
         };
-        let id = command.id;
-        match command.what {
+        let bench::Request { sequence, what, reply } = request;
+        match what {
             bench::What::RenderState => {
                 let root = root.read(cx);
                 if let Some(bench) = &root.bench {
-                    bench.replies.send(json!({
-                        "id": id,
+                    reply.send(json!({
                         "frame": root.frame.get(),
                         "presentationHeld": window.presentation_held(),
                         "layoutSettlements": bench.layout_settlements,
@@ -52,32 +89,29 @@ impl Root {
                 }
             }
             bench::What::Query { selector, index } => root.update(cx, |root, _| {
-                let query = json!({ "req": id, "selector": selector, "index": index });
+                if let Some(bench) = &mut root.bench {
+                    bench.queries.insert(sequence, reply);
+                }
+                let query = json!({ "req": sequence, "selector": selector, "index": index });
                 root.bridge.event(HTML, "benchQuery", query);
             }),
             bench::What::Screenshot { path } => {
                 // Offscreen capture (see `Window::capture_frame`): redraws the
                 // current scene settled, so it is fresh even if no frame was
                 // presented since the last input.
-                let reply = match window.capture_frame(cx) {
+                let output = match window.capture_frame(cx) {
                     Some((width, height, rgba)) => match bench::write_png(&path, width, height, &rgba) {
-                        Ok(()) => json!({ "id": id, "screenshot": { "path": path, "width": width, "height": height } }),
-                        Err(error) => json!({ "id": id, "error": error }),
+                        Ok(()) => json!({ "screenshot": { "path": path, "width": width, "height": height } }),
+                        Err(error) => json!({ "error": error }),
                     },
-                    None => json!({ "id": id, "error": "frame capture is not supported on this platform" }),
+                    None => json!({ "error": "frame capture is not supported on this platform" }),
                 };
-                if let Some(bench) = &root.read(cx).bench {
-                    bench.replies.send(reply);
-                }
+                reply.send(output);
             }
             bench::What::Input { input, acknowledge } => {
                 // Hidden, it draws nothing (minimised, covered, the display asleep).
                 if !window.is_window_visible() {
-                    if let Some(bench) = &root.read(cx).bench {
-                        bench
-                            .replies
-                            .send(json!({ "id": id, "error": "the gpuijs window is hidden" }));
-                    }
+                    reply.send(json!({ "error": "the gpuijs window is hidden" }));
                     return;
                 }
                 let focused = root
@@ -87,6 +121,7 @@ impl Root {
                     .find(|i| i.focus.is_focused(window))
                     .map(|i| i.entity.clone());
                 let field = focused.is_some();
+                let timings = (!acknowledge).then(|| window.track_presentations());
                 let start = bench::inject(&input, focused, window, cx);
                 // Typed into focused editable content as the platform's input handler would.
                 if let (Some(text), false) = (input.text_insertion(), field) {
@@ -96,57 +131,17 @@ impl Root {
                         }
                     });
                 }
-                if acknowledge {
-                    if let Some(bench) = &root.read(cx).bench {
-                        bench.replies.send(json!({ "id": id, "injected": true }));
-                    }
+                let Some(timings) = timings else {
+                    reply.send(json!({ "injected": true }));
                     return;
-                }
+                };
                 root.update(cx, |root, _| {
                     if let Some(bench) = &mut root.bench {
-                        bench.injected.insert(id, start);
+                        bench.injected.insert(sequence, InputMeasurement { started: start, timings, reply });
                     }
                     // Sent after the events the input caused: JS answers once it has handled them.
-                    root.bridge.event(HTML, "benchSettle", json!({ "req": id }));
+                    root.bridge.event(HTML, "benchSettle", json!({ "req": sequence }));
                 });
-            }
-        }
-    }
-
-    pub(super) fn track_bench_frame(&mut self, cx: &mut Context<Self>) {
-        // An injected input's time runs until the GPU has finished the first frame drawn with all
-        // it changed: a recent draw's, or this one's.
-        if let Some(bench) = &mut self.bench {
-            bench
-                .draws
-                .push_back((Instant::now(), gpui::profile::frames_submitted() + 1));
-            if bench.draws.len() > 32 {
-                bench.draws.pop_front();
-            }
-            for (id, start, effects) in std::mem::take(&mut bench.handled) {
-                let frame = bench
-                    .draws
-                    .iter()
-                    .find(|(drawn, _)| *drawn >= effects)
-                    .map(|d| d.1);
-                let Some(frame) = frame else { continue };
-                let replies = bench.replies.clone();
-                cx.spawn(async move |_, cx| {
-                    let deadline = Instant::now() + Duration::from_secs(2);
-                    let ms = loop {
-                        if let Some(done) = gpui::profile::frame_completed_at(frame) {
-                            break Some(done.duration_since(start).as_secs_f64() * 1000.);
-                        }
-                        if Instant::now() > deadline {
-                            break None;
-                        }
-                        cx.background_executor()
-                            .timer(Duration::from_micros(250))
-                            .await;
-                    };
-                    replies.send(json!({ "id": id, "ms": ms }));
-                })
-                .detach();
             }
         }
     }

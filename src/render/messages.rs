@@ -117,14 +117,11 @@ impl Root {
                 let Some(bench) = &mut self.bench else {
                     return;
                 };
-                match bench.injected.remove(&req) {
-                    // JS has handled an injected input; its commits came before this. Its effects
-                    // show from the first draw after the input and those commits.
-                    Some(start) => {
-                        let effects = bench.last_commit.filter(|&c| c > start).unwrap_or(start);
-                        bench.handled.push((req, start, effects));
-                    }
-                    None => bench.replies.send(json!({ "id": req, "rect": rect })),
+                if let Some(sample) = bench.injected.remove(&req) {
+                    // JS has handled an injected input; its commits came before this.
+                    bench.input_handled(sample, cx);
+                } else if let Some(reply) = bench.queries.remove(&req) {
+                    reply.send(json!({ "rect": rect }));
                 }
             }
             Msg::Commit { ops } => {

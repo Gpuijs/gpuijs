@@ -895,6 +895,7 @@ pub struct Window {
     visible: bool,
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    frame_timings: Option<crate::profile::FrameTimings>,
     /// gpuijs patch: the frame just drawn showed stale content; draw it again before presenting.
     redraw_before_present: Cell<bool>,
     /// gpuijs patch: when `draw_and_present_now` last presented.
@@ -1320,6 +1321,7 @@ impl Window {
             visible: true,
             hovered,
             needs_present,
+            frame_timings: None,
             redraw_before_present: Cell::new(false),
             last_eager_present: Cell::new(None),
             hold_present_until: Cell::new(None),
@@ -1468,6 +1470,11 @@ impl Window {
     /// Whether the display link is waiting for a synchronous layout turn to finish.
     pub fn presentation_held(&self) -> bool {
         self.hold_present_until.get().is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Record draws that reach this window's surface. Multiple observers share its history.
+    pub fn track_presentations(&mut self) -> crate::profile::FrameTimings {
+        self.frame_timings.get_or_insert_with(Default::default).clone()
     }
 
     /// gpuijs patch: called while drawing, when what this draw laid out turns out to be stale (an
@@ -2205,6 +2212,9 @@ impl Window {
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
         self.needs_present.set(true);
+        if let Some(timings) = &self.frame_timings {
+            timings.drawn(draw_start);
+        }
         crate::profile::end_frame("draw", draw_start.elapsed());
 
         ArenaClearNeeded
@@ -2236,7 +2246,16 @@ impl Window {
     #[profiling::function]
     fn present(&self) {
         let present_start = std::time::Instant::now();
-        self.platform_window.draw(&self.rendered_frame.scene);
+        if let Some(completion) = self
+            .frame_timings
+            .as_ref()
+            .and_then(|timings| timings.presenting(present_start))
+        {
+            self.platform_window
+                .draw_with_completion(&self.rendered_frame.scene, completion);
+        } else {
+            self.platform_window.draw(&self.rendered_frame.scene);
+        }
         crate::profile::end_frame("present", present_start.elapsed());
         self.needs_present.set(false);
         profiling::finish_frame!();

@@ -1557,7 +1557,11 @@ impl PlatformWindow for MacWindow {
 
     fn draw(&self, scene: &crate::Scene) {
         let mut this = self.0.lock();
-        this.renderer.draw(scene);
+        this.renderer.draw(scene, None);
+    }
+
+    fn draw_with_completion(&self, scene: &crate::Scene, completion: crate::profile::FrameCompletion) {
+        self.0.lock().renderer.draw(scene, Some(completion));
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

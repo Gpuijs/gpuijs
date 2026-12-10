@@ -1708,7 +1708,15 @@ impl PlatformWindow for X11Window {
 
     fn draw(&self, scene: &Scene) {
         let mut inner = self.0.state.borrow_mut();
-        inner.renderer.draw(scene);
+        inner.renderer.draw(scene, None);
+    }
+
+    fn draw_with_completion(&self, scene: &Scene, completion: crate::profile::FrameCompletion) {
+        self.0
+            .state
+            .borrow_mut()
+            .renderer
+            .draw(scene, Some(completion));
     }
 
     fn capture_frame(&self, scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {

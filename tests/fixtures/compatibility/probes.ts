@@ -689,6 +689,29 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         sheet.remove();
       }
     } },
+    ...(socket ? [{ name: "Rendering · Native input reports GPU frame completion", timeoutMs: 3000, async run() {
+      const bench = await Bench.connect(socket);
+      const button = document.createElement("button");
+      button.style.cssText = "position:fixed;top:84px;left:26px;width:140px;height:40px;z-index:30";
+      button.textContent = "Measure a frame";
+      button.addEventListener("click", () => { button.style.backgroundColor = "#118a5d"; });
+      document.body.append(button);
+      try {
+        const box = button.getBoundingClientRect();
+        const result = await bench.cmd({
+          cmd: "input",
+          input: { kind: "click", x: box.left + 12, y: box.top + 12 },
+        }, 2700);
+        equal(button.style.backgroundColor, "#118a5d");
+        if (typeof result.ms !== "number") throw new Error(`Expected a completed GPU frame, received ${JSON.stringify(result)}`);
+        const { drawStartMs, presentStartMs, ms } = result;
+        equal(typeof drawStartMs === "number" && typeof presentStartMs === "number"
+          && drawStartMs >= 0 && drawStartMs <= presentStartMs && presentStartMs <= ms, true);
+      } finally {
+        bench.close();
+        button.remove();
+      }
+    } }] : []),
     ...(socket ? [{ name: "Layout · A measured frame presents when its JS turn ends", async run() {
       const bench = await Bench.connect(socket);
       const panel = document.createElement("div");

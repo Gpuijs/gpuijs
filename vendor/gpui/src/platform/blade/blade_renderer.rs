@@ -2,6 +2,7 @@
 #![allow(irrefutable_let_patterns)]
 
 use super::{BladeAtlas, BladeContext};
+use crate::profile::FrameCompletion;
 use crate::{
     Background, Bounds, ContentMask, Corners, DevicePixels, DrawOrder, GpuSpecs, GroupEffect,
     Hsla, MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels,
@@ -12,7 +13,7 @@ use blade_util::{BufferBelt, BufferBeltDescriptor};
 use bytemuck::{Pod, Zeroable};
 #[cfg(target_os = "macos")]
 use media::core_video::CVMetalTextureCache;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 const MAX_FRAME_TIME_MS: u32 = 10000;
 
@@ -665,6 +666,7 @@ pub struct BladeRenderer {
     surface_config: gpu::SurfaceConfig,
     command_encoder: gpu::CommandEncoder,
     last_sync_point: Option<gpu::SyncPoint>,
+    completion_queue: Option<mpsc::SyncSender<(gpu::SyncPoint, FrameCompletion)>>,
     pipelines: BladePipelines,
     instance_belt: BufferBelt,
     atlas: Arc<BladeAtlas>,
@@ -788,6 +790,7 @@ impl BladeRenderer {
             surface_config,
             command_encoder,
             last_sync_point: None,
+            completion_queue: None,
             pipelines,
             instance_belt,
             atlas,
@@ -1036,6 +1039,7 @@ impl BladeRenderer {
 
     pub fn destroy(&mut self) {
         self.wait_for_gpu();
+        self.completion_queue.take();
         self.atlas.destroy();
         self.gpu.destroy_sampler(self.atlas_sampler);
         self.instance_belt.destroy(&self.gpu);
@@ -1393,7 +1397,7 @@ impl BladeRenderer {
         encoder.draw(0, 4, 0, 1);
     }
 
-    pub fn draw(&mut self, scene: &Scene) {
+    pub fn draw(&mut self, scene: &Scene, completion: Option<FrameCompletion>) {
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
 
@@ -1417,6 +1421,9 @@ impl BladeRenderer {
 
         self.command_encoder.present(frame);
         let sync_point = self.gpu.submit(&mut self.command_encoder);
+        if let Some(completion) = completion {
+            self.track_completion(&sync_point, completion);
+        }
 
         profiling::scope!("finish");
         self.instance_belt.flush(&sync_point);
@@ -1424,6 +1431,28 @@ impl BladeRenderer {
 
         self.wait_for_gpu();
         self.last_sync_point = Some(sync_point);
+    }
+
+    fn track_completion(&mut self, sync: &gpu::SyncPoint, completion: FrameCompletion) {
+        let queue = self.completion_queue.get_or_insert_with(|| {
+            let (send, receive) = mpsc::sync_channel::<(gpu::SyncPoint, FrameCompletion)>(4);
+            let gpu = self.gpu.clone();
+            // Wait independently of subsequent draws. A static window can present one frame
+            // and idle immediately, and the render thread must stay free to process input.
+            std::thread::spawn(move || {
+                for (sync, completion) in receive {
+                    if gpu.wait_for(&sync, 2000) {
+                        completion.finish();
+                    } else {
+                        completion.unavailable();
+                    }
+                }
+            });
+            send
+        });
+        if queue.try_send((sync.clone(), completion.clone())).is_err() {
+            completion.unavailable();
+        }
     }
 
     /// gpuijs patch: the scene rendering shared by `draw` (into the surface

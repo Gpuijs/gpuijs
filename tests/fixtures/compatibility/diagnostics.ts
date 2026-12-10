@@ -1,5 +1,6 @@
 export interface Probe {
   name: string;
+  timeoutMs?: number;
   run(signal: AbortSignal): unknown;
 }
 
@@ -53,7 +54,8 @@ export async function runProbes(probes: Probe[], onResult: (result: ProbeResult)
     onStart?.(probe.name);
     const start = performance.now();
     const lifetime = new AbortController();
-    const deadline = new Error("No result within 1500 ms");
+    const timeoutMs = probe.timeoutMs ?? 1500;
+    const deadline = new Error(`No result within ${timeoutMs} ms`);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const result: ProbeResult = { name: probe.name, status: "passed", ms: 0 };
     try {
@@ -61,7 +63,7 @@ export async function runProbes(probes: Probe[], onResult: (result: ProbeResult)
         timer = setTimeout(() => {
           reject(deadline);
           lifetime.abort(deadline);
-        }, 1500);
+        }, timeoutMs);
       });
       await Promise.race([Promise.resolve().then(() => probe.run(lifetime.signal)), timeout]);
     } catch (error) {

@@ -227,7 +227,6 @@ impl Render for Root {
         // Likewise for the clipboard events, rebuilt as `boxed` walks the tree: the fields
         // share this cell, so their copy/paste/cut defer to JS exactly while listeners exist.
         self.clipboard_listening.set(false);
-        self.track_bench_frame(cx);
         let env = inspection::environment(window);
         let resized = std::mem::take(&mut *self.resized_containers.borrow_mut());
         if !resized.is_empty() {
@@ -431,8 +430,7 @@ impl Root {
             // A closed window's channel ends here; the dispatcher in main.rs watches JS itself.
         })
         .detach();
-        let bench = bench::listen(bridge.window_id()).map(|(mut commands, replies, server)| {
-            gpui::profile::track_frames();
+        let bench = bench::listen(bridge.window_id()).map(|(mut commands, server)| {
             let this = cx.weak_entity();
             cx.spawn(async move |_, cx| {
                 while let Some(command) = commands.next().await {
@@ -443,13 +441,11 @@ impl Root {
             })
             .detach();
             BenchState {
-                replies,
                 _server: server,
+                queries: HashMap::new(),
                 injected: HashMap::new(),
-                handled: Vec::new(),
                 last_commit: None,
                 layout_settlements: 0,
-                draws: Default::default(),
             }
         });
         bridge.send(text_metrics(cx));

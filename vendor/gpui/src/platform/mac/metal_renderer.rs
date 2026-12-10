@@ -424,7 +424,7 @@ impl MetalRenderer {
         // nothing to do
     }
 
-    pub fn draw(&mut self, scene: &Scene) {
+    pub fn draw(&mut self, scene: &Scene, completion: Option<crate::profile::FrameCompletion>) {
         let layer = self.layer.clone();
         let viewport_size = layer.drawable_size();
         let viewport_size: Size<DevicePixels> = size(
@@ -446,14 +446,15 @@ impl MetalRenderer {
                 "failed to retrieve next drawable, drawable size: {:?}",
                 viewport_size
             );
+            if let Some(completion) = completion {
+                completion.unavailable();
+            }
             return;
         };
 
         loop {
             let mut instance_buffer = self.instance_buffer_pool.lock().acquire(&self.device);
 
-            // gpuijs patch: numbered for `profile::frame_completed_at`.
-            let frame = crate::profile::frame_submitted();
             let command_buffer = crate::profile::time("encode", || {
                 self.draw_primitives(scene, &mut instance_buffer, drawable, viewport_size)
             });
@@ -474,7 +475,13 @@ impl MetalRenderer {
                                 };
                                 crate::profile::gpu_frame(end - start);
                             }
-                            crate::profile::frame_completed(frame);
+                            if let Some(completion) = &completion {
+                                if command_buffer.status() == metal::MTLCommandBufferStatus::Completed {
+                                    completion.finish();
+                                } else {
+                                    completion.unavailable();
+                                }
+                            }
                             if let Some(instance_buffer) = instance_buffer.take() {
                                 instance_buffer_pool.lock().release(instance_buffer);
                             }
@@ -510,6 +517,9 @@ impl MetalRenderer {
                     );
                 }
             }
+        }
+        if let Some(completion) = completion {
+            completion.unavailable();
         }
     }
 

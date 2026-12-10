@@ -558,6 +558,11 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_close(&self, callback: Box<dyn FnOnce()>);
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     fn draw(&self, scene: &Scene);
+    /// Draw with an optional platform implementation for reporting GPU completion.
+    fn draw_with_completion(&self, scene: &Scene, completion: crate::profile::FrameCompletion) {
+        self.draw(scene);
+        completion.unavailable();
+    }
     /// gpuijs patch: renders the scene offscreen and reads its pixels back
     /// as RGBA8, for in-host frame capture (bench `screenshot`). Platforms
     /// without a readback path keep the default `None`.

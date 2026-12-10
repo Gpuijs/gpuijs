@@ -6,6 +6,8 @@
 //!   matches; `value` is a field's text);
 //! - `{"id":2,"cmd":"input","input":{"kind":"move","x":10,"y":20}}` → `{"id":2,"ms":4.2}`: from
 //!   injecting the input until the GPU finished the first frame drawn after JS handled it.
+//!   `drawStartMs` and `presentStartMs` give the CPU milestones for that same frame. `ms` is null
+//!   with a `reason` if the window did not present or GPU completion could not be measured.
 //!   Set `"acknowledge":true` to receive `{"id":2,"injected":true}` immediately after injection.
 //! - `{"id":3,"cmd":"screenshot","path":"/tmp/frame.png"}` →
 //!   `{"id":3,"screenshot":{"path":"/tmp/frame.png","width":1400,"height":1000}}`: the current
@@ -38,10 +40,16 @@ use serde_json::Value;
 use crate::input::TextInput;
 
 #[derive(Deserialize, Debug)]
-pub struct Command {
-    pub id: u64,
+struct Command {
+    id: u64,
     #[serde(flatten)]
+    what: What,
+}
+
+pub struct Request {
+    pub sequence: u64,
     pub what: What,
+    pub reply: Reply,
 }
 
 #[derive(Deserialize, Debug)]
@@ -112,15 +120,24 @@ pub enum Input {
     },
 }
 
-/// Replies to the driver, once it has connected; shared by the tasks answering it.
-#[derive(Clone, Default)]
-pub struct Replies(Arc<Mutex<Option<UnixStream>>>);
+struct Client {
+    generation: u64,
+    stream: UnixStream,
+}
 
-impl Replies {
-    pub fn send(&self, reply: Value) {
-        if let Ok(mut stream) = self.0.lock()
-            && let Some(stream) = stream.as_mut()
-            && let Err(e) = writeln!(stream, "{reply}")
+/// A reply belongs to the client and request that initiated it, even after a driver reconnects.
+pub struct Reply {
+    clients: Arc<Mutex<Option<Client>>>,
+    generation: u64,
+    id: u64,
+}
+
+impl Reply {
+    pub fn send(self, mut reply: Value) {
+        reply["id"] = self.id.into();
+        if let Ok(mut slot) = self.clients.lock()
+            && let Some(client) = slot.as_mut().filter(|client| client.generation == self.generation)
+            && let Err(e) = writeln!(client.stream, "{reply}")
         {
             eprintln!("[gpuijs bench] failed to reply: {e}");
         }
@@ -130,16 +147,16 @@ impl Replies {
 pub struct BenchServer {
     path: PathBuf,
     stopped: Arc<AtomicBool>,
-    replies: Replies,
+    clients: Arc<Mutex<Option<Client>>>,
 }
 
 impl Drop for BenchServer {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
-        if let Ok(mut active) = self.replies.0.lock()
-            && let Some(stream) = active.take()
+        if let Ok(mut active) = self.clients.lock()
+            && let Some(client) = active.take()
         {
-            let _ = stream.shutdown(Shutdown::Both);
+            let _ = client.stream.shutdown(Shutdown::Both);
         }
         // Wake the listener if no client is currently connected.
         let _ = UnixStream::connect(&self.path);
@@ -149,7 +166,7 @@ impl Drop for BenchServer {
 
 /// The first window uses the configured socket. Later windows use the same path
 /// with their numeric window ID appended, keeping the first driver's connection alive.
-pub fn listen(window: u64) -> Option<(UnboundedReceiver<Command>, Replies, BenchServer)> {
+pub fn listen(window: u64) -> Option<(UnboundedReceiver<Request>, BenchServer)> {
     let mut path = std::env::var_os("GPUIJS_BENCH_SOCKET")?;
     if window != 1 {
         path.push(format!(".{window}"));
@@ -166,34 +183,38 @@ pub fn listen(window: u64) -> Option<(UnboundedReceiver<Command>, Replies, Bench
             return None;
         }
     };
-    let replies = Replies::default();
-    let writer = replies.clone();
+    let clients = Arc::new(Mutex::new(None));
+    let active = clients.clone();
     let stopped = Arc::new(AtomicBool::new(false));
     let shutdown = stopped.clone();
     let (tx, rx) = unbounded();
     std::thread::spawn(move || {
         // One driver often performs several independent probes. Keep accepting after one
         // disconnects instead of making the socket useless for the rest of the app's run.
-        for accepted in listener.incoming() {
+        let mut sequence = 0;
+        for (generation, accepted) in (1..).zip(listener.incoming()) {
             let Ok(stream) = accepted else { break };
-            if let Ok(mut slot) = writer.0.lock() {
-                if shutdown.load(Ordering::Relaxed) {
-                    break;
-                }
-                *slot = stream.try_clone().ok();
+            let Ok(mut slot) = active.lock() else { break };
+            if shutdown.load(Ordering::Relaxed) {
+                break;
             }
+            let Ok(sink) = stream.try_clone() else { continue };
+            *slot = Some(Client { generation, stream: sink });
+            drop(slot);
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
                 match serde_json::from_str::<Command>(&line) {
                     Ok(command) => {
-                        if tx.unbounded_send(command).is_err() {
+                        sequence += 1;
+                        let reply = Reply { clients: active.clone(), generation, id: command.id };
+                        if tx.unbounded_send(Request { sequence, what: command.what, reply }).is_err() {
                             break;
                         }
                     }
                     Err(e) => eprintln!("[gpuijs bench] bad command {line:?}: {e}"),
                 }
             }
-            if let Ok(mut slot) = writer.0.lock() {
+            if let Ok(mut slot) = active.lock() {
                 slot.take();
             }
             if shutdown.load(Ordering::Relaxed) {
@@ -201,8 +222,8 @@ pub fn listen(window: u64) -> Option<(UnboundedReceiver<Command>, Replies, Bench
             }
         }
     });
-    let server = BenchServer { path, stopped, replies: replies.clone() };
-    Some((rx, replies, server))
+    let server = BenchServer { path, stopped, clients };
+    Some((rx, server))
 }
 
 impl Input {
@@ -399,4 +420,26 @@ pub fn write_png(path: &str, width: u32, height: u32, rgba: &[u8]) -> Result<(),
     encoder
         .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
         .map_err(|e| format!("encode {path}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_reply_to_a_disconnected_driver_cannot_resolve_a_new_request() {
+        let (_old_reader, old_stream) = UnixStream::pair().unwrap();
+        let clients = Arc::new(Mutex::new(Some(Client { generation: 1, stream: old_stream })));
+        let old_reply = Reply { clients: clients.clone(), generation: 1, id: 1 };
+
+        let (reader, stream) = UnixStream::pair().unwrap();
+        reader.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+        *clients.lock().unwrap() = Some(Client { generation: 2, stream });
+        old_reply.send(json!({ "ms": 12 }));
+        Reply { clients, generation: 2, id: 1 }.send(json!({ "frame": 2 }));
+
+        let line = BufReader::new(reader).lines().next().unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({ "id": 1, "frame": 2 }));
+    }
 }

@@ -10,6 +10,8 @@ The automated fixture can inject native input through the bench socket. Send an 
 
 The bench `renderstate` command returns the window's layout frame, whether presentation is held, and how many JavaScript turns explicitly released a hold. Reading it leaves the current frame intact, so it can verify presentation after a geometry query.
 
+For an input timing, omit `acknowledge`. The reply reports `drawStartMs`, `presentStartMs`, and `ms` from input injection to GPU completion on platforms that support it. All three times refer to the same frame in the targeted window. A missing measurement returns `ms: null` with a `reason`.
+
 For JavaScript-only changes, rebuild the bundle with `cd js && bun run build:embedded`, then run `bun tools/run-compatibility.ts --runtime js/embedded-runtime.js` from the repository root. This loads the new bundle in the existing native host.
 
 The frame capture tools below support comparisons against a real browser at the pixel and geometry level.

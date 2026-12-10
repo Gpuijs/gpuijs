@@ -1,14 +1,12 @@
 //! gpuijs patch: an opt-in breakdown of where each frame's time goes. With `GPUIJS_PROFILE` set,
 //! each draw (build, layout, paint) and each present (handing the scene to the GPU) prints one
-//! line to stderr, and the GPU prints one per frame it finishes.
+//! line to stderr. Metal also reports GPU execution time.
 
 use std::{
     cell::RefCell,
     collections::VecDeque,
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
+    rc::Rc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -90,52 +88,131 @@ pub(crate) fn end_frame(what: &str, total: Duration) {
     );
 }
 
-static TRACK_FRAMES: AtomicBool = AtomicBool::new(false);
-static FRAMES_SUBMITTED: AtomicU64 = AtomicU64::new(0);
-static FRAMES_COMPLETED: Mutex<VecDeque<(u64, Instant)>> = Mutex::new(VecDeque::new());
-/// Completions kept for `frame_completed_at`: a waiter asks within a few frames.
-const COMPLETIONS_KEPT: usize = 16;
+/// A GPU completion paired with a single submission. The renderer may signal it from a
+/// platform callback or a worker waiting on a fence.
+#[derive(Clone, Default)]
+pub struct FrameCompletion(Arc<OnceLock<Completion>>);
 
-/// Starts recording when the GPU finishes each frame, for `frame_completed_at` (benchmarks
-/// timing input to pixels). Off by default: it costs a lock per frame.
-pub fn track_frames() {
-    TRACK_FRAMES.store(true, Ordering::Relaxed);
+#[derive(Clone, Copy)]
+/// The outcome of tracking a submission on the GPU.
+pub enum Completion {
+    /// The host observed the GPU finishing the submitted commands at this time.
+    Finished(Instant),
+    /// This submission has no completion measurement.
+    Unavailable,
 }
 
-/// How many frames have been handed to the GPU; the next one is this plus one.
-pub fn frames_submitted() -> u64 {
-    FRAMES_SUBMITTED.load(Ordering::Relaxed)
-}
-
-/// When the GPU finished frame `frame` (counted by `frames_submitted`), once it has and while
-/// it is recent; frames before `track_frames` aren't recorded.
-pub fn frame_completed_at(frame: u64) -> Option<Instant> {
-    let completed = FRAMES_COMPLETED.lock().ok()?;
-    completed
-        .iter()
-        .find(|(f, _)| *f == frame)
-        .map(|(_, at)| *at)
-}
-
-/// Numbers a frame handed to the GPU.
-pub(crate) fn frame_submitted() -> u64 {
-    FRAMES_SUBMITTED.fetch_add(1, Ordering::Relaxed) + 1
-}
-
-/// Records that the GPU finished `frame`.
-pub(crate) fn frame_completed(frame: u64) {
-    if !TRACK_FRAMES.load(Ordering::Relaxed) {
-        return;
+impl FrameCompletion {
+    /// Record completion at the point where the GPU's signal is observed.
+    pub fn finish(&self) {
+        let _ = self.0.set(Completion::Finished(Instant::now()));
     }
-    if let Ok(mut completed) = FRAMES_COMPLETED.lock() {
-        if completed.len() == COMPLETIONS_KEPT {
-            completed.pop_front();
+
+    /// Finish the measurement without a GPU timestamp.
+    pub fn unavailable(&self) {
+        let _ = self.0.set(Completion::Unavailable);
+    }
+}
+
+#[derive(Clone)]
+/// A draw sent to the native window's presentation backend.
+pub struct Presentation {
+    /// When the CPU started building this frame.
+    pub draw_started: Instant,
+    /// When the native renderer began presenting this frame.
+    pub present_started: Instant,
+    completion: FrameCompletion,
+}
+
+impl Presentation {
+    /// The GPU result once the renderer has reported it.
+    pub fn completion(&self) -> Option<Completion> {
+        self.completion.0.get().copied()
+    }
+}
+
+#[derive(Default)]
+struct FrameRecords {
+    draw_started: Option<Instant>,
+    presentations: VecDeque<Presentation>,
+}
+
+/// Opt-in presentation history for one native window. Offscreen draws and draws superseded
+/// before presentation never add an entry.
+#[derive(Clone, Default)]
+pub struct FrameTimings(Rc<RefCell<FrameRecords>>);
+
+impl FrameTimings {
+    pub(crate) fn drawn(&self, started: Instant) {
+        self.0.borrow_mut().draw_started = Some(started);
+    }
+
+    pub(crate) fn presenting(&self, present_started: Instant) -> Option<FrameCompletion> {
+        let mut records = self.0.borrow_mut();
+        let draw_started = records.draw_started.take()?;
+        let completion = FrameCompletion::default();
+        const KEPT: usize = 32;
+        if records.presentations.len() == KEPT {
+            records.presentations.pop_front();
         }
-        completed.push_back((frame, Instant::now()));
+        records.presentations.push_back(Presentation {
+            draw_started,
+            present_started,
+            completion: completion.clone(),
+        });
+        Some(completion)
+    }
+
+    /// The first presentation of a scene drawn after the input's last known change.
+    pub fn presented_since(&self, since: Instant) -> Option<Presentation> {
+        self.0
+            .borrow()
+            .presentations
+            .iter()
+            .find(|frame| frame.draw_started >= since)
+            .cloned()
     }
 }
 
 /// Prints how long the GPU took on a frame.
+#[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
 pub(crate) fn gpu_frame(duration_secs: f64) {
     eprintln!("[gpuijs profile] gpu {:.2} ms", duration_secs * 1000.);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presentation_history_tracks_real_draws_in_each_window() {
+        let first = FrameTimings::default();
+        let second = FrameTimings::default();
+        let start = Instant::now();
+        let next = start + Duration::from_millis(1);
+
+        first.drawn(start);
+        second.drawn(start);
+        first.drawn(next);
+        assert!(first.presented_since(start).is_none());
+
+        let second_frame = second.presenting(next).unwrap();
+        second_frame.finish();
+        assert!(first.presented_since(start).is_none());
+        assert!(matches!(
+            second.presented_since(start).unwrap().completion(),
+            Some(Completion::Finished(_))
+        ));
+
+        let first_frame = first.presenting(next).unwrap();
+        let first_presented = first.presented_since(start).unwrap();
+        assert_eq!(first_presented.draw_started, next);
+        assert!(first_presented.completion().is_none());
+        assert!(first.presenting(next).is_none());
+        first_frame.finish();
+        assert!(matches!(
+            first_presented.completion(),
+            Some(Completion::Finished(_))
+        ));
+    }
 }
