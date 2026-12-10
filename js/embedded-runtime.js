@@ -24614,6 +24614,8 @@ function createRendererEvents({
         target = hit;
       else
         target = commonAncestor(pressed, hit);
+    } else if (msg.type === "wheel" && hit && target.contains(hit)) {
+      target = hit;
     }
     if (msg.type === "media" && msg.event)
       return mediaEvent(target, { ...msg, event: msg.event });

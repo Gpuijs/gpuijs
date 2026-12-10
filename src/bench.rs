@@ -119,6 +119,9 @@ pub enum Input {
         x: f32,
         y: f32,
         dy: f32,
+        /// Start a new gesture even if the preceding wheel just latched to a scroller.
+        #[serde(default)]
+        start: bool,
     },
     /// A left-button drag from `(x, y)` by `(dx, dy)`, with intermediate moves.
     Drag {
@@ -382,7 +385,7 @@ pub fn inject(
                 cx,
             );
         }
-        Input::Wheel { x, y, dy } => {
+        Input::Wheel { x, y, dy, start } => {
             let modifiers = Modifiers::default();
             window.simulate_platform_input(
                 PlatformInput::ScrollWheel(ScrollWheelEvent {
@@ -390,7 +393,7 @@ pub fn inject(
                     // gpui's deltas move the content: down the page is negative.
                     delta: ScrollDelta::Pixels(point(px(0.), px(-dy))),
                     modifiers,
-                    touch_phase: TouchPhase::Moved,
+                    touch_phase: if start { TouchPhase::Started } else { TouchPhase::Moved },
                 }),
                 cx,
             );

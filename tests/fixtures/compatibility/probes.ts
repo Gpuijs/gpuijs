@@ -1416,7 +1416,45 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         style.remove();
       }
     } },
-    ...(socket ? [{ name: "Layout · Native wheel input cancels a smooth scroll", async run(signal: AbortSignal) {
+    ...(socket ? [{ name: "DOM · Wheel events reach an unwired image and remain cancelable", async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "position:fixed;left:26px;top:84px;width:180px;height:84px;overflow:auto;z-index:30";
+      const image = document.createElement("img");
+      image.style.cssText = "display:block;width:110px;height:45px";
+      const space = document.createElement("div");
+      space.style.height = "200px";
+      scroller.append(image, space);
+      document.body.append(scroller);
+      const targets: (EventTarget | null)[] = [];
+      let cancel = true;
+      scroller.addEventListener("wheel", event => {
+        targets.push(event.target);
+        if (cancel) event.preventDefault();
+      });
+      try {
+        equal(document.elementFromPoint(40, 100) === image, true);
+        const wheel = async () => {
+          const reply = await bench.cmd({
+            cmd: "input", acknowledge: true, input: { kind: "wheel", x: 40, y: 100, dy: 24, start: true },
+          }, 700);
+          equal(reply.injected, true);
+        };
+        await wheel();
+        while (!targets.length) await untilFrame(signal);
+        equal(targets[0] === image, true);
+        await untilFrame(signal);
+        while (scroller.scrollTop !== 0) await untilFrame(signal);
+        cancel = false;
+        await wheel();
+        while (targets.length < 2 || scroller.scrollTop === 0) await untilFrame(signal);
+        equal(targets[1] === image, true);
+        equal(scroller.scrollTop, 24);
+      } finally {
+        bench.close();
+        scroller.remove();
+      }
+    } }, { name: "Layout · Native wheel input cancels a smooth scroll", async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const scroller = document.createElement("div");
       scroller.style.cssText = "position:fixed;inset:120px auto auto 20px;width:150px;height:70px;overflow:auto;z-index:12";
@@ -1431,7 +1469,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal(scroller.scrollTop < 590, true);
         const reply = await bench.cmd({
           cmd: "input", acknowledge: true,
-          input: { kind: "wheel", x, y, dy: -800 },
+          input: { kind: "wheel", x, y, dy: -800, start: true },
         }, 500);
         if (reply.injected !== true) throw new Error(reply.error as string ?? "Wheel input was not injected");
         for (let attempt = 0; attempt < 8 && scroller.scrollTop !== 0; attempt++) await untilFrame(signal);

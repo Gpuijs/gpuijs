@@ -299,6 +299,9 @@ export function createRendererEvents({
       if (!hit || msg.type === "mousedown") target = pressed;
       else if (msg.type === "mouseup") target = hit;
       else target = commonAncestor(pressed, hit);
+    } else if (msg.type === "wheel" && hit && target.contains(hit)) {
+      // The native scroll listener may be on an ancestor of the painted box.
+      target = hit;
     }
     if (msg.type === "media" && msg.event) return mediaEvent(target, { ...msg, event: msg.event });
     if (msg.type === "caret" && msg.node != null && msg.offset != null) {
