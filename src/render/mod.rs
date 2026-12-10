@@ -450,6 +450,9 @@ impl Root {
         })
         .detach();
         let bench = bench::listen(bridge.window_id()).map(|(mut commands, server)| {
+            if std::env::var("GPUIJS_BENCH_ISOLATE_POINTER").as_deref() == Ok("1") {
+                native_window.isolate_simulated_pointer();
+            }
             let this = cx.weak_entity();
             cx.spawn(async move |_, cx| {
                 while let Some(command) = commands.next().await {

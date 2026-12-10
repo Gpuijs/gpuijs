@@ -24,6 +24,8 @@
 //!
 //! Inputs enter where the platform's do (`Window::simulate_platform_input`); typing also inserts the text
 //! into the focused field as macOS's text input does.
+//! Set `GPUIJS_BENCH_ISOLATE_POINTER=1` to drive a benchmark window's pointer exclusively
+//! through injected events, for tests where a physical pointer could invalidate the result.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;

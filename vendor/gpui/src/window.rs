@@ -900,6 +900,7 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
+    platform_pointer_input: bool,
     pointer_inside: bool,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
@@ -1208,9 +1209,11 @@ impl Window {
                 handle
                     .update(&mut cx, |_, window, _| {
                         window.hovered.set(hovered);
-                        window.pointer_inside = hovered;
-                        if hovered {
-                            window.mouse_position = window.platform_window.mouse_position();
+                        if window.platform_pointer_input {
+                            window.pointer_inside = hovered;
+                            if hovered {
+                                window.mouse_position = window.platform_window.mouse_position();
+                            }
                         }
                         window.refresh();
                     })
@@ -1221,7 +1224,13 @@ impl Window {
             let mut cx = cx.to_async();
             Box::new(move |event| {
                 handle
-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
+                    .update(&mut cx, |_, window, cx| {
+                        if window.platform_pointer_input || event.mouse_event().is_none() {
+                            window.dispatch_event(event, cx)
+                        } else {
+                            DispatchEventResult::default()
+                        }
+                    })
                     .log_err()
                     .unwrap_or(DispatchEventResult::default())
             })
@@ -1332,6 +1341,7 @@ impl Window {
             focus_lost_listeners: SubscriberSet::new(),
             default_prevented: true,
             mouse_position,
+            platform_pointer_input: true,
             pointer_inside: hovered.get(),
             mouse_hit_test: HitTest::default(),
             modifiers,
@@ -4259,6 +4269,13 @@ impl Window {
     /// (benchmarks injecting input).
     pub fn simulate_platform_input(&mut self, event: PlatformInput, cx: &mut App) {
         self.dispatch_event(event, cx);
+    }
+
+    /// Keep this window's pointer state driven by simulated events for the rest of its lifetime.
+    pub fn isolate_simulated_pointer(&mut self) {
+        self.platform_pointer_input = false;
+        self.pointer_inside = false;
+        self.refresh();
     }
 
     /// Dispatch a mouse or keyboard event on the window.
