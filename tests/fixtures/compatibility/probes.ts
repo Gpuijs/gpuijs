@@ -914,13 +914,41 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         panel.remove();
       }
     } }] : []),
+    { name: "DOM · Labels resolve controls in their own tree", run() {
+      const subtree = document.createElement("div");
+      const label = document.createElement("label");
+      const nested = document.createElement("select");
+      const hidden = document.createElement("input");
+      hidden.type = "hidden";
+      label.append(hidden, nested);
+      const external = document.createElement("input");
+      external.id = "compat:label.control";
+      equal(label.htmlFor, "");
+      equal(label.control === nested, true);
+      subtree.append(label, external);
+      label.htmlFor = external.id;
+      equal(label.getAttribute("for"), external.id);
+      equal(label.control === external, true);
+      const duplicate = document.createElement("span");
+      duplicate.id = external.id;
+      subtree.prepend(duplicate);
+      equal(label.control, null);
+      duplicate.remove();
+      label.setAttribute("for", "missing");
+      equal(label.htmlFor, "missing");
+      equal(label.control, null);
+      label.htmlFor = "";
+      equal(label.control, null);
+      label.removeAttribute("for");
+      equal(label.control === nested, true);
+    } },
     ...(socket ? [{ name: "DOM · Native mouse buttons and click counts", async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const label = document.createElement("label");
       const checkbox = document.createElement("input");
       const image = document.createElement("img");
       checkbox.id = "compat-mouse-checkbox";
-      label.setAttribute("for", checkbox.id);
+      label.htmlFor = checkbox.id;
       checkbox.type = "checkbox";
       checkbox.style.display = "none";
       label.style.cssText = "position:fixed;left:26px;top:84px;width:70px;height:60px;z-index:30";

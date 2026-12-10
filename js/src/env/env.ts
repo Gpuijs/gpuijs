@@ -49,6 +49,7 @@ import { FormDataEvent, formDataConstructor } from "./form-data.ts";
 import { createTreeWalker, nodeFilter } from "./tree-walker.ts";
 import { escapeIdentifier, querySelectorTree } from "../dom/selectors.ts";
 import type { HostElement } from "../dom/host-node.ts";
+import { findElement } from "../dom/document-owner.ts";
 import { DOMTokenListConstructor } from "../dom/inline-style.ts";
 import { phased } from "../dom/event-dispatch.ts";
 import { liveNodeList } from "../dom/indexed-list.ts";
@@ -315,16 +316,6 @@ function getElementsByName(name: string) {
     .filter((node) => node.getAttribute("name") === key));
 }
 
-function findById(root: ReturnType<typeof createElement>, id: string): ReturnType<typeof createElement> | null {
-  if (root.id === id) return root;
-  for (const child of root.kids ?? []) {
-    if (!child.tag) continue;
-    const found = findById(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
 function validatePoint(x: number, y: number): [number, number] {
   const point: [number, number] = [+x, +y];
   if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
@@ -436,7 +427,7 @@ const doc = phased(target({
     if (!key) return null;
     const root = body().parent!;
     if (root.id === key) return root;
-    return head().children.find((style) => style.id === key) ?? findById(body(), key);
+    return head().children.find((style) => style.id === key) ?? findElement(body(), node => node.id === key);
   },
   // `<head>` is outside the body's tree: TipTap appends its styles to `getElementsByTagName("head")[0]`.
   getElementsByTagName: (tag: string) => (String(tag).toLowerCase() === "head" ? [g.document.head] : queryAll(tag === "*" ? "*" : CSS.escape(tag))),

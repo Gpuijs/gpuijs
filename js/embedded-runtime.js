@@ -20835,6 +20835,18 @@ function isWindowRoot(node) {
 function documentRootFor(node) {
   return detachedRoots.get(node) ?? (isWindowRoot(node) ? globalThis.document : undefined);
 }
+function findElement(root, matches) {
+  if (root.tag && matches(root))
+    return root;
+  for (const child of root.kids ?? []) {
+    if (!child.tag)
+      continue;
+    const found = findElement(child, matches);
+    if (found)
+      return found;
+  }
+  return null;
+}
 
 // src/dom/event-dispatch.ts
 var STOPPED = Symbol("stopped");
@@ -22322,6 +22334,8 @@ function alignment(start, size, viewStart, viewSize, where) {
 
 // src/dom/host-node.ts
 var INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
+var LABELABLE = new Set(["button", "input", "meter", "output", "progress", "select", "textarea"]);
+var labelable = (node) => !node.svg && LABELABLE.has(node.tag ?? "") && (node.tag !== "input" || inputTypeOf(node) !== "hidden");
 var noop2 = () => {};
 function isStyleElement(node) {
   return node?.nodeType === 1 && !(("hid" in node) && node.hid != null) && node.sheet !== undefined;
@@ -22715,6 +22729,26 @@ var HostNode = {
   },
   set id(v) {
     this.setAttribute("id", v);
+  },
+  get htmlFor() {
+    return this.getAttribute("for") ?? "";
+  },
+  set htmlFor(v) {
+    this.setAttribute("for", v);
+  },
+  get control() {
+    if (this.tag !== "label")
+      return null;
+    const id = this.getAttribute("for");
+    if (id == null)
+      return findElement(this, labelable);
+    if (!id)
+      return null;
+    let root = this;
+    while (root.parent)
+      root = root.parent;
+    const control = findElement(root, (element) => element.id === id);
+    return control && labelable(control) ? control : null;
   },
   get hidden() {
     return this.hasAttribute("hidden");
@@ -23747,7 +23781,6 @@ ${stack}`);
 }
 
 // src/dom/renderer-defaults.ts
-var LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
 function createRendererDefaults({
   instances,
   body,
@@ -23772,8 +23805,7 @@ function createRendererDefaults({
         return flush();
       }
       if (n.tag === "label") {
-        const id = n.props.htmlFor;
-        const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
+        const control = n.control;
         if (control && checkable(control)) {
           if (disabledState(control))
             return;
@@ -31392,18 +31424,6 @@ function getElementsByName(name) {
   const styles = head();
   return liveNodeList(() => [element.parent, ...styles.children, element, ...element.querySelectorAll("[name]")].filter((node) => node.getAttribute("name") === key));
 }
-function findById(root, id) {
-  if (root.id === id)
-    return root;
-  for (const child of root.kids ?? []) {
-    if (!child.tag)
-      continue;
-    const found = findById(child, id);
-    if (found)
-      return found;
-  }
-  return null;
-}
 function validatePoint2(x, y) {
   const point = [+x, +y];
   if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
@@ -31501,7 +31521,7 @@ var doc = phased(target({
     const root = body().parent;
     if (root.id === key)
       return root;
-    return head().children.find((style) => style.id === key) ?? findById(body(), key);
+    return head().children.find((style) => style.id === key) ?? findElement(body(), (node) => node.id === key);
   },
   getElementsByTagName: (tag) => String(tag).toLowerCase() === "head" ? [g.document.head] : queryAll(tag === "*" ? "*" : CSS.escape(tag)),
   implementation: documentImplementation,

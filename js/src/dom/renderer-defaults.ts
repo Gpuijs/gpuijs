@@ -9,8 +9,6 @@ import { subtree } from "./wire-props.ts";
 import type { RendererEventState } from "./renderer-events.ts";
 import type { createRendererDomEvents, RendererReport } from "./renderer-dom-events.ts";
 
-const LABELABLE = (n: HostElement) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
-
 interface DefaultActionsOptions {
   instances: ReadonlyMap<number | null | undefined, HostElement>;
   body: HostElement;
@@ -44,8 +42,7 @@ export function createRendererDefaults({
         return flush();
       }
       if (n.tag === "label") {
-        const id = n.props.htmlFor;
-        const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
+        const control = n.control;
         if (control && checkable(control)) {
           if (disabledState(control)) return;
           const pre = flipCheckable(control);

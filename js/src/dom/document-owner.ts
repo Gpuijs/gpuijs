@@ -19,3 +19,14 @@ export function isWindowRoot(node: { tag?: string; hid?: number | null }) {
 export function documentRootFor(node: HostElement) {
   return detachedRoots.get(node) ?? (isWindowRoot(node) ? globalThis.document : undefined);
 }
+
+/** The first element matching in tree order, including the root itself. */
+export function findElement(root: HostElement, matches: (element: HostElement) => boolean): HostElement | null {
+  if (root.tag && matches(root)) return root;
+  for (const child of root.kids ?? []) {
+    if (!child.tag) continue;
+    const found = findElement(child, matches);
+    if (found) return found;
+  }
+  return null;
+}

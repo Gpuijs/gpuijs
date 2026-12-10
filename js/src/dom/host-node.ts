@@ -6,7 +6,7 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, clampSelectionIndex, isDraggableNode, isRangeInput, on, optionDisabled, sanitizeRange, selectionSupported } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, inputTypeOf, isDraggableNode, isRangeInput, on, optionDisabled, sanitizeRange, selectionSupported } from "./form-fields.ts";
 import type { createHead } from "./head.ts";
 import { isRawTextElement, parseMarkup, type MarkupNode } from "./markup.ts";
 import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
@@ -16,7 +16,7 @@ import { styleToCss, type StyleDecl } from "./style.ts";
 import { domRectList, layoutRect, viewportRect } from "./layout-rect.ts";
 import { offsetBox, offsetPosition, type OffsetBox } from "./offsets.ts";
 import { SVG_TAGS } from "./wire-props.ts";
-import { detachedDocumentFor, documentRootFor, isWindowRoot } from "./document-owner.ts";
+import { detachedDocumentFor, documentRootFor, findElement, isWindowRoot } from "./document-owner.ts";
 import { reveal, scrollGeometry, scrollNode } from "./scroll.ts";
 
 type SelectionDirection = "none" | "forward" | "backward";
@@ -101,6 +101,8 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   fireInvalid?: () => void;
   hid?: number;
   id: string;
+  htmlFor: string;
+  readonly control: HostElement | null;
   nodeName: string;
   type?: string;
   get colSpan(): number;
@@ -246,6 +248,9 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
 }
 
 export const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
+const LABELABLE = new Set(["button", "input", "meter", "output", "progress", "select", "textarea"]);
+const labelable = (node: HostElement) =>
+  !node.svg && LABELABLE.has(node.tag ?? "") && (node.tag !== "input" || inputTypeOf(node) !== "hidden");
 const noop = () => {};
 
 function isStyleElement(node: Insertion): node is StyleElement {
@@ -620,6 +625,22 @@ export const HostNode = {
   },
   set id(v: string) {
     this.setAttribute("id", v);
+  },
+  get htmlFor() {
+    return this.getAttribute("for") ?? "";
+  },
+  set htmlFor(v: string) {
+    this.setAttribute("for", v);
+  },
+  get control() {
+    if (this.tag !== "label") return null;
+    const id = this.getAttribute("for");
+    if (id == null) return findElement(this, labelable);
+    if (!id) return null;
+    let root: HostElement = this;
+    while (root.parent) root = root.parent;
+    const control = findElement(root, element => element.id === id);
+    return control && labelable(control) ? control : null;
   },
   get hidden() {
     return this.hasAttribute("hidden");
