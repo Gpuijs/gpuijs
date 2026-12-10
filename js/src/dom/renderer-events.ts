@@ -34,7 +34,7 @@ const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSett
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
 const POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
-const CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu"]);
+const CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu", "dblclick"]);
 
 // The effective capture target moves to the document when its element is disconnected, so the
 // deferred `lostpointercapture` still has somewhere live to go (WPT's disconnected-node case).
@@ -84,6 +84,9 @@ export function createRendererEvents({
   let capturePointerId = 1;
   let pointerButtons = 0;
   let capturedClickTarget: HostElement | null = null;
+  let effectiveHover: HostElement | null = null;
+  let deferredBoundary: { from: HostElement; to: HostElement | null; msg: EventFields } | null = null;
+  let captureBoundaryTransition = false;
 
   // Capture lifecycle events bubble like the pointer events they belong to. They are
   // synthesized here because capture itself is a DOM behavior: the host only reports input.
@@ -104,13 +107,43 @@ export function createRendererEvents({
     win.dispatchBubble?.(dom);
   }
 
-  function processPendingCapture(msg: EventFields = {}) {
+  function captureBoundary(from: HostElement | null, to: HostElement | null, msg: EventFields) {
+    if (!from && !to) return;
+    if (from === to) return;
+    captureBoundaryTransition = true;
+    const { events: _events, hit: _hit, target: _target, id: _id, ...rest } = msg as EventFields & RendererReport;
+    if (from) dispatchTo({ ...rest, type: "mouseleave", id: from.hid, relatedTarget: to ?? null });
+    if (to) dispatchTo({ ...rest, type: "mouseenter", id: to.hid, relatedTarget: from ?? null });
+  }
+
+  function deferCaptureBoundary(from: HostElement, to: HostElement | null, msg: EventFields) {
+    deferredBoundary = { from, to, msg: { ...msg } };
+  }
+
+  function flushDeferredBoundary() {
+    if (!deferredBoundary) return;
+    const boundary = deferredBoundary;
+    deferredBoundary = null;
+    captureBoundary(boundary.from, boundary.to, boundary.msg);
+  }
+
+  function processPendingCapture(msg: EventFields = {}, physicalTarget: HostElement | null = null, deferLossBoundary = false) {
+    let lostCapture = false;
     if (effectiveCapture && effectiveCapture !== pendingCapture) {
       const lost = effectiveCapture;
       effectiveCapture = null;
       captureLifecycle("lostpointercapture", lost, msg);
+      lostCapture = true;
+      if (lost !== DOCUMENT_CAPTURE) {
+        if (pendingCapture) captureBoundary(lost, pendingCapture, msg);
+        else if (deferLossBoundary) deferCaptureBoundary(lost, physicalTarget, msg);
+        else captureBoundary(lost, physicalTarget, msg);
+      }
     }
     if (pendingCapture && pendingCapture !== effectiveCapture) {
+      // Capture transfers move the boundary between the old and new override targets. The
+      // first capture moves it from the element the pointer was physically over.
+      if (!lostCapture) captureBoundary(effectiveHover ?? physicalTarget, pendingCapture, msg);
       // Effective before the handler, not after it: removing the element inside `got` moves
       // that effective target to the document, so the loss can still be reported there later.
       effectiveCapture = pendingCapture;
@@ -118,9 +151,9 @@ export function createRendererEvents({
     }
   }
 
-  function clearPendingCapture(msg: EventFields = {}) {
+  function clearPendingCapture(msg: EventFields = {}, options: { physicalTarget?: HostElement | null; deferLossBoundary?: boolean } = {}) {
     pendingCapture = null;
-    processPendingCapture(msg);
+    processPendingCapture(msg, options.physicalTarget ?? null, Boolean(options.deferLossBoundary));
   }
   // Keys physically down, from the window-level key reports (the one copy of every press):
   // a keydown for one already here is an auto-repeat. Key-ups are real releases now, so
@@ -283,13 +316,19 @@ export function createRendererEvents({
       else if (msg.phase === "exited") dnd.externalExit(msg);
       return;
     }
-    const pointerInput = ["mousedown", "mousemove", "mouseup"].includes(msg.type) ||
+    const clickLike = CAPTURE_CLICKS.has(msg.type) || (msg.type === "document" && msg.events?.some((type) => CAPTURE_CLICKS.has(type)));
+    captureBoundaryTransition = false;
+    if (deferredBoundary && !clickLike) flushDeferredBoundary();
+    const pointerInput = ["mousedown", "mousemove", "mouseup", "mouseenter", "mouseleave"].includes(msg.type) ||
       msg.events?.some((type) => ["pointerdown", "pointermove", "pointerup"].includes(type));
+    const physicalTarget = pointerInput ? dragTargetOf(msg) : null;
     if (pointerInput) {
       if (msg.buttons != null) pointerButtons = msg.buttons;
       else if (msg.type === "mousedown" || msg.events?.some((type) => type === "mousedown" || type === "pointerdown")) pointerButtons = 1;
       else if (msg.type === "mouseup" || msg.events?.some((type) => type === "mouseup" || type === "pointerup")) pointerButtons = 0;
-      processPendingCapture(msg);
+      processPendingCapture(msg, physicalTarget);
+      if (effectiveCapture && effectiveCapture !== DOCUMENT_CAPTURE) effectiveHover = effectiveCapture;
+      else if (!effectiveCapture && physicalTarget) effectiveHover = physicalTarget;
     }
     const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
     if (pendingCapture && (!instances.has(pendingCapture.hid) || (move && msg.buttons === 0))) clearPendingCapture(msg);
@@ -328,22 +367,31 @@ export function createRendererEvents({
     // in `dispatchTo`, where the other events of its bundle still fire). A script's
     // own `el.click()` carries no host position/target and is not the drag's click.
     if (msg.type === "click" && (dnd.active() || ((msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))) return;
+    if ((msg.type === "mouseenter" || msg.type === "mouseleave") && (effectiveCapture || captureBoundaryTransition)) return;
     if (capturedClickTarget && CAPTURE_CLICKS.has(msg.type)) {
       const clickTarget = capturedClickTarget;
-      capturedClickTarget = null;
-      return dispatchTo({ ...msg, id: clickTarget.hid, target: null });
+      const expectsDoubleClick = msg.type === "click" && (msg.detail ?? 1) >= 2;
+      if (!expectsDoubleClick) capturedClickTarget = null;
+      dispatchTo({ ...msg, id: clickTarget.hid, target: null });
+      if (!expectsDoubleClick) flushDeferredBoundary();
+      return;
     }
     // The activation click belongs to the release that produced it. If no click arrived,
     // don't let the capture target leak into a later press or move.
     if (capturedClickTarget && POINTER.has(msg.type)) capturedClickTarget = null;
     const capture = effectiveCapture;
-    if (!capture || capture === DOCUMENT_CAPTURE) return dispatchTo(msg);
+    if (!capture || capture === DOCUMENT_CAPTURE) {
+      dispatchTo(msg);
+      const expectsDoubleClick = msg.type === "document" && msg.events?.includes("click") && !msg.events.includes("dblclick") && (msg.detail ?? 1) >= 2;
+      if (clickLike && !expectsDoubleClick) flushDeferredBoundary();
+      return;
+    }
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || (chordPress && msg.type === "mousedown")) {
       dispatchTo({ ...msg, id: capture.hid, target: null });
       if (msg.type === "mouseup" && pointerReleased) {
         capturedClickTarget = capture;
-        clearPendingCapture(msg);
+        clearPendingCapture(msg, { physicalTarget, deferLossBoundary: true });
       }
     } else if (msg.type === "document" && msg.events) {
       const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
@@ -354,10 +402,12 @@ export function createRendererEvents({
       // the element that captured the release.
       if (up && pointerReleased) {
         capturedClickTarget = capture;
-        clearPendingCapture(msg);
+        clearPendingCapture(msg, { physicalTarget, deferLossBoundary: true });
       }
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length) dispatchTo({ ...msg, events: rest });
+      const expectsDoubleClick = rest.includes("click") && !rest.includes("dblclick") && (msg.detail ?? 1) >= 2;
+      if (rest.some((type) => CAPTURE_CLICKS.has(type)) && !expectsDoubleClick) flushDeferredBoundary();
     } else {
       return dispatchTo(msg);
     }
@@ -462,7 +512,7 @@ export function createRendererEvents({
           // A click bundled into a drag's release (or following an Escape-cancelled
           // drag as this bundle) must not fire, though its release still does.
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget))) continue;
-          if (CAPTURE_CLICKS.has(type)) capturedClickTarget = null;
+          if (CAPTURE_CLICKS.has(type) && !(type === "click" && (msg.detail ?? 1) >= 2)) capturedClickTarget = null;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
           const eventTarget = CAPTURE_CLICKS.has(type) ? clickTarget
             : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;

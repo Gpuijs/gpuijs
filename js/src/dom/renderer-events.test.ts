@@ -484,6 +484,183 @@ test("the activation click after a captured release targets the capturing elemen
   ]);
 });
 
+test("pointer capture moves pointer boundaries with the capture override", async () => {
+  const seen: string[] = [];
+  let parent!: HostElement, target!: HostElement, other!: HostElement;
+  const { r } = setup(h("div", null,
+    h("div", { ref: (n) => (parent = n) }, h("button", { ref: (n) => (target = n) })),
+    h("button", { ref: (n) => (other = n) }),
+  ));
+  await tick();
+  const label = (node: EventTarget | null) => node === parent ? "parent" : node === target ? "target" : node === other ? "other" : "outside";
+  for (const node of [parent, target, other]) {
+    for (const type of ["pointerout", "pointerover", "pointermove", "pointerup", "click"] as const) {
+      node.addEventListener(type, testListener((event) => {
+        if (event.target === node) seen.push(`${type} ${label(event.target)}`);
+        if (type === "pointerup" && node === parent) parent.releasePointerCapture!(event.pointerId);
+      }));
+    }
+  }
+  parent.addEventListener("gotpointercapture", testListener((event) => seen.push(`got ${label(event.target)}`)));
+  parent.addEventListener("lostpointercapture", testListener((event) => seen.push(`lost ${label(event.target)}`)));
+  target.addEventListener("pointerdown", testListener((event) => parent.setPointerCapture!(event.pointerId)));
+
+  r.dispatch({ t: "event", type: "mousedown", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  r.dispatch({ t: "event", type: "mousemove", id: other.hid, hit: other.hid, button: -1, buttons: 1 });
+  r.dispatch({ t: "event", type: "mouseup", id: other.hid, hit: other.hid, button: 0, buttons: 0, pointerEvent: "pointerup" });
+  r.dispatch({ t: "event", type: "click", id: other.hid, target: target.hid, hit: other.hid, button: 0, buttons: 0 });
+  expect(seen).toEqual([
+    "pointerout target",
+    "pointerover parent",
+    "got parent",
+    "pointermove parent",
+    "pointerup parent",
+    "lost parent",
+    "click parent",
+    "pointerout parent",
+    "pointerover other",
+  ]);
+
+  seen.length = 0;
+  r.dispatch({ t: "event", type: "mousedown", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  r.dispatch({ t: "event", type: "document", events: ["pointermove", "mousemove"], id: 0, hit: other.hid, button: -1, buttons: 1 });
+  r.dispatch({ t: "event", type: "document", events: ["pointerup", "mouseup", "click"], id: 0, target: target.hid, hit: other.hid, button: 0, buttons: 0, pointerEvent: "pointerup" });
+  expect(seen).toEqual([
+    "pointerout target",
+    "pointerover parent",
+    "got parent",
+    "pointermove parent",
+    "pointerup parent",
+    "lost parent",
+    "click parent",
+    "pointerout parent",
+    "pointerover other",
+  ]);
+});
+
+test("a captured second click retargets dblclick before restoring pointer boundaries", async () => {
+  const seen: string[] = [];
+  let parent!: HostElement, target!: HostElement;
+  const { r } = setup(h("div", { ref: (n) => (parent = n) },
+    h("button", { ref: (n) => (target = n) }),
+  ));
+  await tick();
+  const label = (node: EventTarget | null) => node === parent ? "parent" : node === target ? "target" : "other";
+  for (const node of [parent, target]) {
+    for (const type of ["pointerout", "pointerover", "click", "dblclick"] as const) {
+      node.addEventListener(type, testListener((event) => {
+        if (event.target === node) seen.push(`${type} ${label(event.target)}`);
+      }));
+    }
+  }
+  parent.addEventListener("gotpointercapture", testListener(() => seen.push("got parent")));
+  parent.addEventListener("lostpointercapture", testListener(() => seen.push("lost parent")));
+  parent.addEventListener("pointerup", testListener((event) => {
+    seen.push("up parent");
+    parent.releasePointerCapture!(event.pointerId);
+  }));
+  target.addEventListener("pointerdown", testListener((event) => parent.setPointerCapture!(event.pointerId)));
+
+  const press = (detail: number) => r.dispatch({ t: "event", type: "mousedown", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 1, detail, pointerEvent: "pointerdown" });
+  const release = (detail: number) => r.dispatch({ t: "event", type: "mouseup", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 0, detail, pointerEvent: "pointerup" });
+  const click = (detail: number) => r.dispatch({ t: "event", type: "click", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 0, detail });
+  press(1);
+  release(1);
+  click(1);
+  press(2);
+  release(2);
+  click(2);
+  expect(seen).toEqual([
+    "pointerout target", "pointerover parent", "got parent", "up parent", "lost parent", "click parent", "pointerout parent", "pointerover target",
+    "pointerout target", "pointerover parent", "got parent", "up parent", "lost parent", "click parent",
+  ]);
+  r.dispatch({ t: "event", type: "dblclick", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 0, detail: 2 });
+  expect(seen).toEqual([
+    "pointerout target", "pointerover parent", "got parent", "up parent", "lost parent", "click parent", "pointerout parent", "pointerover target",
+    "pointerout target", "pointerover parent", "got parent", "up parent", "lost parent", "click parent", "dblclick parent", "pointerout parent", "pointerover target",
+  ]);
+});
+
+test("explicit capture release restores pointer boundaries before the next move", async () => {
+  const seen: string[] = [];
+  let parent!: HostElement, target!: HostElement, other!: HostElement;
+  const { r } = setup(h("div", null,
+    h("div", { ref: (n) => (parent = n) }, h("button", { ref: (n) => (target = n) })),
+    h("button", { ref: (n) => (other = n) }),
+  ));
+  await tick();
+  const label = (node: EventTarget | null) => node === parent ? "parent" : node === target ? "target" : node === other ? "other" : "outside";
+  for (const node of [parent, target, other]) {
+    for (const type of ["pointerout", "pointerover", "pointermove"] as const) {
+      node.addEventListener(type, testListener((event) => {
+        if (event.target === node) seen.push(`${type} ${label(event.target)}`);
+      }));
+    }
+  }
+  parent.addEventListener("gotpointercapture", testListener((event) => {
+    seen.push(`got ${label(event.target)}`);
+    parent.releasePointerCapture!(event.pointerId);
+  }));
+  parent.addEventListener("lostpointercapture", testListener((event) => seen.push(`lost ${label(event.target)}`)));
+  target.addEventListener("pointerdown", testListener((event) => parent.setPointerCapture!(event.pointerId)));
+
+  r.dispatch({ t: "event", type: "mousedown", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  r.dispatch({ t: "event", type: "mousemove", id: parent.hid, hit: parent.hid, button: -1, buttons: 1 });
+  r.dispatch({ t: "event", type: "mousemove", id: other.hid, hit: other.hid, button: -1, buttons: 1 });
+  expect(seen).toEqual([
+    "pointerout target",
+    "pointerover parent",
+    "got parent",
+    "pointermove parent",
+    "lost parent",
+    "pointerout parent",
+    "pointerover other",
+    "pointermove other",
+  ]);
+});
+
+test("pointer capture transfer moves boundaries and suppresses physical hover transitions", async () => {
+  const seen: string[] = [];
+  let parent!: HostElement, target!: HostElement, other!: HostElement;
+  const { r } = setup(h("div", null,
+    h("div", { ref: (n) => (parent = n) }, h("button", { ref: (n) => (target = n) })),
+    h("button", { ref: (n) => (other = n) }),
+  ));
+  await tick();
+  const label = (node: EventTarget | null) => node === parent ? "parent" : node === target ? "target" : node === other ? "other" : "outside";
+  for (const node of [parent, target, other]) {
+    for (const type of ["pointerout", "pointerover", "pointermove"] as const) {
+      node.addEventListener(type, testListener((event) => {
+        if (event.target === node) seen.push(`${type} ${label(event.target)}`);
+      }));
+    }
+  }
+  parent.addEventListener("gotpointercapture", testListener((event) => {
+    seen.push(`got ${label(event.target)}`);
+    other.setPointerCapture!(event.pointerId);
+  }));
+  parent.addEventListener("lostpointercapture", testListener((event) => seen.push(`lost ${label(event.target)}`)));
+  other.addEventListener("gotpointercapture", testListener((event) => seen.push(`got ${label(event.target)}`)));
+  target.addEventListener("pointerdown", testListener((event) => parent.setPointerCapture!(event.pointerId)));
+
+  r.dispatch({ t: "event", type: "mousedown", id: target.hid, target: target.hid, hit: target.hid, button: 0, buttons: 1, pointerEvent: "pointerdown" });
+  r.dispatch({ t: "event", type: "mousemove", id: parent.hid, hit: parent.hid, button: -1, buttons: 1 });
+  r.dispatch({ t: "event", type: "mouseleave", id: parent.hid, hit: parent.hid, button: -1, buttons: 1 });
+  r.dispatch({ t: "event", type: "mouseenter", id: other.hid, hit: other.hid, button: -1, buttons: 1 });
+  r.dispatch({ t: "event", type: "mousemove", id: other.hid, hit: other.hid, button: -1, buttons: 1 });
+  expect(seen).toEqual([
+    "pointerout target",
+    "pointerover parent",
+    "got parent",
+    "pointermove parent",
+    "lost parent",
+    "pointerout parent",
+    "pointerover other",
+    "got other",
+    "pointermove other",
+  ]);
+});
+
 test("a buttons-zero move after a release outside the window reports lostpointercapture", async () => {
   const seen: unknown[] = [];
   let handle!: HostElement;

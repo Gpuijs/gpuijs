@@ -24451,7 +24451,7 @@ function pointerEventType(type, msg) {
 var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
-var CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu"]);
+var CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu", "dblclick"]);
 var DOCUMENT_CAPTURE = Symbol("document pointer capture");
 function outermostSvg(n) {
   let svg = null;
@@ -24486,6 +24486,9 @@ function createRendererEvents({
   let capturePointerId = 1;
   let pointerButtons = 0;
   let capturedClickTarget = null;
+  let effectiveHover = null;
+  let deferredBoundary = null;
+  let captureBoundaryTransition = false;
   function captureLifecycle(type, node, msg = {}) {
     if (node !== DOCUMENT_CAPTURE) {
       const dom = newDomEvent(type, node, msg, true, false);
@@ -24503,20 +24506,54 @@ function createRendererEvents({
     doc.dispatchEvent(dom);
     win.dispatchBubble?.(dom);
   }
-  function processPendingCapture(msg = {}) {
+  function captureBoundary(from, to, msg) {
+    if (!from && !to)
+      return;
+    if (from === to)
+      return;
+    captureBoundaryTransition = true;
+    const { events: _events, hit: _hit, target: _target, id: _id, ...rest } = msg;
+    if (from)
+      dispatchTo({ ...rest, type: "mouseleave", id: from.hid, relatedTarget: to ?? null });
+    if (to)
+      dispatchTo({ ...rest, type: "mouseenter", id: to.hid, relatedTarget: from ?? null });
+  }
+  function deferCaptureBoundary(from, to, msg) {
+    deferredBoundary = { from, to, msg: { ...msg } };
+  }
+  function flushDeferredBoundary() {
+    if (!deferredBoundary)
+      return;
+    const boundary = deferredBoundary;
+    deferredBoundary = null;
+    captureBoundary(boundary.from, boundary.to, boundary.msg);
+  }
+  function processPendingCapture(msg = {}, physicalTarget = null, deferLossBoundary = false) {
+    let lostCapture = false;
     if (effectiveCapture && effectiveCapture !== pendingCapture) {
       const lost = effectiveCapture;
       effectiveCapture = null;
       captureLifecycle("lostpointercapture", lost, msg);
+      lostCapture = true;
+      if (lost !== DOCUMENT_CAPTURE) {
+        if (pendingCapture)
+          captureBoundary(lost, pendingCapture, msg);
+        else if (deferLossBoundary)
+          deferCaptureBoundary(lost, physicalTarget, msg);
+        else
+          captureBoundary(lost, physicalTarget, msg);
+      }
     }
     if (pendingCapture && pendingCapture !== effectiveCapture) {
+      if (!lostCapture)
+        captureBoundary(effectiveHover ?? physicalTarget, pendingCapture, msg);
       effectiveCapture = pendingCapture;
       captureLifecycle("gotpointercapture", pendingCapture, msg);
     }
   }
-  function clearPendingCapture(msg = {}) {
+  function clearPendingCapture(msg = {}, options = {}) {
     pendingCapture = null;
-    processPendingCapture(msg);
+    processPendingCapture(msg, options.physicalTarget ?? null, Boolean(options.deferLossBoundary));
   }
   const downKeys = new Set;
   function fireDrag(type, target, msg) {
@@ -24651,7 +24688,12 @@ function createRendererEvents({
         dnd.externalExit(msg);
       return;
     }
-    const pointerInput = ["mousedown", "mousemove", "mouseup"].includes(msg.type) || msg.events?.some((type) => ["pointerdown", "pointermove", "pointerup"].includes(type));
+    const clickLike = CAPTURE_CLICKS.has(msg.type) || msg.type === "document" && msg.events?.some((type) => CAPTURE_CLICKS.has(type));
+    captureBoundaryTransition = false;
+    if (deferredBoundary && !clickLike)
+      flushDeferredBoundary();
+    const pointerInput = ["mousedown", "mousemove", "mouseup", "mouseenter", "mouseleave"].includes(msg.type) || msg.events?.some((type) => ["pointerdown", "pointermove", "pointerup"].includes(type));
+    const physicalTarget = pointerInput ? dragTargetOf(msg) : null;
     if (pointerInput) {
       if (msg.buttons != null)
         pointerButtons = msg.buttons;
@@ -24659,7 +24701,11 @@ function createRendererEvents({
         pointerButtons = 1;
       else if (msg.type === "mouseup" || msg.events?.some((type) => type === "mouseup" || type === "pointerup"))
         pointerButtons = 0;
-      processPendingCapture(msg);
+      processPendingCapture(msg, physicalTarget);
+      if (effectiveCapture && effectiveCapture !== DOCUMENT_CAPTURE)
+        effectiveHover = effectiveCapture;
+      else if (!effectiveCapture && physicalTarget)
+        effectiveHover = physicalTarget;
     }
     const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
     if (pendingCapture && (!instances.has(pendingCapture.hid) || move && msg.buttons === 0))
@@ -24689,22 +24735,34 @@ function createRendererEvents({
     }
     if (msg.type === "click" && (dnd.active() || (msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))
       return;
+    if ((msg.type === "mouseenter" || msg.type === "mouseleave") && (effectiveCapture || captureBoundaryTransition))
+      return;
     if (capturedClickTarget && CAPTURE_CLICKS.has(msg.type)) {
       const clickTarget = capturedClickTarget;
-      capturedClickTarget = null;
-      return dispatchTo({ ...msg, id: clickTarget.hid, target: null });
+      const expectsDoubleClick = msg.type === "click" && (msg.detail ?? 1) >= 2;
+      if (!expectsDoubleClick)
+        capturedClickTarget = null;
+      dispatchTo({ ...msg, id: clickTarget.hid, target: null });
+      if (!expectsDoubleClick)
+        flushDeferredBoundary();
+      return;
     }
     if (capturedClickTarget && POINTER.has(msg.type))
       capturedClickTarget = null;
     const capture = effectiveCapture;
-    if (!capture || capture === DOCUMENT_CAPTURE)
-      return dispatchTo(msg);
+    if (!capture || capture === DOCUMENT_CAPTURE) {
+      dispatchTo(msg);
+      const expectsDoubleClick = msg.type === "document" && msg.events?.includes("click") && !msg.events.includes("dblclick") && (msg.detail ?? 1) >= 2;
+      if (clickLike && !expectsDoubleClick)
+        flushDeferredBoundary();
+      return;
+    }
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || chordPress && msg.type === "mousedown") {
       dispatchTo({ ...msg, id: capture.hid, target: null });
       if (msg.type === "mouseup" && pointerReleased) {
         capturedClickTarget = capture;
-        clearPendingCapture(msg);
+        clearPendingCapture(msg, { physicalTarget, deferLossBoundary: true });
       }
     } else if (msg.type === "document" && msg.events) {
       const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
@@ -24714,11 +24772,14 @@ function createRendererEvents({
       dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: capture.hid, target: null });
       if (up && pointerReleased) {
         capturedClickTarget = capture;
-        clearPendingCapture(msg);
+        clearPendingCapture(msg, { physicalTarget, deferLossBoundary: true });
       }
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length)
         dispatchTo({ ...msg, events: rest });
+      const expectsDoubleClick = rest.includes("click") && !rest.includes("dblclick") && (msg.detail ?? 1) >= 2;
+      if (rest.some((type) => CAPTURE_CLICKS.has(type)) && !expectsDoubleClick)
+        flushDeferredBoundary();
     } else {
       return dispatchTo(msg);
     }
@@ -24824,7 +24885,7 @@ function createRendererEvents({
             continue;
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget)))
             continue;
-          if (CAPTURE_CLICKS.has(type))
+          if (CAPTURE_CLICKS.has(type) && !(type === "click" && (msg.detail ?? 1) >= 2))
             capturedClickTarget = null;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
           const eventTarget = CAPTURE_CLICKS.has(type) ? clickTarget : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
