@@ -628,6 +628,32 @@ impl TextLayout {
         self.index_at(position, true)
     }
 
+    /// A viewport point on a visual row, returned as a UTF-8 byte index and distance from the text.
+    pub fn caret_at(&self, position: Point<Pixels>) -> Option<(usize, Pixels)> {
+        let state = self.0.borrow();
+        let state = state.as_ref()?;
+        let bounds = state.bounds?;
+        let mut local = position - bounds.origin;
+        if local.y < Pixels::ZERO
+            || local.y >= bounds.size.height
+            || state.line_height <= Pixels::ZERO
+        {
+            return None;
+        }
+        let mut start = 0;
+        for line in &state.lines {
+            let height = line.size(state.line_height).height;
+            if local.y < height {
+                return line
+                    .caret_at(local, bounds.size.width, state.line_height, state.align)
+                    .map(|(index, distance)| (start + index, distance));
+            }
+            local.y -= height;
+            start += line.len() + 1;
+        }
+        None
+    }
+
     /// gpuijs patch: whether the text was laid out and placed in the last frame, so the
     /// position methods (which panic otherwise) can be called.
     pub fn is_placed(&self) -> bool {

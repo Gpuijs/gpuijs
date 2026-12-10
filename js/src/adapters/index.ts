@@ -202,6 +202,11 @@ export function elementsFromPoint(x: number, y: number) {
   return opened.has(id) ? windows.get(id)?.renderer.elementsFromPoint(x, y) ?? [] : [];
 }
 
+export function caretPositionFromPoint(x: number, y: number) {
+  const id = currentWindow();
+  return opened.has(id) ? windows.get(id)?.renderer.caretPositionFromPoint(x, y) ?? null : null;
+}
+
 /** Captures the current window so a MediaQueryList stays bound to its viewport. */
 export function mediaEnvironment() {
   const id = currentWindow();

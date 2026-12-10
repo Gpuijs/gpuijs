@@ -14,6 +14,7 @@ import {
   activeElement,
   body,
   cancelAnimationFrame,
+  caretPositionFromPoint,
   createComment,
   createDocumentFragment,
   createElement,
@@ -35,7 +36,7 @@ import { createStorage } from "./storage.ts";
 import { installPersistentIndexedDB } from "react-native-indexeddb-sqlite";
 import { nodeSqlite } from "react-native-indexeddb-sqlite/node";
 import * as webgl from "./webgl.ts";
-import { MutationObserver, Range, Selection, StaticRange, setRangeRoot, type EditingNode } from "../dom/editing.ts";
+import { CaretPosition, MutationObserver, Range, Selection, StaticRange, setRangeRoot, type EditingNode } from "../dom/editing.ts";
 import { DataTransfer } from "../dom/data-transfer.ts";
 
 import { createIntersectionObserver } from "./intersection-observer.ts";
@@ -98,7 +99,7 @@ for (const [names, axis] of [[["scrollX", "pageXOffset"], "scrollLeft"], [["scro
 for (const m of ["scrollTo", "scroll", "scrollBy"] as const) globals[m] = (...a: Parameters<ReturnType<typeof html>["scroll"]>) => html()[m](...a);
 globals.ResizeObserver = ResizeObserver;
 // Real ones over host nodes, for editors that watch their DOM (editing.ts).
-Object.assign(g, { MutationObserver, Range, Selection, StaticRange, DataTransfer });
+Object.assign(g, { CaretPosition, MutationObserver, Range, Selection, StaticRange, DataTransfer });
 setRangeRoot(() => body().parent as unknown as EditingNode);
 g.DOMRect ??= class DOMRect {
   declare x: number;
@@ -325,7 +326,7 @@ function findById(root: ReturnType<typeof createElement>, id: string): ReturnTyp
 function validatePoint(x: number, y: number): [number, number] {
   const point: [number, number] = [+x, +y];
   if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
-    throw new TypeError("elementFromPoint requires finite coordinates");
+    throw new TypeError("Point coordinates must be finite");
   }
   return point;
 }
@@ -421,6 +422,10 @@ const doc = phased(target({
   elementsFromPoint(x: number, y: number) {
     const [left, top] = validatePoint(x, y);
     return outsidePoint(left, top) ? [] : elementsFromPoint(left, top);
+  },
+  caretPositionFromPoint(x: number, y: number) {
+    const [left, top] = validatePoint(x, y);
+    return outsidePoint(left, top) ? null : caretPositionFromPoint(left, top);
   },
   contains: (node: Node | null) => html().contains(node as unknown as Parameters<ReturnType<typeof body>["contains"]>[0]),
   // Injected <style>s (ApexCharts checks for its own before adding it) and elements by id.

@@ -123,6 +123,81 @@ pub struct WrappedLine {
 }
 
 impl WrappedLine {
+    /// The closest insertion boundary on a visual row, using the same alignment as painting.
+    /// The distance is zero over the text and positive in the surrounding inline space.
+    pub(crate) fn caret_at(
+        &self,
+        position: Point<Pixels>,
+        width: Pixels,
+        line_height: Pixels,
+        align: TextAlign,
+    ) -> Option<(usize, Pixels)> {
+        let row = (position.y / line_height) as usize;
+        let layout = &self.layout.unwrapped_layout;
+        let wraps = &self.layout.wrap_boundaries;
+        let start = row.checked_sub(1).and_then(|i| wraps.get(i));
+        let end = wraps.get(row);
+        let first_run = start.map_or(0, |b| b.run_ix);
+        let first_glyph = start.map_or(0, |b| b.glyph_ix);
+        let row_x = start.map_or(px(0.0), |b| {
+            layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x
+        });
+        let right = end.map_or(layout.width, |b| {
+            layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x
+        });
+        let mut x = position.x
+            - aligned_origin_x(Point::default(), width, row_x, &align, layout, end.as_ref())
+            + row_x;
+        if row == 0 {
+            x -= self.layout.first_line_indent;
+        }
+        let distance = (row_x - x).max(x - right).max(px(0.0));
+        let row_glyphs = layout.runs[first_run..]
+            .iter()
+            .enumerate()
+            .flat_map(|(i, run)| {
+                let from = if i == 0 { first_glyph } else { 0 };
+                let to = match end {
+                    Some(b) if first_run + i == b.run_ix => b.glyph_ix,
+                    Some(b) if first_run + i > b.run_ix => 0,
+                    _ => run.glyphs.len(),
+                };
+                run.glyphs.get(from..to).into_iter().flatten()
+            });
+        let mut glyphs = row_glyphs.peekable();
+        let mut prior = None;
+        while let Some(glyph) = glyphs.next() {
+            while glyphs.peek().is_some_and(|next| next.index == glyph.index) {
+                glyphs.next();
+            }
+            let next = glyphs.peek();
+            let right = next.map_or(right, |next| next.position.x);
+            if x <= right || next.is_none() {
+                let rtl = next.is_some_and(|next| next.index < glyph.index)
+                    || prior.is_some_and(|previous| previous > glyph.index);
+                let logical_end = layout
+                    .runs
+                    .iter()
+                    .flat_map(|run| &run.glyphs)
+                    .map(|g| g.index)
+                    .filter(|&index| index > glyph.index)
+                    .min()
+                    .unwrap_or(layout.len);
+                let left_half = x - glyph.position.x <= right - x;
+                return Some((
+                    if left_half == rtl {
+                        logical_end
+                    } else {
+                        glyph.index
+                    },
+                    distance,
+                ));
+            }
+            prior = Some(glyph.index);
+        }
+        None
+    }
+
     /// Adds rectangles using the same row boundaries and alignment as painting.
     pub(crate) fn range_rects(
         &self,

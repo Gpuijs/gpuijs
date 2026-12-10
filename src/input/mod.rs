@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, Window, actions, point,
+    SharedString, Window, actions, point, px, size,
 };
 use layout::Layout;
 use serde_json::json;
@@ -569,6 +569,25 @@ impl TextInput {
             self.content.len()
         };
         self.content_offset(layout.index(position - bounds.origin).min(display_len))
+    }
+
+    pub(crate) fn caret_offset_at(
+        &self,
+        window: &Window,
+        position: Point<Pixels>,
+    ) -> Option<usize> {
+        self.last_layout.as_ref()?;
+        Some(self.offset_to_utf16(self.index_for_mouse_position(window, position)))
+    }
+
+    pub(crate) fn caret_rect(&self, offset: usize) -> Option<Bounds<Pixels>> {
+        let layout = self.last_layout.as_ref()?;
+        let bounds = self.last_bounds?;
+        let byte = self.display_offset(self.offset_from_utf16(offset));
+        Some(Bounds::new(
+            bounds.origin + layout.position(byte),
+            size(px(0.0), layout.line_height),
+        ))
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {

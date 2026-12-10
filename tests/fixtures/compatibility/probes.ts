@@ -133,6 +133,101 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         root.remove();
       }
     } },
+    { name: "Layout · Caret position follows aligned, wrapped, and scrolled text", run() {
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "position:fixed;left:30px;top:85px;width:192px;height:116px;overflow:auto;z-index:20";
+      scroller.innerHTML = '<div style="height:135px"></div><p style="width:160px;margin:0;font:18px/26px monospace;text-align:right;text-transform:uppercase">A🦊 straße alpha beta gamma delta</p><div style="height:145px"></div>';
+      document.body.append(scroller);
+      try {
+        const text = scroller.querySelector("p")!.firstChild!;
+        const range = document.createRange();
+        const at = (offset: number) => {
+          range.setStart(text, offset);
+          range.collapse(true);
+          return range.getBoundingClientRect();
+        };
+        const point = (rect: DOMRect) => document.caretPositionFromPoint(rect.x, rect.y + rect.height / 2);
+        equal(point(at(3))?.offsetNode === text, false);
+        scroller.scrollTo({ top: 125, behavior: "instant" });
+        const offsets = [3, 9, 22];
+        for (const offset of offsets) {
+          const box = at(offset);
+          const caret = point(box);
+          equal(caret instanceof CaretPosition, true);
+          equal(caret?.offsetNode === text, true);
+          equal(caret?.offset, offset);
+          equal(caret?.getClientRect()?.toJSON(), box.toJSON());
+        }
+        equal(document.caretPositionFromPoint(-1, 85), null);
+        equal(document.caretPositionFromPoint(innerWidth + 1, 85), null);
+        equal(document.implementation.createHTMLDocument().caretPositionFromPoint(30, 85), null);
+        const box = at(3);
+        const overlay = document.createElement("div");
+        overlay.style.cssText = `position:fixed;left:${box.x - 5}px;top:${box.y}px;width:20px;height:24px;background:#234;z-index:21`;
+        document.body.append(overlay);
+        try {
+          equal(point(box), null);
+          overlay.style.pointerEvents = "none";
+          equal(point(box)?.offsetNode === text, true);
+        } finally {
+          overlay.remove();
+        }
+        const caret = point(box)!;
+        scroller.remove();
+        equal(caret.getClientRect(), null);
+      } finally {
+        scroller.remove();
+      }
+    } },
+    { name: "Layout · Caret position follows visual text order", run() {
+      const paragraph = document.createElement("p");
+      paragraph.style.cssText = "position:absolute;left:30px;top:85px;z-index:20;font:20px/28px monospace";
+      paragraph.textContent = "hello שלום world";
+      document.body.append(paragraph);
+      try {
+        const text = paragraph.firstChild!;
+        const range = document.createRange();
+        const locate = (offset: number) => {
+          range.setStart(text, offset);
+          range.collapse(true);
+          return range.getBoundingClientRect();
+        };
+        const first = locate(7);
+        const second = locate(8);
+        equal(first.x > second.x, true);
+        for (const [offset, rect] of [[7, first], [8, second]] as const) {
+          const caret = document.caretPositionFromPoint(rect.x, rect.y + rect.height / 2);
+          equal([caret?.offsetNode === text, caret?.offset], [true, offset]);
+        }
+      } finally {
+        paragraph.remove();
+      }
+    } },
+    { name: "Layout · Caret position resolves native text controls", run() {
+      const wrapper = document.createElement("div");
+      wrapper.style.cssText = "position:absolute;left:30px;top:85px;z-index:20";
+      const field = document.createElement("input");
+      field.type = "password";
+      field.value = "A🦊b";
+      field.style.cssText = "width:160px;height:36px;font:18px monospace";
+      wrapper.append(field);
+      document.body.append(wrapper);
+      try {
+        const box = field.getBoundingClientRect();
+        const y = box.y + box.height / 2;
+        const start = document.caretPositionFromPoint(box.x + 2, y);
+        const end = document.caretPositionFromPoint(box.right - 10, y);
+        equal(start?.offsetNode === field && end?.offsetNode === field, true);
+        equal([start?.offset, end?.offset], [0, 4]);
+        const first = start!.getClientRect()!;
+        const last = end!.getClientRect()!;
+        equal(first.width === 0 && last.x > first.x && last.height > 0, true);
+        wrapper.style.left = "50px";
+        equal(Math.round(end!.getClientRect()!.x - last.x), 20);
+      } finally {
+        wrapper.remove();
+      }
+    } },
     { name: "Layout · Range follows wrapped and right-aligned text", run() {
       const paragraph = document.createElement("p");
       paragraph.style.cssText = "box-sizing:border-box;width:124px;padding:8px;border:3px solid;font-size:16px;line-height:24px;text-align:right;white-space:pre-wrap";

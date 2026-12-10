@@ -1,21 +1,35 @@
-//! One synchronous Range query, using the boxes and text actually laid out by GPUI.
+//! Synchronous Range and caret queries over the boxes and text laid out by GPUI.
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{App, Bounds, Pixels, TextLayout, WeakEntity, Window, px};
-use serde_json::json;
+use gpui::{App, Bounds, Pixels, Point, TextLayout, WeakEntity, Window, point, px};
+use lightningcss::properties::overflow::OverflowKeyword;
+use serde_json::{Value, json};
 
+use crate::css::cascade::PSEUDO_TEXT;
 use crate::css::props::{Disp, TextCase};
 use crate::editing::Segment;
 use crate::protocol::RangePart;
 use crate::tree::{IdMap, IdSet};
 
 use super::Root;
+use super::events::layout_point;
 
 type BoxSlot = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+fn case_units(case: TextCase, c: char, word_start: bool) -> usize {
+    match case {
+        TextCase::Upper => c.to_uppercase().map(char::len_utf16).sum(),
+        TextCase::Lower => c.to_lowercase().map(char::len_utf16).sum(),
+        TextCase::Capitalize if word_start && c.is_alphanumeric() => {
+            c.to_uppercase().map(char::len_utf16).sum()
+        }
+        _ => c.len_utf16(),
+    }
+}
 
 /// The inline renderer maps displayed text, including case expansions such as ß → SS.
 /// Translate DOM offsets and include the whole scalar when only one UTF-16 half is selected.
@@ -29,15 +43,7 @@ fn displayed_offsets(text: &str, case: TextCase, start: usize, end: usize) -> (u
     let mut word_start = true;
     for c in text.chars() {
         let next = source + c.len_utf16();
-        let units = |c: char| c.len_utf16();
-        let length = match case {
-            TextCase::Upper => c.to_uppercase().map(units).sum(),
-            TextCase::Lower => c.to_lowercase().map(units).sum(),
-            TextCase::Capitalize if word_start && c.is_alphanumeric() => {
-                c.to_uppercase().map(units).sum()
-            }
-            _ => c.len_utf16(),
-        };
+        let length = case_units(case, c, word_start);
         if start < next && first.is_none() {
             first = Some(displayed);
         }
@@ -56,6 +62,35 @@ fn displayed_offsets(text: &str, case: TextCase, start: usize, end: usize) -> (u
     (first.unwrap_or(displayed), displayed)
 }
 
+fn source_offset(text: &str, case: TextCase, offset: usize) -> usize {
+    if text.is_ascii() || matches!(case, TextCase::None) {
+        return offset;
+    }
+    let (mut source, mut displayed, mut word_start) = (0, 0, true);
+    for c in text.chars() {
+        let next = displayed + case_units(case, c, word_start);
+        if offset < next {
+            // A caret in an expanded character must snap to a boundary of the source scalar.
+            return source
+                + if offset - displayed >= next - offset {
+                    c.len_utf16()
+                } else {
+                    0
+                };
+        }
+        source += c.len_utf16();
+        displayed = next;
+        word_start = c.is_whitespace();
+    }
+    source
+}
+
+struct CaretPlacement {
+    layout: TextLayout,
+    segments: Rc<Vec<Segment>>,
+    start: usize,
+}
+
 struct TextPlacement {
     layout: TextLayout,
     segments: Rc<Vec<Segment>>,
@@ -70,6 +105,9 @@ pub(super) struct RangeGeometry {
     text: IdSet,
     boxes: IdMap<BoxSlot>,
     fragments: RefCell<IdMap<Vec<TextPlacement>>>,
+    caret: RefCell<Vec<CaretPlacement>>,
+    collecting_carets: bool,
+    carets_current: bool,
 }
 
 impl RangeGeometry {
@@ -96,11 +134,13 @@ impl RangeGeometry {
     }
 
     pub(super) fn wants_text(&self, id: u64) -> bool {
-        self.text.contains(&id)
+        self.collecting_carets || self.text.contains(&id)
     }
 
     pub(super) fn clear_fragments(&mut self) {
         self.fragments.get_mut().clear();
+        self.caret.get_mut().clear();
+        self.carets_current = false;
         for slot in self.boxes.values() {
             slot.set(None);
         }
@@ -112,6 +152,14 @@ impl RangeGeometry {
         segments: Rc<Vec<Segment>>,
         bytes: Range<usize>,
     ) {
+        if self.collecting_carets {
+            self.caret.borrow_mut().push(CaretPlacement {
+                layout: layout.clone(),
+                segments,
+                start: bytes.start,
+            });
+            return;
+        }
         if self.text.is_empty() {
             return;
         }
@@ -181,7 +229,112 @@ impl RangeGeometry {
     }
 }
 
+pub(super) fn write_geometry(root: &Root, value: Value) {
+    let reply = json!({ "value": value, "rects": root.rects.borrow_mut().take_pending() });
+    if let Err(error) = writeln!(root.sync_pipe.borrow_mut(), "{reply}") {
+        eprintln!("[gpuijs] failed to answer text geometry inspection: {error}");
+    }
+}
+
 impl Root {
+    pub(super) fn inspect_caret(
+        this: &WeakEntity<Self>,
+        [x, y]: [f32; 2],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let size = window.viewport_size();
+        let at = point(px(x), px(y));
+        if !(x >= 0.0 && y >= 0.0 && at.x < size.width && at.y < size.height) {
+            let _ = this.update(cx, |root, _| write_geometry(root, Value::Null));
+            return;
+        }
+        let Ok(draw) = this.update(cx, |root, cx| {
+            let draw = !root.range_geometry.carets_current || !root.can_reuse_layout(window);
+            if draw {
+                root.range_geometry.collecting_carets = true;
+                cx.notify();
+            }
+            draw
+        }) else {
+            return;
+        };
+        if draw {
+            window.draw_settled(cx).clear();
+        }
+        let hits: Vec<_> = window
+            .hitbox_tags_at(at)
+            .map(|id| id & (PSEUDO_TEXT - 1))
+            .collect();
+        let layout_at = layout_point(window, at);
+        let _ = this.update(cx, |root, cx| {
+            root.range_geometry.collecting_carets = false;
+            root.range_geometry.carets_current = true;
+            let result = hits.first().copied().and_then(|id| {
+                if let Some(input) = root.inputs.get(&id) {
+                    return input
+                        .entity
+                        .read(cx)
+                        .caret_offset_at(window, at)
+                        .map(|offset| (id, offset));
+                }
+                root.caret_in_text(&hits, id, layout_at)
+            });
+            write_geometry(root, json!(result));
+        });
+    }
+
+    fn caret_in_text(&self, hits: &[u64], hit: u64, at: Point<Pixels>) -> Option<(u64, usize)> {
+        let inside_hit = |mut id| {
+            while let Some(node) = self.tree.nodes.get(&id) {
+                if id == hit {
+                    return true;
+                }
+                // A clipped descendant can still have layout outside its parent's hitbox.
+                if self.styles.get(&id).is_some_and(|style| {
+                    style.disp != Disp::Contents
+                        && style
+                            .overflow
+                            .iter()
+                            .any(|o| *o != OverflowKeyword::Visible)
+                }) && !hits.contains(&id)
+                {
+                    break;
+                }
+                let Some(parent) = node.parent else { break };
+                id = parent;
+            }
+            false
+        };
+        let placements = self.range_geometry.caret.borrow();
+        let (_, id, offset) = placements
+            .iter()
+            .rev()
+            .filter_map(|placement| {
+                let (byte, distance) = placement.layout.caret_at(at)?;
+                let byte = placement.start + byte;
+                let segment = placement.segments.iter().find(|span| {
+                    span.bytes[0] <= byte
+                        && byte <= *span.bytes.last().unwrap()
+                        && inside_hit(span.node)
+                        && self
+                            .tree
+                            .nodes
+                            .get(&span.node)
+                            .is_some_and(|node| node.is_text() && span.node < PSEUDO_TEXT)
+                })?;
+                let offset = segment.bytes.partition_point(|&b| b < byte);
+                Some((distance, segment.node, segment.start + offset))
+            })
+            .min_by_key(|(distance, ..)| *distance)?;
+        let node = self.tree.get(id);
+        let case = node
+            .parent
+            .and_then(|id| self.styles.get(&id))
+            .map_or(TextCase::None, |style| style.case);
+        Some((id, source_offset(node.text.as_ref()?, case, offset)))
+    }
+
     pub(super) fn inspect_range(
         this: &WeakEntity<Self>,
         parts: Vec<RangePart>,
@@ -228,10 +381,7 @@ impl Root {
                     ]
                 }));
             }
-            let reply = json!({ "value": result, "rects": root.rects.borrow_mut().take_pending() });
-            if let Err(error) = writeln!(root.sync_pipe.borrow_mut(), "{reply}") {
-                eprintln!("[gpuijs] failed to answer Range inspection: {error}");
-            }
+            write_geometry(root, json!(result));
         });
     }
 

@@ -18,6 +18,8 @@ pub enum Inspection {
         offset: bool,
     },
     Range { parts: Vec<RangePart> },
+    Caret { point: [f32; 2] },
+    CaretRect { id: u64, offset: usize },
 }
 
 #[derive(Deserialize, Debug)]

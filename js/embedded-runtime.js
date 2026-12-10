@@ -17395,6 +17395,28 @@ function rangeChanged(range) {
   selectionOwners.get(range)?.forEach((owner) => owner.touched(range));
 }
 
+class CaretPosition {
+  #node;
+  #offset;
+  #rect;
+  constructor(node, offset, rect) {
+    if (!node)
+      throw new TypeError("Illegal constructor");
+    this.#node = node;
+    this.#offset = offset;
+    this.#rect = rect;
+  }
+  get offsetNode() {
+    return this.#node;
+  }
+  get offset() {
+    return this.#offset;
+  }
+  getClientRect() {
+    return this.#rect();
+  }
+}
+
 class Range {
   #root;
   static START_TO_START = 0;
@@ -25041,6 +25063,31 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     activeElement: () => state.focused ?? body,
     selection: editing.selection,
     inspect: commits.inspect,
+    caretPositionFromPoint(x, y) {
+      if (process.env.GPUIJS_CARET_POSITION !== "1")
+        return null;
+      const hit = commits.inspect({ kind: "caret", point: [x, y] });
+      if (!hit)
+        return null;
+      const [id, offset] = hit;
+      const node = instances.get(id);
+      if (!node?.isConnected)
+        return null;
+      return new CaretPosition(node, offset, () => {
+        if (!node.isConnected)
+          return null;
+        if (node.nodeType === 3) {
+          if (offset > (node.text?.length ?? 0))
+            return null;
+          const range = new Range(node);
+          range.setStart(node, offset);
+          range.collapse(true);
+          return range.getClientRects().item(0);
+        }
+        const rect = commits.inspect({ kind: "caretrect", id, offset });
+        return rect ? new DOMRect(...rect) : null;
+      });
+    },
     elementFromPoint(x, y) {
       const hit = syncLayout(body, [x, y])?.hit;
       return hit == null ? null : instances.get(hit) ?? null;
@@ -25220,6 +25267,10 @@ function elementFromPoint(x, y) {
 function elementsFromPoint(x, y) {
   const id = currentWindow();
   return opened.has(id) ? windows2.get(id)?.renderer.elementsFromPoint(x, y) ?? [] : [];
+}
+function caretPositionFromPoint(x, y) {
+  const id = currentWindow();
+  return opened.has(id) ? windows2.get(id)?.renderer.caretPositionFromPoint(x, y) ?? null : null;
 }
 function mediaEnvironment() {
   const id = currentWindow();
@@ -30561,6 +30612,10 @@ function createDetachedDocument(title) {
       validatePoint(x, y);
       return [];
     },
+    caretPositionFromPoint(x, y) {
+      validatePoint(x, y);
+      return null;
+    },
     getSelection: () => null,
     activeElement: null,
     hasFocus: () => false
@@ -30673,14 +30728,14 @@ for (const [names, axis] of [[["scrollX", "pageXOffset"], "scrollLeft"], [["scro
 for (const m of ["scrollTo", "scroll", "scrollBy"])
   globals[m] = (...a) => html()[m](...a);
 globals.ResizeObserver = ResizeObserver;
-Object.assign(g, { MutationObserver, Range, Selection, StaticRange, DataTransfer });
+Object.assign(g, { CaretPosition, MutationObserver, Range, Selection, StaticRange, DataTransfer });
 setRangeRoot(() => body().parent);
-g.DOMRect ??= class DOMRect {
+g.DOMRect ??= class DOMRect2 {
   constructor(x = 0, y = 0, width = 0, height = 0) {
     Object.assign(this, { x, y, width, height });
   }
   static fromRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
-    return new DOMRect(x, y, width, height);
+    return new DOMRect2(x, y, width, height);
   }
   get left() {
     return this.x;
@@ -30882,7 +30937,7 @@ function findById(root, id) {
 function validatePoint2(x, y) {
   const point = [+x, +y];
   if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
-    throw new TypeError("elementFromPoint requires finite coordinates");
+    throw new TypeError("Point coordinates must be finite");
   }
   return point;
 }
@@ -30963,6 +31018,10 @@ var doc = phased(target({
   elementsFromPoint(x, y) {
     const [left, top] = validatePoint2(x, y);
     return outsidePoint(left, top) ? [] : elementsFromPoint(left, top);
+  },
+  caretPositionFromPoint(x, y) {
+    const [left, top] = validatePoint2(x, y);
+    return outsidePoint(left, top) ? null : caretPositionFromPoint(left, top);
   },
   contains: (node) => html().contains(node),
   getElementById(id) {
@@ -31174,6 +31233,7 @@ export {
   body,
   bodyForWindow,
   cancelAnimationFrame,
+  caretPositionFromPoint,
   clipboard,
   createComment,
   createDocumentFragment,

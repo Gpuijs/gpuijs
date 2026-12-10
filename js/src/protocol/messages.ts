@@ -80,7 +80,8 @@ export type AppFrame = { window?: number } & (
   | { t: "styles"; sheets: readonly string[] }
   | { t: "sync"; point?: readonly [number, number]; stack?: true }
   | { t: "inspect"; request: { kind: "style"; id: NodeId; custom?: string; offset?: true }
-      | { kind: "media"; query: string } | { kind: "range"; parts: readonly RangePart[] } }
+      | { kind: "media"; query: string } | { kind: "range"; parts: readonly RangePart[] }
+      | { kind: "caret"; point: readonly [number, number] } | { kind: "caretrect"; id: NodeId; offset: number } }
   | { t: "supports"; query: string; value?: string }
   | { t: "settled" | "frame" }
   | { t: "wheel"; seq: number; prevented?: boolean }

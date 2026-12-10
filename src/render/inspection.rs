@@ -13,6 +13,7 @@ use crate::protocol::Inspection;
 use crate::tree::{BODY, HTML};
 
 use super::layers::has_transform;
+use super::range_geometry::write_geometry;
 use super::{Root, dark_appearance};
 
 pub(super) fn environment(window: &Window) -> Env {
@@ -81,8 +82,31 @@ impl Root {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Inspection::Range { parts } = request {
-            return Self::inspect_range(this, parts, window, cx);
+        match request {
+            Inspection::Range { parts } => return Self::inspect_range(this, parts, window, cx),
+            Inspection::Caret { point } => return Self::inspect_caret(this, point, window, cx),
+            Inspection::CaretRect { id, offset } => {
+                if window.needs_draw() {
+                    window.draw_settled(cx).clear();
+                }
+                let _ = this.update(cx, |root, cx| {
+                    let rect = root
+                        .inputs
+                        .get(&id)
+                        .and_then(|input| input.entity.read(cx).caret_rect(offset));
+                    write_geometry(
+                        root,
+                        json!(rect.map(|rect| [
+                            f32::from(rect.left()),
+                            f32::from(rect.top()),
+                            f32::from(rect.size.width),
+                            f32::from(rect.size.height),
+                        ])),
+                    );
+                });
+                return;
+            }
+            _ => {}
         }
         let env = environment(window);
         let reads_offsets = matches!(request, Inspection::Style { offset: true, .. });
@@ -95,7 +119,9 @@ impl Root {
         }
         let _ = this.update(cx, |root, _| {
             let value = match request {
-                Inspection::Range { .. } => unreachable!(),
+                Inspection::Range { .. }
+                | Inspection::Caret { .. }
+                | Inspection::CaretRect { .. } => unreachable!(),
                 Inspection::Media { query } => {
                     let (media, matches) = inspect_media(&query, &env);
                     json!({ "media": media, "matches": matches })

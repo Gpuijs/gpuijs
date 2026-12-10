@@ -171,6 +171,23 @@ function rangeChanged(range: Range) {
   selectionOwners.get(range)?.forEach((owner) => owner.touched(range));
 }
 
+export class CaretPosition {
+  readonly #node: Node;
+  readonly #offset: number;
+  readonly #rect: () => DOMRect | null;
+
+  constructor(node: Node, offset: number, rect: () => DOMRect | null) {
+    if (!node) throw new TypeError("Illegal constructor");
+    this.#node = node;
+    this.#offset = offset;
+    this.#rect = rect;
+  }
+
+  get offsetNode() { return this.#node; }
+  get offset() { return this.#offset; }
+  getClientRect() { return this.#rect(); }
+}
+
 export class Range {
   declare startContainer: NodeRef;
   declare endContainer: NodeRef;

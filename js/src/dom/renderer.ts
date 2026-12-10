@@ -1,6 +1,6 @@
 // React host config that mirrors host instances into the Rust tree as op batches (one per commit).
 import type { ReactNode } from "react";
-import type { AppFrame } from "../protocol/messages.ts";
+import type { AppFrame, RangeRect } from "../protocol/messages.ts";
 import type { Fiber } from "react-reconciler";
 import type { createHead } from "./head.ts";
 import { readFile } from "node:fs/promises";
@@ -10,6 +10,7 @@ import type { Props } from "./props.ts";
 import { ConcurrentRoot, DiscreteEventPriority, NoEventPriority } from "react-reconciler/constants.js";
 import { writableClassList, writableStyle } from "./inline-style.ts";
 import { createEditing } from "./editing-controller.ts";
+import { CaretPosition, Range, type EditingNode } from "./editing.ts";
 import { DetailsNode, DialogNode, ImageNode, imageSize } from "./elements.ts";
 import { CanvasNode, MediaNode, mediaUpdate, skia } from "../env/media.ts";
 import { decodeImage } from "../env/webgl.ts";
@@ -625,6 +626,26 @@ export function createRenderer(
     activeElement: () => state.focused ?? body,
     selection: editing.selection,
     inspect: commits.inspect,
+    caretPositionFromPoint(x: number, y: number) {
+      if (process.env.GPUIJS_CARET_POSITION !== "1") return null;
+      const hit = commits.inspect<readonly [id: number, offset: number]>({ kind: "caret", point: [x, y] });
+      if (!hit) return null;
+      const [id, offset] = hit;
+      const node = instances.get(id);
+      if (!node?.isConnected) return null;
+      return new CaretPosition(node as unknown as Node, offset, () => {
+        if (!node.isConnected) return null;
+        if (node.nodeType === 3) {
+          if (offset > (node.text?.length ?? 0)) return null;
+          const range = new Range(node as unknown as EditingNode);
+          range.setStart(node as unknown as EditingNode, offset);
+          range.collapse(true);
+          return range.getClientRects().item(0);
+        }
+        const rect = commits.inspect<RangeRect>({ kind: "caretrect", id, offset });
+        return rect ? new DOMRect(...rect) : null;
+      });
+    },
     elementFromPoint(x: number, y: number) {
       const hit = syncLayout(body, [x, y])?.hit;
       return hit == null ? null : instances.get(hit) ?? null;

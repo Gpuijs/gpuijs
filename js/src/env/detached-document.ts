@@ -66,6 +66,10 @@ export function createDetachedDocument(title?: string) {
       validatePoint(x, y);
       return [];
     },
+    caretPositionFromPoint(x: number, y: number) {
+      validatePoint(x, y);
+      return null;
+    },
     getSelection: () => null,
     activeElement: null,
     hasFocus: () => false,

@@ -95,6 +95,14 @@ pub(super) fn box_edges(s: &StyleRefinement) -> ([f32; 4], [f32; 4]) {
 }
 
 impl Root {
+    pub(super) fn can_reuse_layout(&self, window: &Window) -> bool {
+        self.frame.get() != 0
+            && !self.dirty
+            && !self.animating.get()
+            && self.resized_containers.borrow().is_empty()
+            && !window.needs_draw()
+    }
+
     pub(super) fn sync_layout(
         this: &WeakEntity<Self>,
         request: u64,
@@ -108,11 +116,7 @@ impl Root {
             // Point queries read the rendered hitboxes after drawing has finished. A rect-only
             // request can still be answered by the final layout probe during the draw.
             root.sync_pending = hit_at.is_none().then_some(request);
-            let reuse = root.frame.get() != 0
-                && !root.dirty
-                && !root.animating.get()
-                && root.resized_containers.borrow().is_empty()
-                && !window.needs_draw();
+            let reuse = root.can_reuse_layout(window);
             if reuse {
                 root.answer_sync();
             } else {
