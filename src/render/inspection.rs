@@ -86,7 +86,7 @@ impl Root {
             Inspection::Range { parts } => return Self::inspect_range(this, parts, window, cx),
             Inspection::Caret { point } => return Self::inspect_caret(this, point, window, cx),
             Inspection::CaretRect { id, offset } => {
-                if window.needs_draw() {
+                if this.upgrade().is_some_and(|root| !root.read(cx).can_reuse_layout(window)) {
                     window.draw_settled(cx).clear();
                 }
                 let _ = this.update(cx, |root, cx| {

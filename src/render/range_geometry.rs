@@ -5,18 +5,22 @@ use std::io::Write;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{App, Bounds, Pixels, Point, TextLayout, WeakEntity, Window, point, px};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, Pixels, Point, StyledText, TextLayout, TransformationMatrix,
+    WeakEntity, Window, point, px,
+};
 use lightningcss::properties::overflow::OverflowKeyword;
 use serde_json::{Value, json};
 
 use crate::css::cascade::PSEUDO_TEXT;
 use crate::css::props::{Disp, TextCase};
 use crate::editing::Segment;
+use crate::geometry::{layout_position, viewport_bounds};
 use crate::protocol::RangePart;
 use crate::tree::{IdMap, IdSet};
 
 use super::Root;
-use super::events::layout_point;
 
 type BoxSlot = Rc<Cell<Option<Bounds<Pixels>>>>;
 
@@ -85,18 +89,67 @@ fn source_offset(text: &str, case: TextCase, offset: usize) -> usize {
     source
 }
 
-struct CaretPlacement {
-    layout: TextLayout,
-    segments: Rc<Vec<Segment>>,
-    start: usize,
-}
-
 struct TextPlacement {
     layout: TextLayout,
     segments: Rc<Vec<Segment>>,
-    segment: usize,
     /// Word boxes may display just one slice of a paragraph's byte offsets.
     bytes: Range<usize>,
+    transform: Cell<Option<TransformationMatrix>>,
+}
+
+struct TextFragment {
+    placement: Rc<TextPlacement>,
+    segment: usize,
+}
+
+/// A probe on the text element itself so its layout, transform, and paint stay in the same
+/// native subtree. The usual unobserved text path still uses StyledText directly.
+struct MeasuredText {
+    text: StyledText,
+    placement: Rc<TextPlacement>,
+}
+
+impl IntoElement for MeasuredText {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for MeasuredText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        self.text.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.text.source_location()
+    }
+
+    fn request_layout(
+        &mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>,
+        window: &mut Window, cx: &mut App,
+    ) -> (LayoutId, ()) {
+        self.text.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>, layout: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.placement.transform.set(window.prepaint_transform());
+        self.text.prepaint(id, inspector, bounds, layout, window, cx);
+    }
+
+    fn paint(
+        &mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>, layout: &mut (), prepaint: &mut (), window: &mut Window, cx: &mut App,
+    ) {
+        self.text.paint(id, inspector, bounds, layout, prepaint, window, cx);
+    }
 }
 
 #[derive(Default)]
@@ -104,8 +157,8 @@ pub(super) struct RangeGeometry {
     nodes: IdSet,
     text: IdSet,
     boxes: IdMap<BoxSlot>,
-    fragments: RefCell<IdMap<Vec<TextPlacement>>>,
-    caret: RefCell<Vec<CaretPlacement>>,
+    fragments: RefCell<IdMap<Vec<TextFragment>>>,
+    caret: RefCell<Vec<Rc<TextPlacement>>>,
     collecting_carets: bool,
     carets_current: bool,
 }
@@ -148,39 +201,35 @@ impl RangeGeometry {
 
     pub(super) fn register_text(
         &self,
-        layout: &TextLayout,
-        segments: Rc<Vec<Segment>>,
+        text: StyledText,
+        segments: Option<&Rc<Vec<Segment>>>,
         bytes: Range<usize>,
-    ) {
+    ) -> AnyElement {
+        let Some(segments) = segments.filter(|_| self.collecting_carets || !self.text.is_empty()) else {
+            return text.into_any_element();
+        };
+        let placement = Rc::new(TextPlacement {
+            layout: text.layout().clone(),
+            segments: segments.clone(),
+            bytes,
+            transform: Cell::new(None),
+        });
         if self.collecting_carets {
-            self.caret.borrow_mut().push(CaretPlacement {
-                layout: layout.clone(),
-                segments,
-                start: bytes.start,
-            });
-            return;
-        }
-        if self.text.is_empty() {
-            return;
-        }
-        let mut placements = self.fragments.borrow_mut();
-        for (segment, span) in segments.iter().enumerate() {
-            if !self.wants_text(span.node)
-                || span.bytes[0] > bytes.end
-                || *span.bytes.last().unwrap() < bytes.start
-            {
-                continue;
+            self.caret.borrow_mut().push(placement.clone());
+        } else {
+            let mut fragments = self.fragments.borrow_mut();
+            for (segment, span) in segments.iter().enumerate() {
+                if self.text.contains(&span.node) && span.bytes[0] <= placement.bytes.end
+                    && *span.bytes.last().unwrap() >= placement.bytes.start
+                {
+                    fragments.entry(span.node).or_default().push(TextFragment {
+                        placement: placement.clone(),
+                        segment,
+                    });
+                }
             }
-            placements
-                .entry(span.node)
-                .or_default()
-                .push(TextPlacement {
-                    layout: layout.clone(),
-                    segments: segments.clone(),
-                    segment,
-                    bytes: bytes.clone(),
-                });
         }
+        MeasuredText { text, placement }.into_any_element()
     }
 
     fn text_rects(&self, id: u64, start: usize, end: usize) -> Vec<Bounds<Pixels>> {
@@ -188,10 +237,11 @@ impl RangeGeometry {
         let Some(placements) = fragments.get(&id) else {
             return Vec::new();
         };
-        let mut rects: Vec<Bounds<Pixels>> = Vec::new();
+        let mut rects: Vec<(Bounds<Pixels>, Option<TransformationMatrix>)> = Vec::new();
         let collapsed = start == end;
-        for p in placements {
-            let segment = &p.segments[p.segment];
+        for fragment in placements {
+            let p = &fragment.placement;
+            let segment = &p.segments[fragment.segment];
             let source_end = segment.start + segment.bytes.len() - 1;
             if start > source_end || end < segment.start {
                 continue;
@@ -203,17 +253,19 @@ impl RangeGeometry {
             if from > to || (from == to && !collapsed) {
                 continue;
             }
-            let mut boxes = p
+            let boxes = p
                 .layout
                 .rects_for_range(from - p.bytes.start..to - p.bytes.start);
             if collapsed {
                 if !boxes.is_empty() {
-                    return boxes;
+                    return boxes.into_iter().map(|rect| viewport_bounds(rect, p.transform.get())).collect();
                 }
                 continue;
             }
-            for rect in boxes.drain(..) {
-                if let Some(last) = rects.last_mut()
+            let transform = p.transform.get();
+            for rect in boxes {
+                if let Some((last, previous_transform)) = rects.last_mut()
+                    && *previous_transform == transform
                     && last.top() == rect.top()
                     && last.size.height == rect.size.height
                     && rect.left() >= last.left()
@@ -221,11 +273,11 @@ impl RangeGeometry {
                 {
                     last.size.width = last.right().max(rect.right()) - last.left();
                 } else {
-                    rects.push(rect);
+                    rects.push((rect, transform));
                 }
             }
         }
-        rects
+        rects.into_iter().map(|(rect, transform)| viewport_bounds(rect, transform)).collect()
     }
 }
 
@@ -266,7 +318,6 @@ impl Root {
             .hitbox_tags_at(at)
             .map(|id| id & (PSEUDO_TEXT - 1))
             .collect();
-        let layout_at = layout_point(window, at);
         let _ = this.update(cx, |root, cx| {
             root.range_geometry.collecting_carets = false;
             root.range_geometry.carets_current = true;
@@ -275,10 +326,10 @@ impl Root {
                     return input
                         .entity
                         .read(cx)
-                        .caret_offset_at(window, at)
+                        .caret_offset_at(at)
                         .map(|offset| (id, offset));
                 }
-                root.caret_in_text(&hits, id, layout_at)
+                root.caret_in_text(&hits, id, at)
             });
             write_geometry(root, json!(result));
         });
@@ -311,8 +362,10 @@ impl Root {
             .iter()
             .rev()
             .filter_map(|placement| {
-                let (byte, distance) = placement.layout.caret_at(at)?;
-                let byte = placement.start + byte;
+                let transform = placement.transform.get();
+                let local = layout_position(at, transform)?;
+                let (byte, distance) = placement.layout.caret_at(local)?;
+                let byte = placement.bytes.start + byte;
                 let segment = placement.segments.iter().find(|span| {
                     span.bytes[0] <= byte
                         && byte <= *span.bytes.last().unwrap()
@@ -324,6 +377,9 @@ impl Root {
                             .is_some_and(|node| node.is_text() && span.node < PSEUDO_TEXT)
                 })?;
                 let offset = segment.bytes.partition_point(|&b| b < byte);
+                let distance = transform.map_or(distance, |matrix| {
+                    distance * matrix.rotation_scale[0][0].hypot(matrix.rotation_scale[1][0])
+                });
                 Some((distance, segment.node, segment.start + offset))
             })
             .min_by_key(|(distance, ..)| *distance)?;

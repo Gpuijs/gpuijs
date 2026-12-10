@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, Focusable, KeyBinding,
     KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, Window, actions, point, px, size,
+    SharedString, TransformationMatrix, Window, actions, point, px, size,
 };
 use layout::Layout;
 use serde_json::json;
@@ -19,6 +19,7 @@ use unicode_segmentation::*;
 
 use crate::css::cascade::PlaceholderStyle;
 use crate::editing::{clamp_offset_to_text, clamp_range_to_text};
+use crate::geometry::{layout_position, viewport_bounds};
 use crate::protocol::Props;
 use crate::render::Bridge;
 
@@ -99,6 +100,7 @@ pub struct TextInput {
     multiline: bool,
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
+    last_transform: Option<TransformationMatrix>,
     is_selecting: bool,
     undo_stack: Vec<EditSnapshot>,
     redo_stack: Vec<EditSnapshot>,
@@ -145,6 +147,7 @@ impl TextInput {
             multiline,
             last_layout: None,
             last_bounds: None,
+            last_transform: None,
             is_selecting: false,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -364,10 +367,11 @@ impl TextInput {
         }
         window.focus(&self.focus_handle);
         self.is_selecting = true;
+        let index = self.index_for_mouse_position(event.position).unwrap_or_else(|| self.cursor_offset());
         if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(window, event.position), cx);
+            self.select_to(index, cx);
         } else {
-            self.move_to(self.index_for_mouse_position(window, event.position), cx)
+            self.move_to(index, cx)
         }
     }
 
@@ -375,9 +379,9 @@ impl TextInput {
         self.is_selecting = false;
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(window, event.position), cx);
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_selecting && let Some(index) = self.index_for_mouse_position(event.position) {
+            self.select_to(index, cx);
         }
     }
 
@@ -541,25 +545,21 @@ impl TextInput {
         clamp_offset_to_text(&self.content, offset)
     }
 
-    // Inside a transformed container the layout geometry is untransformed, so the press is
-    // inverse-mapped into local space first — the same inverse hit-testing picks with.
-    fn index_for_mouse_position(&self, window: &Window, position: Point<Pixels>) -> usize {
+    // Use the field's own transform when mapping pointer positions.
+    fn index_for_mouse_position(&self, position: Point<Pixels>) -> Option<usize> {
+        let position = layout_position(position, self.last_transform)?;
         if self.content.is_empty() {
-            return 0;
+            return Some(0);
         }
-        let position = window
-            .inverse_transform_at(position)
-            .map(|inverse| inverse.apply(position))
-            .unwrap_or(position);
         let (Some(bounds), Some(layout)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
         else {
-            return 0;
+            return Some(0);
         };
         if position.y < bounds.top() {
-            return 0;
+            return Some(0);
         }
         if position.y > bounds.bottom() {
-            return self.content.len();
+            return Some(self.content.len());
         }
         // The layout measures the displayed text (bullets for a password); map its offset
         // back to the value's.
@@ -568,26 +568,23 @@ impl TextInput {
         } else {
             self.content.len()
         };
-        self.content_offset(layout.index(position - bounds.origin).min(display_len))
+        Some(self.content_offset(layout.index(position - bounds.origin).min(display_len)))
     }
 
-    pub(crate) fn caret_offset_at(
-        &self,
-        window: &Window,
-        position: Point<Pixels>,
-    ) -> Option<usize> {
+    pub(crate) fn caret_offset_at(&self, position: Point<Pixels>) -> Option<usize> {
         self.last_layout.as_ref()?;
-        Some(self.offset_to_utf16(self.index_for_mouse_position(window, position)))
+        Some(self.offset_to_utf16(self.index_for_mouse_position(position)?))
     }
 
     pub(crate) fn caret_rect(&self, offset: usize) -> Option<Bounds<Pixels>> {
         let layout = self.last_layout.as_ref()?;
         let bounds = self.last_bounds?;
         let byte = self.display_offset(self.offset_from_utf16(offset));
-        Some(Bounds::new(
+        let caret = Bounds::new(
             bounds.origin + layout.position(byte),
             size(px(0.0), layout.line_height),
-        ))
+        );
+        Some(viewport_bounds(caret, self.last_transform))
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {

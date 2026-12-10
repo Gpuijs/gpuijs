@@ -409,19 +409,13 @@ impl Paragraph {
             for word in text.split_inclusive(' ') {
                 let text = StyledText::new(word.to_owned());
                 let end = start + word.len();
-                if let Some(segments) = &segments {
-                    root.range_geometry.register_text(text.layout(), segments.clone(), start..end);
-                }
-                items.push(text.into_any_element());
+                items.push(root.range_geometry.register_text(text, segments.as_ref(), start..end));
                 start = end;
             }
         } else {
             let len = self.text.len();
             if let Some(text) = self.finish() {
-                if let Some(segments) = segments {
-                    root.range_geometry.register_text(text.layout(), segments, 0..len);
-                }
-                items.push(text.into_any_element());
+                items.push(root.range_geometry.register_text(text, segments.as_ref(), 0..len));
             }
             if trailing_space {
                 items.push(StyledText::new(" ").into_any_element());
@@ -559,12 +553,11 @@ impl Root {
             }
             let len = p.text.len();
             let p = p.finish()?;
-            if let Some(segments) = &segments {
-                self.range_geometry.register_text(p.layout(), segments.clone(), 0..len);
-            }
-            let p = match (host, segments) {
-                (Some(host), Some(segments)) => self.editable_text(host, ids[0], p, segments),
-                _ => p.into_any_element(),
+            let layout = host.map(|_| p.layout().clone());
+            let p = self.range_geometry.register_text(p, segments.as_ref(), 0..len);
+            let p = match (host, layout, segments) {
+                (Some(host), Some(layout), Some(segments)) => self.editable_text(host, ids[0], p, layout, segments),
+                _ => p,
             };
             let p = match (shadow, copy) {
                 (Some((color, x, y)), Some(copy)) => {
@@ -889,9 +882,7 @@ impl Root {
             };
             let len = w.text.len();
             let text = StyledText::new(w.text);
-            if let Some(mapped) = w.mapped {
-                self.range_geometry.register_text(text.layout(), mapped, 0..len);
-            }
+            let text = self.range_geometry.register_text(text, w.mapped.as_ref(), 0..len);
             let mut el = div().flex_none().relative().child(text);
             let s = el.style();
             s.text = Some(w.style);

@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::css::cascade::{Computed, PSEUDO_TEXT};
 use crate::css::props::{Disp, REM, ScrollbarWidth};
 use crate::cull::{Kid, List};
+use crate::geometry::viewport_bounds;
 use crate::tree::{HTML, IdMap, IdSet};
 use crate::{cull, scrollbar};
 
@@ -803,10 +804,11 @@ impl Root {
                     let (o, s) = (bounds.origin, bounds.size);
                     let [top, right, bottom, left] = layout_border;
                     if let Some(slot) = &range_box {
-                        slot.set(Some(gpui::Bounds {
+                        let border_box = gpui::Bounds {
                             origin: point(o.x - px(left), o.y - px(top)),
                             size: gpui::size(s.width + px(left + right), s.height + px(top + bottom)),
-                        }));
+                        };
+                        slot.set(Some(viewport_bounds(border_box, window.prepaint_transform())));
                     }
                     if !report {
                         return;

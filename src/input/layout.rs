@@ -4,7 +4,7 @@ use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, CursorStyle, ElementId, ElementInputHandler, Entity, Focusable,
     GlobalElementId, LayoutId, MouseButton, PaintQuad, Pixels, Point, Refineable, SharedString,
-    Style, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, div, fill, point, px, relative,
+    Style, TextAlign, TextRun, TransformationMatrix, UnderlineStyle, Window, WrappedLine, div, fill, point, px, relative,
     size,
 };
 
@@ -54,6 +54,7 @@ struct PrepaintState {
     layout: Option<Layout>,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
+    transform: Option<TransformationMatrix>,
 }
 
 impl IntoElement for TextElement {
@@ -278,6 +279,7 @@ impl Element for TextElement {
             layout: Some(layout),
             cursor,
             selection,
+            transform: window.prepaint_transform(),
         }
     }
 
@@ -316,6 +318,7 @@ impl Element for TextElement {
         self.input.update(cx, |input, _cx| {
             input.last_layout = Some(layout);
             input.last_bounds = Some(bounds);
+            input.last_transform = prepaint.transform;
         });
     }
 }

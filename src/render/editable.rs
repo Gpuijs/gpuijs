@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, Bounds, Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Stateful, Styled, StyledText, Window, canvas, div,
+    Pixels, Stateful, Styled, TextLayout, Window, canvas, div,
 };
 use serde_json::json;
 
@@ -131,8 +131,9 @@ impl Root {
     }
 
     /// An editable paragraph: its layout kept for hit-testing, over the caret and selected text.
-    pub(super) fn editable_text(&self, host: u64, first: u64, text: StyledText, segments: Rc<Vec<Segment>>) -> AnyElement {
-        let layout = text.layout().clone();
+    pub(super) fn editable_text(
+        &self, host: u64, first: u64, text: AnyElement, layout: TextLayout, segments: Rc<Vec<Segment>>,
+    ) -> AnyElement {
         let mut marks = self.edit.marks(host, &segments);
         marks.caret_color = std::iter::successors(Some(first), |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.color);

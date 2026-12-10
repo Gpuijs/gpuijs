@@ -361,7 +361,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         paragraph.remove();
       }
     } },
-    { name: "Layout · Caret position resolves native text controls", run() {
+    { name: "Layout · Caret position resolves native text controls", async run(signal) {
       const wrapper = document.createElement("div");
       wrapper.style.cssText = "position:absolute;left:30px;top:85px;z-index:20";
       const field = document.createElement("input");
@@ -382,6 +382,36 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal(first.width === 0 && last.x > first.x && last.height > 0, true);
         wrapper.style.left = "50px";
         equal(Math.round(end!.getClientRect()!.x - last.x), 20);
+        wrapper.style.transformOrigin = "0 0";
+        wrapper.style.transform = "scale(2)";
+        const scaled = end!.getClientRect()!;
+        equal([Math.round(scaled.x - 50), Math.round(scaled.height)],
+          [Math.round(2 * (last.x - 30)), Math.round(2 * last.height)]);
+        const offset = document.caretPositionFromPoint(scaled.x, scaled.y + scaled.height / 2);
+        equal([offset?.offsetNode === field, offset?.offset], [true, 4]);
+
+        if (socket) {
+          const bench = await Bench.connect(socket);
+          try {
+            const head = start!.getClientRect()!;
+            for (const [expected, rect] of [[0, head], [4, scaled]] as const) {
+              const reply = await bench.cmd({
+                cmd: "input", acknowledge: true,
+                input: { kind: "click", x: rect.x + 0.25, y: rect.y + rect.height / 2 },
+              }, 500);
+              equal(reply.injected, true);
+              while (document.activeElement !== field || field.selectionStart !== expected) {
+                await untilFrame(signal);
+              }
+            }
+            const left = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "move", x: 2, y: 2 } }, 500);
+            equal(left.injected, true);
+          } finally {
+            field.blur();
+            bench.close();
+          }
+          await untilFrame(signal);
+        }
       } finally {
         wrapper.remove();
       }
@@ -418,6 +448,43 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal(range.getClientRects().length, 0);
       } finally {
         paragraph.remove();
+      }
+    } },
+    { name: "Layout · Text ranges and carets follow nested CSS transforms", run() {
+      const panel = document.createElement("section");
+      panel.style.cssText = "position:fixed;left:240px;top:90px;width:140px;transform-origin:0 0;z-index:20";
+      panel.innerHTML = '<p style="margin:0;font:18px/26px monospace;transform-origin:0 0">Alpha beta gamma delta epsilon</p><div style="width:20px;height:18px"></div>';
+      document.body.append(panel);
+      try {
+        const paragraph = panel.firstElementChild as HTMLElement;
+        const text = paragraph.firstChild!;
+        const range = document.createRange();
+        range.setStart(text, 2);
+        range.setEnd(text, 24);
+        const lines = Array.from(range.getClientRects());
+        equal(lines.length >= 2, true);
+        const caret = document.createRange();
+        caret.setStart(text, 9);
+        caret.collapse(true);
+        const mark = caret.getBoundingClientRect();
+        const coords = (r: DOMRect) => [r.x, r.y, r.width, r.height].map(Math.round);
+        const turn = (r: DOMRect) =>
+          [240 - 2 * (r.bottom - 90), 90 + 2 * (r.left - 240), 2 * r.height, 2 * r.width].map(Math.round);
+
+        panel.style.transform = "scale(2)";
+        paragraph.style.transform = "rotate(90deg)";
+        equal(Array.from(range.getClientRects(), coords), lines.map(turn));
+        const actual = caret.getBoundingClientRect();
+        equal(coords(actual), turn(mark));
+        const picked = document.caretPositionFromPoint(actual.x + actual.width / 2, actual.y);
+        equal([picked?.offsetNode === text, picked?.offset], [true, 9]);
+        equal(coords(picked!.getClientRect()!), coords(actual));
+
+        const box = panel.lastElementChild!;
+        range.selectNode(box);
+        equal(Array.from(range.getClientRects(), coords), [coords(box.getBoundingClientRect())]);
+      } finally {
+        panel.remove();
       }
     } },
     { name: "Layout · Range measures mixed-size inline text and selected elements", run() {

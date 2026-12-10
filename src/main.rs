@@ -4,6 +4,7 @@ mod css;
 mod cull;
 mod deeplink;
 mod editing;
+mod geometry;
 mod input;
 #[cfg(target_os = "macos")]
 mod media;

@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window, point};
+use crate::geometry::{layout_position, viewport_bounds};
 
 use crate::editing::clamp_range_to_text;
 
@@ -122,10 +123,11 @@ impl EntityInputHandler for TextInput {
             layout.position(self.display_offset(range.start)),
             layout.position(self.display_offset(range.end)),
         );
-        Some(Bounds::from_corners(
+        let rect = Bounds::from_corners(
             bounds.origin + start,
             bounds.origin + point(end.x, end.y + layout.line_height),
-        ))
+        );
+        Some(viewport_bounds(rect, self.last_transform))
     }
 
     fn character_index_for_point(
@@ -134,6 +136,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
+        let point = layout_position(point, self.last_transform)?;
         let local = self.last_bounds?.localize(&point)?;
         let display_index = self.last_layout.as_ref()?.index(local);
         Some(self.byte_to_platform_offset(self.content_offset(display_index)))
