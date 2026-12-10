@@ -11,7 +11,7 @@ use gpui::{
 use serde::Serialize;
 use serde_json::json;
 
-use crate::css::cascade::Computed;
+use crate::css::cascade::{Computed, PSEUDO_TEXT};
 use crate::css::props::{Disp, REM, ScrollbarWidth};
 use crate::cull::{Kid, List};
 use crate::tree::{HTML, IdMap, IdSet};
@@ -93,6 +93,7 @@ impl Root {
         this: &WeakEntity<Self>,
         request: u64,
         hit_at: Option<[f32; 2]>,
+        stack: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -139,9 +140,25 @@ impl Root {
         if let Some([x, y]) = hit_at {
             let position = point(px(x), px(y));
             let size = window.viewport_size();
-            let inside = x >= 0.0 && y >= 0.0 && position.x <= size.width && position.y <= size.height;
-            let hit = inside.then(|| window.hitbox_tag_at(position).unwrap_or(HTML));
-            let _ = this.update(cx, |root, _| root.write_sync(hit));
+            let inside = x >= 0.0 && y >= 0.0 && position.x < size.width && position.y < size.height;
+            // Generated CSS boxes carry the owning element's ID in the low bits.
+            let owner = |id: u64| id & (PSEUDO_TEXT - 1);
+            let _ = this.update(cx, |root, _| {
+                if stack {
+                    let mut hits = Vec::new();
+                    if inside {
+                        let mut seen = IdSet::default();
+                        hits.extend(
+                            window.hitbox_tags_at(position).map(owner).chain(std::iter::once(HTML))
+                                .filter(|id| seen.insert(*id)),
+                        );
+                    }
+                    root.write_sync(hits.first().copied(), Some(&hits));
+                } else {
+                    let hit = inside.then(|| window.hitbox_tag_at(position).map(owner).unwrap_or(HTML));
+                    root.write_sync(hit, None);
+                }
+            });
         }
         if let Some(started) = started {
             let draws = this.update(cx, |root, _| root.frame.get() - before).unwrap_or(0);
@@ -157,14 +174,18 @@ impl Root {
         if self.sync_pending.take().is_none() {
             return;
         }
-        self.write_sync(None);
+        self.write_sync(None, None);
     }
 
-    fn write_sync(&self, hit: Option<u64>) {
+    fn write_sync(&self, hit: Option<u64>, hits: Option<&[u64]>) {
         let mut rects = self.rects.borrow_mut();
         let pending = std::mem::take(&mut rects.pending);
         let changed: IdMap<_> = pending.into_iter().map(|id| (id, &rects.latest[&id])).collect();
-        let reply = json!({ "rects": changed, "hit": hit });
+        let reply = if let Some(hits) = hits {
+            json!({ "rects": changed, "hit": hit, "hits": hits })
+        } else {
+            json!({ "rects": changed, "hit": hit })
+        };
         if let Err(e) = writeln!(self.sync_pipe.borrow_mut(), "{reply}") {
             eprintln!("[gpuijs] failed to answer a layout sync: {e}");
         }

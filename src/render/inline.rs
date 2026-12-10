@@ -892,7 +892,7 @@ mod tests {
         el(5, 3, "deep");
         el(6, 2, "sized");
         el(7, 2, "plain");
-        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false };
+        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false, scale: 1.0 };
         let styles = crate::css::cascade::compute(&tree, &sheet, &env, &|_| Some(0.5));
         let differs = |id| inline_font_differs(&styles, &tree, id);
         assert!(differs(3), "Beta inside Alpha");
@@ -908,7 +908,7 @@ mod tests {
         use crate::tree::{BODY, Tree};
         let css = ".p { font-family: Alpha } .other { font-family: Beta } .sized { font-size: 32px }";
         let sheet = crate::css::Stylesheet::parse(css).unwrap();
-        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false };
+        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false, scale: 1.0 };
         // A `contenteditable` host (3) holding a different-family span (4) and a
         // different-size span (5); a `contenteditable=false` one (6) holding another (7).
         let build = |editable_host: bool| {

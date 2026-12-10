@@ -24,7 +24,22 @@ const WIDE: Env = Env {
     width: 1024.0,
     height: 768.0,
     dark: false,
+    scale: 1.0,
 };
+
+#[test]
+fn resolution_queries_use_the_window_scale_in_each_supported_unit() {
+    let env = Env { scale: 1.5, ..WIDE };
+    for query in [
+        "(resolution: 1.5dppx)",
+        "(min-resolution: 144dpi)",
+        "(max-resolution: 60dpcm)",
+        "(1dppx < resolution <= 1.5dppx)",
+    ] {
+        assert!(super::inspect_media(query, &env).1, "{query}");
+    }
+    assert!(!super::inspect_media("(resolution > 144dpi)", &env).1);
+}
 
 /// Lays out `<body>` > div#2 > div#3 with the given classes and inline style on #3.
 fn styles(

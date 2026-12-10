@@ -185,6 +185,11 @@ export function elementFromPoint(x: number, y: number) {
   return opened.has(id) ? windows.get(id)?.renderer.elementFromPoint(x, y) ?? null : null;
 }
 
+export function elementsFromPoint(x: number, y: number) {
+  const id = currentWindow();
+  return opened.has(id) ? windows.get(id)?.renderer.elementsFromPoint(x, y) ?? [] : [];
+}
+
 /** Captures the current window so a MediaQueryList stays bound to its viewport. */
 export function mediaEnvironment() {
   const id = currentWindow();
@@ -298,9 +303,19 @@ export function prefersDark() {
   return renderer().prefersDark();
 }
 
+/** The device pixels per CSS pixel in the current native window. */
+export function viewportScale() {
+  return renderer().viewportScale();
+}
+
 /** `document.head`: <style> elements appended to it style the window, after the app's CSS. */
 export function head() {
   return instance(currentWindow()).styles.head;
+}
+
+/** Live stylesheets for DOM-created styles in the current window. */
+export function styleSheets() {
+  return instance(currentWindow()).styles.styleSheets;
 }
 
 /** `document.createElement("style")`, for libraries that inject CSS at runtime. */

@@ -812,10 +812,14 @@ impl Frame {
     }
 
     fn hitbox_tag_at(&self, position: Point<Pixels>) -> Option<u64> {
+        self.hitbox_tags_at(position).next()
+    }
+
+    fn hitbox_tags_at(&self, position: Point<Pixels>) -> impl Iterator<Item = u64> + '_ {
         self.hitboxes
             .iter()
             .rev()
-            .find_map(|hitbox| hitbox.tag.filter(|_| hitbox_contains(hitbox, position)))
+            .filter_map(move |hitbox| hitbox.tag.filter(|_| hitbox_contains(hitbox, position)))
     }
 
     pub(crate) fn focus_path(&self) -> SmallVec<[FocusId; 8]> {
@@ -3892,15 +3896,26 @@ impl Window {
 
     /// The topmost tagged hitbox at a viewport position in the rendered frame.
     pub fn hitbox_tag_at(&self, position: Point<Pixels>) -> Option<u64> {
-        let size = self.viewport_size();
-        if position.x < px(0.)
-            || position.y < px(0.)
-            || position.x >= size.width
-            || position.y >= size.height
-        {
+        if !self.contains_hit_test_point(position) {
             return None;
         }
         self.rendered_frame.hitbox_tag_at(position)
+    }
+
+    /// All tagged hitboxes at a viewport position in front-to-back paint order.
+    pub fn hitbox_tags_at(&self, position: Point<Pixels>) -> impl Iterator<Item = u64> + '_ {
+        self.contains_hit_test_point(position)
+            .then(|| self.rendered_frame.hitbox_tags_at(position))
+            .into_iter()
+            .flatten()
+    }
+
+    fn contains_hit_test_point(&self, position: Point<Pixels>) -> bool {
+        let size = self.viewport_size();
+        position.x >= px(0.)
+            && position.y >= px(0.)
+            && position.x < size.width
+            && position.y < size.height
     }
 
     /// Set a hitbox which will act as a control area of the platform window.

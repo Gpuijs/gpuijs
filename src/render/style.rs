@@ -512,7 +512,7 @@ mod tests {
             tree.apply(el(id, class));
             tree.apply(Op::Append(parent, id));
         }
-        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false };
+        let env = crate::css::Env { width: 800.0, height: 600.0, dark: false, scale: 1.0 };
         let styles = crate::css::cascade::compute(&tree, &sheet, &env, &|_| Some(0.5));
         let at = |id| counter_value(&tree, &styles, id, false, "n");
         assert_eq!([3, 4, 6, 7, 8].map(at), [5, 6, 5, 6, 7]);

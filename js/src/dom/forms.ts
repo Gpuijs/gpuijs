@@ -33,12 +33,34 @@ interface Hooks<Node> {
 export const controlType = (node: { tag?: string; props?: Props; getAttribute?(name: string): string | null }) =>
   node.tag === "input" ? inputTypeOf(node) : node.tag;
 
+function rootOf<Node extends FormNode<Node>>(node: Node): Node {
+  while (node.parent) node = node.parent;
+  return node;
+}
+
+export function disabledForForm<Node extends FormNode<Node>>(control: Node): boolean {
+  if (control.hasAttribute("disabled")) return true;
+  let branch = control;
+  for (let parent = control.parent; parent; parent = parent.parent) {
+    if (parent.tag === "fieldset" && parent.hasAttribute("disabled")) {
+      const legend = parent.kids?.find((child) => child.tag === "legend");
+      if (branch !== legend) return true;
+    }
+    branch = parent;
+  }
+  return false;
+}
+
 export function createForms<Node extends FormNode<Node>>({
   instances, fireInvalid, dispatchSubmit, dispatchReset, resetFormControls,
 }: Hooks<Node>) {
   const ownerForm = (source: Node) => {
-    const id = source.props?.form;
-    if (id) return [...instances.values()].find((i) => i.tag === "form" && i.props?.id === id) ?? null;
+    const id = source.getAttribute("form");
+    if (id !== null && source.isConnected) {
+      if (!id) return null;
+      const owner = subtree(rootOf(source)).find((node) => node.getAttribute("id") === id);
+      return owner?.tag === "form" ? owner : null;
+    }
     for (let n = source.parent; n; n = n.parent) if (n.tag === "form") return n;
     return null;
   };
@@ -126,13 +148,20 @@ export function createForms<Node extends FormNode<Node>>({
   // A form's controls are its descendants plus anywhere-in-the-document controls whose `form`
   // attribute names it, as in the DOM's `form.elements`.
   const formControls = (form: Node) => {
-    const inside = new Set(subtree(form).slice(1).filter((n) => LISTED.has(n.tag ?? "")));
-    const outside = [...instances.values()].filter((n) => LISTED.has(n.tag ?? "") && !inside.has(n) && n.isConnected && ownerForm(n) === form);
-    return [...inside, ...outside];
+    const id = form.getAttribute("id");
+    const document = form.isConnected && id ? subtree(rootOf(form)) : undefined;
+    const isNamedOwner = document?.find((node) => node.getAttribute("id") === id) === form;
+    const scope = isNamedOwner ? document! : subtree(form);
+    return scope.filter((node) => {
+      if (!LISTED.has(node.tag ?? "")) return false;
+      const association = node.getAttribute("form");
+      if (association !== null && node.isConnected) return isNamedOwner && association === id;
+      return ownerForm(node) === form;
+    });
   };
   const validatable = (inst: Node) => {
     if (!VALIDATABLE.has(inst.tag ?? "") || NONVALIDATING.has(controlType(inst) ?? "")) return false;
-    return !(inst.props?.disabled || inst.hasAttribute("disabled"));
+    return !disabledForForm(inst);
   };
   // The DOM properties and methods of a form control, defined per instance because controls
   // reach the tree through both React and library-built DOM.

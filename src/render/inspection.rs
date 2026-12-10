@@ -18,6 +18,7 @@ pub(super) fn environment(window: &Window) -> Env {
         width: size.width.into(),
         height: size.height.into(),
         dark: dark_appearance(window.appearance()),
+        scale: window.scale_factor(),
     }
 }
 

@@ -602,8 +602,18 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     activeElement: () => state.focused ?? body,
     inspect: commits.inspect,
     elementFromPoint(x: number, y: number) {
-      const hit = syncLayout(body, [x, y]);
+      const hit = syncLayout(body, [x, y])?.hit;
       return hit == null ? null : instances.get(hit) ?? null;
+    },
+    elementsFromPoint(x: number, y: number) {
+      const answer = syncLayout(body, [x, y], true);
+      const hits = answer?.hits ?? (answer?.hit == null ? [] : [answer.hit]);
+      const elements: HostElement[] = [];
+      for (const hit of hits) {
+        const node = instances.get(hit);
+        if (node) elements.push(node);
+      }
+      return elements;
     },
     setRootClass(className: string) {
       html.props = { ...html.props, className };
@@ -619,6 +629,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     },
     /** Whether the system appearance is dark, as `(prefers-color-scheme: dark)` matches. */
     prefersDark: events.prefersDark,
+    viewportScale: events.viewportScale,
     dispatch,
     requestAnimationFrame: frames.requestAnimationFrame,
     cancelAnimationFrame: frames.cancelAnimationFrame,

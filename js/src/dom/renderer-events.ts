@@ -63,6 +63,7 @@ export function createRendererEvents({
   const { activate, preFlip, suppressKey, keyDefault, submitFrom } = defaults;
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
+  let scale = 1;
   // The node holding pointer capture (`setPointerCapture`), until the release.
   let captured: HostElement | null = null;
   // Keys physically down, from the window-level key reports (the one copy of every press):
@@ -168,6 +169,10 @@ export function createRendererEvents({
   // Pointer capture: moves and the release go to the capturing node wherever the pointer is, and
   // the release ends it (vaul captures on press and ends its drag on the release).
   function dispatch(msg: RendererReport) {
+    if (msg.type === "viewportscale" && msg.scale != null) {
+      scale = msg.scale;
+      return globalThis.dispatchEvent?.(new Event("viewportscale"));
+    }
     if (!NOT_INPUT.has(msg.type)) settleSoon();
     if (msg.type === "visibilitychange") return setHidden(Boolean(msg.hidden));
     if (msg.type === "frame") return runFrame();
@@ -515,6 +520,7 @@ export function createRendererEvents({
   return {
     dispatch,
     prefersDark: () => dark,
+    viewportScale: () => scale,
     capture(node: HostElement) {
       captured = node;
     },

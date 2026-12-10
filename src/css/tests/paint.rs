@@ -76,7 +76,7 @@ fn scrollbar_width_and_color_resolve_var() {
 #[test]
 fn color_scheme_drives_light_dark_system_colors_and_ua_controls() {
     use crate::css::props::ColorScheme;
-    const DARK_MEDIA: Env = Env { width: 1024.0, height: 768.0, dark: true };
+    const DARK_MEDIA: Env = Env { dark: true, ..WIDE };
     let bg = |css: &str, env: Env| {
         let s = styles(css, "outer", "c", None, env);
         (
@@ -164,7 +164,7 @@ fn winning_color_scheme_resolves_early_color_and_background() {
     assert_eq!(fill_color(&c.base.background), Some(gpui::black()), "black background under the winning dark scheme");
     // The reverse: inline `light` beats a rule's `dark`, in a dark system.
     let css = ".c { color-scheme: dark; color: light-dark(black, white); background: light-dark(white, black) }";
-    let dark = Env { width: 1024.0, height: 768.0, dark: true };
+    let dark = Env { dark: true, ..WIDE };
     let s = styles(css, "", "c", Some("color-scheme: light"), dark);
     let c = &s[&3];
     assert_eq!(c.color_scheme, ColorScheme { light: true, dark: false });

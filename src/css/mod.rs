@@ -29,6 +29,7 @@ use lightningcss::selector::{Component, PseudoElement, Selector};
 use lightningcss::stylesheet::{ParserOptions, PrinterOptions, StyleSheet};
 use lightningcss::targets::{Features, Targets};
 use lightningcss::traits::ToCss;
+use lightningcss::values::resolution::Resolution;
 use lightningcss::values::length::LengthValue;
 use lightningcss::values::string::CowArcStr;
 use static_self::IntoOwned;
@@ -125,6 +126,7 @@ pub struct Env {
     pub width: f32,
     pub height: f32,
     pub dark: bool,
+    pub scale: f32,
 }
 
 #[derive(Default, Clone)]
@@ -613,23 +615,23 @@ fn condition_matches(c: &MediaCondition, env: &Env) -> bool {
 }
 
 fn feature_matches(f: &MediaFeature, env: &Env) -> bool {
-    let px = |v: &MediaFeatureValue| match v {
-        MediaFeatureValue::Length(l) => length_px(l),
-        _ => None,
-    };
-    let dimension = |name: &str| match name {
-        "width" => Some(env.width),
-        "height" => Some(env.height),
+    let measure = |name: &str, value: &MediaFeatureValue| match (name, value) {
+        ("width", MediaFeatureValue::Length(l)) => Some((env.width, length_px(l)?)),
+        ("height", MediaFeatureValue::Length(l)) => Some((env.height, length_px(l)?)),
+        ("resolution", MediaFeatureValue::Resolution(r)) => {
+            let scale = match *r {
+                Resolution::Dppx(scale) => scale,
+                Resolution::Dpi(dpi) => dpi / 96.0,
+                Resolution::Dpcm(dpcm) => dpcm * 2.54 / 96.0,
+            };
+            Some((env.scale, scale))
+        }
         _ => None,
     };
     match f {
         QueryFeature::Plain { name, value } => {
             let name = css_text(name);
             match (name.as_str(), value) {
-                ("min-width", v) => px(v).is_some_and(|p| env.width >= p),
-                ("max-width", v) => px(v).is_some_and(|p| env.width <= p),
-                ("min-height", v) => px(v).is_some_and(|p| env.height >= p),
-                ("max-height", v) => px(v).is_some_and(|p| env.height <= p),
                 ("hover" | "any-hover", MediaFeatureValue::Ident(i)) => i.0.as_ref() == "hover",
                 ("pointer" | "any-pointer", MediaFeatureValue::Ident(i)) => i.0.as_ref() == "fine",
                 ("prefers-color-scheme", MediaFeatureValue::Ident(i)) => {
@@ -638,32 +640,41 @@ fn feature_matches(f: &MediaFeature, env: &Env) -> bool {
                 ("prefers-reduced-motion", MediaFeatureValue::Ident(i)) => {
                     i.0.as_ref() == "no-preference"
                 }
-                (n, v) => dimension(n).zip(px(v)).is_some_and(|(d, p)| d == p),
+                (n, v) => {
+                    if let Some(n) = n.strip_prefix("min-") {
+                        measure(n, v).is_some_and(|(actual, target)| actual >= target)
+                    } else if let Some(n) = n.strip_prefix("max-") {
+                        measure(n, v).is_some_and(|(actual, target)| actual <= target)
+                    } else {
+                        measure(n, v).is_some_and(|(actual, target)| actual == target)
+                    }
+                }
             }
         }
         QueryFeature::Boolean { name } => matches!(
             css_text(name).as_str(),
-            "hover" | "any-hover" | "pointer" | "any-pointer" | "color"
+            "hover" | "any-hover" | "pointer" | "any-pointer" | "color" | "resolution"
         ),
         QueryFeature::Range {
             name,
             operator,
             value,
-        } => dimension(&css_text(name))
-            .zip(px(value))
-            .is_some_and(|(d, p)| compare(d, *operator, p)),
+        } => measure(&css_text(name), value)
+            .is_some_and(|(actual, target)| compare(actual, *operator, target)),
         QueryFeature::Interval {
             name,
             start,
             start_operator,
             end,
             end_operator,
-        } => dimension(&css_text(name))
-            .zip(px(start))
-            .zip(px(end))
-            .is_some_and(|((d, s), e)| {
-                compare(s, *start_operator, d) && compare(d, *end_operator, e)
-            }),
+        } => {
+            let name = css_text(name);
+            measure(&name, start).zip(measure(&name, end)).is_some_and(
+                |((actual, start), (_, end))| {
+                    compare(start, *start_operator, actual) && compare(actual, *end_operator, end)
+                },
+            )
+        }
     }
 }
 

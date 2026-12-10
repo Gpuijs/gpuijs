@@ -72,7 +72,7 @@ export type AppFrame = { window?: number } & (
   | { t: "pixels"; id: NodeId; width: number; height: number; data: Uint8Array | Uint8ClampedArray }
   | { t: "css"; text: string }
   | { t: "styles"; sheets: readonly string[] }
-  | { t: "sync"; point?: readonly [number, number] }
+  | { t: "sync"; point?: readonly [number, number]; stack?: true }
   | { t: "inspect"; request: { kind: "style"; id: NodeId; custom?: string } | { kind: "media"; query: string } }
   | { t: "settled" | "frame" }
   | { t: "wheel"; seq: number; prevented?: boolean }
@@ -137,6 +137,7 @@ export interface HostEventPayload extends InputFields {
   init?: boolean;
   hidden?: boolean;
   dark?: boolean;
+  scale?: number;
   scrollLeft?: number;
   scrollTop?: number;
   layoutFrame?: number;
@@ -187,6 +188,7 @@ export type HostMessage =
 export interface LayoutAnswer {
   rects: Record<string, LayoutRect>;
   hit?: NodeId | null;
+  hits?: readonly NodeId[];
 }
 
 type Edges = readonly [top: number, right: number, bottom: number, left: number];

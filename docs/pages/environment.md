@@ -18,6 +18,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | Member | Behaviour |
 | --- | --- |
 | `innerWidth`, `innerHeight` | The window's content size (1024×768 until the first layout) |
+| `devicePixelRatio` | The native window's display scale, updated when the window moves between displays |
 | `scrollX`, `scrollY`, `pageXOffset`, `pageYOffset` | How far `<body>` has scrolled within the window |
 | `resize` event | Fires after each layout that changes the window size, including once right after the first |
 | `appearance` event | Fires when the system appearance switches between light and dark: the macOS appearance, or on Linux the desktop color scheme from the XDG settings portal (with the GTK theme name as a fallback when the portal has no color-scheme) |
@@ -47,6 +48,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | Width and height | Uses the native viewport, with the same comparisons, ranges and query lists as CSS |
 | Color scheme | Follows the system appearance |
 | Hover and pointer | Uses the host's desktop pointer settings |
+| Resolution | Uses native device pixels per CSS pixel, with `dppx`, `dpi` and `dpcm` |
 
 Lists support `onchange`, the `EventTarget` interface and the legacy `addListener` and `removeListener` methods. A `change` event fires when a resize or appearance change flips `matches`. Full media evaluation starts once the native host is available.
 
@@ -77,15 +79,20 @@ The cascade runs in the host, so `getComputedStyle(el)` can't report every compu
 | `createEvent()` | A plain `Event` |
 | `getElementById(id)` | Style elements in `head` by id, then elements under `body` |
 | `querySelector`, `querySelectorAll` | Search the document's host nodes with the same selector subset as element queries |
+| `elementFromPoint`, `elementsFromPoint` | Native hits in viewport coordinates, from front to back |
 | `getElementsByTagName` | Matching elements in the document |
 | `contains(node)` | Whether the node is in the window |
 | `getRootNode()` | `document` |
 | `defaultView` | `window` |
-| `styleSheets` | `[]` |
+| `styleSheets` | A live list of DOM-created stylesheets in document order, including disabled sheets |
 | `cookie` | An in-memory cookie jar for this run. `max-age=0` deletes. |
 | `getSelection()` | The window's selection |
 | `createRange()` | A `Range` |
 | `implementation.createHTMLDocument()` | A detached document for building nodes |
+
+On DOM-created stylesheets, `cssRules`, `insertRule()`, `deleteRule()` and `disabled` reflect the stylesheet applied by the native cascade. The `media` attribute applies a media condition to the sheet.
+
+`new FormData(form, submitter)` serializes associated controls in document order, including controls linked by their `form` attribute. It honors disabled controls and dispatches `formdata` with the resulting data before returning it.
 
 ### Capture listeners
 

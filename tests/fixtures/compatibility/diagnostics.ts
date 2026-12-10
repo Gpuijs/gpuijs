@@ -27,9 +27,9 @@ export function requireMethod<T extends object, K extends keyof T>(target: T, ke
 }
 
 export function equal(actual: unknown, expected: unknown): void {
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-    throw new Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
-  }
+  if (Bun.deepEquals(actual, expected, true)) return;
+  const describe = (value: unknown) => Bun.inspect(value, { depth: 2, colors: false }).slice(0, 500);
+  throw new Error(`Expected ${describe(expected)}, received ${describe(actual)}`);
 }
 
 export function untilFrame(signal: AbortSignal): Promise<void> {

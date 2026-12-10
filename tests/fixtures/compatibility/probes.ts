@@ -108,6 +108,44 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       equal(rect.width > 0 && rect.height > 0, true);
       equal(hitTarget.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)), true);
     } },
+    { name: "Layout · Hit testing excludes the edge outside the viewport", run() {
+      equal(document.elementFromPoint(innerWidth, 1) === null, true);
+      equal(document.elementFromPoint(1, innerHeight) === null, true);
+    } },
+    { name: "Layout · Native hit stack includes overlapping elements", run() {
+      requireMethod(document, "elementsFromPoint", "Document.elementsFromPoint");
+      const stack = document.createElement("div");
+      stack.style.cssText = "position:absolute;left:40px;top:80px;width:30px;height:30px;z-index:20";
+      stack.innerHTML = '<div id="hit-bottom" style="position:absolute;inset:0"></div><div id="hit-top" style="position:absolute;inset:0"></div><div id="hit-pass" style="position:absolute;inset:0;pointer-events:none"></div>';
+      document.body.append(stack);
+      try {
+        const box = stack.getBoundingClientRect();
+        const hits = document.elementsFromPoint(box.x + 10, box.y + 10);
+        equal(hits.slice(0, 3).map((element) => element.id), ["hit-top", "hit-bottom", ""]);
+        equal(hits[2] === stack, true);
+        equal(hits.at(-1) === document.documentElement, true);
+        equal(document.elementsFromPoint(-1, box.y), []);
+      } finally {
+        stack.remove();
+      }
+    } },
+    { name: "Layout · A generated box hit resolves to its owning element", run() {
+      const style = document.createElement("style");
+      style.textContent = '#compat-pseudo-hit::before { content: "label"; position: absolute; inset: 0; }';
+      document.head.appendChild(style);
+      const owner = document.createElement("div");
+      owner.id = "compat-pseudo-hit";
+      owner.style.cssText = "position:absolute;left:40px;top:80px;width:30px;height:30px;z-index:20";
+      document.body.append(owner);
+      try {
+        const box = owner.getBoundingClientRect();
+        equal(document.elementFromPoint(box.x + 10, box.y + 10)?.id, owner.id);
+        equal(document.elementsFromPoint(box.x + 10, box.y + 10).filter((node) => node === owner).length, 1);
+      } finally {
+        owner.remove();
+        style.remove();
+      }
+    } },
     { name: "Layout · Programmatic nested scrolling", async run(signal) {
       const before = scroller.scrollTop;
       try {
@@ -147,6 +185,25 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         borderObserver.disconnect();
         scroller.style.removeProperty("padding-left");
         scroller.style.removeProperty("padding-top");
+      }
+    } },
+    { name: "Layout · Device pixel ratio matches the native surface", async run(signal) {
+      let entry: ResizeObserverEntry | undefined;
+      const observer = new ResizeObserver(([sample]) => { entry = sample; });
+      observer.observe(scroller);
+      try {
+        while (!entry) await untilFrame(signal);
+        const device = entry.devicePixelContentBoxSize[0].inlineSize;
+        const css = entry.contentRect.width;
+        const ratio = devicePixelRatio;
+        if (Math.abs(Math.round(css * ratio) - device) > 1) {
+          throw new Error(`Native surface reports ${device} device pixels for ${css} CSS pixels, window reports a scale of ${ratio}`);
+        }
+        equal(matchMedia(`(resolution: ${devicePixelRatio}dppx)`).matches, true);
+        equal(matchMedia(`(min-resolution: ${devicePixelRatio * 96}dpi)`).matches, true);
+        equal(matchMedia(`(resolution > ${devicePixelRatio}dppx)`).matches, false);
+      } finally {
+        observer.disconnect();
       }
     } },
     { name: "CSS · Responsive width, height and query lists", run() {
@@ -190,6 +247,71 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       row.innerHTML = '<span id="2.queue">Match</span>';
       equal(row.querySelector("#" + CSS.escape("2.queue"))?.textContent, "Match");
     } },
+    { name: "CSS · Stylesheet list tracks attachment and removal", run() {
+      const styles = document.styleSheets;
+      const before = styles.length;
+      const local = document.createElement("style");
+      document.head.appendChild(local);
+      try {
+        equal(styles.length, before + 1);
+        equal(styles.item(before) === local.sheet, true);
+        equal(local.sheet?.ownerNode === local, true);
+      } finally {
+        local.remove();
+      }
+      equal(styles.length, before);
+    } },
+    { name: "CSS · Indexed CSSOM edits affect the native cascade", run() {
+      const local = document.createElement("style");
+      local.textContent = '#incident-list { --compat-order: original; } @media (min-width: 1px) { #incident-list { --compat-braces: "}"; } }';
+      document.head.appendChild(local);
+      try {
+        const sheet = local.sheet!;
+        const rules = sheet.cssRules;
+        equal(rules.length, 2);
+        sheet.insertRule("#incident-list { --compat-order: inserted; }", 0);
+        equal(rules.length, 3);
+        equal(getComputedStyle(scroller).getPropertyValue("--compat-order").trim(), "original");
+        sheet.deleteRule(1);
+        equal(getComputedStyle(scroller).getPropertyValue("--compat-order").trim(), "inserted");
+        sheet.disabled = true;
+        equal(getComputedStyle(scroller).getPropertyValue("--compat-order"), "");
+        sheet.disabled = false;
+        equal(getComputedStyle(scroller).getPropertyValue("--compat-order").trim(), "inserted");
+        local.media = "print";
+        equal(getComputedStyle(scroller).getPropertyValue("--compat-order"), "");
+        local.removeAttribute("media");
+        equal(getComputedStyle(scroller).getPropertyValue("--compat-order").trim(), "inserted");
+        let badIndex = false;
+        try { sheet.deleteRule(rules.length); } catch (error) {
+          badIndex = error instanceof DOMException && error.name === "IndexSizeError";
+        }
+        equal(badIndex, true);
+        let malformed = false;
+        try { sheet.insertRule("a {} b {}", 0); } catch (error) {
+          malformed = error instanceof DOMException && error.name === "SyntaxError";
+        }
+        equal(malformed, true);
+        local.textContent = "";
+        equal(rules.length, 0);
+      } finally {
+        local.remove();
+      }
+    } },
+    { name: "CSS · Inserting style before an existing node preserves sheet order", run() {
+      const first = document.createElement("style");
+      const last = document.createElement("style");
+      first.textContent = "#incident-list { --compat-sheet: first; }";
+      last.textContent = "#incident-list { --compat-sheet: last; }";
+      document.head.appendChild(last);
+      document.head.insertBefore(first, last);
+      try {
+        equal(getComputedStyle(scroller).getPropertyValue("--compat-sheet").trim(), "last");
+      } finally {
+        first.remove();
+        last.remove();
+      }
+    } },
     { name: "Forms · Serialize a named input", run() {
       const previous = filter.value;
       try {
@@ -198,6 +320,53 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       } finally {
         filter.value = previous;
       }
+    } },
+    { name: "Forms · FormData uses associated controls in document order", run() {
+      const sample = document.createElement("section");
+      sample.innerHTML = `
+        <input form="compat-form" name="item" value="before">
+        <form id="compat-form">
+          <input name="item" value="inside">
+          <input name="item" form="elsewhere" value="excluded">
+          <fieldset disabled><legend><input name="item" value="legend"></legend><input name="item" value="disabled"></fieldset>
+          <input name="enabled" type="checkbox" checked>
+        </form>
+        <input form="compat-form" name="item" value="after">`;
+      document.body.append(sample);
+      try {
+        const form = sample.querySelector("form")!;
+        const data = new FormData(form);
+        equal(data.getAll("item"), ["before", "inside", "legend", "after"]);
+        equal(data.get("enabled"), "on");
+      } finally {
+        sample.remove();
+      }
+    } },
+    { name: "Forms · FormData includes the submitter and emits formdata", run() {
+      const sample = document.createElement("form");
+      sample.innerHTML = '<button name="action" value="save">Save</button><button name="action" value="cancel">Cancel</button>';
+      const save = sample.querySelector<HTMLButtonElement>("button")!;
+      let heard: FormData | undefined;
+      sample.addEventListener("formdata", (event) => {
+        heard = (event as FormDataEvent).formData;
+        heard.append("source", "listener");
+      });
+      const result = new FormData(sample, save);
+      equal(result.getAll("action"), ["save"]);
+      equal(result.get("source"), "listener");
+      equal(heard === result, true);
+      const outside = document.createElement("button");
+      let belongsToForm = false;
+      try { new FormData(sample, outside); } catch (error) {
+        belongsToForm = error instanceof DOMException && error.name === "NotFoundError";
+      }
+      equal(belongsToForm, true);
+    } },
+    { name: "Forms · FormData serializes selected, enabled options", run() {
+      const sample = document.createElement("form");
+      sample.innerHTML = '<select name="tags" multiple><option selected value="original">One</option><option value="unchecked">Two</option><optgroup disabled><option selected value="disabled">Three</option></optgroup><option selected> Four </option></select>';
+      sample.querySelector("option")!.value = "updated";
+      equal(new FormData(sample).getAll("tags"), ["updated", "Four"]);
     } },
     { name: "Forms · Preserve the selected text", run() {
       const previous = filter.value;

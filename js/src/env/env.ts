@@ -20,10 +20,13 @@ import {
   createStyleElement,
   createTextNode,
   elementFromPoint,
+  elementsFromPoint,
   head,
   mediaEnvironment,
   requestAnimationFrame,
+  styleSheets,
   trackStops,
+  viewportScale,
   visibilityState,
 } from "../adapters/index.ts";
 import { ClipboardItem, clipboard } from "../native/native.ts";
@@ -38,6 +41,7 @@ import { createIntersectionObserver } from "./intersection-observer.ts";
 import { installEventConstructors } from "./event-constructors.ts";
 import { createMediaQueryList, MediaQueryListChange, refreshMediaQueries } from "./media-query.ts";
 import { getComputedStyle } from "./computed-style.ts";
+import { FormDataEvent, formDataConstructor } from "./form-data.ts";
 import { createTreeWalker, nodeFilter } from "./tree-walker.ts";
 import { escapeIdentifier } from "../dom/selectors.ts";
 
@@ -136,6 +140,7 @@ globals.matchMedia = (query: string) => {
   }, environment.dark);
 };
 g.addEventListener("appearance", () => refreshMediaQueries(body().parent!));
+g.addEventListener("viewportscale", () => refreshMediaQueries(body().parent!));
 globals.getComputedStyle = getComputedStyle;
 // The caret and selection in editable content (editing.ts).
 globals.getSelection = () => selection;
@@ -145,8 +150,7 @@ g.cancelAnimationFrame = cancelAnimationFrame;
 // Idle callbacks run in a later task with a frame's worth of time to spare.
 globals.requestIdleCallback = (callback: IdleRequestCallback, { timeout }: IdleRequestOptions = {}) => setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 16 }), Math.min(timeout ?? 1, 1));
 globals.cancelIdleCallback = (id: ReturnType<typeof setTimeout>) => clearTimeout(id);
-// shortcut: macOS's Retina scale; report the window's real scale factor if a non-Retina display matters.
-g.devicePixelRatio ??= 2;
+Object.defineProperty(g, "devicePixelRatio", { configurable: true, get: viewportScale });
 globals.screen ??= {
   get width() {
     return g.innerWidth;
@@ -268,26 +272,8 @@ globals.DocumentFragment = class {
   nodeType = 11;
   static [Symbol.hasInstance] = (v: NodeLike) => v?.nodeType === 11;
 };
-// `new FormData(form)`: the form's named, enabled controls, as a browser submits them.
-{
-  const Native = g.FormData;
-  g.FormData = class extends Native {
-    constructor(form?: HTMLFormElement, ...rest: [submitter?: HTMLElement | null]) {
-      // Host forms are populated below. Other arguments retain the native path.
-      const args = form?.nodeType === 1 ? [] : [form, ...rest].filter((a) => a !== undefined);
-      super(...args as ConstructorParameters<typeof Native>);
-      if (form?.nodeType !== 1) return;
-      for (const el of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input, select, textarea")) {
-        const name = el.getAttribute("name");
-        if (!name || el.hasAttribute("disabled")) continue;
-        const type = el.getAttribute("type");
-        if ((type === "checkbox" || type === "radio") && !("checked" in el && el.checked)) continue;
-        if (type === "submit" || type === "button" || type === "reset") continue;
-        this.append(name, el.value ?? ((type === "checkbox" || type === "radio") ? "on" : String(false)));
-      }
-    }
-  };
-}
+globals.FormDataEvent = FormDataEvent;
+globals.FormData = formDataConstructor(g.FormData);
 // `new Image()`: an <img> outside the page, which loads all the same (Radix Avatar preloads with
 // one, Three.js's ImageLoader decodes textures through one).
 globals.Image = function Image(width?: number, height?: number) {
@@ -351,6 +337,10 @@ function validatePoint(x: number, y: number): [number, number] {
   return point;
 }
 
+function outsidePoint(x: number, y: number) {
+  return x < 0 || y < 0 || !Number.isFinite(Math.fround(x)) || !Number.isFinite(Math.fround(y));
+}
+
 
 // "loading" while the app's modules run, then DOMContentLoaded and load, as a page's scripts see it.
 let readyState = "loading";
@@ -410,7 +400,9 @@ const doc = phased(target({
   importNode: (node: Node, deep?: boolean) => node.cloneNode(deep),
   createEvent: () => new Event(""),
   createTreeWalker,
-  styleSheets: [],
+  get styleSheets() {
+    return styleSheets();
+  },
   getSelection: () => selection,
   get activeElement() {
     return activeElement();
@@ -429,9 +421,13 @@ const doc = phased(target({
   querySelectorAll: queryAll,
   elementFromPoint(x: number, y: number) {
     const [left, top] = validatePoint(x, y);
-    if (left < 0 || top < 0 || !Number.isFinite(Math.fround(left)) || !Number.isFinite(Math.fround(top))) return null;
+    if (outsidePoint(left, top)) return null;
     const element = elementFromPoint(left, top);
     return element?.tag === "html" ? g.document.documentElement : element;
+  },
+  elementsFromPoint(x: number, y: number) {
+    const [left, top] = validatePoint(x, y);
+    return outsidePoint(left, top) ? [] : elementsFromPoint(left, top);
   },
   contains: (node: Node | null) => html().contains(node as unknown as Parameters<ReturnType<typeof body>["contains"]>[0]),
   // Injected <style>s (ApexCharts checks for its own before adding it) and elements by id.
@@ -453,6 +449,7 @@ const doc = phased(target({
         documentElement: { value: body },
         getElementById: { value: (id: string) => String(id) ? findById(body, String(id)) : null },
         elementFromPoint: { value: (x: number, y: number) => { validatePoint(x, y); return null; } },
+        elementsFromPoint: { value: (x: number, y: number) => { validatePoint(x, y); return []; } },
       });
     },
     hasFeature: () => true,

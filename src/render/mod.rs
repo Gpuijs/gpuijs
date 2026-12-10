@@ -239,6 +239,9 @@ impl Render for Root {
             self.bridge
                 .event(HTML, "appearance", json!({ "dark": env.dark }));
         }
+        if self.env.map(|e| e.scale) != Some(env.scale) {
+            self.bridge.event(HTML, "viewportscale", json!({ "scale": env.scale }));
+        }
         // `@media`-gated faces deferred until the window was known, and faces a resize now
         // matches, register before this frame's restyle shapes text with them.
         if self.env != Some(env) {
@@ -260,7 +263,7 @@ impl Render for Root {
             let _ = window.drop_image(image);
         }
         self.animating.set(false);
-        self.scale.set(window.scale_factor());
+        self.scale.set(env.scale);
         self.frame.set(self.frame.get() + 1);
         self.cull.borrow_mut().frame = self.frame.get();
         let focused = self
@@ -368,10 +371,10 @@ impl Root {
                     });
                     continue;
                 }
-                if let Msg::Sync { point } = msg {
+                if let Msg::Sync { point, stack } = msg {
                     sync_request += 1;
                     let _ = cx.update_window(window, |_, window, cx| {
-                        Root::sync_layout(&this, sync_request, point, window, cx);
+                        Root::sync_layout(&this, sync_request, point, stack, window, cx);
                     });
                     continue;
                 }

@@ -30,6 +30,8 @@ pub enum Msg {
     Sync {
         #[serde(default)]
         point: Option<[f32; 2]>,
+        #[serde(default)]
+        stack: bool,
     },
     Inspect { request: Inspection },
     /// JS has done all it does for the input events it was sent (their commits came before this).

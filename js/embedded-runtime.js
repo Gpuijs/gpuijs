@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/tmp/gpuijs-compat-index.AA6AgI/js/src/env";
+  var __dirname = "/tmp/gpuijs-next-compat.Fngk1j/js/src/env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -15270,25 +15270,171 @@ import { pathToFileURL } from "url";
 import { AsyncLocalStorage } from "async_hooks";
 import { readFileSync as readFileSync4 } from "fs";
 
-// src/dom/head.ts
-function isStyle(element) {
-  return element?.tagName === "STYLE";
+// src/dom/css-sheet.ts
+function indexedList(at, length) {
+  const list = {
+    get length() {
+      return length();
+    },
+    item(index) {
+      return at(index >>> 0) ?? null;
+    },
+    *[Symbol.iterator]() {
+      for (let i = 0;i < length(); i++) {
+        const item = at(i);
+        if (item !== undefined)
+          yield item;
+      }
+    }
+  };
+  return new Proxy(list, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^(?:0|[1-9]\d*)$/.test(key))
+        return at(Number(key));
+      return Reflect.get(target, key, receiver);
+    }
+  });
 }
-var noop = () => {};
+function scanRules(source) {
+  const rules = [];
+  const brackets = [];
+  let start = 0;
+  let quote = "";
+  let complete = true;
+  const trim = (text) => text.replace(/^(?:\s|\/\*[\s\S]*?\*\/)+/, "").trimEnd();
+  const append = (end) => {
+    const cssText = trim(source.slice(start, end));
+    if (cssText)
+      rules.push({ cssText });
+    start = end;
+  };
+  for (let i = 0;i < source.length; i++) {
+    const char = source[i];
+    if (char === "\\") {
+      i++;
+    } else if (quote) {
+      if (char === quote)
+        quote = "";
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    } else if (source.startsWith("/*", i)) {
+      const end = source.indexOf("*/", i + 2);
+      if (end < 0) {
+        complete = false;
+        break;
+      }
+      i = end + 1;
+    } else if (char === "{" || char === "(" || char === "[") {
+      brackets.push(char === "{" ? "}" : char === "(" ? ")" : "]");
+    } else if (char === "}" || char === ")" || char === "]") {
+      if (brackets.pop() !== char)
+        complete = false;
+      if (!brackets.length && char === "}")
+        append(i + 1);
+    } else if (char === ";" && !brackets.length) {
+      if (trim(source.slice(start, i)).startsWith("@"))
+        append(i + 1);
+      else {
+        if (trim(source.slice(start, i)))
+          complete = false;
+        start = i + 1;
+      }
+    }
+  }
+  return { rules, complete: complete && !quote && !brackets.length && !trim(source.slice(start)) };
+}
+function createCSSSheet(ownerNode, changed) {
+  let source = "";
+  let rules;
+  let edited = false;
+  let disabled = false;
+  const readRules = () => rules ??= scanRules(source).rules;
+  const cssRules = indexedList((index) => readRules()[index], () => readRules().length);
+  function notifyEdit() {
+    edited = true;
+    changed();
+  }
+  const sheet = {
+    ownerNode,
+    cssRules,
+    rules: cssRules,
+    get disabled() {
+      return disabled;
+    },
+    set disabled(value) {
+      if (disabled === Boolean(value))
+        return;
+      disabled = Boolean(value);
+      changed();
+    },
+    insertRule(rule, index = 0) {
+      const target = readRules();
+      index >>>= 0;
+      if (index > target.length)
+        throw new DOMException("Rule index is outside the stylesheet", "IndexSizeError");
+      const parsed = scanRules(String(rule));
+      if (!parsed.complete || parsed.rules.length !== 1)
+        throw new DOMException("Expected one CSS rule", "SyntaxError");
+      target.splice(index, 0, parsed.rules[0]);
+      notifyEdit();
+      return index;
+    },
+    deleteRule(index) {
+      const target = readRules();
+      index >>>= 0;
+      if (index >= target.length)
+        throw new DOMException("Rule index is outside the stylesheet", "IndexSizeError");
+      target.splice(index, 1);
+      notifyEdit();
+    },
+    removeRule(index = 0) {
+      sheet.deleteRule(index);
+    }
+  };
+  return {
+    sheet,
+    text(value) {
+      source = value;
+      rules = undefined;
+      edited = false;
+      changed();
+    },
+    css: () => edited ? readRules().map((rule) => rule.cssText).join(`
+`) : source
+  };
+}
+
+// src/dom/head.ts
+var styleText = new WeakMap;
+function isStyle(element) {
+  return styleText.has(element);
+}
 var notifications = new WeakMap;
 var notify = (style) => {
   if (style.parentNode)
     notifications.get(style.parentNode)?.();
 };
 function createHead(send, rewrite = (css) => css) {
-  let styles = new Set;
+  const styles = [];
+  const styleSheets = indexedList((index) => styles[index]?.sheet ?? undefined, () => styles.length);
+  const sendStyles = () => {
+    const sheets = [];
+    for (const style of styles) {
+      if (style.sheet?.disabled)
+        continue;
+      const css = styleText.get(style)();
+      sheets.push(rewrite(style.media ? `@media ${style.media} {
+${css}
+}` : css));
+    }
+    send({ t: "styles", sheets });
+  };
   let queued = false;
   const flush = () => {
     if (!queued)
       return;
     queued = false;
-    send({ t: "styles", sheets: [...styles].map((s) => rewrite([s.text, ...s.rules].join(`
-`))) });
+    sendStyles();
   };
   const changed = () => {
     if (queued)
@@ -15301,35 +15447,39 @@ function createHead(send, rewrite = (css) => css) {
     tagName: "HEAD",
     nodeName: "HEAD",
     appendChild(el) {
-      if (isStyle(el)) {
-        el.parentNode?.removeChild(el);
-        styles.delete(el);
-        styles.add(el);
-        el.parentNode = head;
-        changed();
+      return head.insertBefore(el);
+    },
+    insertBefore(el, reference = null) {
+      if (reference !== null && !styles.includes(reference)) {
+        throw new DOMException("Reference node is not a child of head", "NotFoundError");
       }
+      if (el === reference || !isStyle(el))
+        return el;
+      el.parentNode?.removeChild(el);
+      const index = reference === null ? styles.length : styles.indexOf(reference);
+      styles.splice(index, 0, el);
+      el.parentNode = head;
+      changed();
       return el;
     },
-    insertBefore(el) {
-      return head.appendChild(el);
+    append(...elements) {
+      for (const element of elements)
+        head.appendChild(element);
     },
     prepend(el) {
-      if (isStyle(el)) {
-        el.parentNode?.removeChild(el);
-        styles = new Set([el, ...[...styles].filter((s) => s !== el)]);
-        el.parentNode = head;
-        changed();
-      }
+      head.insertBefore(el, styles[0] ?? null);
     },
     get children() {
-      return [...styles];
+      return styles.slice();
     },
     contains(el) {
-      return el === head || styles.has(el);
+      return el === head || styles.includes(el);
     },
     removeChild(el) {
       const style = el;
-      if (styles.delete(style)) {
+      const index = styles.indexOf(style);
+      if (index >= 0) {
+        styles.splice(index, 1);
         style.parentNode = null;
         changed();
       }
@@ -15337,83 +15487,86 @@ function createHead(send, rewrite = (css) => css) {
     }
   };
   function createStyle() {
+    const attrs = new Map;
+    let text = "";
     const style = {
       nodeType: 1,
       tagName: "STYLE",
       nodeName: "STYLE",
       parentNode: null,
-      text: "",
-      rules: [],
       get textContent() {
-        return style.text;
+        return text;
       },
       set textContent(value) {
-        style.text = String(value ?? "");
-        notify(style);
+        text = String(value ?? "");
+        cssSheet.text(text);
       },
       get innerHTML() {
-        return style.text;
+        return text;
       },
       set innerHTML(value) {
         style.textContent = value;
       },
       appendChild(node) {
-        style.textContent = style.text + (node?.data ?? node?.textContent ?? "");
+        style.textContent = text + (node?.data ?? node?.textContent ?? "");
         return node;
       },
       firstChild: {
         get data() {
-          return style.text;
+          return text;
         },
         set data(value) {
           style.textContent = value;
         }
       },
       get id() {
-        return style._id ?? "";
+        return attrs.get("id") ?? "";
       },
       set id(value) {
-        style._id = value;
-        if (value)
-          globalThis[value] ??= style;
+        style.setAttribute("id", value);
+      },
+      get media() {
+        return attrs.get("media") ?? "";
+      },
+      set media(value) {
+        style.setAttribute("media", value);
       },
       remove() {
         style.parentNode?.removeChild(style);
       },
-      setAttribute: noop,
-      removeAttribute: noop,
-      getAttribute: () => null,
+      setAttribute(name, value) {
+        const key = String(name).toLowerCase();
+        const text = String(value);
+        if (attrs.get(key) === text)
+          return;
+        attrs.set(key, text);
+        if (key === "id" && text)
+          globalThis[text] ??= style;
+        if (key === "media")
+          notify(style);
+      },
+      removeAttribute(name) {
+        const key = String(name).toLowerCase();
+        if (attrs.delete(key) && key === "media")
+          notify(style);
+      },
+      getAttribute(name) {
+        return attrs.get(String(name).toLowerCase()) ?? null;
+      },
       get sheet() {
-        return style.parentNode ? sheet : null;
+        return style.parentNode ? cssSheet.sheet : null;
       }
     };
-    const sheet = {
-      get cssRules() {
-        return style.rules.map((cssText) => ({ cssText }));
-      },
-      insertRule(rule, index = 0) {
-        style.rules.splice(index, 0, rule);
-        notify(style);
-        return index;
-      },
-      deleteRule(index) {
-        style.rules.splice(index, 1);
-        notify(style);
-      },
-      removeRule(index = 0) {
-        sheet.deleteRule(index);
-      }
-    };
+    const cssSheet = createCSSSheet(style, () => notify(style));
+    styleText.set(style, cssSheet.css);
     return style;
   }
   const resend = () => {
-    if (!styles.size)
-      return;
-    send({ t: "styles", sheets: [...styles].map((s) => rewrite([s.text, ...s.rules].join(`
-`))) });
+    if (styles.length)
+      sendStyles();
   };
   notifications.set(head, changed);
-  return { head, createStyle, flush, resend };
+  return { head, createStyle, flush, resend, styleSheets };
 }
 
 // src/env/fonts.ts
@@ -16810,7 +16963,7 @@ function isDraggableNode(n) {
 
 // src/dom/wire-props.ts
 var HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
-var noop2 = () => {};
+var noop = () => {};
 var SVG_TAGS = new Set("svg g path circle ellipse line polyline polygon rect text tspan defs linearGradient radialGradient stop clipPath mask use symbol pattern title desc foreignObject".split(" "));
 var SVG_SKIP = new Set(["children", "className", "style", "key", "ref", "dangerouslySetInnerHTML", "suppressHydrationWarning"]);
 var SVG_CAMEL = new Set("viewBox preserveAspectRatio gradientUnits gradientTransform patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight refX refY textLength lengthAdjust spreadMethod stdDeviation pathLength startOffset".split(" "));
@@ -16913,7 +17066,7 @@ function wireProps(inst, loadImage) {
     inst._image = inst._size = undefined;
     const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
     if (props.src != null && heard)
-      loadImage(inst).catch(noop2);
+      loadImage(inst).catch(noop);
   }
   if (props.src != null) {
     out.src = assetPath(String(props.src));
@@ -20565,6 +20718,25 @@ function makeResizeObserver({ emitProps, flush, isLive }) {
 
 // src/dom/forms.ts
 var controlType = (node) => node.tag === "input" ? inputTypeOf(node) : node.tag;
+function rootOf(node) {
+  while (node.parent)
+    node = node.parent;
+  return node;
+}
+function disabledForForm(control) {
+  if (control.hasAttribute("disabled"))
+    return true;
+  let branch = control;
+  for (let parent = control.parent;parent; parent = parent.parent) {
+    if (parent.tag === "fieldset" && parent.hasAttribute("disabled")) {
+      const legend = parent.kids?.find((child) => child.tag === "legend");
+      if (branch !== legend)
+        return true;
+    }
+    branch = parent;
+  }
+  return false;
+}
 function createForms({
   instances,
   fireInvalid,
@@ -20573,9 +20745,13 @@ function createForms({
   resetFormControls
 }) {
   const ownerForm = (source) => {
-    const id = source.props?.form;
-    if (id)
-      return [...instances.values()].find((i) => i.tag === "form" && i.props?.id === id) ?? null;
+    const id = source.getAttribute("form");
+    if (id !== null && source.isConnected) {
+      if (!id)
+        return null;
+      const owner = subtree(rootOf(source)).find((node) => node.getAttribute("id") === id);
+      return owner?.tag === "form" ? owner : null;
+    }
     for (let n = source.parent;n; n = n.parent)
       if (n.tag === "form")
         return n;
@@ -20682,14 +20858,23 @@ function createForms({
     return "";
   };
   const formControls = (form) => {
-    const inside = new Set(subtree(form).slice(1).filter((n) => LISTED.has(n.tag ?? "")));
-    const outside = [...instances.values()].filter((n) => LISTED.has(n.tag ?? "") && !inside.has(n) && n.isConnected && ownerForm(n) === form);
-    return [...inside, ...outside];
+    const id = form.getAttribute("id");
+    const document2 = form.isConnected && id ? subtree(rootOf(form)) : undefined;
+    const isNamedOwner = document2?.find((node) => node.getAttribute("id") === id) === form;
+    const scope = isNamedOwner ? document2 : subtree(form);
+    return scope.filter((node) => {
+      if (!LISTED.has(node.tag ?? ""))
+        return false;
+      const association = node.getAttribute("form");
+      if (association !== null && node.isConnected)
+        return isNamedOwner && association === id;
+      return ownerForm(node) === form;
+    });
   };
   const validatable = (inst) => {
     if (!VALIDATABLE.has(inst.tag ?? "") || NONVALIDATING.has(controlType(inst) ?? ""))
       return false;
-    return !(inst.props?.disabled || inst.hasAttribute("disabled"));
+    return !disabledForForm(inst);
   };
   const addControlApi = (inst) => {
     Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true, configurable: true });
@@ -21320,7 +21505,7 @@ function matchComplex(node, steps, i = steps.length - 1) {
 
 // src/dom/host-node.ts
 var INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
-var noop3 = () => {};
+var noop2 = () => {};
 function isStyleElement(node) {
   return node?.nodeType === 1 && !(("hid" in node) && node.hid != null) && node.sheet !== undefined;
 }
@@ -21391,13 +21576,16 @@ var HostNode = {
     return this.parent;
   },
   get checked() {
-    return this._checked ?? Boolean(this.props.checked ?? this.props.defaultChecked);
+    return this._checked ?? on(this.props.checked ?? this.props.defaultChecked);
   },
   set checked(v) {
     this._checked = Boolean(v);
   },
   get value() {
     const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
+    if (this.tag === "option") {
+      return this.getAttribute("value") ?? (this.textContent ?? "").trim().replace(/[\t\n\f\r ]+/g, " ");
+    }
     if (this.tag === "select") {
       const options = [];
       const walk = (n) => {
@@ -21405,17 +21593,27 @@ var HostNode = {
           k.tag === "option" ? options.push(k) : walk(k);
       };
       walk(this);
-      const optionValue = (o) => String(o.props?.value ?? o.getAttribute?.("value") ?? o._value ?? (o.kids ?? []).map((k) => k.text ?? "").join(""));
       if (this._value == null)
-        return options.length ? optionValue(options[0]) : "";
+        return options.length ? String(options[0].value) : "";
       const current = String(this._value);
-      return options.some((o) => optionValue(o) === current) ? current : "";
+      return options.some((o) => o.value === current) ? current : "";
     }
     if (isRangeInput(this))
       return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
-    return this._value ?? (field ? "" : undefined);
+    const configured = this.props.value ?? this.props.defaultValue;
+    if (this._value != null || configured != null)
+      return String(this._value ?? configured);
+    if (this.tag === "textarea")
+      return this.textContent;
+    if (checkable(this))
+      return "on";
+    return field || this.tag === "button" ? "" : undefined;
   },
   set value(v) {
+    if (this.tag === "option") {
+      this.setAttribute("value", v);
+      return;
+    }
     this._value = this.written = isRangeInput(this) ? sanitizeRange(this, v) : String(v);
     this.dom.touch(this);
   },
@@ -21623,13 +21821,13 @@ var HostNode = {
       finished: Promise.resolve(),
       playState: "finished",
       effect: { getTiming: () => ({ duration: 0, iterations: 1 }) },
-      cancel: noop3,
-      finish: noop3,
-      play: noop3,
-      pause: noop3,
-      reverse: noop3,
+      cancel: noop2,
+      finish: noop2,
+      play: noop2,
+      pause: noop2,
+      reverse: noop2,
       addEventListener: (type, f) => type === "finish" && queueMicrotask(() => f({ type })),
-      removeEventListener: noop3,
+      removeEventListener: noop2,
       onfinish: null
     };
     queueMicrotask(() => animation.onfinish?.({ type: "finish" }));
@@ -22587,15 +22785,15 @@ function createRendererCommits({ send, instances, wire, syncEditing, dispatch, f
     restyled.clear();
     flush();
   }
-  function syncLayout(node, point) {
+  function syncLayout(node, point, stack) {
     if (hostClosed || !process.env.GPUIJS_SYNC)
       return;
     const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
     flushSheets();
     flushStyleWrites();
-    send({ t: "sync", point });
-    const { rects, hit } = waitForHost();
-    const entries = Object.entries(rects);
+    send({ t: "sync", point, stack });
+    const answer = waitForHost();
+    const entries = Object.entries(answer.rects);
     if (started !== undefined) {
       const elapsed = performance.now() - started;
       if (elapsed > 1000 / 60) {
@@ -22611,7 +22809,7 @@ ${stack}`);
     }
     for (const [id, rect] of entries)
       dispatch({ type: "resize", id: Number(id), rect, sync: true });
-    return hit;
+    return answer;
   }
   function inspect(request) {
     if (hostClosed || !process.env.GPUIJS_SYNC)
@@ -22930,7 +23128,7 @@ function createRendererDefaults({
 
 // src/dom/renderer-dom-events.ts
 var HOST_COMPONENT = 5;
-var noop4 = () => {};
+var noop3 = () => {};
 var pressButtons = { pointerdown: 1, mousedown: 1, pointerup: 0, mouseup: 0 };
 function createRendererDomEvents(body) {
   let buttons = 0;
@@ -23015,7 +23213,7 @@ function createRendererDomEvents(body) {
         stopped = true;
       },
       isPropagationStopped: () => stopped,
-      persist: noop4
+      persist: noop3
     };
     Object.assign(event, { nativeEvent: event });
     const invokeReactHandler = (node, prop) => {
@@ -23333,6 +23531,7 @@ function createRendererEvents({
   const { activate, preFlip, suppressKey, keyDefault, submitFrom } = defaults;
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
+  let scale = 1;
   let captured = null;
   const downKeys = new Set;
   function fireDrag(type, target, msg) {
@@ -23411,6 +23610,10 @@ function createRendererEvents({
     return node;
   }
   function dispatch(msg) {
+    if (msg.type === "viewportscale" && msg.scale != null) {
+      scale = msg.scale;
+      return globalThis.dispatchEvent?.(new Event("viewportscale"));
+    }
     if (!NOT_INPUT.has(msg.type))
       settleSoon();
     if (msg.type === "visibilitychange")
@@ -23728,6 +23931,7 @@ function createRendererEvents({
   return {
     dispatch,
     prefersDark: () => dark,
+    viewportScale: () => scale,
     capture(node) {
       captured = node;
     },
@@ -23815,7 +24019,7 @@ function createRendererFrames(send) {
 }
 
 // src/dom/renderer.ts
-var noop5 = () => {};
+var noop4 = () => {};
 function sizeOf(bytes) {
   const size = imageSize(bytes);
   if (size)
@@ -24295,7 +24499,7 @@ function createRenderer(send, sheets) {
     getPriority: () => state.priority
   });
   const logError = (err) => console.error(err);
-  const root = reconciler.createContainer(body, import_constants3.ConcurrentRoot, null, false, null, "", logError, logError, logError, noop5, null);
+  const root = reconciler.createContainer(body, import_constants3.ConcurrentRoot, null, false, null, "", logError, logError, logError, noop4, null);
   const ResizeObserver = makeResizeObserver({ emitProps: (target) => emitProps(target), flush, isLive: (id) => instances.has(id) });
   function setFocus(node) {
     if (state.focused === node)
@@ -24347,8 +24551,19 @@ function createRenderer(send, sheets) {
     activeElement: () => state.focused ?? body,
     inspect: commits.inspect,
     elementFromPoint(x, y) {
-      const hit = syncLayout(body, [x, y]);
+      const hit = syncLayout(body, [x, y])?.hit;
       return hit == null ? null : instances.get(hit) ?? null;
+    },
+    elementsFromPoint(x, y) {
+      const answer = syncLayout(body, [x, y], true);
+      const hits = answer?.hits ?? (answer?.hit == null ? [] : [answer.hit]);
+      const elements = [];
+      for (const hit of hits) {
+        const node = instances.get(hit);
+        if (node)
+          elements.push(node);
+      }
+      return elements;
     },
     setRootClass(className) {
       html.props = { ...html.props, className };
@@ -24362,6 +24577,7 @@ function createRenderer(send, sheets) {
       flush();
     },
     prefersDark: events.prefersDark,
+    viewportScale: events.viewportScale,
     dispatch,
     requestAnimationFrame: frames.requestAnimationFrame,
     cancelAnimationFrame: frames.cancelAnimationFrame,
@@ -24501,6 +24717,10 @@ function elementFromPoint(x, y) {
   const id = currentWindow();
   return opened.has(id) ? windows2.get(id)?.renderer.elementFromPoint(x, y) ?? null : null;
 }
+function elementsFromPoint(x, y) {
+  const id = currentWindow();
+  return opened.has(id) ? windows2.get(id)?.renderer.elementsFromPoint(x, y) ?? [] : [];
+}
 function mediaEnvironment() {
   const id = currentWindow();
   const target = renderer(id);
@@ -24576,8 +24796,14 @@ function setRootAttribute(name, value) {
 function prefersDark() {
   return renderer().prefersDark();
 }
+function viewportScale() {
+  return renderer().viewportScale();
+}
 function head() {
   return instance(currentWindow()).styles.head;
+}
+function styleSheets() {
+  return instance(currentWindow()).styles.styleSheets;
 }
 function createStyleElement() {
   return instance(currentWindow()).styles.createStyle();
@@ -29539,6 +29765,86 @@ function getComputedStyle(el) {
   return style;
 }
 
+// src/env/form-data.ts
+class FormDataEvent extends Event {
+  formData;
+  constructor(type, init) {
+    super(type, init);
+    this.formData = init.formData;
+  }
+}
+function controlType2(control) {
+  const type = control.getAttribute("type")?.toLowerCase() ?? "";
+  return control.localName === "button" && type !== "reset" && type !== "button" ? "submit" : type;
+}
+function appendSelect(data, select, name) {
+  const options = Array.from(select.querySelectorAll("option"));
+  const selected = options.filter((option) => option.selected ?? option.hasAttribute("selected"));
+  const enabled = (option) => !option.hasAttribute("disabled") && !option.closest("optgroup[disabled]");
+  if (select.multiple || select.hasAttribute("multiple")) {
+    for (const option of selected)
+      if (enabled(option))
+        data.append(name, option.value);
+    return;
+  }
+  const host = select;
+  const selectedOption = host._value == null ? selected.at(-1) ?? options.find(enabled) : options.find((option) => option.value === select.value);
+  if (selectedOption && enabled(selectedOption))
+    data.append(name, selectedOption.value);
+}
+function formDataConstructor(Native) {
+  return class GPUiJSFormData extends Native {
+    constructor(form, submitter) {
+      super();
+      if (form === undefined)
+        return;
+      if (!(form instanceof HTMLFormElement))
+        throw new TypeError("Expected an HTMLFormElement");
+      if (submitter != null) {
+        const control = submitter;
+        const type = controlType2(control);
+        const submits = control.localName === "input" && (type === "submit" || type === "image") || control.localName === "button" && type === "submit";
+        if (!submits)
+          throw new TypeError("The submitter must be a submit button");
+        if (control.form !== form)
+          throw new DOMException("The submitter does not belong to the form", "NotFoundError");
+      }
+      for (const element of Array.from(form.elements)) {
+        const control = element;
+        const type = controlType2(control);
+        if (disabledForForm(control) || control.closest("datalist"))
+          continue;
+        const name = control.getAttribute("name") ?? "";
+        if (control.localName === "input" && type === "image") {
+          if (control === submitter) {
+            const prefix = name ? name + "." : "";
+            this.append(prefix + "x", "0");
+            this.append(prefix + "y", "0");
+          }
+          continue;
+        }
+        if (!name || type === "button" || type === "reset" || type === "submit" && control !== submitter)
+          continue;
+        if ((type === "checkbox" || type === "radio") && !control.checked)
+          continue;
+        if (control.localName === "select") {
+          appendSelect(this, control, name);
+        } else if (control.localName === "input" && type === "file") {
+          const files = control.files;
+          if (files?.length)
+            for (const file of Array.from(files))
+              this.append(name, file);
+          else
+            this.append(name, new File([], "", { type: "application/octet-stream" }));
+        } else {
+          this.append(name, control.value ?? "");
+        }
+      }
+      form.dispatchEvent(new FormDataEvent("formdata", { formData: this, bubbles: true }));
+    }
+  };
+}
+
 // src/env/tree-walker.ts
 var nodeFilter = {
   SHOW_ALL: 4294967295,
@@ -29756,13 +30062,14 @@ globals.matchMedia = (query) => {
   }, environment.dark);
 };
 g.addEventListener("appearance", () => refreshMediaQueries(body().parent));
+g.addEventListener("viewportscale", () => refreshMediaQueries(body().parent));
 globals.getComputedStyle = getComputedStyle;
 globals.getSelection = () => selection;
 g.requestAnimationFrame = requestAnimationFrame;
 g.cancelAnimationFrame = cancelAnimationFrame;
 globals.requestIdleCallback = (callback, { timeout } = {}) => setTimeout(() => callback({ didTimeout: false, timeRemaining: () => 16 }), Math.min(timeout ?? 1, 1));
 globals.cancelIdleCallback = (id) => clearTimeout(id);
-g.devicePixelRatio ??= 2;
+Object.defineProperty(g, "devicePixelRatio", { configurable: true, get: viewportScale });
 globals.screen ??= {
   get width() {
     return g.innerWidth;
@@ -29871,28 +30178,8 @@ globals.DocumentFragment = class {
   nodeType = 11;
   static [Symbol.hasInstance] = (v) => v?.nodeType === 11;
 };
-{
-  const Native = g.FormData;
-  g.FormData = class extends Native {
-    constructor(form, ...rest) {
-      const args = form?.nodeType === 1 ? [] : [form, ...rest].filter((a) => a !== undefined);
-      super(...args);
-      if (form?.nodeType !== 1)
-        return;
-      for (const el of form.querySelectorAll("input, select, textarea")) {
-        const name = el.getAttribute("name");
-        if (!name || el.hasAttribute("disabled"))
-          continue;
-        const type = el.getAttribute("type");
-        if ((type === "checkbox" || type === "radio") && !(("checked" in el) && el.checked))
-          continue;
-        if (type === "submit" || type === "button" || type === "reset")
-          continue;
-        this.append(name, el.value ?? (type === "checkbox" || type === "radio" ? "on" : String(false)));
-      }
-    }
-  };
-}
+globals.FormDataEvent = FormDataEvent;
+globals.FormData = formDataConstructor(g.FormData);
 globals.Image = function Image(width, height) {
   const image = g.document.createElement("img");
   if (width != null)
@@ -29945,6 +30232,9 @@ function validatePoint(x, y) {
   }
   return point;
 }
+function outsidePoint(x, y) {
+  return x < 0 || y < 0 || !Number.isFinite(Math.fround(x)) || !Number.isFinite(Math.fround(y));
+}
 var readyState = "loading";
 var title = "";
 var cookies = new Map;
@@ -29992,7 +30282,9 @@ var doc = phased(target({
   importNode: (node, deep) => node.cloneNode(deep),
   createEvent: () => new Event(""),
   createTreeWalker,
-  styleSheets: [],
+  get styleSheets() {
+    return styleSheets();
+  },
   getSelection: () => selection,
   get activeElement() {
     return activeElement();
@@ -30009,10 +30301,14 @@ var doc = phased(target({
   querySelectorAll: queryAll,
   elementFromPoint(x, y) {
     const [left, top] = validatePoint(x, y);
-    if (left < 0 || top < 0 || !Number.isFinite(Math.fround(left)) || !Number.isFinite(Math.fround(top)))
+    if (outsidePoint(left, top))
       return null;
     const element = elementFromPoint(left, top);
     return element?.tag === "html" ? g.document.documentElement : element;
+  },
+  elementsFromPoint(x, y) {
+    const [left, top] = validatePoint(x, y);
+    return outsidePoint(left, top) ? [] : elementsFromPoint(left, top);
   },
   contains: (node) => html().contains(node),
   getElementById(id) {
@@ -30035,6 +30331,10 @@ var doc = phased(target({
         elementFromPoint: { value: (x, y) => {
           validatePoint(x, y);
           return null;
+        } },
+        elementsFromPoint: { value: (x, y) => {
+          validatePoint(x, y);
+          return [];
         } }
       });
     },
@@ -30227,6 +30527,7 @@ export {
   createTextNode,
   dialog,
   elementFromPoint,
+  elementsFromPoint,
   fetchAsset,
   head,
   inspectStyle,
@@ -30237,7 +30538,9 @@ export {
   requestAnimationFrame,
   setRootAttribute,
   setRootClass,
+  styleSheets,
   trackStops,
+  viewportScale,
   visibilityState,
   withWindow
 };

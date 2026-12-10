@@ -21,12 +21,12 @@ test("<style>s in head reach the host as one update per task, until removed", as
   lib.appendChild({ data: ".a{color:red}" });
   head.appendChild(lib);
   await tick();
-  expect(sent).toEqual([{ t: "styles", sheets: ["\n*{cursor: ew-resize !important;}", ".a{color:red}"] }]);
+  expect(sent).toEqual([{ t: "styles", sheets: ["*{cursor: ew-resize !important;}", ".a{color:red}"] }]);
 
   cursor.sheet!.removeRule(i);
   cursor.sheet!.insertRule("*{cursor: w-resize !important;}");
   await tick();
-  expect(sent.at(-1)?.sheets[0]).toBe("\n*{cursor: w-resize !important;}");
+  expect(sent.at(-1)?.sheets[0]).toBe("*{cursor: w-resize !important;}");
 
   head.removeChild(cursor);
   lib.remove();
@@ -78,7 +78,7 @@ test("an adopted <style> leaves its old head and later edits reach its new one",
   style.sheet!.insertRule(".x{color:red}");
   await tick();
   expect(firstSent).toHaveLength(firstCount);
-  expect(secondSent.at(-1)?.sheets).toEqual(["\n.x{color:red}"]);
+  expect(secondSent.at(-1)?.sheets).toEqual([".x{color:red}"]);
 });
 
 test("flush sends queued style edits now, and the queued send then has nothing to add", async () => {
@@ -88,7 +88,7 @@ test("flush sends queued style edits now, and the queued send then has nothing t
   head.appendChild(style);
   style.sheet!.insertRule(".menu{position:fixed}");
   flush();
-  expect(sent).toEqual([{ t: "styles", sheets: [".menu{position:fixed}"].map((r) => "\n" + r) }]);
+  expect(sent).toEqual([{ t: "styles", sheets: [".menu{position:fixed}"] }]);
   await tick();
   expect(sent.length).toBe(1);
 });

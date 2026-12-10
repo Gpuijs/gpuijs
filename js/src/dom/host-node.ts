@@ -6,7 +6,7 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, type EditingNode } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { clampSelectionIndex, isDraggableNode, isRangeInput, on, sanitizeRange, selectionSupported } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, isDraggableNode, isRangeInput, on, sanitizeRange, selectionSupported } from "./form-fields.ts";
 import type { createHead } from "./head.ts";
 import { parseMarkup, type MarkupNode } from "./markup.ts";
 import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
@@ -309,7 +309,7 @@ export const HostNode = {
   },
   // A checkbox's or radio's state: what a click set (see `toggle`), else what React rendered.
   get checked() {
-    return this._checked ?? Boolean(this.props.checked ?? this.props.defaultChecked);
+    return this._checked ?? on(this.props.checked ?? this.props.defaultChecked);
   },
   set checked(v: boolean) {
     this._checked = Boolean(v);
@@ -317,6 +317,9 @@ export const HostNode = {
   // An input's text. A script writing it (flatpickr shows the picked dates) shows it in the host.
   get value() {
     const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
+    if (this.tag === "option") {
+      return this.getAttribute("value") ?? (this.textContent ?? "").trim().replace(/[\t\n\f\r ]+/g, " ");
+    }
     if (this.tag === "select") {
       // Options can nest in <optgroup>; the effective value is always one of them.
       const options: HostElement[] = [];
@@ -324,21 +327,26 @@ export const HostNode = {
         for (const k of n.kids ?? []) (k.tag === "option" ? options.push(k) : walk(k));
       };
       walk(this);
-      // A script's `option.value = ...` reaches the host (`written`); it is the option's value too.
-      const optionValue = (o: HostElement) =>
-        String(o.props?.value ?? o.getAttribute?.("value") ?? o._value ?? (o.kids ?? []).map((k) => k.text ?? "").join(""));
       // With nothing set, the select shows its first option, so that option is its value.
-      if (this._value == null) return options.length ? optionValue(options[0]) : "";
+      if (this._value == null) return options.length ? String(options[0].value) : "";
       // A value no option has is no selection: the control shows its blank placeholder.
       const current = String(this._value);
-      return options.some((o) => optionValue(o) === current) ? current : "";
+      return options.some((o) => o.value === current) ? current : "";
     }
     // A range's value is always sanitized (clamped, snapped, the midpoint when unset), as in
     // a browser: `el.value` never reads back what was set out of range.
     if (isRangeInput(this)) return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
-    return this._value ?? (field ? "" : undefined);
+    const configured = this.props.value ?? this.props.defaultValue;
+    if (this._value != null || configured != null) return String(this._value ?? configured);
+    if (this.tag === "textarea") return this.textContent;
+    if (checkable(this)) return "on";
+    return field || this.tag === "button" ? "" : undefined;
   },
   set value(v: unknown) {
+    if (this.tag === "option") {
+      this.setAttribute("value", v);
+      return;
+    }
     this._value = this.written = isRangeInput(this) ? sanitizeRange(this, v) : String(v);
     this.dom.touch(this);
   },
