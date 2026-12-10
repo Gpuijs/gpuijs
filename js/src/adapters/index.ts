@@ -29,7 +29,9 @@ const closed = new Set<number>();
 let send: ReturnType<typeof connect> | undefined;
 // The host's font metrics come first; rendering waits for them so measuring text works.
 let ready = false;
-let cssInspection = false;
+// A host that can answer CSS.supports also accepts CSS inspection. This capability is
+// available during startup, before the asynchronous font metrics arrive.
+let cssInspection = process.env.GPUIJS_CSS_SUPPORTS === "1";
 
 // The CLI compiles the app's CSS (Tailwind included) and points us at the result. Read once;
 // every window open and every font-resolution resend reuses the same text.
@@ -207,7 +209,7 @@ type StyleNode = Partial<Pick<Renderer["body"], "hid" | "isConnected" | "dom">> 
 export function inspectStyle(element: StyleNode): InspectedStyle | null;
 export function inspectStyle(element: StyleNode, custom: string): string | null;
 export function inspectStyle(element: StyleNode, custom?: string): InspectedStyle | string | null {
-  return cssInspection && element?.isConnected && element.hid != null
+  return cssInspection && opened.size > 0 && element?.isConnected && element.hid != null
     ? element.dom?.inspectStyle?.(element.hid, custom) ?? null
     : null;
 }

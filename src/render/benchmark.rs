@@ -56,7 +56,7 @@ impl Root {
                     bench.replies.send(reply);
                 }
             }
-            bench::What::Input { input } => {
+            bench::What::Input { input, acknowledge } => {
                 // Hidden, it draws nothing (minimised, covered, the display asleep).
                 if !window.is_window_visible() {
                     if let Some(bench) = &root.read(cx).bench {
@@ -81,6 +81,12 @@ impl Root {
                             gpui::EntityInputHandler::replace_text_in_range(root, None, text, window, cx);
                         }
                     });
+                }
+                if acknowledge {
+                    if let Some(bench) = &root.read(cx).bench {
+                        bench.replies.send(json!({ "id": id, "injected": true }));
+                    }
+                    return;
                 }
                 root.update(cx, |root, _| {
                     if let Some(bench) = &mut root.bench {

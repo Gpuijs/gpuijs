@@ -18,6 +18,12 @@ const startupParsing = {
 const window = new Window({ width: 940, height: 720, title: "GPUiJS compatibility lab" });
 
 await withWindow(window, async () => {
+  const startupElement = document.createElement("div");
+  startupElement.style.display = "grid";
+  document.body.append(startupElement);
+  const startupDisplay = getComputedStyle(startupElement).display;
+  startupElement.remove();
+
   const style = document.createElement("style");
   style.textContent = readFileSync(new URL("./lab.css", import.meta.url), "utf8");
   document.head.appendChild(style);
@@ -45,6 +51,8 @@ await withWindow(window, async () => {
         equal(startupSupports, { grid: true, invalid: false, windows: 0 });
       } }, { name: "DOM · DOMParser works before the first window", run() {
         equal(startupParsing, { text: "Ready", windows: 0 });
+      } }, { name: "CSS · Computed style works immediately after opening a window", run() {
+        equal(startupDisplay, "grid");
       } }],
       match: process.env.GPUIJS_COMPAT_MATCH,
       onStart: (name) => process.stdout.write(progressPrefix + name + "\n"),

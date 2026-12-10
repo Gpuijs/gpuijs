@@ -37,6 +37,7 @@ export function getComputedStyle(el?: StyleTarget) {
     get direction() { return computed()?.direction ?? "ltr"; },
     get overflowX() { return computed()?.overflowX ?? "visible"; },
     get overflowY() { return computed()?.overflowY ?? "visible"; },
+    get scrollBehavior() { return computed()?.scrollBehavior ?? "auto"; },
     get overflow(): string { return this.overflowX === this.overflowY ? this.overflowX : `${this.overflowX} ${this.overflowY}`; },
     ...{ willChange: "auto", contain: "none", containerType: "normal" },
     ...{ translate: "none", scale: "none", rotate: "none", perspective: "none" },

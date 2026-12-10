@@ -6,6 +6,8 @@ Build the host with `cargo build` and run `bun tools/run-compatibility.ts` in a 
 
 To run the same fixture interactively, use `target/debug/gpuijs tests/fixtures/compatibility/main.ts` and select **Run checks**. Add a case to [probes.ts](../tests/fixtures/compatibility/probes.ts) to reproduce a browser API gap against the native runtime. The automated run also resizes the native window to check media query notifications.
 
+The automated fixture can inject native input through the bench socket. Send an `input` command with `"acknowledge": true` to get a reply after dispatch, then assert the resulting UI state inside the probe.
+
 For JavaScript-only changes, rebuild the bundle with `cd js && bun run build:embedded`, then run `bun tools/run-compatibility.ts --runtime js/embedded-runtime.js` from the repository root. This loads the new bundle in the existing native host.
 
 The frame capture tools below support comparisons against a real browser at the pixel and geometry level.

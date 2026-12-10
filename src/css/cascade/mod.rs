@@ -67,6 +67,7 @@ pub struct WebkitScrollbar {
 pub struct Computed {
     pub disp: Disp,
     pub overflow: [lightningcss::properties::overflow::OverflowKeyword; 2],
+    pub smooth_scroll: bool,
     pub zoom: f32,
     pub base: StyleRefinement,
     /// The element's `color`, inherited or set; what `currentColor` means inside it.
@@ -245,6 +246,8 @@ struct Inherited {
     accent: Option<Hsla>,
     scrollbar_width: ScrollbarWidth,
     scrollbar_color: Option<(Hsla, Hsla)>,
+    /// The parent's used `scroll-behavior` for an explicit `inherit`.
+    smooth_scroll: bool,
     color_scheme: ColorScheme,
     /// `::selection` colors in scope; see `Computed::selection`.
     selection: Option<(Option<Hsla>, Option<Hsla>)>,
@@ -311,6 +314,7 @@ impl Inherited {
             && self.accent == other.accent
             && self.scrollbar_width == other.scrollbar_width
             && self.scrollbar_color == other.scrollbar_color
+            && self.smooth_scroll == other.smooth_scroll
             && self.color_scheme == other.color_scheme
             && self.selection == other.selection
             && self.rtl == other.rtl
@@ -339,6 +343,7 @@ struct MemoKey {
     accent: Option<[u32; 4]>,
     scrollbar_width: ScrollbarWidth,
     scrollbar_color: Option<([u32; 4], [u32; 4])>,
+    smooth_scroll: bool,
     color_scheme: ColorScheme,
     /// The inherited `::selection` colors: a cascade passes them down, so they key it.
     selection: Option<(Option<[u32; 4]>, Option<[u32; 4]>)>,
@@ -473,6 +478,7 @@ pub fn restyle_in_place(
         accent: None,
         scrollbar_width: ScrollbarWidth::Auto,
         scrollbar_color: None,
+        smooth_scroll: false,
         color_scheme: ColorScheme::default(),
         selection: None,
         rtl: false,
@@ -938,6 +944,7 @@ impl Walk<'_> {
             accent: inherited.accent,
             scrollbar_width: inherited.scrollbar_width,
             scrollbar_color: inherited.scrollbar_color,
+            smooth_scroll: inherited.smooth_scroll,
             color_scheme: inherited.color_scheme,
             dark,
             rtl: inherited.rtl,
@@ -1054,6 +1061,7 @@ impl Walk<'_> {
             accent: parent.accent.map(hsla_bits),
             scrollbar_width: parent.scrollbar_width,
             scrollbar_color: parent.scrollbar_color.map(|(t, b)| (hsla_bits(t), hsla_bits(b))),
+            smooth_scroll: parent.smooth_scroll,
             color_scheme: parent.color_scheme,
             selection: parent
                 .selection

@@ -138,6 +138,30 @@ impl ColorScheme {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum ScrollBehavior {
+    Auto,
+    Smooth,
+    Inherit,
+}
+
+impl ScrollBehavior {
+    pub fn parse(value: &str) -> Option<Self> {
+        let mut input = cssparser::ParserInput::new(value);
+        let mut parser = cssparser::Parser::new(&mut input);
+        let keyword = parser.expect_ident_cloned().ok()?;
+        if !parser.is_exhausted() {
+            return None;
+        }
+        match keyword.to_ascii_lowercase().as_str() {
+            "auto" | "initial" | "unset" | "revert" | "revert-layer" => Some(Self::Auto),
+            "smooth" => Some(Self::Smooth),
+            "inherit" => Some(Self::Inherit),
+            _ => None,
+        }
+    }
+}
+
 /// CSS `scrollbar-width` (unknown to lightningcss, read as a custom property).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ScrollbarWidth {
@@ -216,6 +240,7 @@ pub struct Builder<'f> {
     pub fixed: bool,
     /// `position: sticky`.
     pub sticky: bool,
+    pub scroll_behavior: ScrollBehavior,
     /// `field-sizing: content`.
     pub field_grows: bool,
     /// `background-clip: text`: the background paints the text instead of the box.
@@ -567,6 +592,7 @@ impl<'f> Builder<'f> {
             container_names: Vec::new(),
             position_static: false,
             overflow_keywords: [OverflowKeyword::Visible; 2],
+            scroll_behavior: ScrollBehavior::Auto,
             native_appearance: true,
             z_index: None,
             fill: None,

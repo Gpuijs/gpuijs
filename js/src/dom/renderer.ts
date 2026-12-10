@@ -236,9 +236,9 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
       commits.markStyle(n);
       later();
     },
-    scroll(n, [x, y]) {
+    scroll(n, [x, y], smooth) {
       if (!live(n)) return;
-      queue({ scroll: [n.hid, x, y] });
+      queue(smooth ? { smoothscroll: [n.hid, x, y] } : { scroll: [n.hid, x, y] });
       later();
     },
     // A field's selection set from JS: pending commits (a `setRangeText` value) go first, so

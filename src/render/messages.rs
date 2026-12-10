@@ -1,6 +1,5 @@
 use std::time::{Duration, Instant};
 
-use gpui::{point, px};
 use serde_json::json;
 
 use crate::css::cascade::StyleCache;
@@ -11,7 +10,7 @@ use crate::tree::IdSet;
 use super::Root;
 use super::controls::selection_applies_now;
 use super::events::wheel_answer;
-use super::layout::unreported;
+use super::scrolling::set_scroll;
 use super::style::appended;
 
 impl Root {
@@ -182,11 +181,15 @@ impl Root {
                             self.pending_focus = Some(*target);
                             continue;
                         }
-                        Op::Scroll(id, x, y) => {
-                            let mut scrolls = self.scrolls.borrow_mut();
-                            let (handle, _) = scrolls.entry(*id).or_insert_with(unreported);
-                            // gpui's offsets move the content: scrolled down is negative.
-                            handle.set_offset(point(px(-(*x as f32)), px(-(*y as f32))));
+                        Op::Scroll(id, x, y) | Op::Smoothscroll(id, x, y) => {
+                            if self.tree.nodes.contains_key(id) {
+                                set_scroll(
+                                    &mut self.smooth_scrolls,
+                                    &mut self.scrolls.borrow_mut(),
+                                    *id, *x, *y,
+                                    matches!(op, Op::Smoothscroll(..)),
+                                );
+                            }
                             continue;
                         }
                         Op::Hover(target) => {
@@ -215,6 +218,7 @@ impl Root {
                             while let Some(n) = stack.pop() {
                                 if let Some(node) = self.tree.nodes.get(&n) {
                                     self.changes.gone.push(n);
+                                    self.smooth_scrolls.remove(&n);
                                     stack.extend(&node.children);
                                 }
                             }
@@ -234,6 +238,7 @@ impl Root {
                     measured.remove(id);
                     rects.forget(*id);
                     self.scrolls.borrow_mut().remove(id);
+                    self.smooth_scrolls.remove(id);
                     self.svg_shown.get_mut().remove(id);
                     self.svg_parts.get_mut().remove(id);
                     self.svg_changed.get_mut().remove(id);

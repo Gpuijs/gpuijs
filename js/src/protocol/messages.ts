@@ -28,7 +28,8 @@ export type CommitOp =
   | { detach: Edge }
   | { focus: NodeId | null }
   | { hover: NodeId | null }
-  | { scroll: readonly [id: NodeId, x: number, y: number] };
+  | { scroll: readonly [id: NodeId, x: number, y: number] }
+  | { smoothscroll: readonly [id: NodeId, x: number, y: number] };
 
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | JsonObject;
 export type JsonObject = { readonly [key: string]: JsonValue | undefined };
@@ -175,6 +176,7 @@ export interface InspectedStyle {
   position: string;
   overflowX: string;
   overflowY: string;
+  scrollBehavior?: "auto" | "smooth";
 }
 
 export interface InspectedMedia {
@@ -209,5 +211,6 @@ export interface LayoutRect {
   deviceContentHeight?: number;
   layoutFrame?: number;
   scrollMax?: readonly [x: number, y: number];
+  scrollBehavior?: "auto" | "smooth";
   scrollAncestors?: readonly (readonly [id: number, left: number, top: number])[];
 }

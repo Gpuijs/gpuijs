@@ -57,7 +57,7 @@ use super::paint::{color_matrix, top_level_words};
 use super::transform::origin_axis;
 use super::typography::{feature_settings, numeric_features};
 use super::{
-    AppRegion, Builder, ColorScheme, Float, Marker, ScrollbarWidth, TextCase, VAlign, Ws,
+    AppRegion, Builder, ColorScheme, Float, Marker, ScrollBehavior, ScrollbarWidth, TextCase, VAlign, Ws,
     content_text, number,
 };
 use super::{Lp, compose};
@@ -354,6 +354,11 @@ impl Builder<'_> {
             P::OverflowY(o) => {
                 self.overflow_keywords[1] = *o;
                 self.s.overflow.y = Some(overflow(o));
+            }
+            P::Custom(c) if c.name.as_ref().eq_ignore_ascii_case("scroll-behavior") => {
+                if let Some(behavior) = ScrollBehavior::parse(&crate::css::value_text(p)) {
+                    self.scroll_behavior = behavior;
+                }
             }
             P::Cursor(c) => self.s.mouse_cursor = cursor(c.keyword),
 

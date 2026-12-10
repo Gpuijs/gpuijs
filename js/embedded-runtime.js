@@ -21756,12 +21756,12 @@ function scrollGeometry(node) {
     node.measureNow?.();
   const rect = node.rect || process.env.GPUIJS_SYNC ? node.laidOut() : undefined;
   if (rect?.scrollMax)
-    return { ...scrollport(rect), max: rect.scrollMax };
+    return { ...scrollport(rect), max: rect.scrollMax, behavior: rect.scrollBehavior };
   const children = node.children;
   const measured = node.laidOut(children);
   const view = scrollport(measured);
   if (measured.scrollMax)
-    return { ...view, max: measured.scrollMax };
+    return { ...view, max: measured.scrollMax, behavior: measured.scrollBehavior };
   let maxX = 0;
   let maxY = 0;
   for (const child of children) {
@@ -21771,10 +21771,26 @@ function scrollGeometry(node) {
     maxX = Math.max(maxX, box.x + (box.width ?? 0) - view.x - view.width + node.scrollLeft);
     maxY = Math.max(maxY, box.y + (box.height ?? 0) - view.y - view.height + node.scrollTop);
   }
-  return { ...view, max: [maxX, maxY] };
+  return { ...view, max: [maxX, maxY], behavior: undefined };
+}
+function scrollNode(node, options) {
+  const { max: [maxX, maxY], behavior } = scrollGeometry(node);
+  const clamp = (value, current, max) => {
+    const number = Number(value);
+    return Math.min(Math.round(Math.max(0, Number.isFinite(number) ? number : current)), max);
+  };
+  const next = [clamp(options.left, node.scrollLeft, maxX), clamp(options.top, node.scrollTop, maxY)];
+  const requested = options.behavior === "auto" ? behavior : options.behavior ?? behavior;
+  const smooth = behavior !== undefined && requested === "smooth";
+  if (!smooth) {
+    const offset = node.scrolled ??= [0, 0];
+    [offset[0], offset[1]] = next;
+  }
+  node.dom.scroll(node, next, smooth);
+  return next;
 }
 function reveal(node, options) {
-  const { block = options === false ? "end" : "start", inline = "nearest", container = "all" } = typeof options === "object" && options ? options : {};
+  const { block = options === false ? "end" : "start", inline = "nearest", container = "all", behavior } = typeof options === "object" && options ? options : {};
   const ancestors = [];
   for (let parent = node.parent;parent; parent = parent.parent)
     ancestors.push(parent);
@@ -21794,9 +21810,9 @@ function reveal(node, options) {
     const toX = fromX + alignment(x, target.width, view.x, view.width, inline);
     const toY = fromY + alignment(y, target.height, view.y, view.height, block);
     if (toX !== fromX || toY !== fromY) {
-      ancestor.scrollTo(toX, toY);
-      x += fromX - ancestor.scrollLeft;
-      y += fromY - ancestor.scrollTop;
+      const [left, top] = scrollNode(ancestor, { left: toX, top: toY, behavior });
+      x += fromX - left;
+      y += fromY - top;
     }
     if (container === "nearest")
       break;
@@ -22641,25 +22657,18 @@ var HostNode = {
     this.scrollTo(left, this.scrollTop);
   },
   scrollTo(x, y) {
-    const to = typeof x === "object" && x ? x : { left: x, top: y };
-    const { max: [maxX, maxY] } = scrollGeometry(this);
-    const clamp = (value, current, max) => {
-      const number = Number(value);
-      return Math.min(Math.round(Math.max(0, Number.isFinite(number) ? number : current)), max);
-    };
-    const next = [clamp(to.left, this.scrollLeft, maxX), clamp(to.top, this.scrollTop, maxY)];
-    if (this.scrolled)
-      this.scrolled.splice(0, 2, ...next);
-    else
-      this.scrolled = next;
-    this.dom.scroll(this, next);
+    scrollNode(this, typeof x === "object" && x ? x : { left: x ?? undefined, top: y });
   },
   scroll(x, y) {
     this.scrollTo(x, y);
   },
   scrollBy(x, y) {
     const by = typeof x === "object" && x ? x : { left: x, top: y };
-    this.scrollTo(this.scrollLeft + (+by.left || 0), this.scrollTop + (+by.top || 0));
+    scrollNode(this, {
+      left: this.scrollLeft + (+by.left || 0),
+      top: this.scrollTop + (+by.top || 0),
+      behavior: "behavior" in by ? by.behavior : undefined
+    });
   },
   scrollIntoView(options = true) {
     reveal(this, options);
@@ -22777,7 +22786,7 @@ import net from "net";
 import { openSync, readSync, writeSync } from "fs";
 
 // src/protocol/wire.ts
-var OPS = { el: 1, txt: 2, set: 3, settext: 4, append: 5, insert: 6, remove: 7, detach: 8, focus: 9, hover: 10, scroll: 11 };
+var OPS = { el: 1, txt: 2, set: 3, settext: 4, append: 5, insert: 6, remove: 7, detach: 8, focus: 9, hover: 10, scroll: 11, smoothscroll: 12 };
 var CLASS = 1 << 0;
 var ID = 1 << 1;
 var STYLE = 1 << 2;
@@ -22900,6 +22909,12 @@ function edge(code, [parent, child]) {
   u32(parent);
   u32(child);
 }
+function triple(code, [first, second, third]) {
+  u8(code);
+  u32(first);
+  u32(second);
+  u32(third);
+}
 function encodeCommit(ops, head = 0) {
   at = 0;
   room(head);
@@ -22921,12 +22936,12 @@ function encodeCommit(ops, head = 0) {
       u8("txt" in op ? OPS.txt : OPS.settext);
       u32(id);
       str(value);
-    } else if ("insert" in op || "scroll" in op) {
-      const [first, second, third] = "insert" in op ? op.insert : op.scroll;
-      u8("insert" in op ? OPS.insert : OPS.scroll);
-      u32(first);
-      u32(second);
-      u32(third);
+    } else if ("insert" in op) {
+      triple(OPS.insert, op.insert);
+    } else if ("scroll" in op) {
+      triple(OPS.scroll, op.scroll);
+    } else if ("smoothscroll" in op) {
+      triple(OPS.smoothscroll, op.smoothscroll);
     } else if ("focus" in op) {
       u8(OPS.focus);
       maybe(op.focus);
@@ -23166,7 +23181,7 @@ ${stack}`);
     flushStyleWrites,
     queueStyleWrite,
     treeLayoutPending: () => ops.some((op) => ("append" in op) || ("insert" in op) || ("remove" in op) || ("detach" in op) || ("settext" in op)),
-    stylesPending: () => restyled.size > 0,
+    stylesPending: () => restyled.size > 0 || sheetsPending(),
     markStyle: (node) => {
       if (!offscreen)
         restyled.add(node);
@@ -24495,10 +24510,10 @@ function createRenderer(send, sheets, { offscreen = false } = {}) {
       commits.markStyle(n);
       later();
     },
-    scroll(n, [x, y]) {
+    scroll(n, [x, y], smooth) {
       if (!live(n))
         return;
-      queue({ scroll: [n.hid, x, y] });
+      queue(smooth ? { smoothscroll: [n.hid, x, y] } : { scroll: [n.hid, x, y] });
       later();
     },
     setSelection(n, start, end, backward) {
@@ -24929,7 +24944,7 @@ var opened = new Set;
 var closed = new Set;
 var send;
 var ready = false;
-var cssInspection = false;
+var cssInspection = process.env.GPUIJS_CSS_SUPPORTS === "1";
 var appCssText;
 var appCss = () => {
   if (appCssText === undefined) {
@@ -25065,7 +25080,7 @@ function mediaEnvironment() {
   };
 }
 function inspectStyle(element, custom) {
-  return cssInspection && element?.isConnected && element.hid != null ? element.dom?.inspectStyle?.(element.hid, custom) ?? null : null;
+  return cssInspection && opened.size > 0 && element?.isConnected && element.hid != null ? element.dom?.inspectStyle?.(element.hid, custom) ?? null : null;
 }
 function measureElements(elements) {
   if (elements.length === 0)
@@ -30063,6 +30078,9 @@ function getComputedStyle(el) {
     },
     get overflowY() {
       return computed()?.overflowY ?? "visible";
+    },
+    get scrollBehavior() {
+      return computed()?.scrollBehavior ?? "auto";
     },
     get overflow() {
       return this.overflowX === this.overflowY ? this.overflowX : `${this.overflowX} ${this.overflowY}`;

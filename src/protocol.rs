@@ -124,6 +124,8 @@ pub enum Op {
     Hover(Option<u64>),
     /// JS scrolled a scroll container (`scrollTop = y`, `scrollTo(x, y)`), in whole px.
     Scroll(u64, u32, u32),
+    /// Smooth scroll toward the given offset on the host's animation frames.
+    Smoothscroll(u64, u32, u32),
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -284,6 +286,7 @@ impl<'a> Reader<'a> {
             9 => Op::Focus(self.maybe_id()?),
             10 => Op::Hover(self.maybe_id()?),
             11 => Op::Scroll(self.id()?, self.u32()?, self.u32()?),
+            12 => Op::Smoothscroll(self.id()?, self.u32()?, self.u32()?),
             code => bail!("unknown op code {code} at byte {}", self.at - 1),
         })
     }
@@ -329,7 +332,7 @@ mod tests {
     #[test]
     fn decodes_the_binary_commit_wire_js_writes() {
         // The bytes `js/src/protocol/wire.test.ts` checks the encoder writes.
-        let hex = "0b000000010200000003000000646976ff0f03000000612062010000007809000000636f6c6f723a7265640105000000636c69636b010006000000646174612d6b02000000c3a90100000076010000007005000000732e706e6703000000020300000002000000686903020000000000040300000002000000796f0501000000020000000602000000030000000400000007010000000200000008020000000300000009000a01050000000b020000000a0000002c010000";
+        let hex = "0c000000010200000003000000646976ff0f03000000612062010000007809000000636f6c6f723a7265640105000000636c69636b010006000000646174612d6b02000000c3a90100000076010000007005000000732e706e6703000000020300000002000000686903020000000000040300000002000000796f0501000000020000000602000000030000000400000007010000000200000008020000000300000009000a01050000000b020000000a0000002c0100000c020000001400000090010000";
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
@@ -363,6 +366,7 @@ mod tests {
                 Op::Focus(None),
                 Op::Hover(Some(5)),
                 Op::Scroll(2, 10, 300),
+                Op::Smoothscroll(2, 20, 400),
             ]
         );
         assert!(decode_commit(&bytes[..bytes.len() - 1]).is_err());

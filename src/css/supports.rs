@@ -42,8 +42,11 @@ pub(crate) fn query(query: &str, value: Option<&str>) -> bool {
 }
 
 fn supports_declaration(property_id: PropertyId, value: &str) -> bool {
-    if let PropertyId::Custom(CustomPropertyName::Unknown(_)) = property_id {
-        return false;
+    if let PropertyId::Custom(CustomPropertyName::Unknown(name)) = &property_id {
+        return name.eq_ignore_ascii_case("scroll-behavior")
+            && (super::props::ScrollBehavior::parse(value).is_some()
+                || Property::parse_string(property_id, value, ParserOptions::default())
+                    .is_ok_and(|p| matches!(p, Property::Custom(custom) if contains_substitution(&custom.value))));
     }
     let mut input = ParserInput::new(value);
     let mut parser = Parser::new(&mut input);

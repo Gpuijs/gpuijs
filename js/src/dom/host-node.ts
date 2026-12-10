@@ -17,7 +17,7 @@ import { layoutRect } from "./layout-rect.ts";
 import { offsetBox, offsetPosition, type OffsetBox } from "./offsets.ts";
 import { SVG_TAGS } from "./wire-props.ts";
 import { detachedDocumentFor, documentRootFor, isWindowRoot } from "./document-owner.ts";
-import { reveal, scrollGeometry } from "./scroll.ts";
+import { reveal, scrollGeometry, scrollNode } from "./scroll.ts";
 
 type SelectionDirection = "none" | "forward" | "backward";
 type StyleElement = ReturnType<ReturnType<typeof createHead>["createStyle"]>;
@@ -47,7 +47,7 @@ export interface NodeOperations {
   remove(parent: HostElement, node: HostElement): void;
   setText(node: HostElement, text: string): void;
   release(node: HostElement): void;
-  scroll(node: HostElement, where: [number, number]): void;
+  scroll(node: HostElement, where: [number, number], smooth?: boolean): void;
   treeLayoutPending?(): boolean;
   stylesPending(): boolean;
   inspectStyle?(id: number, custom?: string): InspectedStyle | string | null;
@@ -1013,26 +1013,19 @@ export const HostNode = {
     this.scrollTo(left, this.scrollTop);
   },
   scrollTo(x?: number | ScrollToOptions | null, y?: number) {
-    const to = typeof x === "object" && x ? x : { left: x, top: y };
-    const { max: [maxX, maxY] } = scrollGeometry(this);
-    const clamp = (value: unknown, current: number, max: number) => {
-      const number = Number(value);
-      return Math.min(Math.round(Math.max(0, Number.isFinite(number) ? number : current)), max);
-    };
-    const next: [number, number] = [clamp(to.left, this.scrollLeft, maxX), clamp(to.top, this.scrollTop, maxY)];
-    // In place: `document.scrollingElement` inherits the root's.
-    if (this.scrolled) this.scrolled.splice(0, 2, ...next);
-    else this.scrolled = next;
-    this.dom.scroll(this, next);
+    scrollNode(this, typeof x === "object" && x ? x : { left: x ?? undefined, top: y });
   },
   scroll(x?: number | ScrollToOptions | null, y?: number) {
     this.scrollTo(x, y);
   },
   scrollBy(x?: number | ScrollToOptions | null, y?: number) {
     const by = typeof x === "object" && x ? x : { left: x, top: y };
-    this.scrollTo(this.scrollLeft + (+(by.left as number) || 0), this.scrollTop + (+(by.top as number) || 0));
+    scrollNode(this, {
+      left: this.scrollLeft + (+(by.left as number) || 0),
+      top: this.scrollTop + (+(by.top as number) || 0),
+      behavior: "behavior" in by ? by.behavior : undefined,
+    });
   },
-  // Smooth scrolling currently uses the same positioning as instant scrolling.
   scrollIntoView(options: boolean | (ScrollIntoViewOptions & { container?: "all" | "nearest" }) = true) {
     reveal(this, options);
   },

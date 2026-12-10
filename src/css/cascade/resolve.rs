@@ -5,7 +5,7 @@ use gpui::AlignItems;
 use lightningcss::declaration::DeclarationBlock;
 use lightningcss::properties::Property;
 
-use crate::css::props::{Builder, Ctx, Disp};
+use crate::css::props::{Builder, Ctx, Disp, ScrollBehavior};
 use crate::css::{Entry, value_text};
 use crate::transition::Look;
 
@@ -189,6 +189,11 @@ impl Walk<'_> {
             (url, place)
         });
         let overflow = b.computed_overflow();
+        let smooth_scroll = match b.scroll_behavior {
+            ScrollBehavior::Auto => false,
+            ScrollBehavior::Smooth => true,
+            ScrollBehavior::Inherit => parent.smooth_scroll,
+        };
         let (mut style, mut disp) = b.finish();
         // gpui has no float layout yet. Treating a floated block as inline-level is the
         // closest useful approximation for the common float-as-columns pattern: consecutive
@@ -275,6 +280,7 @@ impl Walk<'_> {
                 accent: ctx.accent,
                 scrollbar_width: ctx.scrollbar_width,
                 scrollbar_color: ctx.scrollbar_color,
+                smooth_scroll,
                 color_scheme: ctx.color_scheme,
                 selection: parent.selection,
                 rtl: ctx.rtl,

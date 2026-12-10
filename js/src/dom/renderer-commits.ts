@@ -155,7 +155,7 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
     flushStyleWrites,
     queueStyleWrite,
     treeLayoutPending: () => ops.some((op) => "append" in op || "insert" in op || "remove" in op || "detach" in op || "settext" in op),
-    stylesPending: () => restyled.size > 0,
+    stylesPending: () => restyled.size > 0 || sheetsPending(),
     markStyle: (node: HostElement) => { if (!offscreen) restyled.add(node); },
     paint(node: HostElement) {
       if (!painted.size) queueMicrotask(sendPixels);

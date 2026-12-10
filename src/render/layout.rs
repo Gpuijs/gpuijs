@@ -722,6 +722,7 @@ impl Root {
             let clips = |v: Option<gpui::Overflow>| v.is_some_and(|v| v != gpui::Overflow::Visible);
             let overflow = [clips(shown.overflow.x), clips(shown.overflow.y)];
             let scrollable = own_scroll.is_some();
+            let scroll_behavior = if c.smooth_scroll { "smooth" } else { "auto" };
             // A full-size absolute probe would contribute the padding box to a scroller's
             // content, counting its padding twice. Read the scroller's own bounds from its
             // handle, set during parent prepaint, and let the probe take up no space.
@@ -752,6 +753,7 @@ impl Root {
                     if let Some(handle) = &own_scroll {
                         let max = handle.max_offset();
                         rect["scrollMax"] = json!([f32::from(max.width), f32::from(max.height)]);
+                        rect["scrollBehavior"] = json!(scroll_behavior);
                     }
                     if let Some((width, height)) = window.layout_parent_device_content_size(layout) {
                         rect["deviceContentWidth"] = json!(width);

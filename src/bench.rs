@@ -6,6 +6,7 @@
 //!   matches; `value` is a field's text);
 //! - `{"id":2,"cmd":"input","input":{"kind":"move","x":10,"y":20}}` → `{"id":2,"ms":4.2}`: from
 //!   injecting the input until the GPU finished the first frame drawn after JS handled it.
+//!   Set `"acknowledge":true` to receive `{"id":2,"injected":true}` immediately after injection.
 //! - `{"id":3,"cmd":"screenshot","path":"/tmp/frame.png"}` →
 //!   `{"id":3,"screenshot":{"path":"/tmp/frame.png","width":1400,"height":1000}}`: the current
 //!   frame rendered offscreen by the host and written as a PNG (no compositor involved, so it
@@ -49,6 +50,8 @@ pub enum What {
     },
     Input {
         input: Input,
+        #[serde(default)]
+        acknowledge: bool,
     },
     /// Capture the current frame offscreen (see the module docs).
     Screenshot {

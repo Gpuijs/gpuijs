@@ -14,6 +14,7 @@ mod layers;
 mod layout;
 mod media_view;
 mod messages;
+mod scrolling;
 mod style;
 mod svg_view;
 mod tables;
@@ -166,6 +167,7 @@ pub struct Root {
     /// Scroll containers' offsets, which JS sets (`scrollTop`) and hears change (`scroll`), with
     /// the offset last reported.
     scrolls: Rc<RefCell<IdMap<(ScrollHandle, gpui::Point<Pixels>)>>>,
+    smooth_scrolls: IdMap<scrolling::SmoothScroll>,
     /// Wheel events dispatched to JS whose scroll gpui already applied, awaiting JS's
     /// cancel answer (`wheel_answer`); empty when nothing listens for `wheel`.
     wheel_pending: Rc<RefCell<VecDeque<WheelPending>>>,
@@ -263,6 +265,7 @@ impl Render for Root {
             let _ = window.drop_image(image);
         }
         self.animating.set(false);
+        self.advance_scrolls();
         self.scale.set(env.scale);
         self.frame.set(self.frame.get() + 1);
         self.cull.borrow_mut().frame = self.frame.get();
@@ -538,6 +541,7 @@ impl Root {
             scale: Rc::new(Cell::new(1.0)),
             measured: Rc::default(),
             scrolls: Rc::default(),
+            smooth_scrolls: IdMap::default(),
             wheel_pending: Rc::default(),
             rects: Rc::default(),
             sync_pending: None,

@@ -1,4 +1,5 @@
 import { equal, requireMethod, untilFrame, type Probe } from "./diagnostics.ts";
+import { Bench } from "../../../tools/capture-frame.ts";
 
 export interface Fixtures {
   idTarget: HTMLElement;
@@ -10,6 +11,7 @@ export interface Fixtures {
 }
 
 export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: Fixtures): Probe[] {
+  const socket = process.env.GPUIJS_BENCH_SOCKET;
   return [
     { name: "DOM · Literal ID lookup", run() {
       equal(document.getElementById(idTarget.id) === idTarget, true);
@@ -415,6 +417,99 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         scroller.remove();
       }
     } },
+    { name: "Layout · Smooth scrolling advances through native frames and can be interrupted", async run(signal) {
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "height:70px;overflow:auto";
+      scroller.innerHTML = '<div style="height:800px"></div>';
+      document.body.append(scroller);
+      try {
+        const child = scroller.firstElementChild!;
+        const original = child.getBoundingClientRect().top;
+        const positions: number[] = [];
+        scroller.addEventListener("scroll", () => positions.push(scroller.scrollTop));
+        scroller.scrollTo({ top: 410, behavior: "smooth" });
+        equal(scroller.scrollTop, 0);
+        while (scroller.scrollTop < 410) await untilFrame(signal);
+        equal(positions.some((offset) => offset > 0 && offset < 410), true);
+        equal(positions.every((offset, index) => index === 0 || offset >= positions[index - 1]), true);
+        equal(Math.round(original - child.getBoundingClientRect().top), 410);
+
+        scroller.scrollBy({ top: -300, behavior: "smooth" });
+        while (scroller.scrollTop >= 410) await untilFrame(signal);
+        equal(scroller.scrollTop > 110, true);
+        scroller.scrollTo({ top: 53, behavior: "instant" });
+        equal(scroller.scrollTop, 53);
+        while (Math.round(original - child.getBoundingClientRect().top) !== 53) await untilFrame(signal);
+        await untilFrame(signal);
+        await untilFrame(signal);
+        equal(scroller.scrollTop, 53);
+      } finally {
+        scroller.remove();
+      }
+    } },
+    { name: "Layout · Scroll behavior follows the CSS cascade and instant overrides it", async run(signal) {
+      const style = document.createElement("style");
+      style.textContent = ".compat-smooth { --compat-motion: smooth; scroll-behavior: var(--compat-motion); } .compat-smooth > div { scroll-behavior: inherit; }";
+      document.head.appendChild(style);
+      const scroller = document.createElement("div");
+      scroller.className = "compat-smooth";
+      scroller.style.cssText = "height:70px;overflow:auto";
+      scroller.innerHTML = '<div style="height:300px"></div><button>Reveal</button>';
+      document.body.append(scroller);
+      try {
+        equal(getComputedStyle(scroller).getPropertyValue("scroll-behavior"), "smooth");
+        equal(getComputedStyle(scroller.firstElementChild!).scrollBehavior, "smooth");
+        equal(CSS.supports("scroll-behavior", "smooth"), true);
+        equal(CSS.supports("scroll-behavior: invalid"), false);
+        const button = scroller.querySelector("button")!;
+        equal(getComputedStyle(button).scrollBehavior, "auto");
+        button.getBoundingClientRect();
+        const max = scroller.scrollHeight - scroller.clientHeight;
+        button.scrollIntoView({ block: "end", container: "nearest" } as ScrollIntoViewOptions);
+        equal(scroller.scrollTop, 0);
+        while (scroller.scrollTop === 0) await untilFrame(signal);
+        equal(scroller.scrollTop < max, true);
+        while (scroller.scrollTop < max) await untilFrame(signal);
+        scroller.scrollTo({ top: 0, behavior: "instant" });
+        equal(scroller.scrollTop, 0);
+      } finally {
+        scroller.remove();
+        style.remove();
+      }
+    } },
+    ...(socket ? [{ name: "Layout · Native wheel input cancels a smooth scroll", async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "position:fixed;inset:120px auto auto 20px;width:150px;height:70px;overflow:auto;z-index:12";
+      scroller.innerHTML = '<div style="height:800px"></div>';
+      document.body.append(scroller);
+      try {
+        const box = scroller.getBoundingClientRect();
+        const { x, y } = { x: box.left + 12, y: box.top + 12 };
+        for (let attempt = 0; attempt < 3 && !scroller.contains(document.elementFromPoint(x, y)); attempt++) {
+          await untilFrame(signal);
+        }
+        equal(scroller.contains(document.elementFromPoint(x, y)), true);
+        scroller.scrollTo({ top: 590, behavior: "smooth" });
+        while (scroller.scrollTop === 0) await untilFrame(signal);
+        equal(scroller.scrollTop < 590, true);
+        const reply = await bench.cmd({
+          cmd: "input", acknowledge: true,
+          input: { kind: "wheel", x, y, dy: -800 },
+        }, 500);
+        if (reply.injected !== true) throw new Error(reply.error as string ?? "Wheel input was not injected");
+        for (let attempt = 0; attempt < 8 && scroller.scrollTop !== 0; attempt++) await untilFrame(signal);
+        equal(scroller.scrollTop, 0);
+        const deadline = performance.now() + 330;
+        while (performance.now() < deadline) {
+          await untilFrame(signal);
+          equal(scroller.scrollTop, 0);
+        }
+      } finally {
+        bench.close();
+        scroller.remove();
+      }
+    } }] : []),
     { name: "Layout · ResizeObserver distinguishes content and border boxes", async run(signal) {
       const observations: ResizeObserverEntry[] = [];
       const borderObservations: ResizeObserverEntry[] = [];

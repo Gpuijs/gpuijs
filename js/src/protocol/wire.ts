@@ -7,7 +7,7 @@
 
 import type { CommitOp, WireProps } from "./messages.ts";
 
-const OPS = { el: 1, txt: 2, set: 3, settext: 4, append: 5, insert: 6, remove: 7, detach: 8, focus: 9, hover: 10, scroll: 11 };
+const OPS = { el: 1, txt: 2, set: 3, settext: 4, append: 5, insert: 6, remove: 7, detach: 8, focus: 9, hover: 10, scroll: 11, smoothscroll: 12 };
 const CLASS = 1 << 0;
 const ID = 1 << 1;
 const STYLE = 1 << 2;
@@ -112,6 +112,13 @@ function edge(code: number, [parent, child]: readonly [number, number]) {
   u32(child);
 }
 
+function triple(code: number, [first, second, third]: readonly [number, number, number]) {
+  u8(code);
+  u32(first);
+  u32(second);
+  u32(third);
+}
+
 /** The ops of a commit as bytes, after `head` bytes left for the caller (a frame header). The
  * result is a view of a buffer the next call reuses. */
 export function encodeCommit(ops: readonly CommitOp[], head = 0) {
@@ -135,12 +142,12 @@ export function encodeCommit(ops: readonly CommitOp[], head = 0) {
       u8("txt" in op ? OPS.txt : OPS.settext);
       u32(id);
       str(value);
-    } else if ("insert" in op || "scroll" in op) {
-      const [first, second, third] = "insert" in op ? op.insert : op.scroll;
-      u8("insert" in op ? OPS.insert : OPS.scroll);
-      u32(first);
-      u32(second);
-      u32(third);
+    } else if ("insert" in op) {
+      triple(OPS.insert, op.insert);
+    } else if ("scroll" in op) {
+      triple(OPS.scroll, op.scroll);
+    } else if ("smoothscroll" in op) {
+      triple(OPS.smoothscroll, op.smoothscroll);
     } else if ("focus" in op) {
       u8(OPS.focus);
       maybe(op.focus);

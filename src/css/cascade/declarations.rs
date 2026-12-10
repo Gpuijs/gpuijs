@@ -59,7 +59,7 @@ pub(super) fn resolve<'a>(
             // `scrollbar-width`/`scrollbar-color` (`scrollbar-color: var(--border) transparent`)
             // get their `var()`s substituted here too, as every other property's are.
             Property::Custom(c)
-                if matches!(
+                if c.name.as_ref().eq_ignore_ascii_case("scroll-behavior") || matches!(
                     c.name.as_ref(),
                     "scrollbar-width"
                         | "scrollbar-color"

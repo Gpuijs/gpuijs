@@ -127,6 +127,7 @@ impl Root {
                                 "position": position,
                                 "overflowX": overflow_name(style.overflow[0]),
                                 "overflowY": overflow_name(style.overflow[1]),
+                                "scrollBehavior": if style.smooth_scroll { "smooth" } else { "auto" },
                             })
                         })
                 }
