@@ -1,16 +1,17 @@
 // Renders each CSS lab page in gpuijs and in Chrome at the same viewport and scale, runs the same clicks in
 // both, and saves the two screenshots side by side for comparing by eye:
 //
-//   bun compare.ts [name-filter]   → .gpuijs/compare/<scenario>.{gpuijs,web}.png and index.html
-//                                    (and <scenario>.<side>.log when the page threw)
+//   bun compare.ts [name-filter] [--size WIDTHxHEIGHT ...]
+//      → .gpuijs/compare/<scenario>.{gpuijs,web,diff}.png and index.html
+//        (and <scenario>.<side>.log when the page threw)
 //
-// gpuijs takes input through the host's bench socket (src/bench.rs), Chrome (headless) through the
-// DevTools protocol. Both follow the system's light/dark appearance.
-// shortcut: screenshots only, no pixel diff; add one when the pages get close enough for it to mean something.
+// gpuijs takes input and in-host screenshots through the host's bench socket (src/bench.rs),
+// Chrome (headless) through the DevTools protocol. Both follow the system's light/dark appearance.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { decodePng, encodePng, resizeNearest, type PngImage } from '../../tools/png.ts';
 
 type Step = { click: string; index?: number } | { wheel: number };
 type Scenario = { name: string; route: string; steps?: Step[] };
@@ -27,8 +28,22 @@ type Target = {
   close(): Promise<void>;
 };
 
-const [width, height] = [1440, 900];
-const titleBar = 32; // the macOS title bar over a gpuijs window, in CSS px
+const argv = process.argv.slice(2);
+let filter: string | undefined;
+const sizes: [number, number][] = [];
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--size') {
+    const [w, h] = (argv[++i] ?? '').split('x').map(Number);
+    if (!w || !h) throw new Error('--size expects WIDTHxHEIGHT');
+    sizes.push([w, h]);
+  } else if (!filter && !argv[i]!.startsWith('--')) {
+    filter = argv[i];
+  } else {
+    throw new Error(`unknown argument: ${argv[i]}`);
+  }
+}
+if (!sizes.length) sizes.push([1440, 900]);
+
 const settle = 1500;
 const app = import.meta.dir;
 const out = path.join(app, '.gpuijs/compare');
@@ -40,11 +55,11 @@ const scenarios: Scenario[] = pages.map((p) => ({ name: p, route: `/${p}` }));
 
 // ---- gpuijs: the host's bench socket ----
 
-async function gpuijs(route: string): Promise<Target> {
+async function gpuijs(route: string, width: number, height: number): Promise<Target> {
   const dir = mkdtempSync(path.join(tmpdir(), 'gpuijs-compare-'));
   const socketPath = path.join(dir, 'bench.sock');
   const env = { ...process.env, GPUIJS_BENCH_SOCKET: socketPath, GPUIJS_WINDOW_SIZE: `${width}x${height}`, ROUTE: route };
-  const cli = spawn('bun', [path.join(app, '../../js/bin/gpuijs.js'), 'dev', app], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  const cli = spawn('bun', [path.join(app, '../../js/bin/gpuijs.js'), 'dev', app], { env, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
   let log = '';
   cli.stderr!.on('data', (d) => (log += d));
   const waiting = new Map<number, (reply: any) => void>();
@@ -96,35 +111,20 @@ async function gpuijs(route: string): Promise<Target> {
       }
       await sleep(500);
     },
-    errors: () => log.match(/^\w*Error: .*$/gm) ?? [],
+    errors: () => (log.match(/^(?:\w*Error: .*|\[gpuijs\] unsupported css: .*)$/gm) ?? []).filter((line) => !line.includes('@font-face woff2')),
     log: () => log,
     async screenshot(file) {
-      if (process.platform === 'darwin') {
-        // The viewport: the window's bounds below its title bar.
-        const bounds = Bun.spawnSync([
-          'osascript', '-l', 'JavaScript', '-e',
-          `ObjC.import("CoreGraphics"); const w = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0))).find((w) => w.kCGWindowOwnerPID === ${host} && w.kCGWindowLayer === 0); w ? [w.kCGWindowBounds.X, w.kCGWindowBounds.Y + ${titleBar}, ${width}, ${height}].join(",") : ""`
-        ]).stdout.toString().trim();
-        if (!bounds) throw new Error('gpuijs: no window on screen');
-        Bun.spawnSync(['screencapture', '-x', '-R', bounds, file]);
-        // The capture is in the display's color space; Chrome's screenshots are sRGB.
-        Bun.spawnSync(['sips', '--matchTo', '/System/Library/ColorSync/Profiles/sRGB Profile.icc', file], { stdout: 'ignore' });
-      } else {
-        // The X window of the process, cropped to its client area (no title bar on Linux gpui windows).
-        const win = Bun.spawnSync(['bash', '-c', `wmctrl -lp | awk '$3 == ${host} {print $1; exit}'`]).stdout.toString().trim();
-        if (!win) throw new Error('gpuijs: no window on screen');
-        const geo = Bun.spawnSync(['bash', '-c', `xdotool search --pid ${host} | head -1`]).stdout.toString().trim();
-        const g = Bun.spawnSync(['xdotool', 'getwindowgeometry', '--shell', geo]).stdout.toString();
-        const x = +(g.match(/^X=(\d+)/m)?.[1] ?? 0), y = +(g.match(/^Y=(\d+)/m)?.[1] ?? 0);
-        const w = +(g.match(/^WIDTH=(\d+)/m)?.[1] ?? width), h = +(g.match(/^HEIGHT=(\d+)/m)?.[1] ?? height);
-        const shot = Bun.spawnSync(['import', '-window', 'root', '-crop', `${w}x${h}+${x}+${y}`, file]);
-        if (shot.exitCode !== 0) throw new Error('gpuijs: capture failed');
-      }
+      const reply = await call({ cmd: 'screenshot', path: file });
+      if (reply.error || !reply.screenshot) throw new Error(`gpuijs: capture failed: ${reply.error ?? JSON.stringify(reply)}`);
     },
     async close() {
       socket!.end();
-      cli.kill();
-      await new Promise((r) => cli.once('exit', r));
+      try {
+        process.kill(-cli.pid!, 'SIGKILL');
+      } catch {
+        cli.kill('SIGKILL');
+      }
+      await Promise.race([new Promise((r) => cli.once('exit', r)), sleep(1000)]);
       rmSync(dir, { recursive: true, force: true });
     }
   };
@@ -134,7 +134,7 @@ async function gpuijs(route: string): Promise<Target> {
 
 const chromePath = process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome';
 
-async function chrome(url: string): Promise<Target> {
+async function chrome(url: string, width: number, height: number): Promise<Target> {
   const profile = mkdtempSync(path.join(tmpdir(), 'gpuijs-compare-chrome-'));
   const port = 9300 + Math.floor(Math.random() * 600);
   const proc: ChildProcess = spawn(
@@ -214,7 +214,31 @@ async function devtools(url: string) {
 
 // ---- running ----
 
-async function capture(target: Target, scenario: Scenario, file: string) {
+/** Normalized per-pixel difference plus a red-on-dim diff image. */
+function pixelDiff(web: PngImage, gpu: PngImage): { aeNormalized: number; diff: PngImage } {
+  const g = resizeNearest(gpu, web.width, web.height);
+  const total = web.width * web.height;
+  const diffData = new Uint8Array(web.data.length);
+  let sum = 0;
+  for (let i = 0; i < total; i++) {
+    const o = i * 4;
+    let max = 0;
+    for (let c = 0; c < 4; c++) max = Math.max(max, Math.abs(web.data[o + c]! - g.data[o + c]!));
+    if (max > 2) {
+      sum += max / 255;
+      diffData[o] = 255;
+      diffData[o + 3] = 255;
+    } else {
+      diffData[o] = Math.round(g.data[o]! * 0.35);
+      diffData[o + 1] = Math.round(g.data[o + 1]! * 0.35);
+      diffData[o + 2] = Math.round(g.data[o + 2]! * 0.35);
+      diffData[o + 3] = 255;
+    }
+  }
+  return { aeNormalized: sum / total, diff: { width: web.width, height: web.height, data: diffData } };
+}
+
+async function capture(target: Target, scenario: Scenario, file: string, width: number, height: number) {
   try {
     await target.front();
     await sleep(settle);
@@ -231,7 +255,7 @@ async function capture(target: Target, scenario: Scenario, file: string) {
     const errors = target.errors();
     if (!errors.length) return null;
     await Bun.write(file.replace(/\.png$/, '.log'), target.log());
-    return `threw ${[...new Set(errors)].join('; ')} (log: ${path.basename(file.replace(/\.png$/, '.log'))})`;
+    return `page reported ${[...new Set(errors)].join('; ')} (log: ${path.basename(file.replace(/\.png$/, '.log'))})`;
   } catch (e) {
     return (e as Error).message;
   } finally {
@@ -239,7 +263,6 @@ async function capture(target: Target, scenario: Scenario, file: string) {
   }
 }
 
-const filter = process.argv[2];
 const picked = scenarios.filter((s) => !filter || s.name.includes(filter));
 mkdirSync(out, { recursive: true });
 const port = 4300 + Math.floor(Math.random() * 600);
@@ -248,11 +271,38 @@ const base = `http://localhost:${port}`;
 for (let i = 0; i < 100 && !(await fetch(base).then((r) => r.ok).catch(() => false)); i++) await sleep(100);
 
 const failures: string[] = [];
-for (const s of picked) {
-  for (const [side, open] of [['gpuijs', () => gpuijs(s.route)], ['web', () => chrome(base + s.route)]] as const) {
-    const error = await open().then((t) => capture(t, s, path.join(out, `${s.name}.${side}.png`)), (e: Error) => e.message);
-    console.log(`${s.name} ${side}: ${error ?? 'ok'}`);
-    if (error) failures.push(`${s.name} ${side}: ${error}`);
+const figures: { caption: string; gpu: string; web: string; diff?: string; ae?: number }[] = [];
+let count = 0;
+for (const [width, height] of sizes) {
+  for (const s of picked) {
+    count++;
+    const sized = sizes.length > 1;
+    const baseName = sized ? `${s.name}.${width}x${height}` : s.name;
+    const gpuFile = `${baseName}.gpuijs.png`;
+    const webFile = `${baseName}.web.png`;
+    const figure = { caption: `${s.name} — ${s.route} · ${width}×${height} · gpuijs | web | diff`, gpu: gpuFile, web: webFile } as { caption: string; gpu: string; web: string; diff?: string; ae?: number };
+    figures.push(figure);
+    for (const [side, open] of [
+      ['gpuijs', () => gpuijs(s.route, width, height)],
+      ['web', () => chrome(base + s.route, width, height)],
+    ] as const) {
+      const file = path.join(out, `${baseName}.${side}.png`);
+      const error = await open().then((t) => capture(t, s, file, width, height), (e: Error) => e.message);
+      console.log(`${baseName} ${side}: ${error ?? 'ok'}`);
+      if (error) failures.push(`${baseName} ${side}: ${error}`);
+    }
+    try {
+      const gpuImg = decodePng(new Uint8Array(readFileSync(path.join(out, gpuFile))));
+      const webImg = decodePng(new Uint8Array(readFileSync(path.join(out, webFile))));
+      const { aeNormalized, diff } = pixelDiff(webImg, gpuImg);
+      const diffFile = `${baseName}.diff.png`;
+      await Bun.write(path.join(out, diffFile), encodePng(diff));
+      figure.diff = diffFile;
+      figure.ae = aeNormalized;
+      console.log(`${baseName} diff: ${(aeNormalized * 100).toFixed(2)}% normalized AE`);
+    } catch (e) {
+      failures.push(`${baseName} diff: ${(e as Error).message}`);
+    }
   }
 }
 web.kill();
@@ -260,8 +310,8 @@ web.kill();
 await Bun.write(
   path.join(out, 'index.html'),
   `<!doctype html><meta charset="utf-8"><title>gpuijs vs web</title>
-<style>body{font:14px system-ui;margin:16px;background:#888}figure{margin:0 0 24px}div{display:flex;gap:8px}img{width:50%;min-width:0}</style>
-${picked.map((s) => `<figure><figcaption>${s.name} — ${s.route} · gpuijs | web</figcaption><div><img src="${s.name}.gpuijs.png"><img src="${s.name}.web.png"></div></figure>`).join('\n')}`
+<style>body{font:14px system-ui;margin:16px;background:#888}figure{margin:0 0 24px}div{display:flex;gap:8px}img{width:33%;min-width:0}</style>
+${figures.map((f) => `<figure><figcaption>${f.caption}${f.ae == null ? '' : ` · ${(f.ae * 100).toFixed(2)}% AE`}</figcaption><div><img src="${f.gpu}"><img src="${f.web}">${f.diff ? `<img src="${f.diff}">` : ''}</div></figure>`).join('\n')}`
 );
-console.log(`\n${picked.length} scenarios, ${failures.length} failures → ${path.relative(process.cwd(), out)}/index.html`);
+console.log(`\n${count} scenarios, ${failures.length} failures → ${path.relative(process.cwd(), out)}/index.html`);
 for (const f of failures) console.log(`  ${f}`);
