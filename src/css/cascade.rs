@@ -1600,6 +1600,11 @@ fn resolve<'a>(
                         Property::parse_string(d.property_id(), &text, ParserOptions::default())
                 {
                     resolved.push(p.into_owned());
+                } else {
+                    // Invalid at computed-value time: behaves as `unset` (see below).
+                    let mut ids = Vec::new();
+                    leaf_ids(d.property_id(), &mut ids);
+                    resolved.retain(|p: &Property| !ids.contains(&p.property_id()));
                 }
             }
             // Unknown to lightningcss and not drawn, but changing what a page looks like: reported.
@@ -1622,6 +1627,12 @@ fn resolve<'a>(
             Property::Custom(_) => {}
             Property::Unparsed(u) => {
                 let Some(text) = substitute(&value_text(d), lookup, 0) else {
+                    // Invalid at computed-value time (unresolvable `var()`): behaves as
+                    // `unset`, cancelling earlier declarations of the property instead of
+                    // dropping out of the cascade and letting a lower-priority one through.
+                    let mut ids = Vec::new();
+                    leaf_ids(u.property_id.clone(), &mut ids);
+                    resolved.retain(|p: &Property| !ids.contains(&p.property_id()));
                     continue;
                 };
                 // shortcut: CSS-wide keywords cancel earlier declarations, so the property falls back to
@@ -1688,7 +1699,8 @@ fn resolve<'a>(
                     resolved.push(Property::TextShadow(Default::default()));
                     continue;
                 }
-                // Still unparsed after substitution means invalid or a CSS-wide keyword: the declaration is dropped.
+                // Still unparsed after substitution means invalid at computed-value time:
+                // the declaration cancels earlier ones (`unset`), handled below.
                 let parse = |text: &str| {
                     Property::parse_string(u.property_id.clone(), text, ParserOptions::default())
                         .ok()
@@ -1708,6 +1720,10 @@ fn resolve<'a>(
                         }));
                     }
                     expand(p, &mut resolved);
+                } else {
+                    let mut ids = Vec::new();
+                    leaf_ids(u.property_id.clone(), &mut ids);
+                    resolved.retain(|p: &Property| !ids.contains(&p.property_id()));
                 }
             }
             p => expand(p.clone(), &mut resolved),

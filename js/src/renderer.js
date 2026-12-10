@@ -2950,12 +2950,13 @@ export function createRenderer(send, sheets) {
           // A click bundled into a drag's release (or following an Escape-cancelled
           // drag as this bundle) must not fire, though its release still does.
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick())) continue;
+          const preToggle = type === "click" ? preFlip(clickTarget) : null;
           const event = domEvent(type, type === "click" ? clickTarget : from, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
             submitFrom(clickTarget, { type: "click" });
-            activate(clickTarget);
-          }
+            activate(clickTarget, preToggle?.input ?? null);
+          } else if (preToggle) preToggle.undo();
         }
         // A press no element reported can still start a drag (its innermost box is
         // the stamp): pending like any other, unless a listener canceled it.
@@ -3009,6 +3010,9 @@ export function createRenderer(send, sheets) {
       const types = msg.type === "change" && target.tag === "select" ? [...DOM_EVENTS.change, ["change", true]] : DOM_EVENTS[msg.type];
       const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
       for (const e of dom) captureOutside(e);
+      // Legacy pre-activation: flip a checkable under the click target before dispatch
+      // (handlers read the new `checked`); a canceled click reverts it below.
+      const preToggle = msg.type === "click" ? preFlip(target) : null;
       const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
       for (const e of dom) bubbleDomEvent(e, target);
       // Cancelable wheel: the host applied gpui's scrolling for this event synchronously,
@@ -3035,7 +3039,8 @@ export function createRenderer(send, sheets) {
         if (preventedHere) suppressedKeys.set(msg.key + (msg.shiftKey ? "+shift" : ""), performance.now());
         keyDefault(msg, preventedHere, "input");
       }
-      if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target);
+      if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target, preToggle?.input ?? null);
+      else if (preToggle) preToggle.undo();
       // An uncanceled press on a draggable element may become a drag (dnd.js);
       // canceling `mousedown` (React or DOM) is the opt-out, as in a browser.
       if (msg.type === "mousedown" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) dnd.begin(target, msg);
@@ -3205,9 +3210,14 @@ export function createRenderer(send, sheets) {
 
   // A click's default actions for checkable inputs: one toggles itself, and a label clicks its
   // control (a radio hidden `sr-only` behind a styled dot) or focuses a text field.
-  function activate(target) {
+  function activate(target, preInput = null) {
     for (let n = target; n?.tag; n = n.parent) {
-      if (checkable(n)) return toggle(n);
+      if (checkable(n)) {
+        // Already flipped before the click dispatched (preFlip): only the
+        // input/change tail remains. Otherwise this is a label-forwarded toggle.
+        if (n === preInput) return postToggle(n);
+        return toggle(n);
+      }
       // A details' summary opens and closes it.
       if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n) {
         n.parent.open = !n.parent.open;
@@ -3217,8 +3227,12 @@ export function createRenderer(send, sheets) {
         const id = n.props.htmlFor;
         const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
         if (control && checkable(control)) {
-          fire(control, "click");
-          toggle(control);
+          const pre = flipCheckable(control);
+          const ev = fire(control, "click");
+          if (pre) {
+            if (ev.defaultPrevented) pre.undo();
+            else postToggle(control);
+          }
         } else control?.focus();
         return;
       }
@@ -3226,19 +3240,51 @@ export function createRenderer(send, sheets) {
       if (INTERACTIVE.has(n.tag)) return;
     }
   }
-  function toggle(input) {
+  // The flip half of a toggle: guards, radio peers, and the `checked` flip itself,
+  // with no events. Clicks run this BEFORE dispatching (legacy pre-activation: click
+  // handlers read the new `checked`, and ReactDOM dispatches its synthetic `change`
+  // during the click); `undo` restores it when the click is canceled.
+  function flipCheckable(input) {
     const radio = inputTypeOf(input) === "radio";
-    if (on(input.props.disabled) || (radio && input.checked)) return;
+    if (on(input.props.disabled) || (radio && input.checked)) return null;
     // Uncontrolled radios in the group give up their check; React re-renders controlled ones.
+    const peers = [];
     if (radio && input.props.name != null)
       for (const n of instances.values())
-        if (n !== input && checkable(n) && n.props.name === input.props.name && n.checked && n.props.checked == null) {
-          n.checked = false;
+        if (n !== input && checkable(n) && n.props.name === input.props.name && n.checked && n.props.checked == null) peers.push(n);
+    for (const n of peers) {
+      n.checked = false;
+      emitProps(n);
+    }
+    const before = input.checked;
+    input.checked = !before;
+    return {
+      input,
+      undo() {
+        input.checked = before;
+        for (const n of peers) {
+          n.checked = true;
           emitProps(n);
         }
-    input.checked = !input.checked;
+        emitProps(input);
+      },
+    };
+  }
+  // The checkable under a click target, resolved the way `activate` resolves it, or
+  // null when activation belongs to a label, summary, or interactive element instead.
+  function preFlip(target) {
+    for (let n = target; n?.tag; n = n.parent) {
+      if (checkable(n)) return flipCheckable(n);
+      if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n) return null;
+      if (n.tag === "label") return null;
+      if (INTERACTIVE.has(n.tag)) return null;
+    }
+    return null;
+  }
+  // The event tail of a toggle whose flip already happened: `change` to React
+  // handlers, then DOM `input`/`change` (Vue's checkbox v-model listens for `change`).
+  function postToggle(input) {
     fire(input, "change");
-    // DOM listeners hear it too (Vue's checkbox v-model listens for `change`).
     for (const type of ["input", "change"]) domEvent(type, input, {}, true);
     // A controlled input keeps the optimistic `_checked` until React commits the new
     // `checked` prop: deleting it here reverts the host's `:checked` before a concurrent
@@ -3246,6 +3292,10 @@ export function createRenderer(send, sheets) {
     if (input.props.checked != null) input._restoreChecked = true;
     emitProps(input);
     flush();
+  }
+  function toggle(input) {
+    if (!flipCheckable(input)) return;
+    postToggle(input);
   }
 
   // A key's default action once its listeners let it: Escape closes the topmost modal

@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/home/ubuntu/repos/gpuijs/js/src";
+  var __dirname = "/home/meme/Documentos/GitHub/gpuijs/js/src";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -20361,6 +20361,7 @@ EVENTS2.onKeyUp = EVENTS2.onKeyUpCapture = "keyup";
 HANDLERS.keyup = ["onKeyUp"];
 var EVENT_ENTRIES = Object.entries(EVENTS2);
 HANDLERS.submit = ["onSubmit", "onsubmit"];
+HANDLERS.reset = ["onReset", "onreset"];
 HANDLERS.invalid = ["onInvalid"];
 HANDLERS.input = ["onInput"];
 var DRAG_HANDLER_PROPS = {
@@ -20545,9 +20546,21 @@ function assetPath(src) {
     const file = cached(src);
     return existsSync2(file) ? file : src;
   }
+  if (!process.env.GPUIJS_PUBLIC)
+    return src;
   const url = new URL(src, globalThis.location?.href ?? "http://localhost/");
-  const pub = process.env.GPUIJS_PUBLIC && path4.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
-  return pub && url.protocol.startsWith("http") && existsSync2(pub) ? pub : src;
+  const pathname = decodeURIComponent(url.pathname);
+  if ((url.protocol === "file:" || src.startsWith("/")) && existsSync2(pathname))
+    return src;
+  if (!url.protocol.startsWith("http") && url.protocol !== "file:")
+    return src;
+  const parts = pathname.split("/").filter(Boolean);
+  for (let i = 0;i < parts.length; i++) {
+    const pub = path4.join(process.env.GPUIJS_PUBLIC, ...parts.slice(i));
+    if (existsSync2(pub))
+      return pub;
+  }
+  return src;
 }
 var isCapture = (options) => options === true || options?.capture === true;
 var asNode = (at, n) => typeof n === "object" && n ? n : at.dom.createText(String(n));
@@ -22026,6 +22039,10 @@ function createRenderer(send, sheets) {
         return;
       dispatchSubmit(inst);
     };
+    inst.reset = () => {
+      if (!dispatchReset(inst).defaultPrevented)
+        resetFormControls(inst);
+    };
   };
   const validateForm = (form) => {
     let first = null;
@@ -22502,7 +22519,7 @@ function createRenderer(send, sheets) {
       if (globalThis.__gpuiDocumentEvents?.has(domType) && hostType && !out.events.includes(hostType))
         out.events.push(hostType);
     }
-    if (inst.tag === "button" && String(props.type ?? "submit").trim().toLowerCase() === "submit" && !out.events.includes("click"))
+    if (inst.tag === "button" && ["submit", "reset"].includes(String(props.type ?? "submit").trim().toLowerCase()) && !out.events.includes("click"))
       out.events.push("click");
     if ((checkable(inst) || inst.tag === "label") && !out.events.includes("click"))
       out.events.push("click");
@@ -22728,6 +22745,10 @@ function createRenderer(send, sheets) {
         newProps = { ...newProps, ...kept };
       }
       inst.props = canonicalProps(newProps);
+      if (inst._restoreChecked && inst.props.checked != null) {
+        delete inst._checked;
+        delete inst._restoreChecked;
+      }
       if (!INPUTS.has(type) && sameProps(oldProps, newProps))
         return syncStyle(inst);
       emitProps(inst);
@@ -23172,12 +23193,14 @@ function createRenderer(send, sheets) {
         for (const type of msg.events) {
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick()))
             continue;
+          const preToggle = type === "click" ? preFlip(clickTarget) : null;
           const event = domEvent(type, type === "click" ? clickTarget : from, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
             submitFrom(clickTarget, { type: "click" });
-            activate(clickTarget);
-          }
+            activate(clickTarget, preToggle?.input ?? null);
+          } else if (preToggle)
+            preToggle.undo();
         }
         if (msg.events.includes("mousedown") && !seen.some((e) => e.defaultPrevented))
           dnd.begin(from, msg);
@@ -23222,6 +23245,7 @@ function createRenderer(send, sheets) {
       const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
       for (const e of dom)
         captureOutside(e);
+      const preToggle = msg.type === "click" ? preFlip(target) : null;
       const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
       for (const e of dom)
         bubbleDomEvent(e, target);
@@ -23242,7 +23266,9 @@ function createRenderer(send, sheets) {
         keyDefault(msg, preventedHere, "input");
       }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
-        activate(target);
+        activate(target, preToggle?.input ?? null);
+      else if (preToggle)
+        preToggle.undo();
       if (msg.type === "mousedown" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
         dnd.begin(target, msg);
     } finally {
@@ -23398,10 +23424,13 @@ function createRenderer(send, sheets) {
     }
     return event;
   }
-  function activate(target) {
+  function activate(target, preInput = null) {
     for (let n = target;n?.tag; n = n.parent) {
-      if (checkable(n))
+      if (checkable(n)) {
+        if (n === preInput)
+          return postToggle(n);
         return toggle(n);
+      }
       if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n) {
         n.parent.open = !n.parent.open;
         return flush();
@@ -23410,8 +23439,14 @@ function createRenderer(send, sheets) {
         const id = n.props.htmlFor;
         const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
         if (control && checkable(control)) {
-          fire(control, "click");
-          toggle(control);
+          const pre = flipCheckable(control);
+          const ev = fire(control, "click");
+          if (pre) {
+            if (ev.defaultPrevented)
+              pre.undo();
+            else
+              postToggle(control);
+          }
         } else
           control?.focus();
         return;
@@ -23420,25 +23455,60 @@ function createRenderer(send, sheets) {
         return;
     }
   }
-  function toggle(input) {
+  function flipCheckable(input) {
     const radio = inputTypeOf(input) === "radio";
     if (on(input.props.disabled) || radio && input.checked)
-      return;
+      return null;
+    const peers = [];
     if (radio && input.props.name != null) {
       for (const n of instances.values())
-        if (n !== input && checkable(n) && n.props.name === input.props.name && n.checked && n.props.checked == null) {
-          n.checked = false;
+        if (n !== input && checkable(n) && n.props.name === input.props.name && n.checked && n.props.checked == null)
+          peers.push(n);
+    }
+    for (const n of peers) {
+      n.checked = false;
+      emitProps(n);
+    }
+    const before = input.checked;
+    input.checked = !before;
+    return {
+      input,
+      undo() {
+        input.checked = before;
+        for (const n of peers) {
+          n.checked = true;
           emitProps(n);
         }
+        emitProps(input);
+      }
+    };
+  }
+  function preFlip(target) {
+    for (let n = target;n?.tag; n = n.parent) {
+      if (checkable(n))
+        return flipCheckable(n);
+      if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n)
+        return null;
+      if (n.tag === "label")
+        return null;
+      if (INTERACTIVE.has(n.tag))
+        return null;
     }
-    input.checked = !input.checked;
+    return null;
+  }
+  function postToggle(input) {
     fire(input, "change");
     for (const type of ["input", "change"])
       domEvent(type, input, {}, true);
     if (input.props.checked != null)
-      delete input._checked;
+      input._restoreChecked = true;
     emitProps(input);
     flush();
+  }
+  function toggle(input) {
+    if (!flipCheckable(input))
+      return;
+    postToggle(input);
   }
   const suppressedKeys = new Map;
   function keyDefault(msg, prevented, copy = "window") {
@@ -23522,14 +23592,50 @@ function createRenderer(send, sheets) {
     delegatedSubmit(form, domSubmitted);
     return fire(form, "submit", {}, domSubmitted.defaultPrevented);
   }
+  function dispatchReset(form) {
+    const domReset = domEvent("reset", form, {}, true);
+    return fire(form, "reset", {}, domReset.defaultPrevented);
+  }
+  function resetFormControls(form) {
+    for (const c of formControls(form)) {
+      if (c.tag === "button")
+        continue;
+      if (c.tag === "select") {
+        const options = [];
+        const walk = (n) => {
+          for (const k of n.kids ?? [])
+            k.tag === "option" ? options.push(k) : walk(k);
+        };
+        walk(c);
+        const chosen = options.find((o) => o.props?.defaultSelected ?? o.props?.selected) ?? options[0];
+        c.value = chosen ? String(chosen.props?.value ?? chosen.getAttribute?.("value") ?? (chosen.kids ?? []).map((k) => k.text ?? "").join("")) : "";
+      } else if (controlType(c) === "checkbox" || controlType(c) === "radio") {
+        c.checked = Boolean(c.props?.defaultChecked ?? (c.getAttribute?.("checked") != null && c.getAttribute?.("checked") !== "false"));
+        if (c.props?.checked != null)
+          c._restoreChecked = true;
+      } else {
+        c.value = String(c.props?.defaultValue ?? c.getAttribute?.("value") ?? "");
+      }
+      emitProps(c);
+    }
+    flush();
+  }
   function submitFrom(target, msg) {
     let source = null;
     if (msg.type === "click") {
       for (let n = target;n && !source; n = n.parent)
-        if (n.tag === "button")
+        if (n.tag === "button" || n.tag === "input" && ["submit", "reset"].includes(String(n.props?.type ?? n.getAttribute?.("type") ?? "").trim().toLowerCase()))
           source = n;
       const buttonType = String(source?.props?.type ?? source?.getAttribute?.("type") ?? "submit").trim().toLowerCase();
-      if (source && (buttonType !== "submit" || on(source.props?.disabled) || source.hasAttribute?.("disabled")))
+      if (source && (on(source.props?.disabled) || source.hasAttribute?.("disabled")))
+        return;
+      if (source && buttonType === "reset") {
+        const form = ownerForm(source);
+        if (form && !dispatchReset(form).defaultPrevented)
+          resetFormControls(form);
+        return;
+      }
+      if (source && buttonType !== "submit")
         return;
     } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
       source = target;
@@ -29015,10 +29121,15 @@ for (const type of "input change click keydown keyup focus blur submit selection
     if (!raw || !process.env.GPUIJS_PUBLIC)
       return null;
     const url = new URL(resolve(raw), g.location.href);
-    if (url.origin !== g.location.origin)
+    if (url.origin !== g.location.origin && url.protocol !== "file:")
       return null;
-    const file = path6.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
-    return existsSync4(file) && statSync2(file).isFile() ? file : null;
+    const parts = decodeURIComponent(url.pathname).split("/").filter(Boolean);
+    for (let i = 0;i < parts.length; i++) {
+      const file = path6.join(process.env.GPUIJS_PUBLIC, ...parts.slice(i));
+      if (existsSync4(file) && statSync2(file).isFile())
+        return file;
+    }
+    return null;
   };
   if (nativeFetch) {
     g.fetch = (input, init) => {

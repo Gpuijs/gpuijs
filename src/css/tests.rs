@@ -625,6 +625,25 @@ fn sibling_hover_makes_a_group() {
 }
 
 #[test]
+fn undefined_var_unsets_instead_of_falling_through() {
+    // `background: var(--undefined)` is invalid at computed-value time: it behaves as
+    // `unset` and cancels the earlier background instead of letting it through
+    // (Desktop's diff context rows rely on this: `--diff-background-color` is undefined,
+    // so context rows are transparent, not painted like deleted rows).
+    let c = styles(
+        ".a .b { background: var(--undefined-var) } .b { background-color: red }",
+        "a",
+        "b",
+        None,
+        WIDE,
+    )
+    .remove(&3)
+    .map(std::rc::Rc::unwrap_or_clone)
+    .unwrap();
+    assert!(c.base.background.is_none(), "undefined var unsets the background");
+}
+
+#[test]
 fn hover_scale_becomes_a_state_style() {
     let c = inner(".t:hover { scale: 1.05 }", "t");
     assert_eq!(c.base.scale, None);

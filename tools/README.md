@@ -137,3 +137,40 @@ group-is, JS `mouseenter`, DOM menu items, native `<select>` popup):
 - One intermittent first-hover miss in the bench probe's first case
   (passes on repeat) — likely a bench first-paint artifact; not
   reproduced consistently, not confirmed as a product bug.
+
+## Diff colors and changes-list checkboxes (desktop app, bench-driven)
+
+Reproduced in the real desktop app (bench instance on a copied profile,
+pointer clicks + pixel sampling + bench `checked` state):
+
+- **Diff context lines painted with the delete background.** Root
+  cause: `background: var(--diff-background-color)` in
+  `_side-by-side-diff.scss` references a custom property that is never
+  defined anywhere. Browsers treat that as invalid at computed-value
+  time → `unset` (transparent). gpuijs dropped the declaration from
+  the cascade entirely, so the lower-priority deleted-row background
+  won (sampled `#450c0f` on context rows). Fixed in
+  `src/css/cascade.rs`: unresolvable `var()` and post-substitution
+  parse failures now cancel earlier declarations of the property.
+  Covered by `undefined_var_unsets_instead_of_falling_through`;
+  verified live (context rows now sample the pane background
+  `#24292e`, added rows `#113a1b`). Added-row and token colors were
+  otherwise correct; gutter geometry measured sane (line-number cell
+  91px total = 35px number formula + 20px check gutter + hunk handle,
+  row height 20px).
+- **Changes-list checkboxes did not toggle.** Clicks reached the row
+  (diff switches) and gpuijs flipped the DOM `checked` and fired
+  `change`, but handlers read the pre-toggle value. Root cause:
+  activation order. Browsers flip `checked` before dispatching the
+  click (legacy pre-activation), and ReactDOM dispatches its synthetic
+  `change` during the click, reading the flipped value. gpuijs flipped
+  after the click dispatch, so ReactDOM's synthetic `change` (and any
+  handler reading `currentTarget.checked` during the click) saw the
+  old value. Fixed in `js/src/renderer.js`: clicks now pre-flip the
+  checkable under the target (`flipCheckable`/`preFlip`) before
+  dispatch in both the element and document paths, revert when the
+  click is canceled, and dispatch `input`/`change` afterwards
+  (`postToggle`). Verified live in the desktop app: per-file toggles,
+  Include All on/off, and commit-button counts all track correctly
+  (one bench-timing flake observed on rapid successive clicks).
+  `js/embedded-runtime.js` regenerated with `bun run build:embedded`.
