@@ -34,6 +34,11 @@ export type CommitOp =
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | JsonObject;
 export type JsonObject = { readonly [key: string]: JsonValue | undefined };
 
+export type RangePart =
+  | { kind: "element"; id: NodeId }
+  | { kind: "text"; id: NodeId; start: number; end: number };
+export type RangeRect = readonly [x: number, y: number, width: number, height: number];
+
 export interface WindowOptions {
   width?: number | null;
   height?: number | null;
@@ -74,7 +79,8 @@ export type AppFrame = { window?: number } & (
   | { t: "css"; text: string }
   | { t: "styles"; sheets: readonly string[] }
   | { t: "sync"; point?: readonly [number, number]; stack?: true }
-  | { t: "inspect"; request: { kind: "style"; id: NodeId; custom?: string; offset?: true } | { kind: "media"; query: string } }
+  | { t: "inspect"; request: { kind: "style"; id: NodeId; custom?: string; offset?: true }
+      | { kind: "media"; query: string } | { kind: "range"; parts: readonly RangePart[] } }
   | { t: "supports"; query: string; value?: string }
   | { t: "settled" | "frame" }
   | { t: "wheel"; seq: number; prevented?: boolean }

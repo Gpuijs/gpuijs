@@ -2,7 +2,7 @@ use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
-    TextRun, TextStyle, TooltipId, WhiteSpace, Window, WordBreak, WrappedLine, WrappedLineLayout,
+    TextAlign, TextRun, TextStyle, TooltipId, WhiteSpace, Window, WordBreak, WrappedLine, WrappedLineLayout,
     register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
 use anyhow::Context as _;
@@ -315,6 +315,7 @@ struct TextLayoutInner {
     len: usize,
     lines: SmallVec<[WrappedLine; 1]>,
     line_height: Pixels,
+    align: TextAlign,
     wrap_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
@@ -470,6 +471,7 @@ impl TextLayout {
                         lines: Default::default(),
                         len: 0,
                         line_height,
+                        align: text_style.text_align,
                         wrap_width,
                         size: Some(Size::default()),
                         bounds: None,
@@ -503,6 +505,7 @@ impl TextLayout {
                     lines,
                     len,
                     line_height,
+                    align: text_style.text_align,
                     wrap_width,
                     size: Some(size),
                     bounds: None,
@@ -697,6 +700,40 @@ impl TextLayout {
         }
 
         None
+    }
+
+    /// Viewport rectangles of the shaped UTF-8 range, split at line breaks and wraps.
+    /// A collapsed range returns a zero-width caret rectangle.
+    pub fn rects_for_range(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        let state = self.0.borrow();
+        let Some(state) = state.as_ref() else { return Vec::new() };
+        let Some(bounds) = state.bounds else { return Vec::new() };
+        let visible = range.start.min(state.len)..range.end.min(state.len);
+        if visible.is_empty() && !range.is_empty() {
+            return Vec::new();
+        }
+        let range = visible;
+        let mut origin = bounds.origin;
+        let mut start = 0;
+        let mut rects = Vec::new();
+        for line in &state.lines {
+            let end = start + line.len();
+            if range.end < start {
+                break;
+            }
+            let from = range.start.max(start);
+            let to = range.end.min(end);
+            if from < to || (from == to && (range.is_empty() || (from == end && range.end > end))) {
+                line.range_rects(from - start..to - start, origin, bounds.size.width,
+                    state.line_height, state.align, &mut rects);
+            }
+            if range.end <= end {
+                break;
+            }
+            origin.y += line.size(state.line_height).height;
+            start = end + 1;
+        }
+        rects
     }
 
     /// Retrieve the layout for the line containing the given byte index.

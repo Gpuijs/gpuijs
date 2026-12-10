@@ -111,6 +111,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     treeLayoutPending: commits.treeLayoutPending,
     inspectStyle: (id, custom) => commits.inspect({ kind: "style", id, custom }),
     inspectOffset: commits.inspectOffset,
+    inspectRange: commits.inspectRange,
     paint: commits.paint,
     // `play()`, `pause()`, `currentTime = s`... after the commits that made the element.
     media(n, op, value = 0) {

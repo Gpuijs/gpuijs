@@ -1,4 +1,4 @@
-import type { AppFrame, CommitOp, LayoutAnswer } from "../protocol/messages.ts";
+import type { AppFrame, CommitOp, LayoutAnswer, RangePart, RangeRect } from "../protocol/messages.ts";
 import { sameWire } from "./props.ts";
 import { waitForHost } from "../protocol/transport.ts";
 import { type HostElement } from "./host-node.ts";
@@ -28,6 +28,7 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
   const painted = new Set<HostElement>();
   let flushQueued = false;
   const offsets = new Map<number, OffsetBox>();
+  const ranges = new Map<string, readonly RangeRect[]>();
 
   // Library-built nodes are edited outside React commits. Send at the end of the task or
   // before a synchronous layout read.
@@ -106,7 +107,7 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
   }
   function inspect<T>(request: Extract<AppFrame, { t: "inspect" }>["request"]): T | null {
     if (hostClosed || !process.env.GPUIJS_SYNC) return null;
-    if (request.kind === "style") flushForRead();
+    if (request.kind !== "media") flushForRead();
     send({ t: "inspect", request });
     const answer = waitForHost<{ value: T | null; rects?: LayoutAnswer["rects"] }>();
     if (answer.rects) acceptRects(Object.entries(answer.rects));
@@ -124,6 +125,20 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
     offsets.set(id, box);
     return box;
   }
+  function inspectRange(parts: readonly RangePart[]): readonly RangeRect[] | null {
+    if (offscreen) return [];
+    if (process.env.GPUIJS_RANGE_RECTS !== "1") return null;
+    if (ops.length || restyled.size || sheetsPending()) ranges.clear();
+    const key = JSON.stringify(parts);
+    const previous = ranges.get(key);
+    if (previous) return previous;
+    const rects = inspect<readonly RangeRect[]>({ kind: "range", parts });
+    if (rects) {
+      if (!ranges.size) queueMicrotask(() => ranges.clear());
+      ranges.set(key, rects);
+    }
+    return rects;
+  }
   function sendPixels() {
     flush();
     for (const n of painted) {
@@ -136,6 +151,7 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
   function flush() {
     if (ops.length) {
       offsets.clear();
+      ranges.clear();
       send({ t: "commit", ops });
       ops = [];
     }
@@ -152,6 +168,7 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
     syncLayout,
     inspect,
     inspectOffset,
+    inspectRange,
     flushStyleWrites,
     queueStyleWrite,
     treeLayoutPending: () => ops.some((op) => "append" in op || "insert" in op || "remove" in op || "detach" in op || "settext" in op),

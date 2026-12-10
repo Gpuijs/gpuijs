@@ -6,9 +6,10 @@
 // after `beforeinput`, which editors usually cancel to edit their own model instead.
 
 import { clipboard } from "../native/native.ts";
-import type { AppFrame } from "../protocol/messages.ts";
+import type { AppFrame, RangePart, RangeRect } from "../protocol/messages.ts";
 import { DataTransfer } from "./data-transfer.ts";
 import { hasMutationObservers, recordMutation } from "./mutation-observer.ts";
+import { domRect } from "./resize-observer.ts";
 
 export { MutationObserver } from "./mutation-observer.ts";
 
@@ -28,6 +29,7 @@ export interface EditingNode {
   setAttribute(name: string, value: string): void;
   getBoundingClientRect?(): DOMRect;
   readonly ownerDocument?: Document;
+  readonly isConnected?: boolean;
   readonly dom?: EditingNodeOperations;
 }
 
@@ -45,6 +47,7 @@ interface EditingNodeOperations {
   createText(text: string): TextEditingNode;
   createElement(tag: string, svg?: boolean): EditingNode;
   createFragment(): EditingNode;
+  inspectRange?(parts: readonly RangePart[]): readonly RangeRect[] | null;
 }
 
 interface EditingPrimitives extends EditingNodeOperations {
@@ -80,6 +83,11 @@ interface InputFields {
 
 // The renderer's node primitives and events (see `createEditing`).
 let dom: EditingPrimitives;
+let currentRangeRoot: (() => NodeRef) | undefined;
+
+export function setRangeRoot(resolve: () => NodeRef) {
+  currentRangeRoot = resolve;
+}
 
 const isText = (n: NodeRef | undefined): n is TextEditingNode => n != null && typeof n.text === "string" && n.tag === undefined && n.nodeType !== 8;
 const kidsOf = (n?: NodeRef) => n?.kids ?? [];
@@ -141,6 +149,33 @@ function* textPieces(r: Range): Generator<TextPiece> {
   }
 }
 
+function rangeParts(range: Range): RangePart[] {
+  const { startContainer: start, startOffset, endContainer: end, endOffset } = range;
+  if (start === end && isText(start)) {
+    return start.hid == null ? [] : [{ kind: "text", id: start.hid, start: startOffset >>> 0, end: endOffset >>> 0 }];
+  }
+  if (range.collapsed) return [];
+  const parts: RangePart[] = [];
+  const walk = (parent: NodeRef, included: boolean) => {
+    for (const [index, child] of kidsOf(parent).entries()) {
+      if (!included && comparePoints(parent, index, end, endOffset) >= 0) break;
+      if (!included && comparePoints(parent, index + 1, start, startOffset) <= 0) continue;
+      const full = included || (comparePoints(parent, index, start, startOffset) >= 0
+        && comparePoints(parent, index + 1, end, endOffset) <= 0);
+      if (isText(child)) {
+        const from = child === start ? startOffset : 0;
+        const to = child === end ? endOffset : child.text.length;
+        if (child.hid != null && from < to) parts.push({ kind: "text", id: child.hid, start: from >>> 0, end: to >>> 0 });
+      } else {
+        if (full && !included && child.tag && child.hid != null) parts.push({ kind: "element", id: child.hid });
+        walk(child, full);
+      }
+    }
+  };
+  walk(range.commonAncestorContainer, false);
+  return parts;
+}
+
 // Node edits through the renderer, so React-made nodes take them too and the host hears of them.
 const setData = (n: EditingNode, text: string) => operationsFor(n).setText(n, text);
 const insertAt = (parent: NodeRef, offset: number, child: EditingNode) => {
@@ -172,7 +207,7 @@ export class Range {
   static START_TO_END = 1;
   static END_TO_END = 2;
   static END_TO_START = 3;
-  constructor(root: NodeRef = dom?.root() ?? null) {
+  constructor(root: NodeRef = currentRangeRoot?.() ?? dom?.root() ?? null) {
     this.startContainer = this.endContainer = root;
     this.startOffset = this.endOffset = 0;
   }
@@ -183,6 +218,7 @@ export class Range {
     return commonAncestor(this.startContainer, this.endContainer);
   }
   setStart(node: NodeRef, offset: number) {
+    offset >>>= 0;
     if (offset > nodeLength(node)) throw domError("offset is past the node's length", "IndexSizeError");
     this.startContainer = node;
     this.startOffset = offset;
@@ -193,6 +229,7 @@ export class Range {
     selection.touched(this);
   }
   setEnd(node: NodeRef, offset: number) {
+    offset >>>= 0;
     if (offset > nodeLength(node)) throw domError("offset is past the node's length", "IndexSizeError");
     this.endContainer = node;
     this.endOffset = offset;
@@ -368,13 +405,37 @@ export class Range {
     this.insertNode(n);
     this.selectNode(n);
   }
-  // shortcut: the box of the element holding the start, not the text's own lines; ask the host for line boxes when a toolbar must sit on the selected words.
   getBoundingClientRect() {
-    const el = isText(this.startContainer) ? this.startContainer.parent : this.startContainer;
-    return el?.getBoundingClientRect?.() ?? new DOMRect();
+    const rects = this.getClientRects();
+    if (!rects.length) return domRect();
+    const visible = rects.filter((rect) => rect.width || rect.height);
+    if (!visible.length) return rects[0];
+    let { left, top, right, bottom } = visible[0];
+    for (const rect of visible) {
+      left = Math.min(left, rect.left);
+      top = Math.min(top, rect.top);
+      right = Math.max(right, rect.right);
+      bottom = Math.max(bottom, rect.bottom);
+    }
+    return domRect({ x: left, y: top, width: right - left, height: bottom - top });
   }
   getClientRects() {
-    return [this.getBoundingClientRect()];
+    const rects: DOMRect[] = [];
+    const start = this.startContainer;
+    if (start && start.isConnected !== false && this.endContainer?.isConnected !== false) {
+      const parts = rangeParts(this);
+      if (parts.length) {
+        const native = start.dom?.inspectRange?.(parts);
+        if (native) {
+          for (const [x, y, width, height] of native) rects.push(domRect({ x, y, width, height }));
+        } else {
+          const element = isText(start) ? start.parent : start;
+          const box = element?.getBoundingClientRect?.();
+          if (box) rects.push(box);
+        }
+      }
+    }
+    return Object.assign(rects, { item: (index: number) => rects[index >>> 0] ?? null });
   }
   createContextualFragment(markup: string) {
     const t = (this.startContainer?.ownerDocument ?? globalThis.document).createElement("template");

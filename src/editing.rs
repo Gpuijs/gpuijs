@@ -28,12 +28,14 @@ pub struct Selection {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Segment {
     pub node: u64,
+    /// UTF-16 offset of the first entry in `bytes` (zero for a whole text node).
+    pub start: usize,
     pub bytes: Vec<usize>,
 }
 
 impl Segment {
-    fn byte(&self, offset: usize) -> usize {
-        self.bytes[offset.min(self.bytes.len() - 1)]
+    pub fn byte(&self, offset: usize) -> usize {
+        self.bytes[offset.saturating_sub(self.start).min(self.bytes.len() - 1)]
     }
 }
 
@@ -99,7 +101,7 @@ pub fn point_at(segments: &[Segment], byte: usize) -> Option<(u64, usize)> {
         .find(|s| s.bytes.last().is_some_and(|&end| byte <= end))
         .or_else(|| segments.last())?;
     let offset = s.bytes.iter().position(|&b| b >= byte).unwrap_or(s.bytes.len() - 1);
-    Some((s.node, offset))
+    Some((s.node, s.start + offset))
 }
 
 /// What one paragraph shows of the selection.
@@ -257,7 +259,7 @@ mod tests {
     use super::*;
 
     fn seg(node: u64, bytes: &[usize]) -> Segment {
-        Segment { node, bytes: bytes.to_vec() }
+        Segment { node, start: 0, bytes: bytes.to_vec() }
     }
 
     #[test]

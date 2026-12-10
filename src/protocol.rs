@@ -17,6 +17,22 @@ pub enum Inspection {
         #[serde(default)]
         offset: bool,
     },
+    Range { parts: Vec<RangePart> },
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RangePart {
+    Element { id: u64 },
+    Text { id: u64, start: usize, end: usize },
+}
+
+impl RangePart {
+    pub fn id(&self) -> u64 {
+        match *self {
+            Self::Element { id } | Self::Text { id, .. } => id,
+        }
+    }
 }
 
 #[derive(Deserialize, Debug)]

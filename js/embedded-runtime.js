@@ -17173,8 +17173,91 @@ class MutationObserver {
   }
 }
 
+// src/dom/resize-observer.ts
+function isResizeTarget(element) {
+  return typeof element?.hid === "number" && element.hid >= 0;
+}
+function domRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
+  if (typeof globalThis.DOMRect === "function")
+    return new globalThis.DOMRect(x, y, width, height);
+  return { x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON: () => ({ x, y, width, height }) };
+}
+function makeResizeObserver({ emitProps, flush, isLive }) {
+  return class ResizeObserver {
+    #callback;
+    #targets = new Map;
+    constructor(callback) {
+      this.#callback = callback;
+    }
+    observe(target, { box = "content-box" } = {}) {
+      if (!isResizeTarget(target) || this.#targets.get(target)?.box === box)
+        return;
+      this.#targets.set(target, { box });
+      (target.observers ??= new Set).add(this);
+      emitProps(target);
+      flush();
+      if (target.rect)
+        queueMicrotask(() => this.#targets.has(target) && this.notify(target));
+    }
+    unobserve(target) {
+      if (!isResizeTarget(target) || !this.#targets.delete(target))
+        return;
+      target.observers?.delete(this);
+      if (isLive(target.hid)) {
+        emitProps(target);
+        flush();
+      }
+    }
+    disconnect() {
+      for (const t of this.#targets.keys())
+        this.unobserve(t);
+    }
+    notify(target) {
+      const observation = this.#targets.get(target);
+      if (!observation || !target.rect)
+        return;
+      const {
+        width = 0,
+        height = 0,
+        padding = [],
+        border = [],
+        layoutPadding = padding,
+        layoutBorder = border,
+        scale = globalThis.devicePixelRatio ?? 1,
+        deviceContentWidth,
+        deviceContentHeight
+      } = target.rect;
+      const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = padding;
+      const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = border;
+      const contentWidth = Math.max(0, width - padLeft - padRight - borderLeft - borderRight);
+      const contentHeight = Math.max(0, height - padTop - padBottom - borderTop - borderBottom);
+      const [layoutPadTop = 0, layoutPadRight = 0, layoutPadBottom = 0, layoutPadLeft = 0] = layoutPadding;
+      const [layoutBorderTop = 0, layoutBorderRight = 0, layoutBorderBottom = 0, layoutBorderLeft = 0] = layoutBorder;
+      const layoutWidth = Math.max(0, width - layoutPadLeft - layoutPadRight - layoutBorderLeft - layoutBorderRight);
+      const layoutHeight = Math.max(0, height - layoutPadTop - layoutPadBottom - layoutBorderTop - layoutBorderBottom);
+      const deviceWidth = deviceContentWidth ?? Math.round(layoutWidth * scale);
+      const deviceHeight = deviceContentHeight ?? Math.round(layoutHeight * scale);
+      const size = observation.box === "border-box" ? { inlineSize: width, blockSize: height } : observation.box === "device-pixel-content-box" ? { inlineSize: deviceWidth, blockSize: deviceHeight } : { inlineSize: contentWidth, blockSize: contentHeight };
+      if (observation.last?.inlineSize === size.inlineSize && observation.last.blockSize === size.blockSize)
+        return;
+      observation.last = size;
+      this.#callback([{
+        target,
+        contentRect: domRect({ x: padLeft, y: padTop, width: contentWidth, height: contentHeight }),
+        borderBoxSize: [{ inlineSize: width, blockSize: height }],
+        contentBoxSize: [{ inlineSize: contentWidth, blockSize: contentHeight }],
+        devicePixelContentBoxSize: [{ inlineSize: deviceWidth, blockSize: deviceHeight }]
+      }], this);
+    }
+  };
+}
+
 // src/dom/editing.ts
 var dom;
+var currentRangeRoot;
+function setRangeRoot(resolve) {
+  currentRangeRoot = resolve;
+}
 var isText = (n) => n != null && typeof n.text === "string" && n.tag === undefined && n.nodeType !== 8;
 var kidsOf = (n) => n?.kids ?? [];
 var nodeLength = (n) => isText(n) ? n.text.length : kidsOf(n).length;
@@ -17250,6 +17333,36 @@ function* textPieces(r) {
     yield [n, n === sc ? so : 0, n === ec ? eo : n.text.length];
   }
 }
+function rangeParts(range) {
+  const { startContainer: start, startOffset, endContainer: end, endOffset } = range;
+  if (start === end && isText(start)) {
+    return start.hid == null ? [] : [{ kind: "text", id: start.hid, start: startOffset >>> 0, end: endOffset >>> 0 }];
+  }
+  if (range.collapsed)
+    return [];
+  const parts = [];
+  const walk = (parent, included) => {
+    for (const [index, child] of kidsOf(parent).entries()) {
+      if (!included && comparePoints(parent, index, end, endOffset) >= 0)
+        break;
+      if (!included && comparePoints(parent, index + 1, start, startOffset) <= 0)
+        continue;
+      const full = included || comparePoints(parent, index, start, startOffset) >= 0 && comparePoints(parent, index + 1, end, endOffset) <= 0;
+      if (isText(child)) {
+        const from = child === start ? startOffset : 0;
+        const to = child === end ? endOffset : child.text.length;
+        if (child.hid != null && from < to)
+          parts.push({ kind: "text", id: child.hid, start: from >>> 0, end: to >>> 0 });
+      } else {
+        if (full && !included && child.tag && child.hid != null)
+          parts.push({ kind: "element", id: child.hid });
+        walk(child, full);
+      }
+    }
+  };
+  walk(range.commonAncestorContainer, false);
+  return parts;
+}
 var setData = (n, text) => operationsFor(n).setText(n, text);
 var insertAt = (parent, offset, child) => {
   if (parent)
@@ -17280,7 +17393,7 @@ class Range {
   static START_TO_END = 1;
   static END_TO_END = 2;
   static END_TO_START = 3;
-  constructor(root = dom?.root() ?? null) {
+  constructor(root = currentRangeRoot?.() ?? dom?.root() ?? null) {
     this.startContainer = this.endContainer = root;
     this.startOffset = this.endOffset = 0;
   }
@@ -17291,6 +17404,7 @@ class Range {
     return commonAncestor(this.startContainer, this.endContainer);
   }
   setStart(node, offset) {
+    offset >>>= 0;
     if (offset > nodeLength(node))
       throw domError("offset is past the node's length", "IndexSizeError");
     this.startContainer = node;
@@ -17302,6 +17416,7 @@ class Range {
     selection.touched(this);
   }
   setEnd(node, offset) {
+    offset >>>= 0;
     if (offset > nodeLength(node))
       throw domError("offset is past the node's length", "IndexSizeError");
     this.endContainer = node;
@@ -17505,11 +17620,40 @@ class Range {
     this.selectNode(n);
   }
   getBoundingClientRect() {
-    const el = isText(this.startContainer) ? this.startContainer.parent : this.startContainer;
-    return el?.getBoundingClientRect?.() ?? new DOMRect;
+    const rects = this.getClientRects();
+    if (!rects.length)
+      return domRect();
+    const visible = rects.filter((rect) => rect.width || rect.height);
+    if (!visible.length)
+      return rects[0];
+    let { left, top, right, bottom } = visible[0];
+    for (const rect of visible) {
+      left = Math.min(left, rect.left);
+      top = Math.min(top, rect.top);
+      right = Math.max(right, rect.right);
+      bottom = Math.max(bottom, rect.bottom);
+    }
+    return domRect({ x: left, y: top, width: right - left, height: bottom - top });
   }
   getClientRects() {
-    return [this.getBoundingClientRect()];
+    const rects = [];
+    const start = this.startContainer;
+    if (start && start.isConnected !== false && this.endContainer?.isConnected !== false) {
+      const parts = rangeParts(this);
+      if (parts.length) {
+        const native = start.dom?.inspectRange?.(parts);
+        if (native) {
+          for (const [x, y, width, height] of native)
+            rects.push(domRect({ x, y, width, height }));
+        } else {
+          const element = isText(start) ? start.parent : start;
+          const box = element?.getBoundingClientRect?.();
+          if (box)
+            rects.push(box);
+        }
+      }
+    }
+    return Object.assign(rects, { item: (index) => rects[index >>> 0] ?? null });
   }
   createContextualFragment(markup) {
     const t = (this.startContainer?.ownerDocument ?? globalThis.document).createElement("template");
@@ -17527,18 +17671,6 @@ class StaticRange {
     return this.startContainer === this.endContainer && this.startOffset === this.endOffset;
   }
 }
-
-class DOMRect {
-  x = 0;
-  y = 0;
-  width = 0;
-  height = 0;
-  top = 0;
-  left = 0;
-  right = 0;
-  bottom = 0;
-}
-
 class Selection {
   #range = null;
   #backward = false;
@@ -20655,85 +20787,6 @@ function forgetLayoutRect(node) {
   delete node.scrolled;
 }
 
-// src/dom/resize-observer.ts
-function isResizeTarget(element) {
-  return typeof element?.hid === "number" && element.hid >= 0;
-}
-function domRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
-  if (typeof globalThis.DOMRect === "function")
-    return new globalThis.DOMRect(x, y, width, height);
-  return { x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON: () => ({ x, y, width, height }) };
-}
-function makeResizeObserver({ emitProps, flush, isLive }) {
-  return class ResizeObserver {
-    #callback;
-    #targets = new Map;
-    constructor(callback) {
-      this.#callback = callback;
-    }
-    observe(target, { box = "content-box" } = {}) {
-      if (!isResizeTarget(target) || this.#targets.get(target)?.box === box)
-        return;
-      this.#targets.set(target, { box });
-      (target.observers ??= new Set).add(this);
-      emitProps(target);
-      flush();
-      if (target.rect)
-        queueMicrotask(() => this.#targets.has(target) && this.notify(target));
-    }
-    unobserve(target) {
-      if (!isResizeTarget(target) || !this.#targets.delete(target))
-        return;
-      target.observers?.delete(this);
-      if (isLive(target.hid)) {
-        emitProps(target);
-        flush();
-      }
-    }
-    disconnect() {
-      for (const t of this.#targets.keys())
-        this.unobserve(t);
-    }
-    notify(target) {
-      const observation = this.#targets.get(target);
-      if (!observation || !target.rect)
-        return;
-      const {
-        width = 0,
-        height = 0,
-        padding = [],
-        border = [],
-        layoutPadding = padding,
-        layoutBorder = border,
-        scale = globalThis.devicePixelRatio ?? 1,
-        deviceContentWidth,
-        deviceContentHeight
-      } = target.rect;
-      const [padTop = 0, padRight = 0, padBottom = 0, padLeft = 0] = padding;
-      const [borderTop = 0, borderRight = 0, borderBottom = 0, borderLeft = 0] = border;
-      const contentWidth = Math.max(0, width - padLeft - padRight - borderLeft - borderRight);
-      const contentHeight = Math.max(0, height - padTop - padBottom - borderTop - borderBottom);
-      const [layoutPadTop = 0, layoutPadRight = 0, layoutPadBottom = 0, layoutPadLeft = 0] = layoutPadding;
-      const [layoutBorderTop = 0, layoutBorderRight = 0, layoutBorderBottom = 0, layoutBorderLeft = 0] = layoutBorder;
-      const layoutWidth = Math.max(0, width - layoutPadLeft - layoutPadRight - layoutBorderLeft - layoutBorderRight);
-      const layoutHeight = Math.max(0, height - layoutPadTop - layoutPadBottom - layoutBorderTop - layoutBorderBottom);
-      const deviceWidth = deviceContentWidth ?? Math.round(layoutWidth * scale);
-      const deviceHeight = deviceContentHeight ?? Math.round(layoutHeight * scale);
-      const size = observation.box === "border-box" ? { inlineSize: width, blockSize: height } : observation.box === "device-pixel-content-box" ? { inlineSize: deviceWidth, blockSize: deviceHeight } : { inlineSize: contentWidth, blockSize: contentHeight };
-      if (observation.last?.inlineSize === size.inlineSize && observation.last.blockSize === size.blockSize)
-        return;
-      observation.last = size;
-      this.#callback([{
-        target,
-        contentRect: domRect({ x: padLeft, y: padTop, width: contentWidth, height: contentHeight }),
-        borderBoxSize: [{ inlineSize: width, blockSize: height }],
-        contentBoxSize: [{ inlineSize: contentWidth, blockSize: contentHeight }],
-        devicePixelContentBoxSize: [{ inlineSize: deviceWidth, blockSize: deviceHeight }]
-      }], this);
-    }
-  };
-}
-
 // src/dom/wire-props.ts
 var HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
 var noop = () => {};
@@ -23046,6 +23099,7 @@ function createRendererCommits({ offscreen, send, instances, wire, syncEditing, 
   const painted = new Set;
   let flushQueued = false;
   const offsets = new Map;
+  const ranges = new Map;
   function later() {
     if (offscreen || flushQueued)
       return;
@@ -23123,7 +23177,7 @@ ${stack}`);
   function inspect(request) {
     if (hostClosed || !process.env.GPUIJS_SYNC)
       return null;
-    if (request.kind === "style")
+    if (request.kind !== "media")
       flushForRead();
     send({ t: "inspect", request });
     const answer = waitForHost();
@@ -23146,6 +23200,25 @@ ${stack}`);
     offsets.set(id, box);
     return box;
   }
+  function inspectRange(parts) {
+    if (offscreen)
+      return [];
+    if (process.env.GPUIJS_RANGE_RECTS !== "1")
+      return null;
+    if (ops.length || restyled.size || sheetsPending())
+      ranges.clear();
+    const key = JSON.stringify(parts);
+    const previous = ranges.get(key);
+    if (previous)
+      return previous;
+    const rects = inspect({ kind: "range", parts });
+    if (rects) {
+      if (!ranges.size)
+        queueMicrotask(() => ranges.clear());
+      ranges.set(key, rects);
+    }
+    return rects;
+  }
   function sendPixels() {
     flush();
     for (const n of painted) {
@@ -23160,6 +23233,7 @@ ${stack}`);
   function flush() {
     if (ops.length) {
       offsets.clear();
+      ranges.clear();
       send({ t: "commit", ops });
       ops = [];
     }
@@ -23178,6 +23252,7 @@ ${stack}`);
     syncLayout,
     inspect,
     inspectOffset,
+    inspectRange,
     flushStyleWrites,
     queueStyleWrite,
     treeLayoutPending: () => ops.some((op) => ("append" in op) || ("insert" in op) || ("remove" in op) || ("detach" in op) || ("settext" in op)),
@@ -24393,6 +24468,7 @@ function createRenderer(send, sheets, { offscreen = false } = {}) {
     treeLayoutPending: commits.treeLayoutPending,
     inspectStyle: (id, custom) => commits.inspect({ kind: "style", id, custom }),
     inspectOffset: commits.inspectOffset,
+    inspectRange: commits.inspectRange,
     paint: commits.paint,
     media(n, op, value = 0) {
       flush();
@@ -30523,6 +30599,7 @@ for (const m of ["scrollTo", "scroll", "scrollBy"])
   globals[m] = (...a) => html()[m](...a);
 globals.ResizeObserver = ResizeObserver;
 Object.assign(g, { MutationObserver, Range, Selection, StaticRange, DataTransfer });
+setRangeRoot(() => body().parent);
 g.DOMRect ??= class DOMRect {
   constructor(x = 0, y = 0, width = 0, height = 0) {
     Object.assign(this, { x, y, width, height });

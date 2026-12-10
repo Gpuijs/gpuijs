@@ -1,7 +1,7 @@
 import type { Fiber } from "react-reconciler";
 import type { Image } from "@napi-rs/canvas";
 import { bbox, rootBox, type SvgNode } from "../env/svg-geometry.ts";
-import type { InspectedStyle, WireProps, LayoutRect } from "../protocol/messages.ts";
+import type { InspectedStyle, WireProps, LayoutRect, RangePart, RangeRect } from "../protocol/messages.ts";
 import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, type EditingNode } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
@@ -52,6 +52,7 @@ export interface NodeOperations {
   stylesPending(): boolean;
   inspectStyle?(id: number, custom?: string): InspectedStyle | string | null;
   inspectOffset?(id: number): OffsetBox | undefined;
+  inspectRange?(parts: readonly RangePart[]): readonly RangeRect[] | null;
   touch(node: HostElement): void;
   setSelection(node: HostElement, start: number, end: number, backward: boolean): void;
   attributeChanged(node: HostElement, name: string, previous: unknown): void;

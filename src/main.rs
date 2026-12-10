@@ -140,6 +140,7 @@ fn main() -> Result<()> {
         .env("GPUIJS_IN", &input)
         .env("GPUIJS_SYNC", &sync)
         .env("GPUIJS_CSS_SUPPORTS", "1")
+        .env("GPUIJS_RANGE_RECTS", "1")
         .spawn()
         .with_context(|| format!("spawning {sidecar:?}"))?;
     // Reads from the start: JS writes its first messages (the stylesheet) as soon as it starts.

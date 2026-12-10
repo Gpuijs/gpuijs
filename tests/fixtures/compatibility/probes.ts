@@ -133,6 +133,135 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         root.remove();
       }
     } },
+    { name: "Layout · Range follows wrapped and right-aligned text", run() {
+      const paragraph = document.createElement("p");
+      paragraph.style.cssText = "box-sizing:border-box;width:124px;padding:8px;border:3px solid;font-size:16px;line-height:24px;text-align:right;white-space:pre-wrap";
+      paragraph.textContent = "Alpha beta gamma delta epsilon\nx";
+      document.body.append(paragraph);
+      try {
+        const text = paragraph.firstChild!;
+        const full = paragraph.getBoundingClientRect();
+        const range = document.createRange();
+        let invalidOffset = "";
+        try { range.setStart(text, -1); } catch (error) { invalidOffset = (error as Error).name; }
+        equal(invalidOffset, "IndexSizeError");
+        range.setStart(text, 2);
+        range.setEnd(text, text.textContent!.length);
+        const lines = range.getClientRects();
+        equal(lines.length >= 3, true);
+        const last = lines[lines.length - 1];
+        equal(lines.item(0) === lines[0] && lines.item(lines.length) === null, true);
+        equal(last.left > full.left + 70 && last.right <= full.right - 10, true);
+        equal(lines[0].top < last.top && lines[0].width < full.width, true);
+        const bounds = range.getBoundingClientRect();
+        const round = (value: number) => Math.round(value * 1000);
+        equal([bounds.top, bounds.bottom, bounds.right].map(round),
+          [lines[0].top, last.bottom, Math.max(...Array.from(lines, (line) => line.right))].map(round));
+        range.collapse(false);
+        const caret = range.getBoundingClientRect();
+        equal([caret.width, caret.left, caret.top].map(round), [0, last.right, last.top].map(round));
+        equal(caret.height > 0, true);
+        paragraph.style.display = "none";
+        equal(range.getClientRects().length, 0);
+      } finally {
+        paragraph.remove();
+      }
+    } },
+    { name: "Layout · Range measures mixed-size inline text and selected elements", run() {
+      const root = document.createElement("div");
+      root.innerHTML = '<p style="width:250px;font-size:15px">One <span style="font-size:25px;background:#345">Mixed text</span> after</p><div style="width:80px;height:24px"></div>';
+      document.body.append(root);
+      try {
+        const paragraph = root.querySelector("p")!;
+        const text = root.querySelector("span")!.firstChild!;
+        const range = document.createRange();
+        range.setStart(text, 1);
+        range.setEnd(text, 4);
+        const rect = range.getBoundingClientRect();
+        const outer = paragraph.getBoundingClientRect();
+        equal(rect.left > outer.left && rect.width > 0 && rect.width < 85, true);
+        const element = root.lastElementChild!;
+        range.selectNode(element);
+        const selected = range.getClientRects();
+        equal(selected.length, 1);
+        equal(selected[0].toJSON(), element.getBoundingClientRect().toJSON());
+        element.remove();
+        range.selectNodeContents(element);
+        equal(range.getClientRects().length, 0);
+      } finally {
+        root.remove();
+      }
+    } },
+    { name: "Layout · Range follows Unicode and visual text ordering", run() {
+      const node = document.createElement("p");
+      node.style.cssText = "font:20px monospace;text-transform:uppercase";
+      document.body.append(node);
+      try {
+        node.textContent = "a🦊straße";
+        const text = node.firstChild!;
+        const range = document.createRange();
+        const width = (start: number, end: number) => {
+          range.setStart(text, start);
+          range.setEnd(text, end);
+          return range.getBoundingClientRect().width;
+        };
+        equal(width(1, 2) > 0 && width(1, 2) === width(1, 3), true);
+        const letter = width(6, 7);
+        equal(Math.abs(width(7, 8) - letter * 2) < 2, true);
+        node.style.textTransform = "none";
+        node.textContent = "hello שלום world";
+        const bidi = node.firstChild!;
+        range.selectNodeContents(bidi);
+        const whole = range.getBoundingClientRect();
+        range.setStart(bidi, 7);
+        range.setEnd(bidi, 9);
+        const part = range.getBoundingClientRect();
+        equal([part.width > 0, part.width < whole.width, part.left > whole.left], [true, true, true]);
+      } finally {
+        node.remove();
+      }
+    } },
+    { name: "Layout · Range reads the latest native scroll and text edits", run() {
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "height:72px;overflow:auto";
+      scroller.innerHTML = '<div style="height:85px"></div><p style="font:18px monospace;margin:0">before</p><div style="height:140px"></div>';
+      document.body.append(scroller);
+      try {
+        const text = scroller.querySelector("p")!.firstChild as Text;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const before = range.getBoundingClientRect();
+        scroller.scrollTo({ top: 55, behavior: "instant" });
+        const scrolled = range.getBoundingClientRect();
+        equal([Math.round(before.top - scrolled.top), scrolled.width], [55, before.width]);
+        text.data = "short";
+        range.selectNodeContents(text);
+        equal(range.getBoundingClientRect().width < before.width, true);
+      } finally {
+        scroller.remove();
+      }
+    } },
+    { name: "Layout · Range locates text on a culled list row", async run(signal) {
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "height:66px;overflow:auto;line-height:22px";
+      scroller.innerHTML = "<div style='height:22px'>Diff row</div>".repeat(80);
+      document.body.append(scroller);
+      try {
+        const view = scroller.getBoundingClientRect();
+        await untilFrame(signal);
+        const text = scroller.children[70].firstChild!;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        const far = range.getBoundingClientRect();
+        equal(far.width > 0 && far.top > view.bottom, true);
+        scroller.scrollTo({ top: 70 * 22, behavior: "instant" });
+        const near = range.getBoundingClientRect();
+        equal([Math.round(far.top - near.top), near.width], [70 * 22, far.width]);
+        equal(near.top >= view.top && near.bottom <= view.bottom, true);
+      } finally {
+        scroller.remove();
+      }
+    } },
     { name: "DOM · Name lookup uses literal values and stays live", run() {
       const root = document.createElement("div");
       const first = document.createElement("input");

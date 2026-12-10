@@ -34,7 +34,7 @@ import { createStorage } from "./storage.ts";
 import { installPersistentIndexedDB } from "react-native-indexeddb-sqlite";
 import { nodeSqlite } from "react-native-indexeddb-sqlite/node";
 import * as webgl from "./webgl.ts";
-import { MutationObserver, Range, Selection, StaticRange, selection } from "../dom/editing.ts";
+import { MutationObserver, Range, Selection, StaticRange, selection, setRangeRoot, type EditingNode } from "../dom/editing.ts";
 import { DataTransfer } from "../dom/data-transfer.ts";
 
 import { createIntersectionObserver } from "./intersection-observer.ts";
@@ -97,6 +97,7 @@ for (const m of ["scrollTo", "scroll", "scrollBy"] as const) globals[m] = (...a:
 globals.ResizeObserver = ResizeObserver;
 // Real ones over host nodes, for editors that watch their DOM (editing.ts).
 Object.assign(g, { MutationObserver, Range, Selection, StaticRange, DataTransfer });
+setRangeRoot(() => body().parent as unknown as EditingNode);
 g.DOMRect ??= class DOMRect {
   declare x: number;
   declare y: number;

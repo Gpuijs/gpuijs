@@ -5,6 +5,7 @@ use crate::{
 };
 use derive_more::{Deref, DerefMut};
 use smallvec::SmallVec;
+use std::ops::Range;
 use std::sync::Arc;
 
 /// Set the text decoration for a run of text.
@@ -122,6 +123,115 @@ pub struct WrappedLine {
 }
 
 impl WrappedLine {
+    /// Adds rectangles using the same row boundaries and alignment as painting.
+    pub(crate) fn range_rects(
+        &self,
+        range: Range<usize>,
+        origin: Point<Pixels>,
+        align_width: Pixels,
+        line_height: Pixels,
+        align: TextAlign,
+        rects: &mut Vec<Bounds<Pixels>>,
+    ) {
+        let layout = &self.layout.unwrapped_layout;
+        if !layout.runs.iter().flat_map(|run| &run.glyphs).map(|g| g.index).is_sorted() {
+            self.visual_range_rects(range, origin, align_width, line_height, align, rects);
+            return;
+        }
+        let height = layout.ascent + layout.descent;
+        let mut row_start = 0;
+        let mut row_x = px(0.0);
+        for (row, boundary) in self.wrap_boundaries.iter().map(Some).chain([None]).enumerate() {
+            let glyph = boundary.map(|b| &layout.runs[b.run_ix].glyphs[b.glyph_ix]);
+            let (row_end, row_end_x) = glyph.map_or((layout.len, layout.width), |g| (g.index, g.position.x));
+            let from = range.start.max(row_start);
+            let to = range.end.min(row_end);
+            if from < to || (from == to && range.is_empty()) {
+                let x = aligned_origin_x(origin, align_width, row_x, &align, layout, boundary.as_ref());
+                let x = x + if row == 0 { self.layout.first_line_indent } else { px(0.0) };
+                let a = layout.x_for_index(from).clamp(row_x, row_end_x);
+                let b = layout.x_for_index(to).clamp(row_x, row_end_x);
+                let y = origin.y + line_height * row + (line_height - height) / 2.0;
+                rects.push(Bounds::new(point(x + a.min(b) - row_x, y), size((b - a).abs(), height)));
+            }
+            if range.end <= row_end {
+                break;
+            }
+            row_start = row_end;
+            row_x = row_end_x;
+        }
+    }
+
+    fn visual_range_rects(
+        &self,
+        range: Range<usize>,
+        origin: Point<Pixels>,
+        align_width: Pixels,
+        line_height: Pixels,
+        align: TextAlign,
+        rects: &mut Vec<Bounds<Pixels>>,
+    ) {
+        let layout = &self.layout.unwrapped_layout;
+        let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| &run.glyphs).collect();
+        let mut logical: Vec<_> = glyphs.iter().map(|g| g.index).chain([layout.len]).collect();
+        logical.sort_unstable();
+        logical.dedup();
+        let mut run_starts = Vec::with_capacity(layout.runs.len());
+        let mut count = 0;
+        for run in &layout.runs {
+            run_starts.push(count);
+            count += run.glyphs.len();
+        }
+        let height = layout.ascent + layout.descent;
+        let mut row_start = 0;
+        for (row, boundary) in self.wrap_boundaries.iter().map(Some).chain([None]).enumerate() {
+            let end = boundary.map_or(glyphs.len(), |b| run_starts[b.run_ix] + b.glyph_ix);
+            if row_start == end {
+                continue;
+            }
+            let row_x = if row == 0 { px(0.0) } else { glyphs[row_start].position.x };
+            let x = aligned_origin_x(origin, align_width, row_x, &align, layout, boundary.as_ref());
+            let x = x + if row == 0 { self.layout.first_line_indent } else { px(0.0) };
+            let y = origin.y + line_height * row + (line_height - height) / 2.0;
+            let mut cursor = row_start;
+            let mut selected = None::<(Pixels, Pixels)>;
+            while cursor < end {
+                let glyph = glyphs[cursor];
+                let logical_end = logical.get(logical.partition_point(|&at| at <= glyph.index))
+                    .copied().unwrap_or(layout.len);
+                let mut next = cursor + 1;
+                while next < end && glyphs[next].index == glyph.index {
+                    next += 1;
+                }
+                let a = x + glyph.position.x - row_x;
+                let b = x + glyphs.get(next).map_or(layout.width, |g| g.position.x) - row_x;
+                if range.is_empty() {
+                    if (glyph.index..logical_end).contains(&range.start)
+                        || (range.start == layout.len && logical_end == layout.len)
+                    {
+                        let rtl = glyphs.get(next).filter(|_| next < end).map_or_else(
+                            || cursor > row_start && glyphs[cursor - 1].index > glyph.index,
+                            |g| g.index < glyph.index,
+                        );
+                        let at = if rtl == (range.start < layout.len) { b } else { a };
+                        rects.push(Bounds::new(point(at, y), size(px(0.0), height)));
+                        return;
+                    }
+                } else if range.start < logical_end && glyph.index < range.end {
+                    let entry = selected.get_or_insert((a, b));
+                    entry.1 = b;
+                } else if let Some((a, b)) = selected.take() {
+                    rects.push(Bounds::new(point(a, y), size(b - a, height)));
+                }
+                cursor = next;
+            }
+            if let Some((a, b)) = selected {
+                rects.push(Bounds::new(point(a, y), size(b - a, height)));
+            }
+            row_start = end;
+        }
+    }
+
     /// The length of the underlying, unwrapped layout, in utf-8 bytes.
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {

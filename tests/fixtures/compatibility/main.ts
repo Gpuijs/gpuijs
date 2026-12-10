@@ -53,6 +53,18 @@ await withWindow(window, async () => {
         equal(startupParsing, { text: "Ready", windows: 0 });
       } }, { name: "CSS · Computed style works immediately after opening a window", run() {
         equal(startupDisplay, "grid");
+      } }, { name: "DOM · Range constructors follow the active native window", run() {
+        const second = new Window({ width: 480, height: 360, title: "Range window scope" });
+        try {
+          const secondRoot = withWindow(second, () => document.documentElement);
+          const firstRoot = document.documentElement;
+          equal(secondRoot === firstRoot, false);
+          equal(document.createRange().startContainer === firstRoot, true);
+          equal(new Range().startContainer === firstRoot, true);
+          equal(withWindow(second, () => new Range().startContainer === secondRoot), true);
+        } finally {
+          second.close();
+        }
       } }],
       match: process.env.GPUIJS_COMPAT_MATCH,
       onStart: (name) => process.stdout.write(progressPrefix + name + "\n"),

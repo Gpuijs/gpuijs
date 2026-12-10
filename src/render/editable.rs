@@ -131,9 +131,8 @@ impl Root {
     }
 
     /// An editable paragraph: its layout kept for hit-testing, over the caret and selected text.
-    pub(super) fn editable_text(&self, host: u64, first: u64, text: StyledText, segments: Vec<Segment>) -> AnyElement {
+    pub(super) fn editable_text(&self, host: u64, first: u64, text: StyledText, segments: Rc<Vec<Segment>>) -> AnyElement {
         let layout = text.layout().clone();
-        let segments = Rc::new(segments);
         let mut marks = self.edit.marks(host, &segments);
         marks.caret_color = std::iter::successors(Some(first), |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.color);

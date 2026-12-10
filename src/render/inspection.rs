@@ -81,6 +81,9 @@ impl Root {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Inspection::Range { parts } = request {
+            return Self::inspect_range(this, parts, window, cx);
+        }
         let env = environment(window);
         let reads_offsets = matches!(request, Inspection::Style { offset: true, .. });
         if matches!(request, Inspection::Style { .. })
@@ -92,6 +95,7 @@ impl Root {
         }
         let _ = this.update(cx, |root, _| {
             let value = match request {
+                Inspection::Range { .. } => unreachable!(),
                 Inspection::Media { query } => {
                     let (media, matches) = inspect_media(&query, &env);
                     json!({ "media": media, "matches": matches })

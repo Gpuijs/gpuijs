@@ -87,7 +87,41 @@ struct WordSegment {
     boxes: Vec<u64>,
     ws: Ws,
     line_break: bool,
+    mapped: Option<Rc<Vec<Segment>>>,
 }
+
+impl WordSegment {
+    fn word(&self, outside: bool) -> Self {
+        Self {
+            text: String::new(),
+            style: self.style.clone(),
+            shift: if outside { 0.0 } else { self.shift },
+            boxes: if outside { Vec::new() } else { self.boxes.clone() },
+            ws: self.ws,
+            line_break: false,
+            mapped: None,
+        }
+    }
+
+    fn append(&mut self, text: &str, source: Option<(u64, usize, &str)>) {
+        let origin = self.text.len();
+        self.text.push_str(text);
+        if let Some((node, start, original)) = source {
+            let mut bytes = Vec::new();
+            if original == text {
+                for (offset, c) in original.char_indices() {
+                    bytes.extend(std::iter::repeat_n(origin + offset, c.len_utf16()));
+                }
+            } else {
+                bytes.resize(original.encode_utf16().count(), origin);
+            }
+            bytes.push(self.text.len());
+            Rc::make_mut(self.mapped.get_or_insert_with(Rc::default)).push(Segment { node, start, bytes });
+        }
+    }
+}
+
+type WordInput = (WordSegment, Option<u64>);
 
 /// `segments` split into word boxes with the space after each word; `None` ends a line.
 /// Whitespace follows each segment's `white-space`: collapsed runs become one space (and a
@@ -97,14 +131,15 @@ struct WordSegment {
 /// consecutive spaces and tabs are kept verbatim — as indentation boxes at a line's start
 /// and appended to the word before them mid-line. A space past a span's end (different
 /// `boxes`) is its own box outside that span, whatever the mode. A `<br>` always breaks.
-fn split_words(segments: Vec<WordSegment>) -> Vec<Option<WordSegment>> {
+fn split_words(segments: Vec<WordInput>) -> Vec<Option<WordSegment>> {
     let mut words: Vec<Option<WordSegment>> = Vec::new();
-    for seg in segments {
+    for (seg, node) in segments {
         if seg.line_break {
             words.push(None);
             continue;
         }
         let mut rest = seg.text.as_str();
+        let mut offset = 0;
         while !rest.is_empty() {
             let c = rest.chars().next().unwrap();
             if seg.ws != Ws::Collapse && (c == '\n' || c == '\r') {
@@ -113,14 +148,23 @@ fn split_words(segments: Vec<WordSegment>) -> Vec<Option<WordSegment>> {
                 {
                     let len = last.text.trim_end_matches([' ', '\t']).len();
                     last.text.truncate(len);
+                    if let Some(mapped) = &mut last.mapped {
+                        for span in Rc::make_mut(mapped) {
+                            for byte in &mut span.bytes {
+                                *byte = (*byte).min(len);
+                            }
+                        }
+                    }
                 }
                 if seg.ws == Ws::Lines && matches!(words.last(), Some(Some(w)) if w.text.is_empty()) {
                     words.pop();
                 }
                 words.push(None);
                 rest = &rest[c.len_utf8()..];
+                offset += 1;
                 if c == '\r' && rest.starts_with('\n') {
                     rest = &rest[1..];
+                    offset += 1;
                 }
                 continue;
             }
@@ -133,50 +177,48 @@ fn split_words(segments: Vec<WordSegment>) -> Vec<Option<WordSegment>> {
                     })
                     .map_or(rest.len(), |(i, _)| i);
                 let run = &rest[..end];
+                let source = node.map(|node| {
+                    let start = offset;
+                    offset += run.encode_utf16().count();
+                    (node, start, run)
+                });
                 let at_line_start = matches!(words.last(), None | Some(None));
                 match seg.ws {
-                    Ws::Preserve if at_line_start => words.push(Some(WordSegment {
-                        text: run.to_owned(),
-                        style: seg.style.clone(),
-                        shift: seg.shift,
-                        boxes: seg.boxes.clone(),
-                        ws: seg.ws,
-                        line_break: false,
-                    })),
+                    Ws::Preserve if at_line_start => {
+                        let mut word = seg.word(false);
+                        word.append(run, source);
+                        words.push(Some(word));
+                    }
                     // Within the same spans, the spaces end the word before; past a span's
                     // end, they are outside the span's box.
                     Ws::Preserve if matches!(words.last(), Some(Some(w)) if w.boxes == seg.boxes) => {
                         if let Some(Some(w)) = words.last_mut() {
-                            w.text.push_str(run);
+                            w.append(run, source);
                         }
                     }
-                    Ws::Preserve => words.push(Some(WordSegment {
-                        text: run.to_owned(),
-                        style: seg.style.clone(),
-                        shift: 0.0,
-                        boxes: Vec::new(),
-                        ws: seg.ws,
-                        line_break: false,
-                    })),
+                    Ws::Preserve => {
+                        let mut word = seg.word(true);
+                        word.append(run, source);
+                        words.push(Some(word));
+                    }
                     // Collapse and Lines: one space for the run, none at all at a line's
                     // start or right after a collapsed space in the word before.
                     _ if !at_line_start && matches!(words.last(), Some(Some(w)) if !w.text.ends_with(' ')) => {
                         if matches!(words.last(), Some(Some(w)) if w.boxes == seg.boxes) {
                             if let Some(Some(w)) = words.last_mut() {
-                                w.text.push(' ');
+                                w.append(" ", source);
                             }
                         } else {
-                            words.push(Some(WordSegment {
-                                text: " ".into(),
-                                style: seg.style.clone(),
-                                shift: 0.0,
-                                boxes: Vec::new(),
-                                ws: seg.ws,
-                                line_break: false,
-                            }));
+                            let mut word = seg.word(true);
+                            word.append(" ", source);
+                            words.push(Some(word));
                         }
                     }
-                    _ => {}
+                    _ => {
+                        if source.is_some() && let Some(Some(word)) = words.last_mut() {
+                            word.append("", source);
+                        }
+                    }
                 }
                 rest = &rest[end..];
                 continue;
@@ -185,14 +227,15 @@ fn split_words(segments: Vec<WordSegment>) -> Vec<Option<WordSegment>> {
                 .char_indices()
                 .find(|&(_, ch)| ch.is_whitespace())
                 .map_or(rest.len(), |(i, _)| i);
-            words.push(Some(WordSegment {
-                text: rest[..end].to_owned(),
-                style: seg.style.clone(),
-                shift: seg.shift,
-                boxes: seg.boxes.clone(),
-                ws: seg.ws,
-                line_break: false,
-            }));
+            let run = &rest[..end];
+            let source = node.map(|node| {
+                let start = offset;
+                offset += run.encode_utf16().count();
+                (node, start, run)
+            });
+            let mut word = seg.word(false);
+            word.append(run, source);
+            words.push(Some(word));
             rest = &rest[end..];
         }
     }
@@ -213,6 +256,7 @@ struct Paragraph {
 }
 
 impl Paragraph {
+    #[cfg(test)]
     fn push(&mut self, text: &str, ws: Ws, style: HighlightStyle) {
         self.push_node(None, text, ws, style);
     }
@@ -248,7 +292,7 @@ impl Paragraph {
         }
         if let (Some(node), Some(segments)) = (node.filter(|_| map), &mut self.segments) {
             bytes.push(self.text.len());
-            segments.push(Segment { node, bytes });
+            segments.push(Segment { node, start: 0, bytes });
         }
     }
 
@@ -319,7 +363,7 @@ impl Paragraph {
     fn line_break(&mut self, node: Option<u64>) {
         self.trim_trailing_spaces();
         if let (Some(node), Some(segments)) = (node, &mut self.segments) {
-            segments.push(Segment { node, bytes: vec![self.text.len()] });
+            segments.push(Segment { node, start: 0, bytes: vec![self.text.len()] });
         }
         self.text.push('\n');
         self.broke = true;
@@ -351,7 +395,8 @@ impl Paragraph {
         Some(StyledText::new(SharedString::from(self.text)).with_highlights(self.highlights))
     }
 
-    fn append_items(self, items: &mut Vec<AnyElement>, wrap: bool, trailing_space: bool) {
+    fn append_items(mut self, root: &Root, items: &mut Vec<AnyElement>, wrap: bool, trailing_space: bool) {
+        let segments = self.segments.take().map(Rc::new);
         if wrap && !self.kept && !self.broke {
             // Let words and neighboring inline boxes wrap together instead of giving a
             // whole text run a separate flex item and wrapping the text inside that item.
@@ -360,12 +405,24 @@ impl Paragraph {
             } else {
                 self.text.trim_end_matches(' ')
             };
-            items.extend(
-                text.split_inclusive(' ')
-                    .map(|word| StyledText::new(word.to_owned()).into_any_element()),
-            );
+            let mut start = 0;
+            for word in text.split_inclusive(' ') {
+                let text = StyledText::new(word.to_owned());
+                let end = start + word.len();
+                if let Some(segments) = &segments {
+                    root.range_geometry.register_text(text.layout(), segments.clone(), start..end);
+                }
+                items.push(text.into_any_element());
+                start = end;
+            }
         } else {
-            items.extend(self.finish().map(IntoElement::into_any_element));
+            let len = self.text.len();
+            if let Some(text) = self.finish() {
+                if let Some(segments) = segments {
+                    root.range_geometry.register_text(text.layout(), segments, 0..len);
+                }
+                items.push(text.into_any_element());
+            }
             if trailing_space {
                 items.push(StyledText::new(" ").into_any_element());
             }
@@ -479,7 +536,7 @@ impl Root {
             let host = self.tree.get(ids[0]).parent.and_then(|n| self.editing_host(n));
             let mut p = Paragraph { segments: host.map(|_| Vec::new()), ..Default::default() };
             for &id in ids {
-                self.runs(id, HighlightStyle::default(), &mut p);
+                self.runs(id, HighlightStyle::default(), &mut p, host.is_some());
             }
             // `text-shadow`: the text again under it, offset, all in the shadow's color.
             let parent = self.tree.get(ids[0]).parent;
@@ -491,7 +548,7 @@ impl Root {
                 copy.highlights.iter_mut().for_each(|(_, h)| h.color = None);
                 copy.finish()
             });
-            let segments = p.segments.take();
+            let segments = p.segments.take().map(Rc::new);
             // `::selection`'s text color: the selected ranges take it over their runs' color.
             if let Some(host) = host
                 && let Some(color) = self.styles.get(&host).and_then(|c| c.selection).and_then(|s| s.0)
@@ -500,7 +557,11 @@ impl Root {
                 let ranges = self.edit.marks(host, segments).ranges;
                 p.recolor(&ranges, color);
             }
+            let len = p.text.len();
             let p = p.finish()?;
+            if let Some(segments) = &segments {
+                self.range_geometry.register_text(p.layout(), segments.clone(), 0..len);
+            }
             let p = match (host, segments) {
                 (Some(host), Some(segments)) => self.editable_text(host, ids[0], p, segments),
                 _ => p.into_any_element(),
@@ -600,13 +661,13 @@ impl Root {
                     {
                         items.push(space());
                     }
-                    text.push(&self.cased(id, t), self.ws(id), HighlightStyle::default());
+                    self.paragraph_text(id, t, HighlightStyle::default(), &mut text, false);
                     trailing_space = t.ends_with(char::is_whitespace);
                 }
                 None if self.tree.get(id).tag == "br" => text.line_break(None),
                 None => {
                     let keep_space = spaces && !text.text.is_empty() && trailing_space;
-                    std::mem::take(&mut text).append_items(&mut items, wrap, keep_space);
+                    std::mem::take(&mut text).append_items(self, &mut items, wrap, keep_space);
                     trailing_space = false;
                     let position = self.styles.get(&id).and_then(|s| s.base.position);
                     let z = self.styles.get(&id).and_then(|s| s.z_index).unwrap_or(0);
@@ -631,7 +692,7 @@ impl Root {
                 }
             }
         }
-        text.append_items(&mut items, wrap, false);
+        text.append_items(self, &mut items, wrap, false);
         out_of_flow.sort_by_key(|(z, _)| *z);
         items.extend(out_of_flow.into_iter().map(|(_, el)| el));
         items
@@ -668,10 +729,18 @@ impl Root {
         parent.map_or(Ws::Collapse, |c| c.ws)
     }
 
-    fn runs(&self, id: u64, style: HighlightStyle, p: &mut Paragraph) {
+    fn paragraph_text(&self, id: u64, text: &str, style: HighlightStyle, p: &mut Paragraph, editable: bool) {
+        let track = editable || self.range_geometry.wants_text(id);
+        if track {
+            p.segments.get_or_insert_with(Vec::new);
+        }
+        p.push_node(track.then_some(id), &self.cased(id, text), self.ws(id), style);
+    }
+
+    fn runs(&self, id: u64, style: HighlightStyle, p: &mut Paragraph, editable: bool) {
         let node = self.tree.get(id);
         if let Some(text) = &node.text {
-            p.push_node(Some(id), &self.cased(id, text), self.ws(id), style);
+            self.paragraph_text(id, text, style, p, editable);
             return;
         }
         let Some(c) = self.styles.get(&id) else {
@@ -689,7 +758,7 @@ impl Root {
             .as_ref()
             .map_or(style, |t| style.highlight(highlight(t)));
         for child in self.kids(id) {
-            self.runs(child, style, p);
+            self.runs(child, style, p, editable);
         }
     }
 
@@ -746,7 +815,7 @@ impl Root {
     /// paints behind its words, its start and end edges on its first and last.
     fn word_boxes(&self, ids: &[u64]) -> AnyElement {
         use crate::css::props::VAlign;
-        fn walk(r: &Root, id: u64, parent: &WordSegment, out: &mut Vec<WordSegment>) {
+        fn walk(r: &Root, id: u64, parent: &WordSegment, out: &mut Vec<WordInput>) {
             let node = r.tree.get(id);
             let here = |text: String, ws: Ws, line_break: bool| WordSegment {
                 text,
@@ -755,16 +824,18 @@ impl Root {
                 boxes: parent.boxes.clone(),
                 ws,
                 line_break,
+                mapped: None,
             };
             if let Some(text) = &node.text {
-                return out.push(here(r.cased(id, text).into_owned(), r.ws(id), false));
+                let span = here(r.cased(id, text).into_owned(), r.ws(id), false);
+                return out.push((span, r.range_geometry.wants_text(id).then_some(id)));
             }
             let Some(c) = r.styles.get(&id) else { return };
             if c.disp == Disp::None {
                 return;
             }
             if node.tag == "br" {
-                return out.push(here("\n".into(), Ws::Preserve, true));
+                return out.push((here("\n".into(), Ws::Preserve, true), None));
             }
             let mut seg = here(String::new(), parent.ws, false);
             if let Some(t) = &c.base.text {
@@ -797,6 +868,7 @@ impl Root {
             boxes: Vec::new(),
             ws: Ws::Collapse,
             line_break: false,
+            mapped: None,
         };
         for &id in ids {
             walk(self, id, &root, &mut segments);
@@ -815,7 +887,12 @@ impl Root {
             let Some(w) = w else {
                 return div().w_full().h_0().into_any_element();
             };
-            let mut el = div().flex_none().relative().child(StyledText::new(w.text));
+            let len = w.text.len();
+            let text = StyledText::new(w.text);
+            if let Some(mapped) = w.mapped {
+                self.range_geometry.register_text(text.layout(), mapped, 0..len);
+            }
+            let mut el = div().flex_none().relative().child(text);
             let s = el.style();
             s.text = Some(w.style);
             if w.shift != 0.0 {
@@ -943,15 +1020,16 @@ mod tests {
 
     #[test]
     fn word_boxes_split_respects_white_space() {
-        let seg = |text: &str, ws: Ws, boxes: &[u64]| WordSegment {
+        let seg = |text: &str, ws: Ws, boxes: &[u64]| (WordSegment {
             text: text.into(),
             style: Default::default(),
             shift: 0.0,
             boxes: boxes.to_vec(),
             ws,
             line_break: false,
-        };
-        let texts = |segs: Vec<WordSegment>| split_words(segs).into_iter().map(|w| w.map(|s| s.text)).collect::<Vec<_>>();
+            mapped: None,
+        }, None);
+        let texts = |segs: Vec<WordInput>| split_words(segs).into_iter().map(|w| w.map(|s| s.text)).collect::<Vec<_>>();
         // pre: newlines break, leading/trailing/consecutive spaces and tabs survive.
         assert_eq!(
             texts(vec![seg("  a \n\tb  c\n", Ws::Preserve, &[])]),
@@ -969,7 +1047,7 @@ mod tests {
         );
         assert_eq!(texts(vec![seg("\n", Ws::Collapse, &[])]), Vec::<Option<String>>::new());
         // A `<br>` breaks whatever the white-space.
-        let br = WordSegment { text: "\n".into(), style: Default::default(), shift: 0.0, boxes: Vec::new(), ws: Ws::Collapse, line_break: true };
+        let br = (WordSegment { text: "\n".into(), style: Default::default(), shift: 0.0, boxes: Vec::new(), ws: Ws::Collapse, line_break: true, mapped: None }, None);
         assert_eq!(
             texts(vec![seg("a", Ws::Collapse, &[]), br, seg("b", Ws::Collapse, &[])]),
             [Some("a"), None, Some("b")].map(|o| o.map(str::to_owned))
@@ -1046,10 +1124,10 @@ mod tests {
         assert_eq!(p.text, "a bé\nc");
         let segments = p.segments.clone().unwrap();
         // The collapsed second space shares the first's byte; "é" is two bytes, one UTF-16 unit.
-        assert_eq!(segments[0], Segment { node: 1, bytes: vec![0, 1, 2, 2, 3] });
-        assert_eq!(segments[1], Segment { node: 2, bytes: vec![3, 5] });
-        assert_eq!(segments[2], Segment { node: 3, bytes: vec![5] });
-        assert_eq!(segments[3], Segment { node: 4, bytes: vec![6, 7] });
+        assert_eq!(segments[0], Segment { node: 1, start: 0, bytes: vec![0, 1, 2, 2, 3] });
+        assert_eq!(segments[1], Segment { node: 2, start: 0, bytes: vec![3, 5] });
+        assert_eq!(segments[2], Segment { node: 3, start: 0, bytes: vec![5] });
+        assert_eq!(segments[3], Segment { node: 4, start: 0, bytes: vec![6, 7] });
         // A block of only a line break keeps its one empty line.
         let mut empty = Paragraph::default();
         empty.line_break(None);
@@ -1086,9 +1164,9 @@ mod tests {
         p.push_node(Some(2), "😀é", Ws::Preserve, HighlightStyle::default());
         assert_eq!(p.text, "á\n😀é");
         let segments = p.segments.clone().unwrap();
-        assert_eq!(segments[0], Segment { node: 1, bytes: vec![0, 2, 2, 2, 2] });
-        assert_eq!(segments[1], Segment { node: 9, bytes: vec![2] });
-        assert_eq!(segments[2], Segment { node: 2, bytes: vec![3, 3, 7, 9] });
+        assert_eq!(segments[0], Segment { node: 1, start: 0, bytes: vec![0, 2, 2, 2, 2] });
+        assert_eq!(segments[1], Segment { node: 9, start: 0, bytes: vec![2] });
+        assert_eq!(segments[2], Segment { node: 2, start: 0, bytes: vec![3, 3, 7, 9] });
         assert_eq!(p.highlights, vec![(0..2, HighlightStyle::color(red))], "the highlight ends at the break");
         for s in &segments {
             assert!(s.bytes.windows(2).all(|w| w[0] <= w[1]), "segment bytes stay in order");
@@ -1098,7 +1176,7 @@ mod tests {
         let mut p = Paragraph { segments: Some(Vec::new()), ..Default::default() };
         p.push_node(Some(1), "á  \n😀", Ws::Lines, HighlightStyle::default());
         assert_eq!(p.text, "á\n😀");
-        assert_eq!(p.segments.clone().unwrap(), vec![Segment { node: 1, bytes: vec![0, 2, 2, 2, 3, 3, 7] }]);
+        assert_eq!(p.segments.clone().unwrap(), vec![Segment { node: 1, start: 0, bytes: vec![0, 2, 2, 2, 3, 3, 7] }]);
     }
 
     #[test]

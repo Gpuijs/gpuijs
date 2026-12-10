@@ -14,6 +14,7 @@ mod layers;
 mod layout;
 mod media_view;
 mod messages;
+mod range_geometry;
 mod scrolling;
 mod style;
 mod svg_view;
@@ -199,6 +200,7 @@ pub struct Root {
     js_focused: Option<u64>,
     /// Editable paragraphs as laid out in the last frame (see `editing`).
     editables: RefCell<Vec<editing::Para>>,
+    range_geometry: range_geometry::RangeGeometry,
     /// The selection JS last sent, which the editable paragraphs draw.
     edit: editing::Selection,
     /// gpui's focus while an editing host has it, so typed and composed text comes to `Root`.
@@ -290,6 +292,7 @@ impl Render for Root {
             .chain(self.open_select)
             .chain(self.svg_hover.iter().copied())
             .chain(self.reported.down_target.get())
+            .chain(self.range_geometry.ids().filter(|id| self.tree.nodes.contains_key(id)))
             .collect();
         self.keep = cull::with_ancestors(&self.tree, keep);
         // Containing blocks to measure this draw: the fixed boxes' transformed ancestors.
@@ -307,6 +310,7 @@ impl Render for Root {
             }
         }
         self.editables.borrow_mut().clear();
+        self.range_geometry.clear_fragments();
         let page = gpui::profile::time("build", || self.build(HTML))
             .unwrap_or_else(|| div().into_any_element());
         let layers = gpui::profile::time("build", || self.fixed_layers());
@@ -560,6 +564,7 @@ impl Root {
             svg_hover: Vec::new(),
             js_focused: None,
             editables: RefCell::default(),
+            range_geometry: range_geometry::RangeGeometry::default(),
             edit: editing::Selection::default(),
             edit_focus: cx.focus_handle(),
             marked: None,
