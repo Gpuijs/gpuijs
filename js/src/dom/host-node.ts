@@ -16,6 +16,8 @@ import { styleToCss, type StyleDecl } from "./style.ts";
 import { layoutRect } from "./layout-rect.ts";
 import { offsetBox, offsetPosition, type OffsetBox } from "./offsets.ts";
 import { SVG_TAGS } from "./wire-props.ts";
+import { detachedDocumentFor, documentRootFor, isWindowRoot } from "./document-owner.ts";
+import { reveal, scrollGeometry } from "./scroll.ts";
 
 type SelectionDirection = "none" | "forward" | "backward";
 type StyleElement = ReturnType<ReturnType<typeof createHead>["createStyle"]>;
@@ -46,6 +48,7 @@ export interface NodeOperations {
   setText(node: HostElement, text: string): void;
   release(node: HostElement): void;
   scroll(node: HostElement, where: [number, number]): void;
+  treeLayoutPending?(): boolean;
   stylesPending(): boolean;
   inspectStyle?(id: number, custom?: string): InspectedStyle | string | null;
   inspectOffset?(id: number): OffsetBox | undefined;
@@ -467,18 +470,17 @@ export const HostNode = {
     return this.parent;
   },
   get ownerDocument() {
-    return globalThis.document;
+    return detachedDocumentFor(this.dom) ?? globalThis.document;
   },
-  // Connected means under <html>; the root of a connected node is the document.
   get isConnected() {
     let n: HostElement = this;
     while (n.parent) n = n.parent;
-    return n.tag === "html";
+    return Boolean(documentRootFor(n)) || isWindowRoot(n);
   },
   getRootNode(): Document | HostElement {
     let n: HostElement = this;
     while (n.parent) n = n.parent;
-    return n.tag === "html" ? globalThis.document : n;
+    return documentRootFor(n) ?? n;
   },
   // Real listeners: libraries dispatch their own events on nodes (Radix "pointer down outside").
   addEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) {
@@ -983,44 +985,35 @@ export const HostNode = {
     return Math.max(0, height - t - b);
   },
   get scrollWidth() {
-    const children = this.children;
-    const r = this.laidOut(children);
-    const rights = children.map((k) => {
-      const c = layoutRect(k) ?? {};
-      return (c.x ?? 0) + (c.width ?? 0) - (r.x ?? 0) + this.scrollLeft;
-    });
-    return Math.max(r.width ?? 0, ...rights);
+    const { width, max: [x] } = scrollGeometry(this);
+    return Math.round(width + x);
   },
   // The content's extent, not the box's: a collapsed (height 0, overflow hidden) panel still reports what it holds.
-  // shortcut: ignores the box's bottom padding and its children's bottom margins; add them when a layout needs them.
   get scrollHeight() {
-    const children = this.children;
-    const r = this.laidOut(children);
-    const bottoms = children.map((k) => {
-      const c = layoutRect(k) ?? {};
-      return (c.y ?? 0) + (c.height ?? 0) - (r.y ?? 0) + this.scrollTop;
-    });
-    return Math.max(r.height ?? 0, ...bottoms);
+    const { height, max: [, y] } = scrollGeometry(this);
+    return Math.round(height + y);
   },
   // Scroll offsets, as the host last reported them or JS set them (`scrolled`: [left, top]).
   get scrollTop() {
-    return this.scrolled?.[1] ?? 0;
+    return this.scrolled?.[1] || 0;
   },
   set scrollTop(top: number) {
     this.scrollTo(this.scrollLeft, top);
   },
   get scrollLeft() {
-    return this.scrolled?.[0] ?? 0;
+    return this.scrolled?.[0] || 0;
   },
   set scrollLeft(left: number) {
     this.scrollTo(left, this.scrollTop);
   },
   scrollTo(x?: number | ScrollToOptions | null, y?: number) {
     const to = typeof x === "object" && x ? x : { left: x, top: y };
-    const r = this.laidOut();
-    const max = [this.scrollWidth - (r.width ?? 0), this.scrollHeight - (r.height ?? 0)];
-    const clamp = (v: unknown, i: number) => Math.round(Math.max(0, Math.min(Number.isFinite(+(v as number)) ? +(v as number) : (this.scrolled?.[i] ?? 0), max[i])));
-    const next: [number, number] = [clamp(to.left, 0), clamp(to.top, 1)];
+    const { max: [maxX, maxY] } = scrollGeometry(this);
+    const clamp = (value: unknown, current: number, max: number) => {
+      const number = Number(value);
+      return Math.min(Math.round(Math.max(0, Number.isFinite(number) ? number : current)), max);
+    };
+    const next: [number, number] = [clamp(to.left, this.scrollLeft, maxX), clamp(to.top, this.scrollTop, maxY)];
     // In place: `document.scrollingElement` inherits the root's.
     if (this.scrolled) this.scrolled.splice(0, 2, ...next);
     else this.scrolled = next;
@@ -1033,25 +1026,9 @@ export const HostNode = {
     const by = typeof x === "object" && x ? x : { left: x, top: y };
     this.scrollTo(this.scrollLeft + (+(by.left as number) || 0), this.scrollTop + (+(by.top as number) || 0));
   },
-  // Scrolls the nearest scroll container (one the host reported) so the box shows.
-  // shortcut: that container only, not every one above it; `smooth` jumps.
-  scrollIntoView(arg: boolean | ScrollIntoViewOptions = true) {
-    const { block = arg === false ? "end" : "start", inline = "nearest" } = typeof arg === "object" && arg ? arg : {};
-    let box = this.parent;
-    while (box && !box.scrolled) box = box.parent;
-    if (!box) return;
-    const r = this.getBoundingClientRect();
-    const b = box.getBoundingClientRect();
-    const place = (pos: number, start: number, size: number, viewStart: number, viewSize: number, where: ScrollLogicalPosition) => {
-      const end = start + size;
-      const viewEnd = viewStart + viewSize;
-      if (where === "start") return pos + start - viewStart;
-      if (where === "end") return pos + end - viewEnd;
-      if (where === "center") return pos + start + size / 2 - (viewStart + viewSize / 2);
-      return start < viewStart ? pos + start - viewStart : end > viewEnd ? pos + Math.min(end - viewEnd, start - viewStart) : pos;
-    };
-    const to: [number, number] = [place(box.scrollLeft, r.left, r.width, b.left, b.width, inline), place(box.scrollTop, r.top, r.height, b.top, b.height, block)];
-    if (to[0] !== box.scrollLeft || to[1] !== box.scrollTop) box.scrollTo(...to);
+  // Smooth scrolling currently uses the same positioning as instant scrolling.
+  scrollIntoView(options: boolean | (ScrollIntoViewOptions & { container?: "all" | "nearest" }) = true) {
+    reveal(this, options);
   },
 } satisfies ThisType<HostElement>;
 
@@ -1111,7 +1088,7 @@ export const TextNode = {
     return this.parent;
   },
   get ownerDocument() {
-    return globalThis.document;
+    return detachedDocumentFor(this.dom) ?? globalThis.document;
   },
   get length() {
     return this.data.length;

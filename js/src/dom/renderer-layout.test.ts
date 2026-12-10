@@ -232,6 +232,20 @@ test("scroll extents request all missing child rects in one commit", async () =>
   expect(measured).toEqual(expect.arrayContaining([box.hid, first.hid, second.hid]));
 });
 
+test("native scroll extents do not request child measurements", async () => {
+  let box!: HostElement;
+  const { r, sent } = setup(h("div", { ref: (node) => (box = node) }, h("div"), h("div")));
+  await tick();
+  r.dispatch({ t: "event", type: "resize", id: box.hid, rect: {
+    x: 0, y: 0, width: 130, height: 80, layoutBorder: [5, 5, 5, 5], scrollMax: [154, 144],
+  } });
+  sent.length = 0;
+  expect([box.scrollWidth, box.scrollHeight]).toEqual([274, 214]);
+  box.scrollTo({ left: 1000, top: 1000 });
+  await tick();
+  expect(opsOf(sent)).toEqual([{ scroll: [hostId(box), 154, 144] }]);
+});
+
 test("unchanged inline style writes do not dirty native layout", async () => {
   let node!: HostElement;
   setup(h("div", { ref: (value) => (node = value) }));

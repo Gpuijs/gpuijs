@@ -10,6 +10,11 @@ const startupSupports = {
   invalid: CSS.supports("display", "unsupported-grid"),
   windows: Window.getAllWindows().length,
 };
+const startupDocument = new DOMParser().parseFromString("<p>Ready</p>", "text/html");
+const startupParsing = {
+  text: startupDocument.querySelector("p")?.textContent,
+  windows: Window.getAllWindows().length,
+};
 const window = new Window({ width: 940, height: 720, title: "GPUiJS compatibility lab" });
 
 await withWindow(window, async () => {
@@ -38,6 +43,8 @@ await withWindow(window, async () => {
     const report = await lab.run({
       extraProbes: [resize, { name: "CSS · CSS.supports works before the first window", run() {
         equal(startupSupports, { grid: true, invalid: false, windows: 0 });
+      } }, { name: "DOM · DOMParser works before the first window", run() {
+        equal(startupParsing, { text: "Ready", windows: 0 });
       } }],
       match: process.env.GPUIJS_COMPAT_MATCH,
       onStart: (name) => process.stdout.write(progressPrefix + name + "\n"),

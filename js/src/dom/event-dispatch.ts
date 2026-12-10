@@ -1,3 +1,5 @@
+import { isWindowRoot } from "./document-owner.ts";
+
 export interface Listener {
   capture: boolean;
   once?: boolean;
@@ -5,9 +7,11 @@ export interface Listener {
 }
 
 interface EventNode {
+  hid?: number | null;
   tag?: string;
   parent?: EventNode | null;
   listeners?: Record<string, Listener[]>;
+  getRootNode?(): Document | EventNode;
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject, capture: boolean): void;
 }
 
@@ -34,6 +38,26 @@ export function trackStops<T extends TrackedEvent>(event: T): T {
   });
 }
 export const setEventPhase = (event: Event, currentTarget: object | null, eventPhase: number) => Object.defineProperties(event, { currentTarget: { value: currentTarget, configurable: true }, eventPhase: { value: eventPhase, configurable: true } });
+// `window`'s and `document`'s capture listeners are kept apart so gpuijs runs them before any element
+// hears an event, as a browser's capture phase does (Radix Select cancels the release of the press
+// that opened it).
+export function phased<T extends object>(obj: T, base: EventTarget = obj as T & EventTarget) {
+  const bubble = { add: base.addEventListener.bind(base), remove: base.removeEventListener.bind(base), fire: base.dispatchEvent.bind(base) };
+  const capture = new EventTarget();
+  const inCapture = (o?: boolean | EventListenerOptions) => o === true || (typeof o === "object" && o?.capture === true);
+  return Object.assign(obj, {
+    addEventListener: (type: string, l: EventListenerOrEventListenerObject | null, o?: boolean | AddEventListenerOptions) => (inCapture(o) ? capture.addEventListener(type, l, o) : bubble.add(type, l, o)),
+    removeEventListener: (type: string, l: EventListenerOrEventListenerObject | null, o?: boolean | AddEventListenerOptions) => (inCapture(o) ? capture.removeEventListener(type, l, o) : bubble.remove(type, l, o)),
+    dispatchCapture: (e: Event) => capture.dispatchEvent(e),
+    dispatchBubble: (e: Event) => bubble.fire(e),
+    dispatchEvent: (e: Event) => {
+      trackStops(e);
+      capture.dispatchEvent(e);
+      return e.cancelBubble ? !e.defaultPrevented : bubble.fire(e);
+    },
+  });
+}
+
 // `node`'s listeners for one phase, unless propagation was stopped.
 function invoke(node: EventNode, event: TrackedEvent, capture: boolean, phase: number) {
   const list = node.listeners?.[event.type];
@@ -46,10 +70,18 @@ function invoke(node: EventNode, event: TrackedEvent, capture: boolean, phase: n
     typeof l.listener === "function" ? l.listener.call(node as unknown as EventTarget, event) : l.listener.handleEvent(event);
   }
 }
+function captureAt(event: TrackedEvent, targets: PhasedTarget[]) {
+  for (const target of targets) {
+    if (!target?.dispatchCapture || event[STOPPED]) continue;
+    setEventPhase(event, target, 1);
+    target.dispatchCapture(event);
+  }
+}
+
 // `window`'s and `document`'s capture listeners, which hear an event before anything else.
 export function captureOutside(event: TrackedEvent) {
   trackStops(event);
-  for (const o of [globalThis, globalThis.document] as PhasedTarget[]) if (o?.dispatchCapture && !event[STOPPED]) setEventPhase(event, o, 1), o.dispatchCapture(event);
+  captureAt(event, [globalThis, globalThis.document] as PhasedTarget[]);
 }
 // The DOM's dispatch: capture from `window` down to the target, the target, then bubbling back up.
 // `outerCaptured`: `window`'s and `document`'s capture listeners have heard it already (host events
@@ -58,10 +90,14 @@ export function propagate(event: TrackedEvent, target: EventNode, outerCaptured 
   trackStops(event);
   const path: EventNode[] = [];
   for (let n: EventNode | null | undefined = target; n; n = n.parent) path.push(n);
-  const outer: PhasedTarget[] = path.at(-1)?.tag === "html" ? [globalThis.document, globalThis].filter(Boolean) : [];
+  const top = path.at(-1)!;
+  const root = top.getRootNode ? top.getRootNode() : top.tag === "html" ? globalThis.document : top;
+  const doc = root && (root === globalThis.document || ("nodeType" in root && root.nodeType === 9)) ? root as Document : null;
+  const outer: PhasedTarget[] = doc ? [doc] : [];
+  if (isWindowRoot(top) || (doc && doc === globalThis.document)) outer.push(globalThis);
   Object.defineProperty(event, "target", { value: target, configurable: true });
   if (!Object.hasOwn(event, "composedPath")) Object.defineProperty(event, "composedPath", { value: () => [...path, ...outer], configurable: true });
-  if (!outerCaptured && outer.length) captureOutside(event);
+  if (!outerCaptured && outer.length) captureAt(event, [...outer].reverse());
   for (let i = path.length - 1; i > 0; i--) invoke(path[i], event, true, 1);
   invoke(target, event, true, 2);
   invoke(target, event, false, 2);

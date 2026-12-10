@@ -1,0 +1,75 @@
+import type { LayoutRect } from "../protocol/messages.ts";
+import type { HostElement } from "./host-node.ts";
+import { layoutRect } from "./layout-rect.ts";
+
+export function scrollport(rect: Partial<LayoutRect>) {
+  const [top, right, bottom, left] = rect.layoutBorder ?? rect.border ?? [0, 0, 0, 0];
+  return {
+    x: (rect.x ?? 0) + left,
+    y: (rect.y ?? 0) + top,
+    width: Math.max(0, (rect.width ?? 0) - left - right),
+    height: Math.max(0, (rect.height ?? 0) - top - bottom),
+  };
+}
+
+export function scrollGeometry(node: HostElement) {
+  // A native scroller can report its limits without measuring every child.
+  if (node.rect?.scrollMax && node.dom.treeLayoutPending?.()) node.measureNow?.();
+  const rect = node.rect || process.env.GPUIJS_SYNC ? node.laidOut() : undefined;
+  if (rect?.scrollMax) return { ...scrollport(rect), max: rect.scrollMax };
+  // Older hosts lack scroll extents. Untracked overflow boxes (e.g. a collapsed panel)
+  // still need content measurements for scrollHeight and scrollWidth.
+  const children = node.children;
+  const measured = node.laidOut(children);
+  const view = scrollport(measured);
+  if (measured.scrollMax) return { ...view, max: measured.scrollMax };
+  let maxX = 0;
+  let maxY = 0;
+  for (const child of children) {
+    const box = layoutRect(child);
+    if (!box || box.x == null || box.y == null) continue;
+    maxX = Math.max(maxX, box.x + (box.width ?? 0) - view.x - view.width + node.scrollLeft);
+    maxY = Math.max(maxY, box.y + (box.height ?? 0) - view.y - view.height + node.scrollTop);
+  }
+  return { ...view, max: [maxX, maxY] as const };
+}
+
+type ScrollOptions = ScrollIntoViewOptions & { container?: "all" | "nearest" };
+
+export function reveal(node: HostElement, options: boolean | ScrollOptions) {
+  const { block = options === false ? "end" : "start", inline = "nearest", container = "all" } =
+    typeof options === "object" && options ? options : {};
+  const ancestors: HostElement[] = [];
+  for (let parent = node.parent; parent; parent = parent.parent) ancestors.push(parent);
+  if (!ancestors.length) return;
+  node.laidOut(ancestors);
+  const target = node.getBoundingClientRect();
+  let x = target.left;
+  let y = target.top;
+  for (const ancestor of ancestors) {
+    const rect = layoutRect(ancestor);
+    if (!rect || (!rect.scrollMax && !ancestor.scrolled)) continue;
+    const view = scrollport(rect);
+    const fromX = ancestor.scrollLeft;
+    const fromY = ancestor.scrollTop;
+    const toX = fromX + alignment(x, target.width, view.x, view.width, inline);
+    const toY = fromY + alignment(y, target.height, view.y, view.height, block);
+    if (toX !== fromX || toY !== fromY) {
+      ancestor.scrollTo(toX, toY);
+      // Inner scrolls affect the target's position in all remaining scrollports.
+      x += fromX - ancestor.scrollLeft;
+      y += fromY - ancestor.scrollTop;
+    }
+    if (container === "nearest") break;
+  }
+}
+
+function alignment(start: number, size: number, viewStart: number, viewSize: number, where: ScrollLogicalPosition) {
+  const before = start - viewStart;
+  const after = before + size - viewSize;
+  if (where === "start") return before;
+  if (where === "end") return after;
+  if (where === "center") return (before + after) / 2;
+  if ((before >= 0 && after <= 0) || (before < 0 && after > 0)) return 0;
+  return (before < 0) === (size <= viewSize) ? before : after;
+}

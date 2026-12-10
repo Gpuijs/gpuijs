@@ -749,6 +749,10 @@ impl Root {
                     let (o, s) = (bounds.origin, bounds.size);
                     let [top, right, bottom, left] = layout_border;
                     let mut rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "layoutPadding": layout_padding, "layoutBorder": layout_border, "scale": scale.get(), "overflow": overflow });
+                    if let Some(handle) = &own_scroll {
+                        let max = handle.max_offset();
+                        rect["scrollMax"] = json!([f32::from(max.width), f32::from(max.height)]);
+                    }
                     if let Some((width, height)) = window.layout_parent_device_content_size(layout) {
                         rect["deviceContentWidth"] = json!(width);
                         rect["deviceContentHeight"] = json!(height);

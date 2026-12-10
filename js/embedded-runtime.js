@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/tmp/gpuijs-supports-index.oUm7jy/js/src/env";
+  var __dirname = "/tmp/gpuijs-compat-stage.FZxW7u/js/src/env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -17180,6 +17180,7 @@ var kidsOf = (n) => n?.kids ?? [];
 var nodeLength = (n) => isText(n) ? n.text.length : kidsOf(n).length;
 var indexOf = (n) => kidsOf(n.parent).indexOf(n);
 var domError = (message, name) => new DOMException(message, name);
+var operationsFor = (node) => node?.dom ?? dom;
 function isInclusiveAncestor(a, n) {
   for (;n; n = n.parent)
     if (n === a)
@@ -17249,13 +17250,17 @@ function* textPieces(r) {
     yield [n, n === sc ? so : 0, n === ec ? eo : n.text.length];
   }
 }
-var setData = (n, text) => dom.setText(n, text);
-var insertAt = (parent, offset, child) => dom.insert(parent, child, kidsOf(parent)[offset] ?? null);
-var removeNode = (n) => n.parent && dom.remove(n.parent, n);
+var setData = (n, text) => operationsFor(n).setText(n, text);
+var insertAt = (parent, offset, child) => {
+  if (parent)
+    operationsFor(parent).insert(parent, child, kidsOf(parent)[offset] ?? null);
+};
+var removeNode = (n) => n.parent && operationsFor(n.parent).remove(n.parent, n);
 function shallowClone(n) {
+  const operations = operationsFor(n);
   if (isText(n))
-    return dom.createText(n.text);
-  const copy = dom.createElement(n.tag ?? "", n.svg);
+    return operations.createText(n.text);
+  const copy = operations.createElement(n.tag ?? "", n.svg);
   for (const [k, v] of Object.entries(n.props ?? {}))
     if (typeof v === "string" && k !== "children")
       copy.setAttribute(k === "className" ? "class" : k, v);
@@ -17267,8 +17272,7 @@ class Range {
   static START_TO_END = 1;
   static END_TO_END = 2;
   static END_TO_START = 3;
-  constructor() {
-    const root = dom?.root() ?? null;
+  constructor(root = dom?.root() ?? null) {
     this.startContainer = this.endContainer = root;
     this.startOffset = this.endOffset = 0;
   }
@@ -17407,19 +17411,20 @@ class Range {
     this.collapse(true);
   }
   cloneContents() {
-    const frag = dom.createFragment();
+    const top = this.commonAncestorContainer;
+    const operations = operationsFor(top);
+    const frag = operations.createFragment();
     const copy = (n, into) => {
       if (isText(n)) {
         const [a, b] = [n === this.startContainer ? this.startOffset : 0, n === this.endContainer ? this.endOffset : n.text.length];
-        return void dom.insert(into, dom.createText(n.text.slice(a, b)), null);
+        return void operations.insert(into, operations.createText(n.text.slice(a, b)), null);
       }
       const c = shallowClone(n);
-      dom.insert(into, c, null);
+      operations.insert(into, c, null);
       for (const k of kidsOf(n))
         if (this.intersectsNode(k))
           copy(k, c);
     };
-    const top = this.commonAncestorContainer;
     if (isText(top))
       copy(top, frag);
     else
@@ -17437,7 +17442,7 @@ class Range {
     let { startContainer: parent, startOffset: offset } = this;
     const wasCollapsed = this.collapsed;
     if (isText(parent)) {
-      const tail = dom.createText(parent.text.slice(offset));
+      const tail = operationsFor(parent).createText(parent.text.slice(offset));
       setData(parent, parent.text.slice(0, offset));
       offset = indexOf(parent) + 1;
       parent = parent.parent;
@@ -17460,7 +17465,7 @@ class Range {
     for (const k of [...kidsOf(n)])
       removeNode(k);
     for (const k of [...kidsOf(contents)])
-      dom.insert(n, k, null);
+      operationsFor(n).insert(n, k, null);
     this.insertNode(n);
     this.selectNode(n);
   }
@@ -17472,7 +17477,7 @@ class Range {
     return [this.getBoundingClientRect()];
   }
   createContextualFragment(markup) {
-    const t = globalThis.document.createElement("template");
+    const t = (this.startContainer?.ownerDocument ?? globalThis.document).createElement("template");
     t.innerHTML = markup;
     return t.content;
   }
@@ -18093,8 +18098,9 @@ function selectAround(host, node, offset, detail) {
     return selection.collapse(node, offset);
   selection.setBaseAndExtent(node, word.index, node, word.index + word.segment.length);
 }
-function createEditing(primitives) {
-  dom = primitives;
+function createEditing(primitives, offscreen = false) {
+  if (!offscreen)
+    dom = primitives;
   return {
     selection,
     removing,
@@ -18102,7 +18108,7 @@ function createEditing(primitives) {
     textChanged,
     attributeChanged,
     sync() {
-      if (!mirrorDirty)
+      if (offscreen || !mirrorDirty)
         return;
       mirrorDirty = false;
       const msg = mirror();
@@ -18113,6 +18119,8 @@ function createEditing(primitives) {
       }
     },
     focusChanged(node) {
+      if (offscreen)
+        return;
       mirrorDirty = true;
       const host = node && isContentEditable(node) ? editingHost(node) : null;
       const r = selection.live;
@@ -18122,6 +18130,8 @@ function createEditing(primitives) {
       }
     },
     hostEvent(target, msg) {
+      if (offscreen)
+        return;
       const host = editingHost(target) ?? target;
       if (msg.type === "caret") {
         const n = dom.instance(msg.node);
@@ -18153,6 +18163,8 @@ function createEditing(primitives) {
       edit(host, "insertText", { data: msg.text }, () => insertText(host, msg.text));
     },
     keydown(msg) {
+      if (offscreen)
+        return false;
       const host = editingHost(dom.focused());
       if (!host || composing)
         return false;
@@ -20268,6 +20280,23 @@ function settleKids(n) {
     n._kids.push(c);
 }
 
+// src/dom/document-owner.ts
+var detachedDocuments = new WeakMap;
+var detachedRoots = new WeakMap;
+function bindDetachedDocument(root, document2) {
+  detachedDocuments.set(root.dom, document2);
+  detachedRoots.set(root, document2);
+}
+function detachedDocumentFor(dom) {
+  return detachedDocuments.get(dom);
+}
+function isWindowRoot(node) {
+  return node.tag === "html" && node.hid === 0;
+}
+function documentRootFor(node) {
+  return detachedRoots.get(node) ?? (isWindowRoot(node) ? globalThis.document : undefined);
+}
+
 // src/dom/event-dispatch.ts
 var STOPPED = Symbol("stopped");
 function trackStops(event) {
@@ -20282,6 +20311,22 @@ function trackStops(event) {
   });
 }
 var setEventPhase = (event, currentTarget, eventPhase) => Object.defineProperties(event, { currentTarget: { value: currentTarget, configurable: true }, eventPhase: { value: eventPhase, configurable: true } });
+function phased(obj, base = obj) {
+  const bubble = { add: base.addEventListener.bind(base), remove: base.removeEventListener.bind(base), fire: base.dispatchEvent.bind(base) };
+  const capture = new EventTarget;
+  const inCapture = (o) => o === true || typeof o === "object" && o?.capture === true;
+  return Object.assign(obj, {
+    addEventListener: (type, l, o) => inCapture(o) ? capture.addEventListener(type, l, o) : bubble.add(type, l, o),
+    removeEventListener: (type, l, o) => inCapture(o) ? capture.removeEventListener(type, l, o) : bubble.remove(type, l, o),
+    dispatchCapture: (e) => capture.dispatchEvent(e),
+    dispatchBubble: (e) => bubble.fire(e),
+    dispatchEvent: (e) => {
+      trackStops(e);
+      capture.dispatchEvent(e);
+      return e.cancelBubble ? !e.defaultPrevented : bubble.fire(e);
+    }
+  });
+}
 function invoke(node, event, capture, phase) {
   const list = node.listeners?.[event.type];
   if (!list?.length || event[STOPPED])
@@ -20297,23 +20342,34 @@ function invoke(node, event, capture, phase) {
     typeof l.listener === "function" ? l.listener.call(node, event) : l.listener.handleEvent(event);
   }
 }
+function captureAt(event, targets) {
+  for (const target of targets) {
+    if (!target?.dispatchCapture || event[STOPPED])
+      continue;
+    setEventPhase(event, target, 1);
+    target.dispatchCapture(event);
+  }
+}
 function captureOutside(event) {
   trackStops(event);
-  for (const o of [globalThis, globalThis.document])
-    if (o?.dispatchCapture && !event[STOPPED])
-      setEventPhase(event, o, 1), o.dispatchCapture(event);
+  captureAt(event, [globalThis, globalThis.document]);
 }
 function propagate(event, target, outerCaptured = false) {
   trackStops(event);
   const path = [];
   for (let n = target;n; n = n.parent)
     path.push(n);
-  const outer = path.at(-1)?.tag === "html" ? [globalThis.document, globalThis].filter(Boolean) : [];
+  const top = path.at(-1);
+  const root = top.getRootNode ? top.getRootNode() : top.tag === "html" ? globalThis.document : top;
+  const doc = root && (root === globalThis.document || ("nodeType" in root) && root.nodeType === 9) ? root : null;
+  const outer = doc ? [doc] : [];
+  if (isWindowRoot(top) || doc && doc === globalThis.document)
+    outer.push(globalThis);
   Object.defineProperty(event, "target", { value: target, configurable: true });
   if (!Object.hasOwn(event, "composedPath"))
     Object.defineProperty(event, "composedPath", { value: () => [...path, ...outer], configurable: true });
   if (!outerCaptured && outer.length)
-    captureOutside(event);
+    captureAt(event, [...outer].reverse());
   for (let i = path.length - 1;i > 0; i--)
     invoke(path[i], event, true, 1);
   invoke(target, event, true, 2);
@@ -21610,6 +21666,81 @@ function offsetPosition(node, axis) {
   return Math.round((start - unscrolled(parent.rect, axis) - edge) / zoom);
 }
 
+// src/dom/scroll.ts
+function scrollport(rect) {
+  const [top, right, bottom, left] = rect.layoutBorder ?? rect.border ?? [0, 0, 0, 0];
+  return {
+    x: (rect.x ?? 0) + left,
+    y: (rect.y ?? 0) + top,
+    width: Math.max(0, (rect.width ?? 0) - left - right),
+    height: Math.max(0, (rect.height ?? 0) - top - bottom)
+  };
+}
+function scrollGeometry(node) {
+  if (node.rect?.scrollMax && node.dom.treeLayoutPending?.())
+    node.measureNow?.();
+  const rect = node.rect || process.env.GPUIJS_SYNC ? node.laidOut() : undefined;
+  if (rect?.scrollMax)
+    return { ...scrollport(rect), max: rect.scrollMax };
+  const children = node.children;
+  const measured = node.laidOut(children);
+  const view = scrollport(measured);
+  if (measured.scrollMax)
+    return { ...view, max: measured.scrollMax };
+  let maxX = 0;
+  let maxY = 0;
+  for (const child of children) {
+    const box = layoutRect(child);
+    if (!box || box.x == null || box.y == null)
+      continue;
+    maxX = Math.max(maxX, box.x + (box.width ?? 0) - view.x - view.width + node.scrollLeft);
+    maxY = Math.max(maxY, box.y + (box.height ?? 0) - view.y - view.height + node.scrollTop);
+  }
+  return { ...view, max: [maxX, maxY] };
+}
+function reveal(node, options) {
+  const { block = options === false ? "end" : "start", inline = "nearest", container = "all" } = typeof options === "object" && options ? options : {};
+  const ancestors = [];
+  for (let parent = node.parent;parent; parent = parent.parent)
+    ancestors.push(parent);
+  if (!ancestors.length)
+    return;
+  node.laidOut(ancestors);
+  const target = node.getBoundingClientRect();
+  let x = target.left;
+  let y = target.top;
+  for (const ancestor of ancestors) {
+    const rect = layoutRect(ancestor);
+    if (!rect || !rect.scrollMax && !ancestor.scrolled)
+      continue;
+    const view = scrollport(rect);
+    const fromX = ancestor.scrollLeft;
+    const fromY = ancestor.scrollTop;
+    const toX = fromX + alignment(x, target.width, view.x, view.width, inline);
+    const toY = fromY + alignment(y, target.height, view.y, view.height, block);
+    if (toX !== fromX || toY !== fromY) {
+      ancestor.scrollTo(toX, toY);
+      x += fromX - ancestor.scrollLeft;
+      y += fromY - ancestor.scrollTop;
+    }
+    if (container === "nearest")
+      break;
+  }
+}
+function alignment(start, size, viewStart, viewSize, where) {
+  const before = start - viewStart;
+  const after = before + size - viewSize;
+  if (where === "start")
+    return before;
+  if (where === "end")
+    return after;
+  if (where === "center")
+    return (before + after) / 2;
+  if (before >= 0 && after <= 0 || before < 0 && after > 0)
+    return 0;
+  return before < 0 === size <= viewSize ? before : after;
+}
+
 // src/dom/host-node.ts
 var INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
 var noop2 = () => {};
@@ -21860,19 +21991,19 @@ var HostNode = {
     return this.parent;
   },
   get ownerDocument() {
-    return globalThis.document;
+    return detachedDocumentFor(this.dom) ?? globalThis.document;
   },
   get isConnected() {
     let n = this;
     while (n.parent)
       n = n.parent;
-    return n.tag === "html";
+    return Boolean(documentRootFor(n)) || isWindowRoot(n);
   },
   getRootNode() {
     let n = this;
     while (n.parent)
       n = n.parent;
-    return n.tag === "html" ? globalThis.document : n;
+    return documentRootFor(n) ?? n;
   },
   addEventListener(type, listener, options) {
     const signal = typeof options === "object" ? options?.signal : undefined;
@@ -22411,41 +22542,33 @@ var HostNode = {
     return Math.max(0, height - t - b);
   },
   get scrollWidth() {
-    const children = this.children;
-    const r = this.laidOut(children);
-    const rights = children.map((k) => {
-      const c = layoutRect(k) ?? {};
-      return (c.x ?? 0) + (c.width ?? 0) - (r.x ?? 0) + this.scrollLeft;
-    });
-    return Math.max(r.width ?? 0, ...rights);
+    const { width, max: [x] } = scrollGeometry(this);
+    return Math.round(width + x);
   },
   get scrollHeight() {
-    const children = this.children;
-    const r = this.laidOut(children);
-    const bottoms = children.map((k) => {
-      const c = layoutRect(k) ?? {};
-      return (c.y ?? 0) + (c.height ?? 0) - (r.y ?? 0) + this.scrollTop;
-    });
-    return Math.max(r.height ?? 0, ...bottoms);
+    const { height, max: [, y] } = scrollGeometry(this);
+    return Math.round(height + y);
   },
   get scrollTop() {
-    return this.scrolled?.[1] ?? 0;
+    return this.scrolled?.[1] || 0;
   },
   set scrollTop(top) {
     this.scrollTo(this.scrollLeft, top);
   },
   get scrollLeft() {
-    return this.scrolled?.[0] ?? 0;
+    return this.scrolled?.[0] || 0;
   },
   set scrollLeft(left) {
     this.scrollTo(left, this.scrollTop);
   },
   scrollTo(x, y) {
     const to = typeof x === "object" && x ? x : { left: x, top: y };
-    const r = this.laidOut();
-    const max = [this.scrollWidth - (r.width ?? 0), this.scrollHeight - (r.height ?? 0)];
-    const clamp = (v, i) => Math.round(Math.max(0, Math.min(Number.isFinite(+v) ? +v : this.scrolled?.[i] ?? 0, max[i])));
-    const next = [clamp(to.left, 0), clamp(to.top, 1)];
+    const { max: [maxX, maxY] } = scrollGeometry(this);
+    const clamp = (value, current, max) => {
+      const number = Number(value);
+      return Math.min(Math.round(Math.max(0, Number.isFinite(number) ? number : current)), max);
+    };
+    const next = [clamp(to.left, this.scrollLeft, maxX), clamp(to.top, this.scrollTop, maxY)];
     if (this.scrolled)
       this.scrolled.splice(0, 2, ...next);
     else
@@ -22459,29 +22582,8 @@ var HostNode = {
     const by = typeof x === "object" && x ? x : { left: x, top: y };
     this.scrollTo(this.scrollLeft + (+by.left || 0), this.scrollTop + (+by.top || 0));
   },
-  scrollIntoView(arg = true) {
-    const { block = arg === false ? "end" : "start", inline = "nearest" } = typeof arg === "object" && arg ? arg : {};
-    let box = this.parent;
-    while (box && !box.scrolled)
-      box = box.parent;
-    if (!box)
-      return;
-    const r = this.getBoundingClientRect();
-    const b = box.getBoundingClientRect();
-    const place = (pos, start, size, viewStart, viewSize, where) => {
-      const end = start + size;
-      const viewEnd = viewStart + viewSize;
-      if (where === "start")
-        return pos + start - viewStart;
-      if (where === "end")
-        return pos + end - viewEnd;
-      if (where === "center")
-        return pos + start + size / 2 - (viewStart + viewSize / 2);
-      return start < viewStart ? pos + start - viewStart : end > viewEnd ? pos + Math.min(end - viewEnd, start - viewStart) : pos;
-    };
-    const to = [place(box.scrollLeft, r.left, r.width, b.left, b.width, inline), place(box.scrollTop, r.top, r.height, b.top, b.height, block)];
-    if (to[0] !== box.scrollLeft || to[1] !== box.scrollTop)
-      box.scrollTo(...to);
+  scrollIntoView(options = true) {
+    reveal(this, options);
   }
 };
 for (const type of "click dblclick auxclick contextmenu mousedown mouseup mousemove mouseover mouseout mouseenter mouseleave pointerdown pointerup pointermove pointerover pointerout pointerenter pointerleave pointercancel dragstart drag dragend dragenter dragover dragleave drop keydown keyup keypress input change submit reset focus blur focusin focusout wheel scroll load error toggle durationchange loadedmetadata loadeddata canplay canplaythrough play playing pause timeupdate seeked ended volumechange ratechange".split(" ")) {
@@ -22539,7 +22641,7 @@ var TextNode = {
     return this.parent;
   },
   get ownerDocument() {
-    return globalThis.document;
+    return detachedDocumentFor(this.dom) ?? globalThis.document;
   },
   get length() {
     return this.data.length;
@@ -22843,15 +22945,15 @@ function waitForHost() {
 }
 
 // src/dom/renderer-commits.ts
-function createRendererCommits({ send, instances, wire, syncEditing, dispatch, flushSheets, sheetsPending }) {
+function createRendererCommits({ offscreen, send, instances, wire, syncEditing, dispatch, flushSheets, sheetsPending }) {
   let ops = [];
-  let hostClosed = false;
+  let hostClosed = Boolean(offscreen);
   const restyled = new Set;
   const painted = new Set;
   let flushQueued = false;
   const offsets = new Map;
   function later() {
-    if (flushQueued)
+    if (offscreen || flushQueued)
       return;
     flushQueued = true;
     queueMicrotask(() => {
@@ -22868,7 +22970,7 @@ function createRendererCommits({ send, instances, wire, syncEditing, dispatch, f
     }
   }
   function emitProps(inst) {
-    if (!live(inst))
+    if (offscreen || !live(inst))
       return;
     const next = wire(inst);
     if (!sameWire(next, inst.wired)) {
@@ -22877,6 +22979,8 @@ function createRendererCommits({ send, instances, wire, syncEditing, dispatch, f
     }
   }
   function queueStyleWrite(node) {
+    if (offscreen)
+      return;
     if (!restyled.size)
       queueMicrotask(flushStyleWrites);
     restyled.add(node);
@@ -22969,7 +23073,8 @@ ${stack}`);
   }
   return {
     queue: (op) => {
-      ops.push(op);
+      if (!offscreen)
+        ops.push(op);
     },
     flush,
     later,
@@ -22981,9 +23086,11 @@ ${stack}`);
     inspectOffset,
     flushStyleWrites,
     queueStyleWrite,
+    treeLayoutPending: () => ops.some((op) => ("append" in op) || ("insert" in op) || ("remove" in op) || ("detach" in op) || ("settext" in op)),
     stylesPending: () => restyled.size > 0,
     markStyle: (node) => {
-      restyled.add(node);
+      if (!offscreen)
+        restyled.add(node);
     },
     paint(node) {
       if (!painted.size)
@@ -24160,7 +24267,7 @@ function sizeOf(bytes) {
     return null;
   }
 }
-function createRenderer(send, sheets) {
+function createRenderer(send, sheets, { offscreen = false } = {}) {
   let nextId = 2;
   const instances = new Map;
   const state = { priority: import_constants3.NoEventPriority, focused: null };
@@ -24177,6 +24284,7 @@ function createRenderer(send, sheets) {
   const { addControlApi, addFormApi } = forms;
   const frames = createRendererFrames(send);
   const commits = createRendererCommits({
+    offscreen,
     send,
     instances,
     wire: (node) => wire(node),
@@ -24188,6 +24296,7 @@ function createRenderer(send, sheets) {
   const { queue, flush, later, live, emitProps, markMeasured, syncLayout, flushStyleWrites, queueStyleWrite } = commits;
   const dom = {
     stylesPending: commits.stylesPending,
+    treeLayoutPending: commits.treeLayoutPending,
     inspectStyle: (id, custom) => commits.inspect({ kind: "style", id, custom }),
     inspectOffset: commits.inspectOffset,
     paint: commits.paint,
@@ -24281,6 +24390,8 @@ function createRenderer(send, sheets) {
     },
     insert(parent, child, before) {
       child = dom.adopt(child);
+      if (child.dom !== dom)
+        return;
       before?.parent === parent ? insert(parent, child, before) : append(parent, child);
       if (child.tag === "svg" && !outermostSvg(parent)) {
         child.measured = true;
@@ -24337,8 +24448,10 @@ function createRenderer(send, sheets) {
         addFormApi(inst);
       }
       instances.set(inst.hid, inst);
-      inst.wired = wire(inst);
-      queue({ el: [inst.hid, type, inst.wired] });
+      if (!offscreen) {
+        inst.wired = wire(inst);
+        queue({ el: [inst.hid, type, inst.wired] });
+      }
       later();
       return inst;
     },
@@ -24382,7 +24495,7 @@ function createRenderer(send, sheets) {
     fire: (target, type) => fire(target, type),
     send: (msg) => send(msg),
     later
-  });
+  }, offscreen);
   const Shared = Object.create(HostNode, Object.getOwnPropertyDescriptors({
     dom,
     dispatchHost: (report) => events.dispatch(report),
@@ -24457,8 +24570,12 @@ function createRenderer(send, sheets) {
     kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
   const node = (fields) => Object.assign(Object.create(kinds[fields.tag] ?? Shared), fields);
   function adoptNode(root) {
-    if (!root?.dom || root.dom === dom || !root.imperative || root.isConnected)
+    if (!root?.dom || root.dom === dom || !root.imperative)
       return root;
+    if (root.isConnected && !offscreen && !detachedDocumentFor(root.dom))
+      return root;
+    if (root.parent)
+      root.dom.remove(root.parent, root);
     const migrate = (n) => {
       if (n.dom === dom && instances.has(n.hid))
         return;
@@ -24487,13 +24604,17 @@ function createRenderer(send, sheets) {
       n.dom = dom;
       n.hid = nextId++;
       instances.set(n.hid, n);
-      n.wired = wire(n);
-      queue({ el: [n.hid, n.tag, n.wired] });
+      if (!offscreen) {
+        n.wired = wire(n);
+        queue({ el: [n.hid, n.tag, n.wired] });
+      }
       for (const k of n.kids ?? []) {
         migrate(k);
         if (k.hid)
           queue({ append: [n.hid, k.hid] });
       }
+      if (n._content)
+        migrate(n._content);
     };
     migrate(root);
     return root;
@@ -24533,8 +24654,10 @@ function createRenderer(send, sheets) {
   });
   const { dispatch } = events;
   instances.set(0, html).set(1, body);
-  for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean))
-    body.classList.add(c);
+  if (!offscreen) {
+    for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean))
+      body.classList.add(c);
+  }
   const wire = (inst) => wireProps(inst, dom.loadImage);
   function syncStyle(inst) {
     if (inst.tag !== "style" || !sheets)
@@ -24593,7 +24716,7 @@ function createRenderer(send, sheets) {
     if (state.focused && (state.focused === n || subtree(n).includes(state.focused)))
       setFocus(null);
   }
-  const reconciler = createHostReconciler({
+  const reconciler = offscreen ? undefined : createHostReconciler({
     append,
     insert,
     remove,
@@ -24630,7 +24753,7 @@ function createRenderer(send, sheets) {
     getPriority: () => state.priority
   });
   const logError = (err) => console.error(err);
-  const root = reconciler.createContainer(body, import_constants3.ConcurrentRoot, null, false, null, "", logError, logError, logError, noop4, null);
+  const root = reconciler?.createContainer(body, import_constants3.ConcurrentRoot, null, false, null, "", logError, logError, logError, noop4, null);
   const ResizeObserver = makeResizeObserver({ emitProps: (target) => emitProps(target), flush, isLive: (id) => instances.has(id) });
   function setFocus(node) {
     if (state.focused === node)
@@ -24653,7 +24776,8 @@ function createRenderer(send, sheets) {
   }
   return {
     render(element) {
-      reconciler.updateContainer(element, root, null, null);
+      if (reconciler && root)
+        reconciler.updateContainer(element, root, null, null);
     },
     body,
     ResizeObserver,
@@ -24716,7 +24840,8 @@ function createRenderer(send, sheets) {
     createElement: (tag, svg) => dom.createElement(tag, svg),
     createTextNode: (text) => dom.createText(text),
     createComment: (data) => dom.createComment(data),
-    createDocumentFragment: () => dom.createFragment()
+    createDocumentFragment: () => dom.createFragment(),
+    adoptNode
   };
 }
 // src/adapters/index.ts
@@ -30129,6 +30254,144 @@ function createTreeWalker(root, show = nodeFilter.SHOW_ALL, filter = null) {
   return walker;
 }
 
+// src/env/detached-document.ts
+var svgNamespace = "http://www.w3.org/2000/svg";
+var headTags = new Set(["base", "link", "meta", "noscript", "script", "style", "template", "title"]);
+function createDetachedDocument(title) {
+  const renderer = createRenderer(() => {}, undefined, { offscreen: true });
+  const root = renderer.createElement("html");
+  const head = renderer.createElement("head");
+  const body = renderer.createElement("body");
+  root.append(head, body);
+  const queryAll = (selector) => [...root.matches(selector) ? [root] : [], ...root.querySelectorAll(selector)];
+  const document2 = phased(Object.assign(new EventTarget, {
+    nodeType: 9,
+    nodeName: "#document",
+    readyState: "complete",
+    defaultView: null,
+    documentElement: root,
+    head,
+    body,
+    createElement: (tag) => renderer.createElement(String(tag)),
+    createElementNS: (namespace, tag) => renderer.createElement(String(tag), namespace === svgNamespace),
+    createTextNode: renderer.createTextNode,
+    createDocumentFragment: renderer.createDocumentFragment,
+    createComment: renderer.createComment,
+    createEvent: () => new Event(""),
+    createRange: () => new Range(root),
+    createTreeWalker,
+    importNode(node, deep) {
+      return renderer.adoptNode(node.cloneNode(deep));
+    },
+    implementation: documentImplementation,
+    querySelector: (selector) => queryAll(selector)[0] ?? null,
+    querySelectorAll: queryAll,
+    getElementById(id) {
+      const key = String(id);
+      return key ? queryAll("#" + escapeIdentifier(key))[0] ?? null : null;
+    },
+    getElementsByTagName(tag) {
+      const key = String(tag).toLowerCase();
+      return liveNodeList(() => queryAll(key === "*" ? "*" : escapeIdentifier(key)));
+    },
+    getElementsByClassName(names) {
+      const selector = String(names).trim().split(/[\t\n\f\r ]+/).filter(Boolean).map((name) => "." + escapeIdentifier(name)).join("");
+      return liveNodeList(() => selector ? queryAll(selector) : []);
+    },
+    getElementsByName(name) {
+      if (arguments.length === 0)
+        throw new TypeError("getElementsByName requires a name");
+      const key = String(name);
+      return liveNodeList(() => queryAll("[name]").filter((node) => node.getAttribute("name") === key));
+    },
+    contains: (node) => node === document2 || root.contains(node),
+    getRootNode: () => document2,
+    elementFromPoint(x, y) {
+      validatePoint(x, y);
+      return null;
+    },
+    elementsFromPoint(x, y) {
+      validatePoint(x, y);
+      return [];
+    },
+    getSelection: () => null,
+    activeElement: null,
+    hasFocus: () => false
+  }, {
+    ownerDocument: null,
+    childNodes: [root],
+    children: [root],
+    firstElementChild: root,
+    lastElementChild: root,
+    firstChild: root,
+    lastChild: root,
+    parentNode: null,
+    isConnected: true
+  }));
+  Object.defineProperty(document2, "title", {
+    enumerable: true,
+    get: () => head.querySelector("title")?.textContent?.replace(/[\t\n\f\r ]+/g, " ").trim() ?? "",
+    set: (value) => {
+      let element = head.querySelector("title");
+      if (!element)
+        element = head.appendChild(renderer.createElement("title"));
+      element.textContent = String(value);
+    }
+  });
+  Object.defineProperty(root, "parentNode", { get: () => document2 });
+  const result = document2;
+  bindDetachedDocument(root, result);
+  if (title !== undefined)
+    result.title = title;
+  return result;
+}
+var documentImplementation = {
+  createHTMLDocument: createDetachedDocument,
+  hasFeature: () => true
+};
+function parseHTMLDocument(markup) {
+  const doc = createDetachedDocument();
+  const template = doc.createElement("template");
+  template.innerHTML = markup;
+  distribute(template.content.childNodes);
+  return doc;
+  function copy(source, target) {
+    for (const name of source.getAttributeNames())
+      target.setAttribute(name, source.getAttribute(name));
+  }
+  function distribute(nodes) {
+    let destination = doc.head;
+    for (const node of [...nodes]) {
+      switch (node.tag) {
+        case "html":
+          copy(node, doc.documentElement);
+          distribute(node.childNodes);
+          break;
+        case "head":
+          copy(node, doc.head);
+          doc.head.append(...node.childNodes);
+          break;
+        case "body":
+          copy(node, doc.body);
+          doc.body.append(...node.childNodes);
+          destination = doc.body;
+          break;
+        default:
+          if (destination === doc.head && node.tag && headTags.has(node.tag)) {
+            doc.head.append(node);
+          } else if (destination === doc.body || node.nodeType !== 8 && (node.tag || node.textContent?.trim())) {
+            destination = doc.body;
+            destination.append(node);
+          }
+      }
+    }
+  }
+}
+function validatePoint(x, y) {
+  if (!Number.isFinite(+x) || !Number.isFinite(+y))
+    throw new TypeError("elementFromPoint requires finite coordinates");
+}
+
 // src/env/env.ts
 var g = globalThis;
 var globals = g;
@@ -30151,22 +30414,6 @@ var html = () => {
   observeViewport(root);
   return root;
 };
-function phased(obj, base = obj) {
-  const bubble = { add: base.addEventListener.bind(base), remove: base.removeEventListener.bind(base), fire: base.dispatchEvent.bind(base) };
-  const capture = new EventTarget;
-  const inCapture = (o) => o === true || typeof o === "object" && o?.capture === true;
-  return Object.assign(obj, {
-    addEventListener: (type, l, o) => inCapture(o) ? capture.addEventListener(type, l, o) : bubble.add(type, l, o),
-    removeEventListener: (type, l, o) => inCapture(o) ? capture.removeEventListener(type, l, o) : bubble.remove(type, l, o),
-    dispatchCapture: (e) => capture.dispatchEvent(e),
-    dispatchBubble: (e) => bubble.fire(e),
-    dispatchEvent: (e) => {
-      trackStops(e);
-      capture.dispatchEvent(e);
-      return e.cancelBubble ? !e.defaultPrevented : bubble.fire(e);
-    }
-  });
-}
 globals.window = globals.self = globalThis;
 phased(g, new EventTarget);
 Object.defineProperty(g, "innerWidth", { get: () => html().rect?.width ?? 1024 });
@@ -30308,14 +30555,11 @@ for (const [name, tag] of Object.entries(TAG_CLASSES)) {
 installEventConstructors(g);
 globals.DOMParser = class DOMParser {
   parseFromString(markup, _type) {
-    const text = String(markup);
-    const body = createElement("body");
-    body.innerHTML = text.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? text.replace(/<\/?(html|head|body)[^>]*>/gi, "");
-    return { body, documentElement: body, querySelector: (s) => body.querySelector(s), querySelectorAll: (s) => body.querySelectorAll(s) };
+    return parseHTMLDocument(String(markup));
   }
 };
 globals.Document = class {
-  static [Symbol.hasInstance] = (v) => v != null && v === g.document;
+  static [Symbol.hasInstance] = (v) => v?.nodeType === 9;
 };
 for (const name of ["FileList", "ShadowRoot"])
   globals[name] ??= class {
@@ -30386,7 +30630,7 @@ function findById(root, id) {
   }
   return null;
 }
-function validatePoint(x, y) {
+function validatePoint2(x, y) {
   const point = [+x, +y];
   if (!Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
     throw new TypeError("elementFromPoint requires finite coordinates");
@@ -30461,14 +30705,14 @@ var doc = phased(target({
   querySelector: (selector) => queryAll(selector)[0] ?? null,
   querySelectorAll: queryAll,
   elementFromPoint(x, y) {
-    const [left, top] = validatePoint(x, y);
+    const [left, top] = validatePoint2(x, y);
     if (outsidePoint(left, top))
       return null;
     const element = elementFromPoint(left, top);
     return element?.tag === "html" ? g.document.documentElement : element;
   },
   elementsFromPoint(x, y) {
-    const [left, top] = validatePoint(x, y);
+    const [left, top] = validatePoint2(x, y);
     return outsidePoint(left, top) ? [] : elementsFromPoint(left, top);
   },
   contains: (node) => html().contains(node),
@@ -30482,25 +30726,7 @@ var doc = phased(target({
     return head().children.find((style) => style.id === key) ?? findById(body(), key);
   },
   getElementsByTagName: (tag) => String(tag).toLowerCase() === "head" ? [g.document.head] : queryAll(tag === "*" ? "*" : CSS.escape(tag)),
-  implementation: {
-    createHTMLDocument: () => {
-      const body = createElement("body");
-      return Object.create(g.document, {
-        body: { value: body },
-        documentElement: { value: body },
-        getElementById: { value: (id) => String(id) ? findById(body, String(id)) : null },
-        elementFromPoint: { value: (x, y) => {
-          validatePoint(x, y);
-          return null;
-        } },
-        elementsFromPoint: { value: (x, y) => {
-          validatePoint(x, y);
-          return [];
-        } }
-      });
-    },
-    hasFeature: () => true
-  },
+  implementation: documentImplementation,
   getElementsByClassName: (names) => queryAll(names.trim().split(/\s+/).map((c) => "." + CSS.escape(c)).join("")),
   getElementsByName,
   get cookie() {

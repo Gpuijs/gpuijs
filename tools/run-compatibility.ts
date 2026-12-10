@@ -1,6 +1,8 @@
 #!/usr/bin/env bun
 import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { progressPrefix, reportPrefix, type Report } from "../tests/fixtures/compatibility/diagnostics.ts";
 
 let match = "";
@@ -19,8 +21,14 @@ for (let i = 0; i < args.length; i++) {
 
 const host = process.env.GPUIJS_HOST ?? fileURLToPath(new URL("../target/debug/gpuijs", import.meta.url));
 const entry = fileURLToPath(new URL("../tests/fixtures/compatibility/main.ts", import.meta.url));
+const profile = mkdtempSync(join(tmpdir(), "gpuijs-compat-"));
+const cleanProfile = () => rmSync(profile, { recursive: true, force: true });
+process.once("exit", cleanProfile);
 const child = Bun.spawn([host, entry], {
-  env: { ...process.env, GPUIJS_COMPAT_REPORT: "1", GPUIJS_COMPAT_MATCH: match, GPUIJS_COMPAT_RUNTIME: runtime },
+  env: {
+    ...process.env, GPUIJS_COMPAT_REPORT: "1", GPUIJS_COMPAT_MATCH: match, GPUIJS_COMPAT_RUNTIME: runtime,
+    GPUIJS_DATA_DIR: profile, GPUIJS_INDEXEDDB: join(profile, "indexeddb.sqlite"),
+  },
   detached: true,
   stdout: "pipe",
   stderr: "pipe",

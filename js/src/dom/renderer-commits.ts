@@ -10,6 +10,7 @@ import type { OffsetBox } from "./offsets.ts";
 type LiveNode = HostElement & { hid: number };
 
 interface CommitOptions {
+  offscreen?: boolean;
   send(frame: AppFrame): void;
   instances: ReadonlyMap<number | null | undefined, HostElement>;
   wire(node: HostElement): ReturnType<typeof wireProps>;
@@ -19,9 +20,9 @@ interface CommitOptions {
   sheetsPending(): boolean;
 }
 
-export function createRendererCommits({ send, instances, wire, syncEditing, dispatch, flushSheets, sheetsPending }: CommitOptions) {
+export function createRendererCommits({ offscreen, send, instances, wire, syncEditing, dispatch, flushSheets, sheetsPending }: CommitOptions) {
   let ops: CommitOp[] = [];
-  let hostClosed = false;
+  let hostClosed = Boolean(offscreen);
   // Nodes whose style changed outside a React commit, and canvases drawn in this task.
   const restyled = new Set<HostElement>();
   const painted = new Set<HostElement>();
@@ -31,7 +32,7 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
   // Library-built nodes are edited outside React commits. Send at the end of the task or
   // before a synchronous layout read.
   function later() {
-    if (flushQueued) return;
+    if (offscreen || flushQueued) return;
     flushQueued = true;
     queueMicrotask(() => {
       flushQueued = false;
@@ -54,7 +55,7 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
   function emitProps(inst: HostElement) {
     // Deleted by React and freed in the host: a library may still write to it (FullCalendar's
     // resize handling after the calendar unmounts).
-    if (!live(inst)) return;
+    if (offscreen || !live(inst)) return;
     const next = wire(inst);
     if (!sameWire(next, inst.wired)) {
       inst.wired = next;
@@ -63,6 +64,7 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
   }
 
   function queueStyleWrite(node: HostElement) {
+    if (offscreen) return;
     if (!restyled.size) queueMicrotask(flushStyleWrites);
     restyled.add(node);
   }
@@ -141,7 +143,7 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
   }
 
   return {
-    queue: (op: CommitOp) => { ops.push(op); },
+    queue: (op: CommitOp) => { if (!offscreen) ops.push(op); },
     flush,
     later,
     live,
@@ -152,8 +154,9 @@ export function createRendererCommits({ send, instances, wire, syncEditing, disp
     inspectOffset,
     flushStyleWrites,
     queueStyleWrite,
+    treeLayoutPending: () => ops.some((op) => "append" in op || "insert" in op || "remove" in op || "detach" in op || "settext" in op),
     stylesPending: () => restyled.size > 0,
-    markStyle: (node: HostElement) => { restyled.add(node); },
+    markStyle: (node: HostElement) => { if (!offscreen) restyled.add(node); },
     paint(node: HostElement) {
       if (!painted.size) queueMicrotask(sendPixels);
       painted.add(node);

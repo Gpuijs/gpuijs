@@ -26,6 +26,8 @@ export interface EditingNode {
   outerHTML?: string;
   setAttribute(name: string, value: string): void;
   getBoundingClientRect?(): DOMRect;
+  readonly ownerDocument?: Document;
+  readonly dom?: EditingNodeOperations;
 }
 
 type TextEditingNode = EditingNode & { text: string; tag?: undefined };
@@ -35,13 +37,16 @@ type Boundary = [node: NodeRef, offset: number];
 type TextPiece = [node: TextEditingNode, start: number, end: number];
 type SelectionFrame = Extract<AppFrame, { t: "selection" }>;
 
-interface EditingPrimitives {
+interface EditingNodeOperations {
   insert(parent: NodeRef, child: EditingNode, before: NodeRef): void;
   remove(parent: EditingNode, child: EditingNode): void;
   setText(node: EditingNode, text: string): void;
   createText(text: string): TextEditingNode;
   createElement(tag: string, svg?: boolean): EditingNode;
   createFragment(): EditingNode;
+}
+
+interface EditingPrimitives extends EditingNodeOperations {
   root(): EditingNode;
   instance(id: number): EditingNode | undefined;
   focused(): NodeRef;
@@ -80,6 +85,7 @@ const kidsOf = (n?: NodeRef) => n?.kids ?? [];
 const nodeLength = (n: NodeRef) => (isText(n) ? n.text.length : kidsOf(n).length);
 const indexOf = (n: EditingNode) => kidsOf(n.parent).indexOf(n);
 const domError = (message: string, name: string) => new DOMException(message, name);
+const operationsFor = (node: NodeRef) => node?.dom ?? dom;
 
 function isInclusiveAncestor(a: NodeRef, n: NodeRef) {
   for (; n; n = n.parent) if (n === a) return true;
@@ -135,12 +141,15 @@ function* textPieces(r: Range): Generator<TextPiece> {
 }
 
 // Node edits through the renderer, so React-made nodes take them too and the host hears of them.
-const setData = (n: EditingNode, text: string) => dom.setText(n, text);
-const insertAt = (parent: NodeRef, offset: number, child: EditingNode) => dom.insert(parent, child, kidsOf(parent)[offset] ?? null);
-const removeNode = (n: EditingNode) => n.parent && dom.remove(n.parent, n);
+const setData = (n: EditingNode, text: string) => operationsFor(n).setText(n, text);
+const insertAt = (parent: NodeRef, offset: number, child: EditingNode) => {
+  if (parent) operationsFor(parent).insert(parent, child, kidsOf(parent)[offset] ?? null);
+};
+const removeNode = (n: EditingNode) => n.parent && operationsFor(n.parent).remove(n.parent, n);
 function shallowClone(n: EditingNode) {
-  if (isText(n)) return dom.createText(n.text);
-  const copy = dom.createElement(n.tag ?? "", n.svg);
+  const operations = operationsFor(n);
+  if (isText(n)) return operations.createText(n.text);
+  const copy = operations.createElement(n.tag ?? "", n.svg);
   for (const [k, v] of Object.entries(n.props ?? {})) if (typeof v === "string" && k !== "children") copy.setAttribute(k === "className" ? "class" : k, v);
   return copy;
 }
@@ -155,8 +164,7 @@ export class Range {
   static START_TO_END = 1;
   static END_TO_END = 2;
   static END_TO_START = 3;
-  constructor() {
-    const root = dom?.root() ?? null;
+  constructor(root: NodeRef = dom?.root() ?? null) {
     this.startContainer = this.endContainer = root;
     this.startOffset = this.endOffset = 0;
   }
@@ -283,17 +291,18 @@ export class Range {
   }
   // A fragment of copies of what the range covers, its partly covered ancestors cut down to it.
   cloneContents() {
-    const frag = dom.createFragment();
+    const top = this.commonAncestorContainer;
+    const operations = operationsFor(top);
+    const frag = operations.createFragment();
     const copy = (n: EditingNode, into: EditingNode): void => {
       if (isText(n)) {
         const [a, b] = [n === this.startContainer ? this.startOffset : 0, n === this.endContainer ? this.endOffset : n.text.length];
-        return void dom.insert(into, dom.createText(n.text.slice(a, b)), null);
+        return void operations.insert(into, operations.createText(n.text.slice(a, b)), null);
       }
       const c = shallowClone(n);
-      dom.insert(into, c, null);
+      operations.insert(into, c, null);
       for (const k of kidsOf(n)) if (this.intersectsNode(k)) copy(k, c);
     };
-    const top = this.commonAncestorContainer;
     if (isText(top)) copy(top, frag);
     else for (const k of kidsOf(top)) if (this.intersectsNode(k)) copy(k, frag);
     return frag;
@@ -308,7 +317,7 @@ export class Range {
     let { startContainer: parent, startOffset: offset } = this;
     const wasCollapsed = this.collapsed;
     if (isText(parent)) {
-      const tail = dom.createText(parent.text.slice(offset));
+      const tail = operationsFor(parent).createText(parent.text.slice(offset));
       setData(parent, parent.text.slice(0, offset));
       offset = indexOf(parent) + 1;
       parent = parent.parent;
@@ -326,7 +335,7 @@ export class Range {
   surroundContents(n: EditingNode) {
     const contents = this.extractContents();
     for (const k of [...kidsOf(n)]) removeNode(k);
-    for (const k of [...kidsOf(contents)]) dom.insert(n, k, null);
+    for (const k of [...kidsOf(contents)]) operationsFor(n).insert(n, k, null);
     this.insertNode(n);
     this.selectNode(n);
   }
@@ -339,7 +348,7 @@ export class Range {
     return [this.getBoundingClientRect()];
   }
   createContextualFragment(markup: string) {
-    const t = globalThis.document.createElement("template");
+    const t = (this.startContainer?.ownerDocument ?? globalThis.document).createElement("template");
     t.innerHTML = markup;
     return t.content;
   }
@@ -960,8 +969,8 @@ function selectAround(host: EditingNode, node: NodeRef, offset: number, detail: 
  * `setFocus(node)`, `propagate(event, target)` (DOM listeners), `fire(target, type)` (React
  * handlers), `send(msg)` and `later()` (a flush at the end of the task).
  */
-export function createEditing(primitives: EditingPrimitives) {
-  dom = primitives;
+export function createEditing(primitives: EditingPrimitives, offscreen = false) {
+  if (!offscreen) dom = primitives;
   return {
     selection,
     removing,
@@ -970,7 +979,7 @@ export function createEditing(primitives: EditingPrimitives) {
     attributeChanged,
     /** Sends the host the selection to draw, when it changed. */
     sync() {
-      if (!mirrorDirty) return;
+      if (offscreen || !mirrorDirty) return;
       mirrorDirty = false;
       const msg = mirror();
       const text = JSON.stringify(msg);
@@ -981,6 +990,7 @@ export function createEditing(primitives: EditingPrimitives) {
     },
     /** Focus moved: an editing host taking it without a caret inside gets one at its start. */
     focusChanged(node: NodeRef) {
+      if (offscreen) return;
       mirrorDirty = true;
       const host = node && isContentEditable(node) ? editingHost(node) : null;
       const r = selection.live;
@@ -991,6 +1001,7 @@ export function createEditing(primitives: EditingPrimitives) {
     },
     /** A host event for an editing host: `caret` (a press or drag placed it), `textinput`, `composition`. */
     hostEvent(target: EditingNode, msg: TextReport) {
+      if (offscreen) return;
       const host = editingHost(target) ?? target;
       if (msg.type === "caret") {
         const n = dom.instance(msg.node);
@@ -1015,6 +1026,7 @@ export function createEditing(primitives: EditingPrimitives) {
     },
     /** A key the focused element's listeners didn't cancel: the editing it does by default. */
     keydown(msg: KeyReport) {
+      if (offscreen) return false;
       const host = editingHost(dom.focused());
       if (!host || composing) return false;
       const { key, metaKey: meta, altKey: alt, shiftKey: shift, ctrlKey: ctrl } = msg;

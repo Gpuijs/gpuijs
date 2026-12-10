@@ -15,6 +15,74 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       equal(document.getElementById(idTarget.id) === idTarget, true);
       equal(document.getElementById("unknown-incident"), null);
     } },
+    { name: "DOM · Detached HTML documents keep their own tree and ownership", run() {
+      const liveRoot = document.createRange().startContainer;
+      const detached = document.implementation.createHTMLDocument("Draft");
+      detached.body.innerHTML = '<p id="draft-only" name="draft">Note</p>';
+      equal(detached.querySelector("#" + CSS.escape(idTarget.id)) === null, true);
+      const note = detached.getElementById("draft-only")!;
+      equal(detached.querySelector("#draft-only") === note, true);
+      equal(detached.getElementsByName("draft")[0] === note, true);
+      equal(detached instanceof Document, true);
+      equal(detached.defaultView, null);
+      equal(detached.title, "Draft");
+      equal(detached.documentElement.localName, "html");
+      equal(detached.documentElement.parentNode === detached, true);
+      equal(detached.head.querySelector("title")?.textContent, "Draft");
+      equal(note.ownerDocument === detached && note.getRootNode() === detached && note.isConnected, true);
+      equal(detached.createElement("html").isConnected, false);
+      const text = note.firstChild!;
+      equal(text.ownerDocument === detached, true);
+      const range = detached.createRange();
+      range.selectNodeContents(note);
+      const copy = range.cloneContents();
+      equal(copy.ownerDocument === detached && copy.textContent === "Note", true);
+      equal(range.createContextualFragment("<b>Text</b>").firstChild?.ownerDocument === detached, true);
+      equal(document.createRange().startContainer === liveRoot, true);
+      try {
+        document.body.appendChild(note);
+        equal(note.ownerDocument === document && text.ownerDocument === document, true);
+        equal(detached.querySelector("#draft-only"), null);
+      } finally {
+        note.remove();
+      }
+      equal(note.ownerDocument === document && !note.isConnected, true);
+    } },
+    { name: "DOM · Events in detached trees stay with their document", run() {
+      const detached = document.implementation.createHTMLDocument();
+      const target = detached.body.appendChild(detached.createElement("button"));
+      const order: string[] = [];
+      const outside = () => order.push("outside");
+      document.addEventListener("probe-event", outside, true);
+      window.addEventListener("probe-event", outside);
+      try {
+        detached.addEventListener("probe-event", () => order.push("capture"), true);
+        detached.addEventListener("probe-event", () => order.push("bubble"));
+        target.addEventListener("probe-event", () => order.push("target"));
+        const event = new Event("probe-event", { bubbles: true });
+        target.dispatchEvent(event);
+        equal(order, ["capture", "target", "bubble"]);
+        equal(event.composedPath().includes(detached), true);
+        equal(event.composedPath().includes(window), false);
+      } finally {
+        document.removeEventListener("probe-event", outside, true);
+        window.removeEventListener("probe-event", outside);
+      }
+    } },
+    { name: "DOM · DOMParser builds a queryable HTML document", run() {
+      const parsed = new DOMParser().parseFromString(
+        '<!doctype html><html lang="es"><head><title>Draft &amp; notes</title></head><body><p>Text</p></body></html>', "text/html",
+      );
+      equal(parsed instanceof Document, true);
+      equal(parsed.title, "Draft & notes");
+      equal(parsed.documentElement.getAttribute("lang"), "es");
+      equal(parsed.body.querySelector("p")?.ownerDocument === parsed, true);
+      parsed.title = "Reviewed";
+      equal(parsed.querySelector("head > title")?.textContent, "Reviewed");
+      const fragment = new DOMParser().parseFromString("<title>Implicit</title><main>Content</main>", "text/html");
+      equal(fragment.title, "Implicit");
+      equal(fragment.body.innerHTML, "<main>Content</main>");
+    } },
     { name: "DOM · Name lookup uses literal values and stays live", run() {
       const root = document.createElement("div");
       const first = document.createElement("input");
@@ -248,6 +316,55 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal(scroller.scrollTop, 55);
       } finally {
         scroller.scrollTop = before;
+      }
+    } },
+    { name: "Layout · Scroll into view reveals a target through nested scrollers", async run(signal) {
+      const outer = document.createElement("section");
+      outer.style.cssText = "height:80px; overflow:auto; border:3px solid";
+      outer.innerHTML = '<div style="height:170px"></div><section style="height:75px;overflow:auto"><div style="height:160px"></div><button>Scroll target</button></section>';
+      const inner = outer.querySelector("section")!;
+      const target = inner.querySelector("button")!;
+      document.body.append(outer);
+      try {
+        const initialTop = target.getBoundingClientRect().top;
+        await untilFrame(signal);
+        target.scrollIntoView({ block: "start", container: "nearest" } as ScrollIntoViewOptions);
+        equal(inner.scrollTop > 0, true);
+        equal(outer.scrollTop === 0, true);
+        while (target.getBoundingClientRect().top >= initialTop) await untilFrame(signal);
+        inner.scrollTop = 0;
+        while (target.getBoundingClientRect().top < initialTop) await untilFrame(signal);
+        target.scrollIntoView({ block: "nearest" });
+        equal(outer.scrollTop > 0, true);
+        const visible = () => {
+          const view = outer.getBoundingClientRect().top + outer.clientTop;
+          const box = target.getBoundingClientRect();
+          return box.top >= view - 1 && box.bottom <= view + outer.clientHeight + 1;
+        };
+        while (!visible()) await untilFrame(signal);
+      } finally {
+        outer.remove();
+      }
+    } },
+    { name: "Layout · Scroll extents follow the native padding box and content", async run(signal) {
+      const scroller = document.createElement("div");
+      scroller.style.cssText = "box-sizing:border-box;width:130px;height:80px;border:5px solid;padding:7px;overflow:auto";
+      const content = document.createElement("div");
+      content.style.cssText = "width:260px;height:200px";
+      scroller.append(content);
+      document.body.append(scroller);
+      try {
+        await untilFrame(signal);
+        equal([scroller.clientWidth, scroller.clientHeight], [120, 70]);
+        equal([scroller.scrollWidth, scroller.scrollHeight], [274, 214]);
+        const before = content.getBoundingClientRect();
+        scroller.scrollTo({ left: 1000, top: 1000 });
+        while (content.getBoundingClientRect().top >= before.top) await untilFrame(signal);
+        equal([scroller.scrollLeft, scroller.scrollTop], [154, 144]);
+        content.remove();
+        equal([scroller.scrollWidth, scroller.scrollHeight], [120, 70]);
+      } finally {
+        scroller.remove();
       }
     } },
     { name: "Layout · ResizeObserver distinguishes content and border boxes", async run(signal) {

@@ -46,7 +46,9 @@ import { FormDataEvent, formDataConstructor } from "./form-data.ts";
 import { createTreeWalker, nodeFilter } from "./tree-walker.ts";
 import { escapeIdentifier } from "../dom/selectors.ts";
 import { DOMTokenListConstructor } from "../dom/inline-style.ts";
+import { phased } from "../dom/event-dispatch.ts";
 import { liveNodeList } from "../dom/indexed-list.ts";
+import { documentImplementation, parseHTMLDocument } from "./detached-document.ts";
 
 // The shim installs host-shaped objects under standard browser global names.
 type Phases = {
@@ -81,26 +83,6 @@ const html = () => {
   observeViewport(root);
   return root;
 };
-
-// `window`'s and `document`'s capture listeners are kept apart so gpuijs runs them before any element
-// hears an event, as a browser's capture phase does (Radix Select cancels the release of the press
-// that opened it).
-function phased<T extends object>(obj: T, base: EventTarget = obj as T & EventTarget) {
-  const bubble = { add: base.addEventListener.bind(base), remove: base.removeEventListener.bind(base), fire: base.dispatchEvent.bind(base) };
-  const capture = new EventTarget();
-  const inCapture = (o?: boolean | EventListenerOptions) => o === true || (typeof o === "object" && o?.capture === true);
-  return Object.assign(obj, {
-    addEventListener: (type: string, l: EventListenerOrEventListenerObject | null, o?: boolean | AddEventListenerOptions) => (inCapture(o) ? capture.addEventListener(type, l, o) : bubble.add(type, l, o)),
-    removeEventListener: (type: string, l: EventListenerOrEventListenerObject | null, o?: boolean | AddEventListenerOptions) => (inCapture(o) ? capture.removeEventListener(type, l, o) : bubble.remove(type, l, o)),
-    dispatchCapture: (e: Event) => capture.dispatchEvent(e),
-    dispatchBubble: (e: Event) => bubble.fire(e),
-    dispatchEvent: (e: Event) => {
-      trackStops(e);
-      capture.dispatchEvent(e);
-      return e.cancelBubble ? !e.defaultPrevented : bubble.fire(e);
-    },
-  });
-}
 
 globals.window = globals.self = globalThis;
 phased(g, new EventTarget());
@@ -249,15 +231,11 @@ installEventConstructors(g);
 // Markup parsed into detached host nodes (TipTap reads its HTML content through one).
 globals.DOMParser = class DOMParser {
   parseFromString(markup: string, _type: DOMParserSupportedType) {
-    const text = String(markup);
-    const body = createElement("body");
-    body.innerHTML = text.match(/<body[^>]*>([\s\S]*)<\/body>/i)?.[1] ?? text.replace(/<\/?(html|head|body)[^>]*>/gi, "");
-    return { body, documentElement: body, querySelector: (s: string) => body.querySelector(s), querySelectorAll: (s: string) => body.querySelectorAll(s) };
+    return parseHTMLDocument(String(markup));
   }
 };
-// `node instanceof window.Document` (dnd-kit) is true of `document` only.
 globals.Document = class {
-  static [Symbol.hasInstance] = (v: NodeLike) => v != null && v === g.document;
+  static [Symbol.hasInstance] = (v: NodeLike) => v?.nodeType === 9;
 };
 // Used for `instanceof` checks (zod, Radix form association, MUI X charts' gestures) and by Radix's
 // hidden native inputs, which borrow the prototype's `value`/`checked` setters; host nodes are never instances.
@@ -452,20 +430,7 @@ const doc = phased(target({
   },
   // `<head>` is outside the body's tree: TipTap appends its styles to `getElementsByTagName("head")[0]`.
   getElementsByTagName: (tag: string) => (String(tag).toLowerCase() === "head" ? [g.document.head] : queryAll(tag === "*" ? "*" : CSS.escape(tag))),
-  // A detached document (TipTap serializes HTML in one): document's factories, a body of its own.
-  implementation: {
-    createHTMLDocument: () => {
-      const body = createElement("body");
-      return Object.create(g.document, {
-        body: { value: body },
-        documentElement: { value: body },
-        getElementById: { value: (id: string) => String(id) ? findById(body, String(id)) : null },
-        elementFromPoint: { value: (x: number, y: number) => { validatePoint(x, y); return null; } },
-        elementsFromPoint: { value: (x: number, y: number) => { validatePoint(x, y); return []; } },
-      });
-    },
-    hasFeature: () => true,
-  },
+  implementation: documentImplementation,
   getElementsByClassName: (names: string) => queryAll(names.trim().split(/\s+/).map((c) => "." + CSS.escape(c)).join("")),
   getElementsByName,
   get cookie() {

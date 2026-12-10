@@ -208,5 +208,6 @@ export interface LayoutRect {
   deviceContentWidth?: number;
   deviceContentHeight?: number;
   layoutFrame?: number;
+  scrollMax?: readonly [x: number, y: number];
   scrollAncestors?: readonly (readonly [id: number, left: number, top: number])[];
 }

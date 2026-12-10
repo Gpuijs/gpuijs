@@ -18,6 +18,7 @@ import { propagate } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
 import { on } from "./form-fields.ts";
 import { forgetLayoutRect, layoutRect } from "./layout-rect.ts";
+import { detachedDocumentFor } from "./document-owner.ts";
 import { domRect, makeResizeObserver } from "./resize-observer.ts";
 import { createForms } from "./forms.ts";
 import { reflectLibraryAttributes, reflectReactAttributes } from "./reflect-attributes.ts";
@@ -78,7 +79,7 @@ function sizeOf(bytes: Buffer) {
 }
 
 /** `sheets` (from `createHead`) lets React-rendered `<style>` elements style the window. */
-export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostSheets) {
+export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostSheets, { offscreen = false } = {}) {
   let nextId = 2;
   const instances = new Map<number | null | undefined, HostElement>();
   const state: RendererEventState = { priority: NoEventPriority, focused: null };
@@ -95,6 +96,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
   const { addControlApi, addFormApi } = forms;
   const frames = createRendererFrames(send);
   const commits = createRendererCommits({
+    offscreen,
     send,
     instances,
     wire: (node) => wire(node),
@@ -106,6 +108,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
   const { queue, flush, later, live, emitProps, markMeasured, syncLayout, flushStyleWrites, queueStyleWrite } = commits;
   const dom: HostDom = {
     stylesPending: commits.stylesPending,
+    treeLayoutPending: commits.treeLayoutPending,
     inspectStyle: (id, custom) => commits.inspect({ kind: "style", id, custom }),
     inspectOffset: commits.inspectOffset,
     paint: commits.paint,
@@ -207,6 +210,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     },
     insert(parent, child, before) {
       child = dom.adopt(child);
+      if (child.dom !== dom) return;
       before?.parent === parent ? insert(parent, child, before) : append(parent, child);
       // A drawing JS hit-tests needs its place on screen; and its listeners may come along.
       if (child.tag === "svg" && !outermostSvg(parent)) {
@@ -262,8 +266,10 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
         addFormApi(inst);
       }
       instances.set(inst.hid, inst);
-      inst.wired = wire(inst);
-      queue({ el: [inst.hid, type, inst.wired] });
+      if (!offscreen) {
+        inst.wired = wire(inst);
+        queue({ el: [inst.hid, type, inst.wired] });
+      }
       later();
       return inst;
     },
@@ -310,7 +316,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     fire: (target, type) => fire(target as HostElement, type),
     send: (msg) => send(msg),
     later,
-  });
+  }, offscreen);
 
   // What all of this renderer's nodes share, so a node holds only its own fields. `style` and
   // `classList` are made on first use: few nodes touch them, and a big mount makes tens of thousands.
@@ -393,11 +399,12 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
   for (const [type, api] of Object.entries(kinds)) kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
   const node = <Seed extends ElementSeed>(fields: Seed): HostElement & Seed => Object.assign(Object.create(kinds[fields.tag] ?? Shared), fields);
 
-  // Re-keys a detached node subtree for this renderer and emits its creation and internal edges.
-  // Nodes already connected to another window are left alone: moving live UI across windows is not
-  // a DOM operation; this exists for detached templates and library-built DOM.
+  // Re-keys a library-built subtree for this renderer. Connected nodes can move into and
+  // out of detached documents, or be imported by cloning across native windows.
   function adoptNode(root: HostElement) {
-    if (!root?.dom || root.dom === dom || !root.imperative || root.isConnected) return root;
+    if (!root?.dom || root.dom === dom || !root.imperative) return root;
+    if (root.isConnected && !offscreen && !detachedDocumentFor(root.dom)) return root;
+    if (root.parent) root.dom.remove(root.parent, root);
     const migrate = (n: HostElement) => {
       if (n.dom === dom && instances.has(n.hid)) return;
       n.dom?.release?.(n);
@@ -423,12 +430,15 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
       n.dom = dom;
       n.hid = nextId++;
       instances.set(n.hid, n);
-      n.wired = wire(n);
-      queue({ el: [n.hid, n.tag, n.wired] });
+      if (!offscreen) {
+        n.wired = wire(n);
+        queue({ el: [n.hid, n.tag, n.wired] });
+      }
       for (const k of n.kids ?? []) {
         migrate(k);
         if (k.hid) queue({ append: [n.hid, k.hid] });
       }
+      if (n._content) migrate(n._content);
     };
     migrate(root);
     return root;
@@ -453,7 +463,9 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
   const { dispatch } = events;
   instances.set(0, html).set(1, body);
   // `<body class>` from the app's index.html, which `gpuijs dev` passes on.
-  for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean)) body.classList.add(c);
+  if (!offscreen) {
+    for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean)) body.classList.add(c);
+  }
 
   const wire = (inst: HostElement) => wireProps(inst, dom.loadImage);
 
@@ -514,7 +526,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
   function unfocusIfInside(n: HostElement) {
     if (state.focused && (state.focused === n || subtree(n).includes(state.focused))) setFocus(null);
   }
-  const reconciler = createHostReconciler({
+  const reconciler = offscreen ? undefined : createHostReconciler({
     append,
     insert,
     remove,
@@ -548,7 +560,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
   });
 
   const logError = (err: unknown) => console.error(err);
-  const root = reconciler.createContainer(body, ConcurrentRoot, null, false, null, "", logError, logError, logError, noop, null);
+  const root = reconciler?.createContainer(body, ConcurrentRoot, null, false, null, "", logError, logError, logError, noop, null);
 
   const ResizeObserver = makeResizeObserver({ emitProps: (target) => emitProps(target as unknown as HostElement), flush, isLive: (id) => instances.has(id) });
 
@@ -573,7 +585,7 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
 
   return {
     render(element: ReactNode) {
-      reconciler.updateContainer(element, root, null, null);
+      if (reconciler && root) reconciler.updateContainer(element, root, null, null);
     },
     /** The `<body>` host node, for `document.body` (portals mount into it). */
     body,
@@ -642,5 +654,6 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     createTextNode: (text: string) => dom.createText(text),
     createComment: (data: string) => dom.createComment(data),
     createDocumentFragment: () => dom.createFragment(),
+    adoptNode,
   };
 }
