@@ -26,6 +26,7 @@ export class Bench {
   private sock: Socket;
   private buf = "";
   private nextId = 1;
+  private failure: Error | undefined;
   private waiters = new Map<number, { resolve: (r: BenchReply) => void; reject: (e: Error) => void }>();
 
   private constructor(sock: Socket) {
@@ -46,10 +47,15 @@ export class Bench {
         }
       }
     });
-    sock.on("error", (e) => {
-      for (const w of this.waiters.values()) w.reject(e);
-      this.waiters.clear();
-    });
+    sock.on("error", (error) => this.disconnect(error));
+    sock.once("close", () => this.disconnect());
+  }
+
+  private disconnect(error = new Error("GPUiJS bench connection closed")): void {
+    if (this.failure) return;
+    this.failure = error;
+    for (const waiter of this.waiters.values()) waiter.reject(error);
+    this.waiters.clear();
   }
 
   static connect(path: string, windowId = 1): Promise<Bench> {
@@ -61,6 +67,7 @@ export class Bench {
   }
 
   cmd(payload: Record<string, unknown>, timeoutMs = 30_000): Promise<BenchReply> {
+    if (this.failure) return Promise.reject(this.failure);
     const id = this.nextId++;
     return new Promise((resolveP, rejectP) => {
       const timer = setTimeout(() => {
@@ -85,6 +92,7 @@ export class Bench {
   }
 
   close(): void {
+    this.disconnect();
     this.sock.destroy();
   }
 }

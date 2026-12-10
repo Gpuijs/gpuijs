@@ -12,6 +12,8 @@ The bench `renderstate` command returns the window's layout frame, whether prese
 
 For an input timing, omit `acknowledge`. The reply reports `drawStartMs`, `presentStartMs`, and `ms` from input injection to GPU completion on platforms that support it. All three times refer to the same frame in the targeted window. A missing measurement returns `ms: null` with a `reason`.
 
+To measure startup, set `GPUIJS_BENCH_STARTUP` alongside `GPUIJS_BENCH_SOCKET` before launch, then send `{"id":1,"cmd":"startup"}` to the window's bench socket. Use an empty value for the window's first frame alone, or an element ID such as `desktop-app-chrome` to also record the first submitted frame with that element mounted. All times are milliseconds from host entry. `windowReceivedMs` records when the protocol reader got the window request, and `windowRequestedMs` records when the UI loop began handling it. The command also reports sidecar spawn, event loop readiness, window open, and draw, submission and GPU completion for the selected frames. A GPU status of `pending` can be polled and `unavailable` indicates the backend has no completion timestamp. The command reads retained measurements without drawing or forcing layout.
+
 For JavaScript-only changes, rebuild the bundle with `cd js && bun run build:embedded`, then run `bun tools/run-compatibility.ts --runtime js/embedded-runtime.js` from the repository root. This loads the new bundle in the existing native host.
 
 The frame capture tools below support comparisons against a real browser at the pixel and geometry level.

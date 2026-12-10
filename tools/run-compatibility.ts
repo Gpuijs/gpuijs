@@ -29,6 +29,7 @@ const child = Bun.spawn([host, entry], {
     ...process.env, GPUIJS_COMPAT_REPORT: "1", GPUIJS_COMPAT_MATCH: match, GPUIJS_COMPAT_RUNTIME: runtime,
     GPUIJS_DATA_DIR: profile, GPUIJS_INDEXEDDB: join(profile, "indexeddb.sqlite"),
     GPUIJS_BENCH_SOCKET: join(profile, "bench.sock"),
+    GPUIJS_BENCH_STARTUP: "queue-title",
   },
   detached: true,
   stdout: "pipe",

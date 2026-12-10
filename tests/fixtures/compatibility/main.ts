@@ -47,8 +47,45 @@ await withWindow(window, async () => {
         window.setSize(width, height);
       }
     } };
+    const startup: Probe = { name: "Native · Startup records the first app frame", async run(signal) {
+      const socket = process.env.GPUIJS_BENCH_SOCKET;
+      if (!socket) throw new Error("Startup probe requires a bench socket");
+      const bench = await Bench.connect(socket, window.id);
+      try {
+        for (;;) {
+          const reply = await bench.cmd({ cmd: "startup" }, 500);
+          if (reply.error) throw new Error(String(reply.error));
+          const first = reply.firstFrame as { drawStartMs: number; presentStartMs: number } | null;
+          const ready = reply.readyFrame as (NonNullable<typeof first> & { gpuStatus: string; gpuCompleteMs: number | null }) | null;
+          if (first && ready && ready.gpuStatus !== "pending") {
+            equal(reply.readyId, "queue-title");
+            const milestones = [reply.sidecarSpawnedMs, reply.windowReceivedMs, reply.windowRequestedMs, reply.windowOpenedMs,
+              first.drawStartMs, first.presentStartMs];
+            const readyMilestones = [reply.windowOpenedMs, reply.readyCommitMs, ready.drawStartMs, ready.presentStartMs];
+            const ordered = (values: unknown[]) => values.every((value, index) =>
+              typeof value === "number" && value >= 0 && (index === 0 || value >= Number(values[index - 1])));
+            equal(ordered(milestones), true);
+            equal(ordered([reply.sidecarSpawnedMs, reply.eventLoopReadyMs, reply.windowRequestedMs]), true);
+            equal(ordered(readyMilestones), true);
+            equal(ready.presentStartMs >= first.presentStartMs, true);
+            if (ready.gpuStatus === "complete") equal(ordered([ready.presentStartMs, ready.gpuCompleteMs]), true);
+            else equal([ready.gpuStatus, ready.gpuCompleteMs], ["unavailable", null]);
+            const pending = bench.cmd({ cmd: "startup" }, 500);
+            bench.close();
+            await pending.then(
+              () => { throw new Error("Expected the pending bench request to fail"); },
+              (error: Error) => equal(error.message, "GPUiJS bench connection closed"),
+            );
+            return;
+          }
+          await untilFrame(signal);
+        }
+      } finally {
+        bench.close();
+      }
+    } };
     const report = await lab.run({
-      extraProbes: [resize, { name: "CSS · CSS.supports works before the first window", run() {
+      extraProbes: [startup, resize, { name: "CSS · CSS.supports works before the first window", run() {
         equal(startupSupports, { grid: true, invalid: false, windows: 0 });
       } }, { name: "DOM · DOMParser works before the first window", run() {
         equal(startupParsing, { text: "Ready", windows: 0 });

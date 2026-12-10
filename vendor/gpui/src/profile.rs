@@ -3,9 +3,9 @@
 //! line to stderr. Metal also reports GPU execution time.
 
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::VecDeque,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
@@ -135,6 +135,17 @@ impl Presentation {
 struct FrameRecords {
     draw_started: Option<Instant>,
     presentations: VecDeque<Presentation>,
+    watches: Vec<(Instant, Weak<OnceCell<Presentation>>)>,
+}
+
+/// Retains the first matching submission even after it leaves the bounded history.
+pub struct PresentationWatch(Rc<OnceCell<Presentation>>);
+
+impl PresentationWatch {
+    /// The first matching submitted frame, if any.
+    pub fn get(&self) -> Option<&Presentation> {
+        self.0.get()
+    }
 }
 
 /// Opt-in presentation history for one native window. Offscreen draws and draws superseded
@@ -155,11 +166,22 @@ impl FrameTimings {
         if records.presentations.len() == KEPT {
             records.presentations.pop_front();
         }
-        records.presentations.push_back(Presentation {
+        let frame = Presentation {
             draw_started,
             present_started,
             completion: completion.clone(),
+        };
+        records.watches.retain(|(since, watch)| {
+            let Some(watch) = watch.upgrade() else {
+                return false;
+            };
+            if draw_started < *since {
+                return true;
+            }
+            let _ = watch.set(frame.clone());
+            false
         });
+        records.presentations.push_back(frame);
         Some(completion)
     }
 
@@ -171,6 +193,19 @@ impl FrameTimings {
             .iter()
             .find(|frame| frame.draw_started >= since)
             .cloned()
+    }
+
+    /// Watches for the first presentation of a draw started on or after `since`.
+    pub fn watch_since(&self, since: Instant) -> PresentationWatch {
+        if let Some(frame) = self.presented_since(since) {
+            return PresentationWatch(Rc::new(OnceCell::from(frame)));
+        }
+        let watch = Rc::new(OnceCell::new());
+        self.0
+            .borrow_mut()
+            .watches
+            .push((since, Rc::downgrade(&watch)));
+        PresentationWatch(watch)
     }
 }
 
@@ -214,5 +249,30 @@ mod tests {
             first_presented.completion(),
             Some(Completion::Finished(_))
         ));
+    }
+
+    #[test]
+    fn watch_retains_first_submission_after_marker() {
+        let timings = FrameTimings::default();
+        let start = Instant::now();
+        let ready = start + Duration::from_millis(1);
+        let watch = timings.watch_since(ready);
+        timings.drawn(start);
+        timings.presenting(ready).unwrap();
+        assert!(watch.get().is_none());
+
+        timings.drawn(ready);
+        assert!(watch.get().is_none());
+        let completion = timings.presenting(ready).unwrap();
+        for offset in 2..40 {
+            let later = start + Duration::from_millis(offset);
+            timings.drawn(later);
+            timings.presenting(later).unwrap();
+        }
+        assert!(timings.presented_since(ready).unwrap().draw_started > ready);
+        completion.unavailable();
+        let kept = watch.get().unwrap();
+        assert_eq!(kept.draw_started, ready);
+        assert!(matches!(kept.completion(), Some(Completion::Unavailable)));
     }
 }

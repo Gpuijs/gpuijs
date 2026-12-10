@@ -30,7 +30,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use futures::StreamExt;
@@ -44,6 +44,7 @@ use crate::render::{Bridge, Root};
 struct Incoming {
     window: u64,
     msg: Msg,
+    window_received: Option<Instant>,
 }
 
 /// A packaged app's `Contents/Resources/gpuijs.json`, written by `gpuijs build`.
@@ -91,6 +92,7 @@ fn embedded_runtime() -> Result<PathBuf> {
 }
 
 fn main() -> Result<()> {
+    let started = Instant::now();
     // `gpuijs <bundle.js>` in development, run under Bun; with no bundle argument, a packaged
     // app. Arguments after the bundle — or instead of it, when a desktop entry launches a
     // packaged app with the clicked URL (`Exec=… %u`) — are forwarded to the JS sidecar, whose
@@ -144,6 +146,7 @@ fn main() -> Result<()> {
         .env("GPUIJS_CARET_POSITION", "1")
         .spawn()
         .with_context(|| format!("spawning {sidecar:?}"))?;
+    let sidecar_spawned = Instant::now();
     // Reads from the start: JS writes its first messages (the stylesheet) as soon as it starts.
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
     let (child_tx, child_rx) = std::sync::mpsc::channel::<Child>();
@@ -183,7 +186,11 @@ fn main() -> Result<()> {
                     }
                 }
                 Ok(msg) => {
-                    if tx.unbounded_send(Incoming { window, msg }).is_err() {
+                    let window_received = matches!(&msg, Msg::Window { .. }).then(Instant::now);
+                    if tx
+                        .unbounded_send(Incoming { window, msg, window_received })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -247,6 +254,14 @@ fn main() -> Result<()> {
         }
     });
     application.run(move |cx| {
+        if let Ok(ready_id) = std::env::var("GPUIJS_BENCH_STARTUP") {
+            cx.set_global(bench::Startup {
+                started,
+                sidecar_spawned,
+                event_loop_ready: Instant::now(),
+                ready_id,
+            });
+        }
         cx.bind_keys(input::bindings());
         cx.bind_keys(input::range_bindings());
         native::init(&bridge, cx);
@@ -266,7 +281,12 @@ fn main() -> Result<()> {
         let dispatcher_handles = handles.clone();
         let dispatcher_order = order.clone();
         cx.spawn(async move |cx| {
-            while let Some(Incoming { window, msg }) = rx.next().await {
+            while let Some(Incoming {
+                window,
+                msg,
+                window_received,
+            }) = rx.next().await
+            {
                 // Shell calls that do not name a window go to the first one open.
                 let window = if window == 0 {
                     dispatcher_order.borrow().first().copied().unwrap_or(1)
@@ -274,6 +294,10 @@ fn main() -> Result<()> {
                     window
                 };
                 if let Msg::Window { options } = msg {
+                    let start = bench::WindowStart {
+                        received: window_received.expect("window message timestamped on receipt"),
+                        requested: Instant::now(),
+                    };
                     if dispatcher_senders.borrow().contains_key(&window) {
                         eprintln!("[gpuijs] js created window {window} twice");
                         continue;
@@ -286,7 +310,7 @@ fn main() -> Result<()> {
                             .and_then(|sync| {
                                 cx.update(|cx| {
                                     open_window(
-                                        window,
+                                        start,
                                         options.clone(),
                                         app_name.clone(),
                                         fixed_size,
@@ -389,7 +413,7 @@ fn main() -> Result<()> {
 
 /// Opens one native window with its own renderer tree, sharing the app's event socket and sync pipe.
 fn open_window(
-    id: u64,
+    start: bench::WindowStart,
     spec: native::WindowSpec,
     title: Option<String>,
     fixed_size: Option<(f32, f32)>,
@@ -398,9 +422,9 @@ fn open_window(
     rx: futures::channel::mpsc::UnboundedReceiver<Msg>,
     cx: &mut gpui::App,
 ) -> Result<gpui::WindowHandle<Root>> {
+    let id = bridge.window_id();
     let options = spec.options(title, fixed_size, cx);
     cx.open_window(options, |window, cx| {
-        let handle = window.window_handle();
         cx.new(|cx| {
             cx.observe_window_visibility(window, |root: &mut Root, window, _| {
                 root.visibility_changed(window)
@@ -435,7 +459,7 @@ fn open_window(
                 let _ = root.update(cx, |root, _| root.window_event("close", window));
                 true
             });
-            let root = Root::new(bridge, sync_pipe, rx, handle, cx);
+            let root = Root::new(bridge, sync_pipe, rx, window, start, cx);
             root.window_event("ready-to-show", window);
             root
         })

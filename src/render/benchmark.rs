@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui::profile::{Completion, FrameTimings};
+use gpui::profile::{Completion, FrameTimings, Presentation, PresentationWatch};
 use gpui::{App, WeakEntity, Window};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::bench;
 use crate::bench::Reply;
-use crate::tree::HTML;
+use crate::tree::{BODY, HTML, Tree};
 
 use super::Root;
 
@@ -20,6 +20,93 @@ pub(super) struct BenchState {
     pub(super) last_commit: Option<Instant>,
     /// JS turns that explicitly released a forced-layout presentation hold.
     pub(super) layout_settlements: u64,
+    pub(super) startup: Option<StartupWindow>,
+}
+
+pub(super) struct StartupWindow {
+    started: Instant,
+    sidecar_spawned: Instant,
+    event_loop_ready: Instant,
+    window_start: bench::WindowStart,
+    opened: Instant,
+    first_frame: PresentationWatch,
+    ready_id: String,
+    ready: Option<(Instant, PresentationWatch)>,
+    timings: FrameTimings,
+}
+
+impl StartupWindow {
+    pub(super) fn new(
+        config: &bench::Startup,
+        window_start: bench::WindowStart,
+        opened: Instant,
+        window: &mut Window,
+    ) -> Self {
+        let timings = window.track_presentations();
+        Self {
+            started: config.started,
+            sidecar_spawned: config.sidecar_spawned,
+            event_loop_ready: config.event_loop_ready,
+            window_start,
+            opened,
+            first_frame: timings.watch_since(opened),
+            ready_id: config.ready_id.clone(),
+            ready: None,
+            timings,
+        }
+    }
+
+    pub(super) fn observe(&mut self, tree: &Tree, last_commit: Option<Instant>) {
+        if self.ready_id.is_empty()
+            || self
+                .ready
+                .as_ref()
+                .is_some_and(|(_, frame)| frame.get().is_some())
+        {
+            return;
+        }
+        let Some(commit) = last_commit else { return };
+        let mounted = tree.nodes.iter().any(|(&id, node)| {
+            node.props.id.as_deref() == Some(self.ready_id.as_str())
+                && std::iter::successors(Some(id), |id| tree.nodes.get(id)?.parent)
+                    .any(|id| id == BODY)
+        });
+        if mounted {
+            self.ready
+                .get_or_insert_with(|| (commit, self.timings.watch_since(commit)));
+        } else {
+            // A forced layout can build a scene that a later commit replaces before presentation.
+            self.ready = None;
+        }
+    }
+
+    fn snapshot(&self) -> Value {
+        let elapsed = |at: Instant| at.duration_since(self.started).as_secs_f64() * 1000.0;
+        let frame = |frame: &Presentation| {
+            let (gpu_ms, status) = match frame.completion() {
+                Some(Completion::Finished(at)) => (Some(elapsed(at)), "complete"),
+                Some(Completion::Unavailable) => (None, "unavailable"),
+                None => (None, "pending"),
+            };
+            json!({
+                "drawStartMs": elapsed(frame.draw_started),
+                "presentStartMs": elapsed(frame.present_started),
+                "gpuCompleteMs": gpu_ms,
+                "gpuStatus": status,
+            })
+        };
+        json!({
+            "sidecarSpawnedMs": elapsed(self.sidecar_spawned),
+            "eventLoopReadyMs": elapsed(self.event_loop_ready),
+            "windowReceivedMs": elapsed(self.window_start.received),
+            "windowRequestedMs": elapsed(self.window_start.requested),
+            "windowOpenedMs": elapsed(self.opened),
+            "firstFrame": self.first_frame.get().map(frame),
+            "readyId": (!self.ready_id.is_empty()).then_some(&self.ready_id),
+            "readyCommitMs": self.ready.as_ref().map(|(at, _)| elapsed(*at)),
+            "readyFrame": self.ready.as_ref().and_then(|(_, watch)| watch.get()).map(frame),
+        })
+    }
 }
 
 pub(super) struct InputMeasurement {
@@ -76,8 +163,23 @@ impl Root {
         let Some(root) = this.upgrade() else {
             return;
         };
-        let bench::Request { sequence, what, reply } = request;
+        let bench::Request {
+            sequence,
+            what,
+            reply,
+        } = request;
         match what {
+            bench::What::Startup => {
+                let startup = root
+                    .read(cx)
+                    .bench
+                    .as_ref()
+                    .and_then(|bench| bench.startup.as_ref());
+                reply.send(match startup {
+                    Some(startup) => startup.snapshot(),
+                    None => json!({ "error": "set GPUIJS_BENCH_STARTUP before launching GPUiJS" }),
+                });
+            }
             bench::What::RenderState => {
                 let root = root.read(cx);
                 if let Some(bench) = &root.bench {

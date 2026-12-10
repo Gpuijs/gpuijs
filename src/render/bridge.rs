@@ -80,7 +80,7 @@ impl Bridge {
         Bridge(self.0.clone(), Rc::default(), window)
     }
 
-    pub(super) fn window_id(&self) -> u64 {
+    pub(crate) fn window_id(&self) -> u64 {
         self.2
     }
 

@@ -34,7 +34,7 @@ use fonts::text_metrics;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
-    AnyWindowHandle, AppContext, Bounds, Context, FocusHandle, Image, ImageFormat, IntoElement,
+    AppContext, Bounds, Context, FocusHandle, Image, ImageFormat, IntoElement,
     ParentElement, Pixels, Render, RenderImage, ScrollHandle, Styled, Subscription, WeakEntity,
     Window, WindowAppearance, canvas, div,
 };
@@ -221,6 +221,11 @@ pub struct Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(bench) = &mut self.bench
+            && let Some(startup) = &mut bench.startup
+        {
+            startup.observe(&self.tree, bench.last_commit);
+        }
         // Rebuilt below as `boxed` walks the tree: whether anything listens for `wheel`
         // decides whether capture snapshots scroll offsets for cancelable wheels.
         self.reported.any_wheel.set(false);
@@ -347,9 +352,12 @@ impl Root {
         bridge: Bridge,
         sync_pipe: std::fs::File,
         mut rx: UnboundedReceiver<Msg>,
-        window: AnyWindowHandle,
+        native_window: &mut Window,
+        start: bench::WindowStart,
         cx: &mut Context<Self>,
     ) -> Self {
+        let opened = Instant::now();
+        let window = native_window.window_handle();
         let shell = bridge.clone();
         cx.spawn(async move |this, cx| {
             let mut queued = None;
@@ -446,6 +454,9 @@ impl Root {
                 injected: HashMap::new(),
                 last_commit: None,
                 layout_settlements: 0,
+                startup: cx.try_global::<bench::Startup>().map(|config| {
+                    benchmark::StartupWindow::new(config, start, opened, native_window)
+                }),
             }
         });
         bridge.send(text_metrics(cx));

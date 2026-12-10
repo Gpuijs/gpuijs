@@ -15,6 +15,8 @@
 //!   works while the window is occluded, minimized, or under a headless display server).
 //! - `{"id":4,"cmd":"renderstate"}` reports the last layout frame and whether its presentation
 //!   is held. It reads state without requesting a layout or drawing a frame.
+//! - `{"id":5,"cmd":"startup"}` reads native startup milestones. Set `GPUIJS_BENCH_STARTUP`
+//!   to an empty value to time the first frame, or to an element ID to also time its first frame.
 //!
 //! Inputs enter where the platform's do (`Window::simulate_platform_input`); typing also inserts the text
 //! into the focused field as macOS's text input does.
@@ -56,6 +58,7 @@ pub struct Request {
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum What {
     RenderState,
+    Startup,
     /// The `index`th match (default the first).
     Query {
         selector: String,
@@ -71,6 +74,20 @@ pub enum What {
     Screenshot {
         path: String,
     },
+}
+
+pub(crate) struct Startup {
+    pub(crate) started: Instant,
+    pub(crate) sidecar_spawned: Instant,
+    pub(crate) event_loop_ready: Instant,
+    pub(crate) ready_id: String,
+}
+
+impl gpui::Global for Startup {}
+
+pub(crate) struct WindowStart {
+    pub(crate) received: Instant,
+    pub(crate) requested: Instant,
 }
 
 /// An input, at window coordinates in CSS pixels.
