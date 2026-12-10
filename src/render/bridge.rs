@@ -13,7 +13,7 @@ use serde_json::json;
 pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<bool>>, u64);
 
 /// Events that aren't input: JS sends no `settled` for them (see `Msg::Settled`).
-const NOT_INPUT: [&str; 18] = [
+const NOT_INPUT: [&str; 19] = [
     "frame",
     "resize",
     "scroll",
@@ -21,6 +21,7 @@ const NOT_INPUT: [&str; 18] = [
     "benchSettle",
     "visibilitychange",
     "appearance",
+    "focusmodality",
     "menu",
     "menu-closed",
     "dialog",

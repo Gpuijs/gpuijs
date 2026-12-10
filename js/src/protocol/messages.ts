@@ -146,6 +146,7 @@ export interface HostEventPayload extends InputFields {
   init?: boolean;
   hidden?: boolean;
   dark?: boolean;
+  pointerFocus?: boolean;
   scale?: number;
   scrollLeft?: number;
   scrollTop?: number;

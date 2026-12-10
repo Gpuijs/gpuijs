@@ -229,6 +229,9 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions): void;
   setFocus(node: HostElement | null): void;
   isFocused(): boolean;
+  isFocusVisible(): boolean;
+  hasFocusWithin(): boolean;
+  readonly isContentEditable: boolean;
   measureNow?(children?: readonly HostElement[]): void;
   relisten?(): void;
   scroll(x?: number | ScrollToOptions | null, y?: number): void;

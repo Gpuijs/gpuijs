@@ -16,8 +16,8 @@ import { CanvasNode, MediaNode, mediaUpdate, skia } from "../env/media.ts";
 import { decodeImage } from "../env/webgl.ts";
 import { editChildren } from "./child-list.ts";
 import { propagate } from "./event-dispatch.ts";
-import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { on } from "./form-fields.ts";
+import { makeDomEvent, WIRE_FOR_DOM } from "./event-mapping.ts";
+import { checkable, disabledState, isRangeInput } from "./form-fields.ts";
 import { forgetLayoutRect, layoutRect } from "./layout-rect.ts";
 import { detachedDocumentFor } from "./document-owner.ts";
 import { domRect, makeResizeObserver } from "./resize-observer.ts";
@@ -90,7 +90,8 @@ export function createRenderer(
 ) {
   let nextId = 2;
   const instances = new Map<number | null | undefined, HostElement>();
-  const state: RendererEventState = { priority: NoEventPriority, focused: null };
+  const state: RendererEventState = { priority: NoEventPriority, focused: null, pointerFocus: false };
+  let focusVersion = 0;
   const forms = createForms({
     instances,
     fireInvalid: (control) => {
@@ -147,8 +148,9 @@ export function createRenderer(
     dialogOpened(n) {
       n.restoreFocus = state.focused;
       const inside = subtree(n).slice(1);
-      const focusable = (k: HostElement) => (INTERACTIVE.has(k.tag ?? "") && !on(k.props.disabled)) || k.tabIndex >= 0;
-      (inside.find((k) => k.props.autoFocus || k.hasAttribute("autofocus")) ?? inside.find(focusable) ?? n).focus();
+      const enabled = inside.filter((k) => !disabledState(k));
+      const focusable = (k: HostElement) => INTERACTIVE.has(k.tag ?? "") || k.tabIndex >= 0;
+      (enabled.find((k) => k.props.autoFocus || k.hasAttribute("autofocus")) ?? enabled.find(focusable) ?? n).focus();
     },
     dialogClosed(n) {
       const back = n.restoreFocus;
@@ -364,6 +366,14 @@ export function createRenderer(
       isFocused() {
         return state.focused === this;
       },
+      isFocusVisible() {
+        return state.focused === this && (!state.pointerFocus || this.tag === "textarea" ||
+          (this.tag === "input" && !checkable(this) && !isRangeInput(this)) ||
+          (this.isContentEditable && !this.parent?.isContentEditable));
+      },
+      hasFocusWithin() {
+        return state.focused !== null && this.contains(state.focused);
+      },
       get style() {
         return (this._style ??= writableStyle(this, () => queueStyleWrite(this)));
       },
@@ -463,6 +473,7 @@ export function createRenderer(
   const events = createRendererEvents({
     send, instances, html, body, state, editing, frames, domEvents, defaults, sheets,
     mediaEvent: dom.mediaEvent,
+    setFocusFromHost: (node) => changeFocus(node, false),
     setSvgHover(node) {
       queue({ hover: node?.hid ?? null });
       flush();
@@ -590,20 +601,41 @@ export function createRenderer(
   // Focus from JS (`el.focus()`): React handlers run now; the host focuses the native input or
   // shows `:focus` styles.
   function setFocus(node: HostElement | null) {
+    if (node && (offscreen || !node.isConnected || disabledState(node))) return;
+    changeFocus(node, true);
+  }
+
+  function notifyFocus(node: HostElement, type: "focus" | "blur", relatedTarget: HostElement | null, version: number) {
+    const fields = { relatedTarget };
+    propagate(makeDomEvent(type, { bubbles: false }, fields), node);
+    if (focusVersion !== version) return;
+    fire(node, type, fields);
+    if (focusVersion !== version) return;
+    propagate(makeDomEvent(type === "focus" ? "focusin" : "focusout", { bubbles: true }, fields), node);
+  }
+
+  function changeFocus(node: HostElement | null, notifyHost: boolean) {
     if (state.focused === node) return;
+    const version = ++focusVersion;
     const prev = state.focused;
-    state.focused = node;
     const p = state.priority;
     state.priority = DiscreteEventPriority;
     try {
-      if (prev && instances.has(prev.hid)) fire(prev, "blur");
-      if (node) fire(node, "focus");
+      state.focused = null;
+      if (prev && instances.has(prev.hid)) notifyFocus(prev, "blur", node, version);
+      // A focus listener can focus another element, including on the same stack.
+      if (focusVersion !== version) return;
+      state.focused = node;
+      if (node) notifyFocus(node, "focus", prev, version);
     } finally {
       state.priority = p;
     }
+    if (focusVersion !== version) return;
     editing.focusChanged(node);
-    queue({ focus: node?.hid ?? null });
-    flush();
+    if (notifyHost) {
+      queue({ focus: node?.hid ?? null });
+      flush();
+    }
   }
 
   return {

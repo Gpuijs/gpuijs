@@ -171,6 +171,40 @@ test("host nodes answer querySelectorAll, matches and closest", async () => {
   expect(item.closest("[cmdk-root]")).toBe(root);
 });
 
+test("focus transitions report DOM events and keep the last focus requested by a listener", () => {
+  const sent: AppFrame[] = [];
+  const r = createRenderer((frame) => sent.push(frame));
+  const panel = r.createElement("section");
+  const first = r.createElement("button");
+  const second = r.createElement("button");
+  r.body.append(panel);
+  panel.append(first, second);
+
+  const events: [string, unknown, boolean][] = [];
+  first.addEventListener("focus", (event) => events.push([
+    event.type, (event as FocusEvent).relatedTarget, first.matches(":focus-visible"),
+  ]));
+  first.addEventListener("blur", (event) => events.push([
+    event.type, (event as FocusEvent).relatedTarget, first.matches(":focus"),
+  ]));
+  panel.addEventListener("focusin", (event) => events.push([
+    event.type, event.target, panel.matches(":focus-within"),
+  ]));
+
+  first.focus({ preventScroll: true });
+  r.dispatch({ type: "focus", id: first.hid });
+  expect(events).toEqual([["focus", null, true], ["focusin", first, true]]);
+
+  r.dispatch({ type: "focusmodality", id: 0, pointerFocus: true });
+  expect(first.matches(":focus")).toBe(true);
+  expect(first.matches(":focus-visible")).toBe(false);
+  second.addEventListener("focus", () => first.focus({ preventScroll: true }), { once: true });
+  second.focus({ preventScroll: true });
+  expect(events.slice(2)).toEqual([["blur", second, false], ["focus", second, false], ["focusin", first, true]]);
+  expect(panel.querySelector(":focus")).toBe(first);
+  expect(opsOf(sent).filter(isOp("focus"))).toEqual([{ focus: hostId(first) }, { focus: hostId(first) }]);
+});
+
 test("innerHTML on a React node clears what a library drew there, keeping React's children", async () => {
   let box!: HostElement;
   const { r } = setup(h("div", { ref: (n) => (box = n) }, h("span")));

@@ -146,9 +146,8 @@ pub(super) struct Reported {
     pub(super) any_wheel: Cell<bool>,
     /// The press is in editable content, which keeps the focus it takes.
     pub(super) editing: Cell<bool>,
-    /// The last input was a key, not a press: focus shows as `:focus-visible` then, as in a
-    /// browser (a menu opened by mouse shows no ring on its focused item).
-    pub(super) keyboard: Cell<bool>,
+    /// A pointer press suppresses the focus indicator until the next keystroke.
+    pub(super) pointer_focus: Cell<bool>,
     /// The current move/release is gpui's synthetic mouse event for an OS file
     /// drag (see the `filedrop` reporting in `render`): ordinary move/release
     /// reporting stays silent for it and JS hears a `filedrop` message instead.
@@ -462,6 +461,13 @@ impl Root {
         }
     }
 
+    pub(super) fn set_pointer_focus(&mut self, pointer: bool, cx: &mut Context<Self>) {
+        if self.reported.pointer_focus.replace(pointer) != pointer {
+            self.bridge.event(HTML, "focusmodality", json!({ "pointerFocus": pointer }));
+            cx.notify();
+        }
+    }
+
     pub(super) fn document_events(&self) -> gpui::Canvas<()> {
         let (down, up, pressed, moved, wheel) = (
             self.reported.clone(),
@@ -491,7 +497,9 @@ impl Root {
                 }
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| match phase {
                     DispatchPhase::Capture => {
-                        down.keyboard.set(false);
+                        if !down.pointer_focus.get() {
+                            let _ = this.update(cx, |root, cx| root.set_pointer_focus(true, cx));
+                        }
                         down.down.set(false);
                         down.down_target.set(None);
                         down.on_select.set(false);
@@ -516,11 +524,17 @@ impl Root {
                         }
                         window.blur();
                         let _ = this.update(cx, |root, cx| {
-                            root.blur_inputs(cx);
-                            // Editable content loses focus to a press outside it; JS hears it.
-                            if let Some(host) = root.js_focused.filter(|&id| root.is_editing_host(id)) {
-                                root.js_focused = None;
-                                root.bridge.event(host, "blur", json!({}));
+                            let keep = root.js_focused.filter(|&focused| {
+                                std::iter::successors(pressed.down_target.get(), |id| {
+                                    root.tree.nodes.get(id).and_then(|node| node.parent)
+                                })
+                                .any(|id| id == focused)
+                            });
+                            root.blur_inputs(keep, cx);
+                            if root.js_focused != keep
+                                && let Some(id) = root.js_focused.take()
+                            {
+                                root.bridge.event(id, "blur", json!({}));
                             }
                             // A press outside an open select's list dismisses it.
                             if !pressed.on_select.get() && root.open_select.take().is_some() {

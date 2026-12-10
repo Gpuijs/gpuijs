@@ -21996,7 +21996,7 @@ var unescape = (s) => s?.replace(decodeEscape, (escape) => {
   return code === 0 || code > 1114111 || code >= 55296 && code <= 57343 ? "\uFFFD" : String.fromCodePoint(code);
 });
 var IDENT = String.raw`(?:[\w\u0080-\uffff-]|${ESCAPE})+`;
-var COMPOUND = new RegExp(String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled)\b`, "iy");
+var COMPOUND = new RegExp(String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled|focus-visible|focus-within|focus)\b`, "iy");
 function parseCompound(text) {
   const tests = [];
   const re = new RegExp(COMPOUND);
@@ -22024,11 +22024,26 @@ function parseCompound(text) {
         return (kind === "last" || kin[0] === n) && (kind === "first" || kin.at(-1) === n);
       });
     } else if (pseudo) {
-      const kind = pseudo.toLowerCase();
-      if (kind === "scope")
-        tests.push((n, scope) => n === scope);
-      else
-        tests.push((n) => disabledState(n) === (kind === "disabled"));
+      switch (pseudo.toLowerCase()) {
+        case "scope":
+          tests.push((n, scope) => n === scope);
+          break;
+        case "disabled":
+          tests.push((n) => disabledState(n) === true);
+          break;
+        case "enabled":
+          tests.push((n) => disabledState(n) === false);
+          break;
+        case "focus":
+          tests.push((n) => n.isFocused?.() === true);
+          break;
+        case "focus-visible":
+          tests.push((n) => n.isFocusVisible?.() === true);
+          break;
+        case "focus-within":
+          tests.push((n) => n.hasFocusWithin?.() === true);
+          break;
+      }
     }
   }
   if (re.lastIndex !== text.length)
@@ -23785,7 +23800,7 @@ function createRendererDefaults({
       }
       return false;
     };
-    const focusable = (n) => n.isConnected && !hidden(n) && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag ?? "") && on(n.props.disabled));
+    const focusable = (n) => n.isConnected && !hidden(n) && n.tabIndex >= 0 && !disabledState(n);
     const modal = [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal);
     const order = subtree(modal ?? body).filter((n) => n !== body && focusable(n));
     order.sort((a, b) => {
@@ -24265,7 +24280,7 @@ function createDragSession(hooks) {
 
 // src/dom/renderer-events.ts
 var PRESSES = new Set(["mousedown", "mouseup", "click"]);
-var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
+var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "mouseenter", "mouseleave"]);
 function outermostSvg(n) {
@@ -24287,7 +24302,8 @@ function createRendererEvents({
   defaults,
   sheets,
   mediaEvent,
-  setSvgHover
+  setSvgHover,
+  setFocusFromHost
 }) {
   const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
   const instance = (id) => instances.get(id);
@@ -24379,6 +24395,10 @@ function createRendererEvents({
     }
     if (!NOT_INPUT.has(msg.type))
       settleSoon();
+    if (msg.type === "focusmodality" && msg.pointerFocus !== undefined) {
+      state.pointerFocus = msg.pointerFocus;
+      return;
+    }
     if (msg.type === "visibilitychange")
       return setHidden(Boolean(msg.hidden));
     if (msg.type === "frame")
@@ -24535,19 +24555,12 @@ function createRendererEvents({
       notifySelection();
       return;
     }
-    if (msg.type === "focus") {
-      if (state.focused === target)
-        return;
-      if (state.focused && instances.has(state.focused.hid))
-        fire(state.focused, "blur");
-      state.focused = target;
-      editing.focusChanged(target);
-    }
+    if (msg.type === "focus")
+      return setFocusFromHost(target);
     if (msg.type === "blur") {
-      if (state.focused !== target)
-        return;
-      state.focused = null;
-      editing.focusChanged(null);
+      if (state.focused === target)
+        setFocusFromHost(null);
+      return;
     }
     const prev = state.priority;
     const moving = ["mouseenter", "mouseleave", "mousemove"].includes(msg.type) || msg.events?.includes("pointermove");
@@ -24802,7 +24815,8 @@ function sizeOf(bytes) {
 function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChange } = {}) {
   let nextId = 2;
   const instances = new Map;
-  const state = { priority: import_constants3.NoEventPriority, focused: null };
+  const state = { priority: import_constants3.NoEventPriority, focused: null, pointerFocus: false };
+  let focusVersion = 0;
   const forms = createForms({
     instances,
     fireInvalid: (control) => {
@@ -24860,8 +24874,9 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     dialogOpened(n) {
       n.restoreFocus = state.focused;
       const inside = subtree(n).slice(1);
-      const focusable = (k) => INTERACTIVE.has(k.tag ?? "") && !on(k.props.disabled) || k.tabIndex >= 0;
-      (inside.find((k) => k.props.autoFocus || k.hasAttribute("autofocus")) ?? inside.find(focusable) ?? n).focus();
+      const enabled = inside.filter((k) => !disabledState(k));
+      const focusable = (k) => INTERACTIVE.has(k.tag ?? "") || k.tabIndex >= 0;
+      (enabled.find((k) => k.props.autoFocus || k.hasAttribute("autofocus")) ?? enabled.find(focusable) ?? n).focus();
     },
     dialogClosed(n) {
       const back = n.restoreFocus;
@@ -25064,6 +25079,12 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     isFocused() {
       return state.focused === this;
     },
+    isFocusVisible() {
+      return state.focused === this && (!state.pointerFocus || this.tag === "textarea" || this.tag === "input" && !checkable(this) && !isRangeInput(this) || this.isContentEditable && !this.parent?.isContentEditable);
+    },
+    hasFocusWithin() {
+      return state.focused !== null && this.contains(state.focused);
+    },
     get style() {
       return this._style ??= writableStyle(this, () => queueStyleWrite(this));
     },
@@ -25179,6 +25200,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     defaults,
     sheets,
     mediaEvent: dom.mediaEvent,
+    setFocusFromHost: (node) => changeFocus(node, false),
     setSvgHover(node) {
       queue({ hover: node?.hid ?? null });
       flush();
@@ -25306,23 +25328,46 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
   const root = reconciler?.createContainer(body, import_constants3.ConcurrentRoot, null, false, null, "", logError, logError, logError, noop4, null);
   const ResizeObserver = makeResizeObserver({ emitProps: (target) => emitProps(target), flush, isLive: (id) => instances.has(id) });
   function setFocus(node) {
+    if (node && (offscreen || !node.isConnected || disabledState(node)))
+      return;
+    changeFocus(node, true);
+  }
+  function notifyFocus(node, type, relatedTarget, version) {
+    const fields = { relatedTarget };
+    propagate(makeDomEvent(type, { bubbles: false }, fields), node);
+    if (focusVersion !== version)
+      return;
+    fire(node, type, fields);
+    if (focusVersion !== version)
+      return;
+    propagate(makeDomEvent(type === "focus" ? "focusin" : "focusout", { bubbles: true }, fields), node);
+  }
+  function changeFocus(node, notifyHost) {
     if (state.focused === node)
       return;
+    const version = ++focusVersion;
     const prev = state.focused;
-    state.focused = node;
     const p = state.priority;
     state.priority = import_constants3.DiscreteEventPriority;
     try {
+      state.focused = null;
       if (prev && instances.has(prev.hid))
-        fire(prev, "blur");
+        notifyFocus(prev, "blur", node, version);
+      if (focusVersion !== version)
+        return;
+      state.focused = node;
       if (node)
-        fire(node, "focus");
+        notifyFocus(node, "focus", prev, version);
     } finally {
       state.priority = p;
     }
+    if (focusVersion !== version)
+      return;
     editing.focusChanged(node);
-    queue({ focus: node?.hid ?? null });
-    flush();
+    if (notifyHost) {
+      queue({ focus: node?.hid ?? null });
+      flush();
+    }
   }
   return {
     render(element) {

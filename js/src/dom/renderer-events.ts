@@ -20,11 +20,12 @@ import type { createRendererDefaults } from "./renderer-defaults.ts";
 export interface RendererEventState {
   priority: number;
   focused: HostElement | null;
+  pointerFocus: boolean;
 }
 
 const PRESSES = new Set(["mousedown", "mouseup", "click"]);
 // Host events that aren't input; the rest get a `settled` once handled (`NOT_INPUT` in render/bridge.rs).
-const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
+const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
@@ -42,6 +43,7 @@ type StyleElement = ReturnType<HostSheets["createStyle"]>;
 
 interface EventRoutingOptions {
   send(frame: AppFrame): void;
+  setFocusFromHost(node: HostElement | null): void;
   setSvgHover(node: HostElement | null): void;
   instances: ReadonlyMap<number | null | undefined, HostElement>;
   html: HostElement;
@@ -56,7 +58,7 @@ interface EventRoutingOptions {
 }
 
 export function createRendererEvents({
-  send, instances, html, body, state, editing, frames, domEvents, defaults, sheets, mediaEvent, setSvgHover,
+  send, instances, html, body, state, editing, frames, domEvents, defaults, sheets, mediaEvent, setSvgHover, setFocusFromHost,
 }: EventRoutingOptions) {
   const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
   const instance = (id: number) => instances.get(id);
@@ -174,6 +176,10 @@ export function createRendererEvents({
       return globalThis.dispatchEvent?.(new Event("viewportscale"));
     }
     if (!NOT_INPUT.has(msg.type)) settleSoon();
+    if (msg.type === "focusmodality" && msg.pointerFocus !== undefined) {
+      state.pointerFocus = msg.pointerFocus;
+      return;
+    }
     if (msg.type === "visibilitychange") return setHidden(Boolean(msg.hidden));
     if (msg.type === "frame") return runFrame();
     // The system's light/dark appearance: `window` hears it for `matchMedia("(prefers-color-scheme)")`.
@@ -336,17 +342,10 @@ export function createRendererEvents({
       notifySelection();
       return;
     }
-    // A native input gained or lost focus; skip echoes of focus JS already applied.
-    if (msg.type === "focus") {
-      if (state.focused === target) return;
-      if (state.focused && instances.has(state.focused.hid)) fire(state.focused, "blur");
-      state.focused = target;
-      editing.focusChanged(target);
-    }
+    if (msg.type === "focus") return setFocusFromHost(target);
     if (msg.type === "blur") {
-      if (state.focused !== target) return;
-      state.focused = null;
-      editing.focusChanged(null);
+      if (state.focused === target) setFocusFromHost(null);
+      return;
     }
     const prev = state.priority;
     // Like react-dom: presses and keys are discrete; pointer movement is continuous.

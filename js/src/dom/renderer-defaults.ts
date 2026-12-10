@@ -2,7 +2,7 @@ import type { StyleDecl } from "./style.ts";
 import type { createEditing } from "./editing-controller.ts";
 import { captureOutside, setEventPhase, STOPPED, type TrackedEvent } from "./event-dispatch.ts";
 import { DOM_EVENTS } from "./event-mapping.ts";
-import { checkable, inputTypeOf, on } from "./form-fields.ts";
+import { checkable, disabledState, inputTypeOf, on } from "./form-fields.ts";
 import { controlType, createForms } from "./forms.ts";
 import { INTERACTIVE, type HostElement } from "./host-node.ts";
 import { subtree } from "./wire-props.ts";
@@ -183,7 +183,7 @@ export function createRendererDefaults({
       }
       return false;
     };
-    const focusable = (n: HostElement) => n.isConnected && !hidden(n) && n.tabIndex >= 0 && !(INTERACTIVE.has(n.tag ?? "") && on(n.props.disabled));
+    const focusable = (n: HostElement) => n.isConnected && !hidden(n) && n.tabIndex >= 0 && !disabledState(n);
     // A modal dialog traps focus: Tab cycles inside it, as the pointer is blocked outside it.
     const modal = [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal);
     const order = subtree(modal ?? body).filter((n) => n !== body && focusable(n));

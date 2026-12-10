@@ -152,8 +152,7 @@ impl Root {
                     // JS learns of focus changes too, for onFocus/onBlur and document.activeElement.
                     let _subscriptions = [
                         cx.on_focus(&focus, window, move |root, _, cx| {
-                            root.bridge.event(id, "focus", json!({}));
-                            root.set_state(id, |s| s.focused = true, cx)
+                            root.focus_control(id, cx);
                         }),
                         cx.on_blur(&focus, window, move |root, _, cx| {
                             root.bridge.event(id, "blur", json!({}));
@@ -212,8 +211,7 @@ impl Root {
                     );
                     let _subscriptions = [
                         cx.on_focus(&focus, window, move |root, _, cx| {
-                            root.bridge.event(id, "focus", json!({}));
-                            root.set_state(id, |s| s.focused = true, cx)
+                            root.focus_control(id, cx);
                         }),
                         cx.on_blur(&focus, window, move |root, _, cx| {
                             root.bridge.event(id, "blur", json!({}));
@@ -439,11 +437,19 @@ impl Root {
         el.into_any_element()
     }
 
-    pub(super) fn blur_inputs(&mut self, cx: &mut Context<Self>) {
+    fn focus_control(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(prev) = self.js_focused.take() {
+            self.set_state(prev, |s| s.focused = false, cx);
+        }
+        self.set_state(id, |s| s.focused = true, cx);
+        self.bridge.event(id, "focus", json!({}));
+    }
+
+    pub(super) fn blur_inputs(&mut self, keep: Option<u64>, cx: &mut Context<Self>) {
         let focused: Vec<u64> = self
             .states
             .iter()
-            .filter(|(_, s)| s.focused)
+            .filter(|&(id, s)| s.focused && Some(*id) != keep)
             .map(|(&id, _)| id)
             .collect();
         for id in focused {

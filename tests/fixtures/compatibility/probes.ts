@@ -764,6 +764,93 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         button.remove();
       }
     } }] : []),
+    ...(socket ? [{ name: "DOM · Native keyboard and pointer focus agree with focus-visible styles", timeoutMs: 3000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const png = join(dirname(socket), "compat-focus.png");
+      const sheet = document.createElement("style");
+      sheet.textContent = "#compat-focus-button { background: #2354b8; } #compat-focus-button:focus-visible { background: #118a5d; }";
+      const panel = document.createElement("div");
+      panel.style.cssText = "position:fixed;top:84px;left:26px;width:210px;height:135px;z-index:30;background:white";
+      panel.innerHTML = `<button id="compat-focus-button" style="display:block;width:140px;height:40px;border:0">Focus</button>
+        <input style="display:block;width:140px;height:30px" value="Editable">
+        <div id="compat-focus-outside" style="height:40px">Outside</div>`;
+      const button = panel.querySelector("button")!;
+      const input = panel.querySelector("input")!;
+      const outside = panel.querySelector("#compat-focus-outside")!;
+      button.tabIndex = 1;
+      const pressedFocus: boolean[] = [];
+      const focusEvents: boolean[] = [];
+      const keyboardFocus: boolean[] = [];
+      button.addEventListener("mousedown", () => {
+        button.focus({ preventScroll: true });
+        pressedFocus.push(button.matches(":focus-visible"));
+      });
+      button.addEventListener("focus", () => focusEvents.push(button.matches(":focus-visible")));
+      button.addEventListener("keydown", () => keyboardFocus.push(button.matches(":focus-visible")));
+      const inject = async (input: Record<string, unknown>) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 600);
+        equal(reply.injected, true);
+      };
+      const click = (element: Element) => {
+        const box = element.getBoundingClientRect();
+        return inject({ kind: "click", x: box.left + 10, y: box.top + 10 });
+      };
+      const waitFor = async (when: () => boolean, detail: string) => {
+        const deadline = performance.now() + 800;
+        while (!when()) {
+          if (performance.now() >= deadline) throw new Error(detail);
+          await untilFrame(signal);
+        }
+      };
+      const pixel = async () => {
+        const box = button.getBoundingClientRect();
+        const reply = await bench.cmd({ cmd: "screenshot", path: png }, 700);
+        if (!reply.screenshot) throw new Error(String(reply.error ?? "GPUiJS frame capture failed"));
+        const frame = decodePng(new Uint8Array(await Bun.file(png).arrayBuffer()));
+        const scale = devicePixelRatio;
+        const offset = (Math.floor((box.top + 6) * scale) * frame.width + Math.floor((box.left + 6) * scale)) * 4;
+        return Array.from(frame.data.subarray(offset, offset + 4));
+      };
+      document.head.append(sheet);
+      document.body.append(panel);
+      try {
+        await click(button);
+        await waitFor(() => pressedFocus.length > 0, "Button did not receive its native pointer press");
+        equal(pressedFocus, [false]);
+        equal(await pixel(), [35, 84, 184, 255]);
+
+        await inject({ kind: "key", text: "j" });
+        await waitFor(() => keyboardFocus.length > 0, "Focused button did not receive the native keystroke");
+        equal(keyboardFocus, [true]);
+        equal(focusEvents, [false]);
+        equal(button.matches(":focus"), true);
+        equal(panel.querySelector(":focus-visible") === button, true);
+        equal(panel.matches(":focus-within"), true);
+        equal(await pixel(), [17, 138, 93, 255]);
+
+        await click(button);
+        await untilFrame(signal);
+        equal(button.matches(":focus"), true);
+        equal(button.matches(":focus-visible"), false);
+        equal(await pixel(), [35, 84, 184, 255]);
+
+        await click(outside);
+        await waitFor(() => !panel.matches(":focus-within"), "Press outside the button did not blur it");
+        await inject({ kind: "key", text: "Tab" });
+        await waitFor(() => focusEvents.length >= 2, "Tab did not focus the first tab stop");
+        equal(focusEvents, [false, true]);
+        equal(document.activeElement === button, true);
+        await click(input);
+        await waitFor(() => document.activeElement === input, "Native text field did not receive focus");
+        equal(input.matches(":focus-visible"), true);
+        equal(panel.querySelector(":focus-visible") === input, true);
+      } finally {
+        bench.close();
+        await unlink(png).catch(() => {});
+        panel.remove();
+        sheet.remove();
+      }
+    } }] : []),
     ...(socket ? [{ name: "Layout · A measured frame presents when its JS turn ends", async run() {
       const bench = await Bench.connect(socket);
       const panel = document.createElement("div");

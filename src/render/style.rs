@@ -225,11 +225,13 @@ impl Root {
             .as_ref()
             .filter(|(g, _)| self.states.get(g).is_some_and(|s| s.hovered));
         let focused = state.is_some_and(|s| s.focused);
-        // A text field shows focus however it got it; anything else only after a key.
+        // A text field or editing host retains its focus indication during pointer use.
         // shortcut: hover styles don't combine with `:focus-visible` ones; the latter win.
         if focused
-            && (self.reported.keyboard.get() || self.inputs.contains_key(&id))
             && let Some(style) = c.focus_visible.as_deref()
+            && (!self.reported.pointer_focus.get()
+                || self.inputs.contains_key(&id)
+                || self.is_editing_host(id))
         {
             return style;
         }

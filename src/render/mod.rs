@@ -74,6 +74,7 @@ struct UiState {
 }
 
 pub struct Root {
+    _focus_keys: Subscription,
     _keystrokes: Subscription,
     _key_ups: Subscription,
     this: WeakEntity<Root>,
@@ -465,11 +466,17 @@ impl Root {
         // (Escape to dismiss, shortcuts). Inputs that stop a key keep it to themselves. The observer
         // itself is app-global, so each root reports only the keystrokes its own window received.
         let own_window = window;
+        let focus_root = cx.weak_entity();
+        // Set input modality before native fields and shortcuts send their own key events.
+        let _focus_keys = cx.intercept_keystrokes(move |_, window, cx| {
+            if window.window_handle() == own_window {
+                let _ = focus_root.update(cx, |root, cx| root.set_pointer_focus(false, cx));
+            }
+        });
         let _keystrokes = cx.observe_keystrokes(move |root: &mut Root, e, window, _| {
             if window.window_handle() != own_window {
                 return;
             }
-            root.reported.keyboard.set(true);
             let (k, m) = (&e.keystroke, &e.keystroke.modifiers);
             let key = dom_key(&k.key, k.key_char.as_deref());
             let mut init = json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt });
@@ -500,6 +507,7 @@ impl Root {
             );
         });
         Root {
+            _focus_keys,
             _keystrokes,
             _key_ups,
             this: cx.weak_entity(),

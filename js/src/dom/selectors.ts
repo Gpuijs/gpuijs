@@ -8,6 +8,9 @@ interface SelectorNode {
   children?: readonly SelectorNode[];
   kids?: readonly SelectorNode[];
   getAttribute(name: string): string | null;
+  isFocused?(): boolean;
+  isFocusVisible?(): boolean;
+  hasFocusWithin?(): boolean;
 }
 
 type Combinator = " " | ">" | "+" | "~";
@@ -106,7 +109,7 @@ const unescape = (s?: string) => s?.replace(decodeEscape, (escape: string) => {
 });
 const IDENT = String.raw`(?:[\w\u0080-\uffff-]|${ESCAPE})+`;
 const COMPOUND = new RegExp(
-  String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled)\b`,
+  String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled|focus-visible|focus-within|focus)\b`,
   "iy",
 );
 function parseCompound(text: string): Test {
@@ -134,9 +137,14 @@ function parseCompound(text: string): Test {
         return (kind === "last" || kin[0] === n) && (kind === "first" || kin.at(-1) === n);
       });
     } else if (pseudo) {
-      const kind = pseudo.toLowerCase();
-      if (kind === "scope") tests.push((n, scope) => n === scope);
-      else tests.push((n) => disabledState(n) === (kind === "disabled"));
+      switch (pseudo.toLowerCase()) {
+        case "scope": tests.push((n, scope) => n === scope); break;
+        case "disabled": tests.push((n) => disabledState(n) === true); break;
+        case "enabled": tests.push((n) => disabledState(n) === false); break;
+        case "focus": tests.push((n) => n.isFocused?.() === true); break;
+        case "focus-visible": tests.push((n) => n.isFocusVisible?.() === true); break;
+        case "focus-within": tests.push((n) => n.hasFocusWithin?.() === true); break;
+      }
     }
   }
   if (re.lastIndex !== text.length) tests.push(() => false); // unsupported syntax matches nothing
