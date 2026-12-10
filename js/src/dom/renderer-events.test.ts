@@ -466,8 +466,9 @@ test("removing a capture target inside gotpointercapture still defers the docume
     r.dispatch({ t: "event", type: "mousemove", id: handle.hid, button: -1, buttons: 1 });
     expect(handle.hasPointerCapture!(1)).toBe(false);
     expect(seen).toEqual([]);
-    r.dispatch({ t: "event", type: "mousemove", id: 0, button: -1, buttons: 1 });
-    expect(seen).toEqual(["document lost"]);
+    doc.addEventListener("pointermove", testListener(() => seen.push("document move")));
+    r.dispatch({ t: "event", type: "mousemove", id: container.hid, button: -1, buttons: 1 });
+    expect(seen).toEqual(["document lost", "document move"]);
   } finally {
     delete testGlobals.document;
   }
