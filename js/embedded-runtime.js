@@ -17270,12 +17270,13 @@ function writableStyle(n, later) {
   const values = n.styleWrites = {};
   const camel = (name) => name.startsWith("--") ? name : name.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
   const write = (key, value, masks = true) => {
-    if (value != null && value !== "")
-      values[key] = String(value);
-    else if (masks && n.props.style?.[key] != null)
-      values[key] = "";
-    else
+    const next = value != null && value !== "" ? String(value) : masks && n.props.style?.[key] != null ? "" : undefined;
+    if (values[key] === next)
+      return;
+    if (next === undefined)
       delete values[key];
+    else
+      values[key] = next;
     later();
   };
   const methods = {
@@ -22387,9 +22388,10 @@ var HostNode = {
   getComputedTextLength() {
     return bbox(this).width;
   },
-  laidOut() {
-    if (!this.rect || this.dom?.stylesPending())
-      this.measureNow?.();
+  laidOut(children = []) {
+    if (!this.rect || this.dom?.stylesPending() || children.some((child) => !child.rect)) {
+      this.measureNow?.(children);
+    }
     return this.rect ?? {};
   },
   getBoundingClientRect() {
@@ -22448,17 +22450,19 @@ var HostNode = {
     return Math.max(0, height - t - b);
   },
   get scrollWidth() {
-    const r = this.laidOut();
-    const rights = this.children.map((k) => {
-      const c = k.laidOut();
+    const children = this.children;
+    const r = this.laidOut(children);
+    const rights = children.map((k) => {
+      const c = k.rect ?? {};
       return (c.x ?? 0) + (c.width ?? 0) - (r.x ?? 0) + this.scrollLeft;
     });
     return Math.max(r.width ?? 0, ...rights);
   },
   get scrollHeight() {
-    const r = this.laidOut();
-    const bottoms = this.children.map((k) => {
-      const c = k.laidOut();
+    const children = this.children;
+    const r = this.laidOut(children);
+    const bottoms = children.map((k) => {
+      const c = k.rect ?? {};
       return (c.y ?? 0) + (c.height ?? 0) - (r.y ?? 0) + this.scrollTop;
     });
     return Math.max(r.height ?? 0, ...bottoms);
@@ -22884,6 +22888,13 @@ function createRenderer(send, sheets) {
     send: (msg) => send(msg),
     later
   });
+  function markMeasured(node) {
+    for (let n = node;n && !n.rect && !n.measured; n = n.parent) {
+      n.measured = true;
+      if (instances.has(n.hid))
+        emitProps(n);
+    }
+  }
   const Shared = Object.create(HostNode, Object.getOwnPropertyDescriptors({
     dom,
     dispatchHost: dispatch,
@@ -22897,16 +22908,15 @@ function createRenderer(send, sheets) {
       flush();
     },
     measure() {
-      for (let n = this;n && !n.rect && !n.measured; n = n.parent) {
-        n.measured = true;
-        if (instances.has(n.hid))
-          emitProps(n);
-      }
+      markMeasured(this);
       flush();
     },
-    measureNow() {
-      this.measure?.();
-      syncLayout();
+    measureNow(children = []) {
+      markMeasured(this);
+      for (const child of children)
+        markMeasured(child);
+      flush();
+      syncLayout(this);
     },
     setPointerCapture() {
       captured = this;
@@ -23012,14 +23022,29 @@ function createRenderer(send, sheets) {
     restyled.clear();
     flush();
   }
-  function syncLayout() {
+  function syncLayout(node) {
     if (hostClosed || !process.env.GPUIJS_SYNC)
       return;
+    const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
     sheets?.flush();
     flushStyleWrites();
     send({ t: "sync" });
     const { rects } = waitForHost();
-    for (const [id, rect] of Object.entries(rects))
+    const entries = Object.entries(rects);
+    if (started !== undefined) {
+      const elapsed = performance.now() - started;
+      if (elapsed > 1000 / 60) {
+        console.error(`[gpuijs profile] sync layout ${elapsed.toFixed(2)} ms (${entries.length} rects)`);
+        if (process.env.GPUIJS_PROFILE_LAYOUT_CALLERS === "1") {
+          const stack = new Error().stack?.split(`
+`).slice(2, 9).join(`
+`) ?? "";
+          console.error(`[gpuijs profile] layout caller for <${node.tag}>
+${stack}`);
+        }
+      }
+    }
+    for (const [id, rect] of entries)
       dispatch({ type: "resize", id: Number(id), rect, sync: true });
   }
   const html = node({ hid: 0, tag: "html", props: {}, parent: null, scrolled: [0, 0] });
@@ -23975,6 +24000,22 @@ function createRenderer(send, sheets) {
     body,
     ResizeObserver,
     owns: (node) => node?.dom === dom,
+    measureElements(elements) {
+      const nodes = [];
+      for (const element of elements) {
+        const node = element;
+        if (node?.dom !== dom)
+          throw new TypeError("Expected elements from the same GPUiJS window");
+        nodes.push(node);
+      }
+      if (nodes.length) {
+        for (const node of nodes)
+          markMeasured(node);
+        flush();
+        syncLayout(nodes[0]);
+      }
+      return nodes.map((node) => domRect(node.rect ?? {}));
+    },
     close() {
       hostClosed = true;
       frameCallbacks.clear();
@@ -24130,6 +24171,15 @@ function bodyForWindow(win) {
 }
 function activeElement() {
   return renderer().activeElement();
+}
+function measureElements(elements) {
+  if (elements.length === 0)
+    return [];
+  for (const { renderer: owner } of windows2.values()) {
+    if (owner.owns(elements[0]))
+      return owner.measureElements(elements);
+  }
+  throw new TypeError("Expected GPUiJS host elements");
 }
 
 class ResizeObserver {
@@ -29566,6 +29616,7 @@ export {
   dialog,
   fetchAsset,
   head,
+  measureElements,
   measureText,
   prefersDark,
   requestAnimationFrame,

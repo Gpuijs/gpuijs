@@ -366,6 +366,15 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     later,
   });
 
+  // A geometry read can need its ancestors' boxes too. Mark all requested
+  // nodes before flushing so one layout can answer the whole read.
+  function markMeasured(node: HostElement) {
+    for (let n: HostElement | null = node; n && !n.rect && !n.measured; n = n.parent) {
+      n.measured = true;
+      if (instances.has(n.hid)) emitProps(n);
+    }
+  }
+
   // What all of this renderer's nodes share, so a node holds only its own fields. `style` and
   // `classList` are made on first use: few nodes touch them, and a big mount makes tens of thousands.
   const Shared = Object.create(
@@ -382,15 +391,14 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
       },
       // Ancestors too: layout code measures a node's containers alongside it (a drag handle and its group).
       measure() {
-        for (let n: HostElement | null = this; n && !n.rect && !n.measured; n = n.parent) {
-          n.measured = true;
-          if (instances.has(n.hid)) emitProps(n);
-        }
+        markMeasured(this);
         flush();
       },
-      measureNow() {
-        this.measure?.();
-        syncLayout();
+      measureNow(children: readonly HostElement[] = []) {
+        markMeasured(this);
+        for (const child of children) markMeasured(child);
+        flush();
+        syncLayout(this);
       },
       setPointerCapture() {
         captured = this;
@@ -499,13 +507,25 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
   }
   // Blocks until the host has laid out everything sent so far, then takes every measured rect: a
   // browser's forced layout. Outside the host (tests) there is nothing to wait for.
-  function syncLayout() {
+  function syncLayout(node: HostElement) {
     if (hostClosed || !process.env.GPUIJS_SYNC) return;
+    const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
     sheets?.flush();
     flushStyleWrites();
     send({ t: "sync" });
     const { rects } = waitForHost();
-    for (const [id, rect] of Object.entries(rects)) dispatch({ type: "resize", id: Number(id), rect, sync: true });
+    const entries = Object.entries(rects);
+    if (started !== undefined) {
+      const elapsed = performance.now() - started;
+      if (elapsed > 1000 / 60) {
+        console.error(`[gpuijs profile] sync layout ${elapsed.toFixed(2)} ms (${entries.length} rects)`);
+        if (process.env.GPUIJS_PROFILE_LAYOUT_CALLERS === "1") {
+          const stack = new Error().stack?.split("\n").slice(2, 9).join("\n") ?? "";
+          console.error(`[gpuijs profile] layout caller for <${node.tag}>\n${stack}`);
+        }
+      }
+    }
+    for (const [id, rect] of entries) dispatch({ type: "resize", id: Number(id), rect, sync: true });
   }
   const html = node({ hid: 0, tag: "html", props: {}, parent: null, scrolled: [0, 0] });
   const body = node({ hid: 1, tag: "body", props: {}, parent: html });
@@ -1556,6 +1576,20 @@ export function createRenderer(send: (frame: AppFrame) => void, sheets?: HostShe
     ResizeObserver,
     /** Whether `node` belongs to this renderer's window. */
     owns: (node: unknown) => (node as { dom?: unknown } | null | undefined)?.dom === dom,
+    measureElements(elements: readonly Element[]): DOMRect[] {
+      const nodes: HostElement[] = [];
+      for (const element of elements) {
+        const node = element as unknown as HostElement;
+        if (node?.dom !== dom) throw new TypeError("Expected elements from the same GPUiJS window");
+        nodes.push(node);
+      }
+      if (nodes.length) {
+        for (const node of nodes) markMeasured(node);
+        flush();
+        syncLayout(nodes[0]);
+      }
+      return nodes.map((node) => domRect(node.rect ?? {}));
+    },
     /** Marks the native window closed: pending callbacks stop and forced layout becomes a no-op. */
     close() {
       hostClosed = true;

@@ -115,6 +115,11 @@ impl PlatformAtlas for BladeAtlas {
         if let Some(mut texture) = texture_slot.take() {
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
+                // gpuijs patch: a settled redraw can discard an atlas texture
+                // before the first frame submits it. The slot can also be
+                // reused before flush, so discard its work before recycling it.
+                lock.initializations.retain(|&pending| pending != id);
+                lock.uploads.retain(|upload| upload.id != id);
                 lock.storage[id.kind]
                     .free_list
                     .push(texture.id.index as usize);

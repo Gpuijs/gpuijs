@@ -1721,6 +1721,56 @@ test("an attribute a script wrote on a React node stays until React renders a ne
   expect(rect.props.height).toBe(10);
 });
 
+test("batch measurements request each row in one commit and preserve order", async () => {
+  const { r, sent } = setup(h("div", null, h("div"), h("div")));
+  await tick();
+  const [first, second] = r.body.children[0].children;
+  const firstElement = first as unknown as Element;
+  const secondElement = second as unknown as Element;
+  sent.length = 0;
+
+  const foreign = createRenderer(() => {}).body as unknown as Element;
+  expect(() => r.measureElements([firstElement, foreign])).toThrow("same GPUiJS window");
+  expect(sent).toHaveLength(0);
+
+  const rects = r.measureElements([secondElement, firstElement]);
+  expect(sent).toHaveLength(1);
+  const updates = commitOps(sent[0]).filter(isOp("set")).map(({ set: [id] }) => id);
+  expect(updates).toEqual(expect.arrayContaining([first.hid, second.hid]));
+
+  first.rect = { width: 200, height: 22 };
+  second.rect = { width: 200, height: 44 };
+  expect(rects).toHaveLength(2);
+  expect(r.measureElements([secondElement, firstElement]).map((rect) => rect.height)).toEqual([44, 22]);
+});
+
+test("scroll extents request all missing child rects in one commit", async () => {
+  let box!: HostElement;
+  const { sent } = setup(h("div", { ref: (node) => (box = node) }, h("div"), h("div")));
+  await tick();
+  sent.length = 0;
+
+  void box.scrollWidth;
+  const [first, second] = box.children;
+  expect(sent).toHaveLength(1);
+  const measured = commitOps(sent[0]).filter(isOp("set")).map(({ set: [id] }) => id);
+  expect(measured).toEqual(expect.arrayContaining([box.hid, first.hid, second.hid]));
+});
+
+test("unchanged inline style writes do not dirty native layout", async () => {
+  let node!: HostElement;
+  setup(h("div", { ref: (value) => (node = value) }));
+  await tick();
+
+  node.style.height = "auto";
+  expect(node.dom.stylesPending()).toBe(true);
+  await tick();
+
+  node.style.setProperty("height", "auto");
+  node.style.removeProperty("margin");
+  expect(node.dom.stylesPending()).toBe(false);
+});
+
 test("emptying a style property clears React's inline value for it too", async () => {
   let el!: HostElement;
   const { sent } = setup(h("div", { ref: (n) => (el = n), style: { position: "fixed", left: 0, top: 0 } }));

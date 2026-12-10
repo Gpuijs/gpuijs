@@ -201,7 +201,7 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   closestSvg(): HostElement | null;
   getBoundingClientRect(): DOMRect;
   getRootNode(): Document | HostElement;
-  laidOut(): Partial<LayoutRect>;
+  laidOut(children?: readonly HostElement[]): Partial<LayoutRect>;
   getAttribute(name: string): string | null;
   setAttribute(name: string, value: unknown): void;
   hasAttribute(name: string): boolean;
@@ -220,7 +220,7 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions): void;
   setFocus(node: HostElement | null): void;
   isFocused(): boolean;
-  measureNow?(): void;
+  measureNow?(children?: readonly HostElement[]): void;
   relisten?(): void;
   scroll(x?: number | ScrollToOptions | null, y?: number): void;
   scrollBy(x?: number | ScrollToOptions | null, y?: number): void;
@@ -886,8 +886,10 @@ export const HostNode = {
   // browser does: Radix Select places its list from nodes it has just mounted.
   // Pending style writes are laid out first too, as a browser's forced reflow does: MUI's Collapse
   // sets a px height and reads a size before setting 0, which then transitions from the px.
-  laidOut(): Partial<LayoutRect> {
-    if (!this.rect || this.dom?.stylesPending()) this.measureNow?.();
+  laidOut(children: readonly HostElement[] = []): Partial<LayoutRect> {
+    if (!this.rect || this.dom?.stylesPending() || children.some((child) => !child.rect)) {
+      this.measureNow?.(children);
+    }
     return this.rect ?? {};
   },
   getBoundingClientRect(): DOMRect {
@@ -950,9 +952,10 @@ export const HostNode = {
     return Math.max(0, height - t - b);
   },
   get scrollWidth() {
-    const r = this.laidOut();
-    const rights = this.children.map((k) => {
-      const c = k.laidOut();
+    const children = this.children;
+    const r = this.laidOut(children);
+    const rights = children.map((k) => {
+      const c = k.rect ?? {};
       return (c.x ?? 0) + (c.width ?? 0) - (r.x ?? 0) + this.scrollLeft;
     });
     return Math.max(r.width ?? 0, ...rights);
@@ -960,9 +963,10 @@ export const HostNode = {
   // The content's extent, not the box's: a collapsed (height 0, overflow hidden) panel still reports what it holds.
   // shortcut: ignores the box's bottom padding and its children's bottom margins; add them when a layout needs them.
   get scrollHeight() {
-    const r = this.laidOut();
-    const bottoms = this.children.map((k) => {
-      const c = k.laidOut();
+    const children = this.children;
+    const r = this.laidOut(children);
+    const bottoms = children.map((k) => {
+      const c = k.rect ?? {};
       return (c.y ?? 0) + (c.height ?? 0) - (r.y ?? 0) + this.scrollTop;
     });
     return Math.max(r.height ?? 0, ...bottoms);

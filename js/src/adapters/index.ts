@@ -178,6 +178,15 @@ export function activeElement() {
   return renderer().activeElement();
 }
 
+/** Read several elements' border boxes in one native layout pass. */
+export function measureElements(elements: readonly Element[]): DOMRect[] {
+  if (elements.length === 0) return [];
+  for (const { renderer: owner } of windows.values()) {
+    if (owner.owns(elements[0])) return owner.measureElements(elements);
+  }
+  throw new TypeError("Expected GPUiJS host elements");
+}
+
 /** `ResizeObserver` over host nodes: the host reports an observed node's bounds after layout. */
 type ResizeCallback = (entries: ResizeObserverEntry[], observer: ResizeObserver) => void;
 type InnerResizeObserver = InstanceType<Renderer["ResizeObserver"]>;

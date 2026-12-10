@@ -49,9 +49,14 @@ export function writableStyle(n: StyledNode, later: () => void) {
   // Emptying a property React also sets clears React's value too, as in the DOM, where both are
   // the one inline style (Popper.js empties `left` when it places a tooltip by `right`).
   const write = (key: PropertyKey, value: unknown, masks = true) => {
-    if (value != null && value !== "") values[key] = String(value);
-    else if (masks && (n.props.style as Record<PropertyKey, unknown> | undefined)?.[key] != null) values[key] = "";
-    else delete values[key];
+    const next = value != null && value !== ""
+      ? String(value)
+      : masks && (n.props.style as Record<PropertyKey, unknown> | undefined)?.[key] != null
+        ? ""
+        : undefined;
+    if (values[key] === next) return;
+    if (next === undefined) delete values[key];
+    else values[key] = next;
     later();
   };
   const methods = {
