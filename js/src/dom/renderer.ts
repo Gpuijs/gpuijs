@@ -18,7 +18,7 @@ import { editChildren } from "./child-list.ts";
 import { propagate } from "./event-dispatch.ts";
 import { makeDomEvent, WIRE_FOR_DOM } from "./event-mapping.ts";
 import { checkable, disabledState, isRangeInput } from "./form-fields.ts";
-import { forgetLayoutRect, layoutRect } from "./layout-rect.ts";
+import { forgetLayoutRect, viewportRect } from "./layout-rect.ts";
 import { detachedDocumentFor } from "./document-owner.ts";
 import { domRect, makeResizeObserver } from "./resize-observer.ts";
 import { createForms } from "./forms.ts";
@@ -659,7 +659,7 @@ export function createRenderer(
         flush();
         syncLayout(nodes[0]);
       }
-      return nodes.map((node) => domRect(layoutRect(node)));
+      return nodes.map((node) => domRect(viewportRect(node)));
     },
     /** Marks the native window closed: pending callbacks stop and forced layout becomes a no-op. */
     close() {

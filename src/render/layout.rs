@@ -32,6 +32,13 @@ struct LayoutRect {
     frame: u64,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ScrollSample {
+    Plain(u64, f32, f32),
+    Transformed(u64, f32, f32, [[f32; 2]; 2]),
+}
+
 #[derive(Default)]
 pub(super) struct LayoutRects {
     latest: IdMap<LayoutRect>,
@@ -807,6 +814,11 @@ impl Root {
                     measured.borrow_mut().insert(id, bounds);
                     let padding: [f32; 4] = std::array::from_fn(|i| reported_padding(specified_padding[i], layout_padding[i]));
                     let mut rect = json!({ "x": f32::from(o.x) - left, "y": f32::from(o.y) - top, "width": f32::from(s.width) + left + right, "height": f32::from(s.height) + top + bottom, "padding": padding, "border": border, "layoutPadding": layout_padding, "layoutBorder": layout_border, "scale": scale.get(), "overflow": overflow });
+                    if let Some(transform) = window.prepaint_transform() {
+                        let [[a, b], [c, d]] = transform.rotation_scale;
+                        let [tx, ty] = transform.translation;
+                        rect["viewportTransform"] = json!([a, b, c, d, tx, ty]);
+                    }
                     if let Some(handle) = &own_scroll {
                         let max = handle.max_offset();
                         rect["scrollMax"] = json!([f32::from(max.width), f32::from(max.height)]);
@@ -820,7 +832,11 @@ impl Root {
                     // reply can arrive before the async scroll report for the same draw.
                     rect["scrollAncestors"] = json!(scrolls.iter().map(|(id, handle)| {
                         let offset = handle.offset();
-                        (*id, -f32::from(offset.x), -f32::from(offset.y))
+                        let (x, y) = (-f32::from(offset.x), -f32::from(offset.y));
+                        match handle.viewport_axes() {
+                            Some(axes) => ScrollSample::Transformed(*id, x, y, axes),
+                            None => ScrollSample::Plain(*id, x, y),
+                        }
                     }).collect::<Vec<_>>());
                     let mut rects = rects.borrow_mut();
                     if let Some(rect) = rects.report(id, frame, rect) {

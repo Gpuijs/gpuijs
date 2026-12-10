@@ -1,6 +1,6 @@
 import { cancelAnimationFrame, requestAnimationFrame, ResizeObserver } from "../adapters/index.ts";
 import type { LayoutRect } from "../protocol/messages.ts";
-import { layoutRect } from "../dom/layout-rect.ts";
+import { viewportRect } from "../dom/layout-rect.ts";
 import type { StyleDecl } from "../dom/style.ts";
 
 type Bounds = Pick<LayoutRect, "x" | "y" | "width" | "height">;
@@ -8,7 +8,9 @@ type Bounds = Pick<LayoutRect, "x" | "y" | "width" | "height">;
 interface ReportedBox extends Bounds {
   hasBox?: LayoutRect["hasBox"];
   border?: LayoutRect["border"];
+  layoutBorder?: LayoutRect["layoutBorder"];
   overflow?: LayoutRect["overflow"];
+  viewportTransform?: LayoutRect["viewportTransform"];
 }
 
 interface IntersectionTarget extends Element {
@@ -64,18 +66,21 @@ const ioRect = (x: number, y: number, width: number, height: number) => ({ x, y,
 // answer zeros for an unmeasured node, which must not read as a 0×0 clipping ancestor.
 const ioBox = (el?: IntersectionTarget | null) => {
   if (!el) return null;
-  if (el.rect) return layoutRect(el) ?? null;
-  try {
-    el.getBoundingClientRect?.();
-  } catch {}
-  return layoutRect(el) ?? null;
+  if (!el.rect) {
+    try {
+      el.getBoundingClientRect?.();
+    } catch {}
+  }
+  return viewportRect(el) ?? null;
 };
 // The padding box (the border box less borders): the box a clipping ancestor clips to.
 const ioClipBox = (el: IntersectionTarget) => {
-  const r = ioBox(el);
-  if (!r || r.width == null || r.height == null) return null;
-  const [bt = 0, br = 0, bb = 0, bl = 0] = r.border ?? [];
-  return { left: r.x + bl, top: r.y + bt, right: r.x + r.width - br, bottom: r.y + r.height - bb };
+  if (!el.rect) ioBox(el);
+  const r = el.rect;
+  if (!r || r.hasBox === false) return null;
+  const [bt = 0, br = 0, bb = 0, bl = 0] = r.layoutBorder ?? r.border ?? [];
+  const box = viewportRect(el, { x: r.x + bl, y: r.y + bt, width: Math.max(0, r.width - bl - br), height: Math.max(0, r.height - bt - bb) });
+  return box ? { left: box.x, top: box.y, right: box.x + box.width, bottom: box.y + box.height } : null;
 };
 const ioClips = (el: IntersectionTarget) => {
   if (Array.isArray(el?.rect?.overflow)) return el.rect.overflow;
@@ -155,7 +160,7 @@ export function createIntersectionObserver(env: Environment) {
     // `rectOnly`: the bounds from boxes already reported, for a hidden target's entry —
     // measuring the root for it would force the layout this path exists to avoid.
     #rootBounds(rectOnly = false) {
-      const base = this.#rootEl ? (rectOnly ? layoutRect(this.#rootEl) : ioBox(this.#rootEl)) : null;
+      const base = this.#rootEl ? (rectOnly ? viewportRect(this.#rootEl) : ioBox(this.#rootEl)) : null;
       const fallback = { x: 0, y: 0, ...env.viewport() };
       const r = base ?? fallback;
       const [top, right, bottom, left] = this.#margins.map((m, i) => (m.unit === "%" ? (m.value / 100) * (i % 2 ? r.width : r.height) : m.value));

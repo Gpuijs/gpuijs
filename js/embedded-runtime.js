@@ -17131,10 +17131,10 @@ function reportLayoutRect(node, rect, instance) {
     return false;
   const scrolls = [];
   if (rect.scrollAncestors) {
-    for (const [id, x, y] of rect.scrollAncestors) {
+    for (const [id, x, y, axes] of rect.scrollAncestors) {
       const ancestor = instance(id);
       if (ancestor)
-        scrolls.push([ancestor, x, y]);
+        scrolls.push([ancestor, x, y, axes]);
     }
   } else if (rect.hasBox !== false) {
     for (let ancestor = node.parent;ancestor; ancestor = ancestor.parent) {
@@ -17146,30 +17146,72 @@ function reportLayoutRect(node, rect, instance) {
   node.rect = rect;
   return true;
 }
-function layoutRect(node) {
-  const rect = node.rect;
-  if (rect?.hasBox === false)
-    return;
-  if (rect?.x == null || rect.y == null)
-    return rect ?? undefined;
+function scrollDelta(node, viewport) {
   const snapshot = snapshots.get(node);
-  if (!snapshot)
-    return rect;
   let dx = 0;
   let dy = 0;
-  for (const [ancestor, x, y] of snapshot.scrolls) {
+  if (!snapshot)
+    return [dx, dy];
+  const frame = snapshot.frame;
+  for (const [ancestor, x, y, axes] of snapshot.scrolls) {
     const scroll = scrollReports.get(ancestor);
     if (!scroll)
       continue;
-    if (snapshot.frame == null) {
-      dx += scroll.dx - x;
-      dy += scroll.dy - y;
-    } else if (scroll.frame != null && scroll.frame > snapshot.frame) {
-      dx += scroll.left - x;
-      dy += scroll.top - y;
+    if (frame != null && (scroll.frame == null || scroll.frame <= frame))
+      continue;
+    const left = (frame == null ? scroll.dx : scroll.left) - x;
+    const top = (frame == null ? scroll.dy : scroll.top) - y;
+    if (viewport && axes) {
+      const [[a, b], [c, d]] = axes;
+      dx += a * left + b * top;
+      dy += c * left + d * top;
+    } else {
+      dx += left;
+      dy += top;
     }
   }
+  return [dx, dy];
+}
+function translateRect(node, rect, viewport) {
+  if (rect.x == null || rect.y == null)
+    return rect;
+  const [dx, dy] = scrollDelta(node, viewport);
   return dx || dy ? { ...rect, x: rect.x - dx, y: rect.y - dy } : rect;
+}
+function layoutRect(node) {
+  const rect = node.rect;
+  if (!rect || rect.hasBox === false)
+    return;
+  return translateRect(node, rect, false);
+}
+function viewportRect(node, rect = node.rect) {
+  if (!rect || node.rect?.hasBox === false)
+    return;
+  const matrix = node.rect?.viewportTransform;
+  const { x = 0, y = 0, width = 0, height = 0 } = rect;
+  if (!matrix)
+    return translateRect(node, { x, y, width, height }, false);
+  const [a, b, c, d, tx, ty] = matrix;
+  const [ax, bx, cy, dy] = [a * width, b * height, c * width, d * height];
+  return translateRect(node, {
+    x: a * x + b * y + tx + Math.min(0, ax) + Math.min(0, bx),
+    y: c * x + d * y + ty + Math.min(0, cy) + Math.min(0, dy),
+    width: Math.abs(ax) + Math.abs(bx),
+    height: Math.abs(cy) + Math.abs(dy)
+  }, true);
+}
+function viewportToLayout(node, x, y) {
+  const matrix = node.rect?.viewportTransform;
+  const [dx, dy] = scrollDelta(node, Boolean(matrix));
+  if (!matrix)
+    return [x + dx, y + dy];
+  const [a, b, c, d, tx, ty] = matrix;
+  const det = a * d - b * c;
+  if (!det)
+    return null;
+  const left = x + dx - tx;
+  const top = y + dy - ty;
+  return [(d * left - b * top) / det, (a * top - c * left) / det];
 }
 function forgetLayoutRect(node) {
   snapshots.delete(node);
@@ -22222,12 +22264,11 @@ function reveal(node, options) {
     ancestors.push(parent);
   if (!ancestors.length)
     return;
-  node.laidOut(ancestors);
-  if (node.rect?.hasBox === false)
+  const target = node.clientRect(false, ancestors);
+  if (!target)
     return;
-  const target = node.getBoundingClientRect();
-  let x = target.left;
-  let y = target.top;
+  let x = target.x ?? 0;
+  let y = target.y ?? 0;
   for (const ancestor of ancestors) {
     const rect = layoutRect(ancestor);
     if (!rect || !rect.scrollMax && !ancestor.scrolled)
@@ -22235,8 +22276,8 @@ function reveal(node, options) {
     const view = scrollport(rect);
     const fromX = ancestor.scrollLeft;
     const fromY = ancestor.scrollTop;
-    const toX = fromX + alignment(x, target.width, view.x, view.width, inline);
-    const toY = fromY + alignment(y, target.height, view.y, view.height, block);
+    const toX = fromX + alignment(x, target.width ?? 0, view.x, view.width, inline);
+    const toY = fromY + alignment(y, target.height ?? 0, view.y, view.height, block);
     if (toX !== fromX || toY !== fromY) {
       const [left, top] = scrollNode(ancestor, { left: toX, top: toY, behavior });
       x += fromX - left;
@@ -23000,23 +23041,32 @@ var HostNode = {
   getComputedTextLength() {
     return bbox(this).width;
   },
-  laidOut(children = []) {
+  ensureLayout(children = []) {
     if (!this.rect || this.dom?.stylesPending() || this.dom?.treeLayoutPending?.() || children.some((child) => !child.rect)) {
       this.measureNow?.(children);
     }
+  },
+  laidOut(children) {
+    this.ensureLayout(children);
     return layoutRect(this) ?? {};
   },
-  getBoundingClientRect() {
+  clientRect(visual = true, ancestors) {
     const svg = this.tag !== "svg" && this.closestSvg();
     if (svg) {
-      const at = svg.getBoundingClientRect();
+      svg.ensureLayout(ancestors);
       if (svg.rect?.hasBox === false)
-        return domRect();
+        return;
+      const at = (visual ? svg.rect : layoutRect(svg)) ?? {};
       const [k, ox, oy] = viewBoxScale(svg, at);
       const b = rootBox(this) ?? { x: 0, y: 0, width: 0, height: 0 };
-      return domRect({ x: at.x + (b.x - ox) * k, y: at.y + (b.y - oy) * k, width: b.width * k, height: b.height * k });
+      const box = { x: (at.x ?? 0) + (b.x - ox) * k, y: (at.y ?? 0) + (b.y - oy) * k, width: b.width * k, height: b.height * k };
+      return visual ? viewportRect(svg, box) : box;
     }
-    return domRect(this.laidOut());
+    this.ensureLayout(ancestors);
+    return visual ? viewportRect(this) : layoutRect(this);
+  },
+  getBoundingClientRect() {
+    return domRect(this.clientRect());
   },
   closestSvg() {
     for (let n = this.parent;n?.tag; n = n.parent)
@@ -23025,8 +23075,8 @@ var HostNode = {
     return null;
   },
   getClientRects() {
-    const rect = this.laidOut();
-    return domRectList(this.rect && this.rect.hasBox !== false ? [domRect(rect)] : []);
+    const rect = this.clientRect();
+    return domRectList(rect ? [domRect(rect)] : []);
   },
   get offsetWidth() {
     return this.laidOut().width ?? 0;
@@ -24697,11 +24747,15 @@ function createRendererEvents({
     for (const svg of svgs.reverse()) {
       if (!svg.rect)
         svg.measure?.();
-      const r = layoutRect(svg) ?? {};
-      if (r.x == null || r.y == null || r.width == null || r.height == null || x < r.x || y < r.y || x > r.x + r.width || y > r.y + r.height)
+      const r = svg.rect;
+      const local = viewportToLayout(svg, x, y);
+      if (!local || r?.x == null || r.y == null || r.width == null || r.height == null)
+        continue;
+      const [left, top] = local;
+      if (left < r.x || top < r.y || left > r.x + r.width || top > r.y + r.height)
         continue;
       const [k, ox, oy] = viewBoxScale(svg, r);
-      return hitTest(svg, (x - r.x) / k + ox, (y - r.y) / k + oy) ?? svg;
+      return hitTest(svg, (left - r.x) / k + ox, (top - r.y) / k + oy) ?? svg;
     }
     return null;
   }
@@ -25427,7 +25481,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
         flush();
         syncLayout(nodes[0]);
       }
-      return nodes.map((node) => domRect(layoutRect(node)));
+      return nodes.map((node) => domRect(viewportRect(node)));
     },
     close() {
       editing.close();
@@ -30181,19 +30235,22 @@ var ioRect = (x, y, width, height) => ({ x, y, top: y, left: x, right: x + width
 var ioBox = (el) => {
   if (!el)
     return null;
-  if (el.rect)
-    return layoutRect(el) ?? null;
-  try {
-    el.getBoundingClientRect?.();
-  } catch {}
-  return layoutRect(el) ?? null;
+  if (!el.rect) {
+    try {
+      el.getBoundingClientRect?.();
+    } catch {}
+  }
+  return viewportRect(el) ?? null;
 };
 var ioClipBox = (el) => {
-  const r = ioBox(el);
-  if (!r || r.width == null || r.height == null)
+  if (!el.rect)
+    ioBox(el);
+  const r = el.rect;
+  if (!r || r.hasBox === false)
     return null;
-  const [bt = 0, br = 0, bb = 0, bl = 0] = r.border ?? [];
-  return { left: r.x + bl, top: r.y + bt, right: r.x + r.width - br, bottom: r.y + r.height - bb };
+  const [bt = 0, br = 0, bb = 0, bl = 0] = r.layoutBorder ?? r.border ?? [];
+  const box = viewportRect(el, { x: r.x + bl, y: r.y + bt, width: Math.max(0, r.width - bl - br), height: Math.max(0, r.height - bt - bb) });
+  return box ? { left: box.x, top: box.y, right: box.x + box.width, bottom: box.y + box.height } : null;
 };
 var ioClips = (el) => {
   if (Array.isArray(el?.rect?.overflow))
@@ -30272,7 +30329,7 @@ function createIntersectionObserver(env) {
       this.#observer = new ResizeObserver(() => this.#pump());
     }
     #rootBounds(rectOnly = false) {
-      const base = this.#rootEl ? rectOnly ? layoutRect(this.#rootEl) : ioBox(this.#rootEl) : null;
+      const base = this.#rootEl ? rectOnly ? viewportRect(this.#rootEl) : ioBox(this.#rootEl) : null;
       const fallback = { x: 0, y: 0, ...env.viewport() };
       const r = base ?? fallback;
       const [top, right, bottom, left] = this.#margins.map((m, i) => m.unit === "%" ? m.value / 100 * (i % 2 ? r.width : r.height) : m.value);

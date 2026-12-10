@@ -66,19 +66,18 @@ export function reveal(node: HostElement, options: boolean | ScrollOptions) {
   const ancestors: HostElement[] = [];
   for (let parent = node.parent; parent; parent = parent.parent) ancestors.push(parent);
   if (!ancestors.length) return;
-  node.laidOut(ancestors);
-  if (node.rect?.hasBox === false) return;
-  const target = node.getBoundingClientRect();
-  let x = target.left;
-  let y = target.top;
+  const target = node.clientRect(false, ancestors);
+  if (!target) return;
+  let x = target.x ?? 0;
+  let y = target.y ?? 0;
   for (const ancestor of ancestors) {
     const rect = layoutRect(ancestor);
     if (!rect || (!rect.scrollMax && !ancestor.scrolled)) continue;
     const view = scrollport(rect);
     const fromX = ancestor.scrollLeft;
     const fromY = ancestor.scrollTop;
-    const toX = fromX + alignment(x, target.width, view.x, view.width, inline);
-    const toY = fromY + alignment(y, target.height, view.y, view.height, block);
+    const toX = fromX + alignment(x, target.width ?? 0, view.x, view.width, inline);
+    const toY = fromY + alignment(y, target.height ?? 0, view.y, view.height, block);
     if (toX !== fromX || toY !== fromY) {
       const [left, top] = scrollNode(ancestor, { left: toX, top: toY, behavior });
       // Inner scrolls affect the target's position in all remaining scrollports.

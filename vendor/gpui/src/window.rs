@@ -2739,6 +2739,15 @@ impl Window {
         }
     }
 
+    /// GPUiJS patch: maps prepaint layout coordinates to viewport coordinates in logical pixels.
+    pub fn prepaint_transform(&self) -> Option<TransformationMatrix> {
+        self.invalidator.debug_assert_prepaint();
+        let mut transform = compose_hit_transforms(&self.hit_transform_stack)?;
+        transform.translation[0] /= self.scale_factor;
+        transform.translation[1] /= self.scale_factor;
+        Some(transform)
+    }
+
     /// gpuijs patch: CSS `opacity` and transforms — `f` paints as one group composited once, at
     /// the style's opacity and through its `rotate`, `scale` and `translate_after` (about
     /// `transform_origin`), so overlapping children don't show through each other. Groups nest.
@@ -5780,17 +5789,16 @@ fn hit_transform_inverse(
     if !scale_factor.is_finite() || scale_factor == 0.0 {
         return Some(None);
     }
-    let forward = stack
-        .iter()
-        .copied()
-        .fold(TransformationMatrix::unit(), |acc, transform| {
-            acc.compose(transform)
-        });
+    let forward = compose_hit_transforms(stack)?;
     Some(forward.inverse().map(|mut inverse| {
         inverse.translation[0] /= scale_factor;
         inverse.translation[1] /= scale_factor;
         inverse
     }))
+}
+
+fn compose_hit_transforms(stack: &[TransformationMatrix]) -> Option<TransformationMatrix> {
+    stack.iter().copied().reduce(TransformationMatrix::compose)
 }
 
 /// gpuijs patch: whether `position` (window space) hits `hitbox`. An untransformed

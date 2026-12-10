@@ -1994,6 +1994,9 @@ impl Interactivity {
             if let Some(mut scroll_handle_state) = tracked_scroll_handle {
                 scroll_handle_state.max_offset = scroll_max;
                 scroll_handle_state.bounds = bounds;
+                scroll_handle_state.viewport_axes = window.prepaint_transform()
+                    .map(|transform| transform.rotation_scale)
+                    .filter(|axes| *axes != [[1.0, 0.0], [0.0, 1.0]]);
             }
 
             *scroll_offset
@@ -3339,6 +3342,7 @@ struct ScrollHandleState {
     scroll_to_bottom: bool,
     overflow: Point<Overflow>,
     active_item: Option<ScrollActiveItem>,
+    viewport_axes: Option<[[f32; 2]; 2]>,
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -3375,6 +3379,11 @@ impl ScrollHandle {
     /// Get the current scroll offset.
     pub fn offset(&self) -> Point<Pixels> {
         *self.0.borrow().offset.borrow()
+    }
+
+    /// GPUiJS patch: maps a scroll delta in the element's axes to a viewport delta.
+    pub fn viewport_axes(&self) -> Option<[[f32; 2]; 2]> {
+        self.0.borrow().viewport_axes
     }
 
     /// Get the maximum scroll offset.

@@ -13,7 +13,7 @@ import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
 import { domRect } from "./resize-observer.ts";
 import { matchComplex, parseSelector, querySelectorTree } from "./selectors.ts";
 import { styleToCss, type StyleDecl } from "./style.ts";
-import { domRectList, layoutRect } from "./layout-rect.ts";
+import { domRectList, layoutRect, viewportRect } from "./layout-rect.ts";
 import { offsetBox, offsetPosition, type OffsetBox } from "./offsets.ts";
 import { SVG_TAGS } from "./wire-props.ts";
 import { detachedDocumentFor, documentRootFor, isWindowRoot } from "./document-owner.ts";
@@ -208,6 +208,8 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   closestSvg(): HostElement | null;
   getBoundingClientRect(): DOMRect;
   getRootNode(): Document | HostElement;
+  ensureLayout(children?: readonly HostElement[]): void;
+  clientRect(visual?: boolean, ancestors?: readonly HostElement[]): Partial<LayoutRect> | undefined;
   laidOut(children?: readonly HostElement[]): Partial<LayoutRect>;
   getAttribute(name: string): string | null;
   getAttributeNames(): string[];
@@ -930,23 +932,32 @@ export const HostNode = {
   // browser does: Radix Select places its list from nodes it has just mounted.
   // Pending style writes are laid out first too, as a browser's forced reflow does: MUI's Collapse
   // sets a px height and reads a size before setting 0, which then transitions from the px.
-  laidOut(children: readonly HostElement[] = []): Partial<LayoutRect> {
+  ensureLayout(children: readonly HostElement[] = []) {
     if (!this.rect || this.dom?.stylesPending() || this.dom?.treeLayoutPending?.() || children.some((child) => !child.rect)) {
       this.measureNow?.(children);
     }
+  },
+  laidOut(children?: readonly HostElement[]): Partial<LayoutRect> {
+    this.ensureLayout(children);
     return layoutRect(this) ?? {};
   },
-  getBoundingClientRect(): DOMRect {
+  clientRect(visual = true, ancestors?: readonly HostElement[]) {
     // Inside an <svg> (drawn as one image) a box comes from its attributes, placed in the svg's.
     const svg = this.tag !== "svg" && this.closestSvg();
     if (svg) {
-      const at = svg.getBoundingClientRect();
-      if (svg.rect?.hasBox === false) return domRect();
+      svg.ensureLayout(ancestors);
+      if (svg.rect?.hasBox === false) return undefined;
+      const at = (visual ? svg.rect : layoutRect(svg)) ?? {};
       const [k, ox, oy] = viewBoxScale(svg, at);
       const b = rootBox(this as unknown as SvgNode) ?? { x: 0, y: 0, width: 0, height: 0 };
-      return domRect({ x: at.x + (b.x - ox) * k, y: at.y + (b.y - oy) * k, width: b.width * k, height: b.height * k });
+      const box = { x: (at.x ?? 0) + (b.x - ox) * k, y: (at.y ?? 0) + (b.y - oy) * k, width: b.width * k, height: b.height * k };
+      return visual ? viewportRect(svg, box) : box;
     }
-    return domRect(this.laidOut());
+    this.ensureLayout(ancestors);
+    return visual ? viewportRect(this) : layoutRect(this);
+  },
+  getBoundingClientRect(): DOMRect {
+    return domRect(this.clientRect());
   },
   closestSvg() {
     for (let n = this.parent; n?.tag; n = n.parent) if (n.tag === "svg") return n;
@@ -955,8 +966,8 @@ export const HostNode = {
   getClientRects() {
     // Tabbable/focus-trap probes treat zero client rects as hidden. Force the same synchronous
     // layout getBoundingClientRect uses before answering for a node that has just mounted.
-    const rect = this.laidOut();
-    return domRectList(this.rect && this.rect.hasBox !== false ? [domRect(rect)] : []);
+    const rect = this.clientRect();
+    return domRectList(rect ? [domRect(rect)] : []);
   },
   get offsetWidth() {
     return this.laidOut().width ?? 0;

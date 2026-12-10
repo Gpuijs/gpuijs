@@ -28,28 +28,6 @@ pub struct Paints {
     pub hidden: bool,
 }
 
-/// A CSS transform of the `<svg>` box itself: gpui can't transform boxes, so it is drawn into
-/// the image, about the box's center in CSS px as in CSS. The box's background goes along
-/// (shadcn's tooltip arrow is a square background turned into a diamond).
-pub struct BoxTransform {
-    pub rotate: f32,
-    pub scale: (f32, f32),
-    /// Background color and corner radius in CSS px.
-    pub background: Option<(Hsla, f32)>,
-}
-
-impl BoxTransform {
-    /// How far (x, y) the turned box reaches past each side of its own `(w, h)` box, in CSS px;
-    /// the image is that much larger so the corners aren't cut off.
-    pub fn overflow(&self, (w, h): (f32, f32)) -> (f32, f32) {
-        let (sin, cos) = self.rotate.to_radians().sin_cos();
-        let (sw, sh) = (w * self.scale.0.abs(), h * self.scale.1.abs());
-        let half_w = (cos.abs() * sw + sin.abs() * sh) / 2.0;
-        let half_h = (sin.abs() * sw + cos.abs() * sh) / 2.0;
-        ((half_w - w / 2.0).max(0.0), (half_h - h / 2.0).max(0.0))
-    }
-}
-
 /// The markup for the `<svg>` at `id`, `css_size` CSS px drawn at `size` device px, with text
 /// defaulting to `font`.
 pub fn markup(
@@ -58,59 +36,10 @@ pub fn markup(
     paints_of: &dyn Fn(u64) -> Option<Paints>,
     (size, css_size): ((f32, f32), (f32, f32)),
     font: Option<&str>,
-    transform: Option<&BoxTransform>,
 ) -> String {
     let mut out = String::new();
-    let Some(t) = transform else {
-        let root = Root {
-            size,
-            css_size,
-            font,
-        };
-        write_node(tree, id, Some(&root), paints_of, &mut out);
-        return out;
-    };
-    // An outer image in CSS px holds the turned box, with room for its corners; the element's
-    // own svg sits inside it.
-    let (w, h) = css_size;
-    let (mx, my) = t.overflow(css_size);
-    let k = (size.0 / w.max(f32::EPSILON), size.1 / h.max(f32::EPSILON));
-    let _ = write!(
-        out,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}" viewBox="{} {} {} {}"><g transform="translate({} {}) rotate({}) scale({} {}) translate({} {})">"#,
-        (w + 2.0 * mx) * k.0,
-        (h + 2.0 * my) * k.1,
-        -mx,
-        -my,
-        w + 2.0 * mx,
-        h + 2.0 * my,
-        w / 2.0,
-        h / 2.0,
-        t.rotate,
-        t.scale.0,
-        t.scale.1,
-        -w / 2.0,
-        -h / 2.0,
-    );
-    if let Some((color, radius)) = t.background {
-        let _ = write!(
-            out,
-            r#"<rect width="{w}" height="{h}" rx="{radius}" fill="{}"/>"#,
-            css_rgba(color)
-        );
-    }
-    write_node(
-        tree,
-        id,
-        Some(&Root {
-            size: css_size,
-            css_size,
-            font,
-        }),
-        paints_of,
-        &mut out,
-    );
-    out.push_str("</g></svg>");
+    let root = Root { size, css_size, font };
+    write_node(tree, id, Some(&root), paints_of, &mut out);
     out
 }
 
@@ -428,19 +357,6 @@ fn escape(s: &str, out: &mut String) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn turned_boxes_reach_past_their_sides() {
-        let t = |rotate, scale| BoxTransform {
-            rotate,
-            scale,
-            background: None,
-        };
-        let (mx, my) = t(45.0, (1.0, 1.0)).overflow((10.0, 10.0));
-        assert!((mx - (50f32.sqrt() - 5.0)).abs() < 1e-4 && (my - mx).abs() < 1e-4);
-        assert_eq!(t(90.0, (1.0, 1.0)).overflow((20.0, 10.0)).1, 5.0);
-        assert_eq!(t(0.0, (0.5, 0.5)).overflow((10.0, 10.0)), (0.0, 0.0));
-    }
-
-    #[test]
     fn mixed_case_tags_and_var_colors_reach_resvg() {
         assert_eq!(svg_tag("lineargradient"), "linearGradient");
         assert_eq!(svg_tag("fecolormatrix"), "feColorMatrix");
@@ -501,7 +417,7 @@ mod tests {
         // The whole drawing in one layer is the plain markup, plus an empty <defs>.
         assert_eq!(
             parts.layer(0..2).replace("<defs></defs>", ""),
-            markup(&tree, 2, &plain, ((20.0, 20.0), (10.0, 10.0)), None, None)
+            markup(&tree, 2, &plain, ((20.0, 20.0), (10.0, 10.0)), None)
         );
         // `<use>` can draw another part: one image.
         tree.apply(el(8, "use", &[("href", "#c")]));
@@ -568,13 +484,11 @@ mod tests {
                     hidden: false,
                 }),
                 ((32.0, 32.0), (16.0, 16.0)),
-                Some("Inter"),
-                None
+                Some("Inter")
             ),
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" font-family="Inter" stroke="rgba(255,0,0,1)" viewBox="0 0 24 24"><path d="M1 1L2 2"></path><text>a&lt;b</text></svg>"#
         );
-        // CSS fill and opacity win over the attributes, hidden elements are left out, and a box
-        // transform wraps the svg, background included.
+        // CSS fill and opacity win over the attributes, and hidden elements are left out.
         let blue = Rgba {
             r: 0.0,
             g: 0.0,
@@ -593,25 +507,9 @@ mod tests {
                 hidden: n == 5,
             })
         };
-        let turn = BoxTransform {
-            rotate: 45.0,
-            scale: (1.0, 1.0),
-            background: Some((blue, 2.0)),
-        };
         assert_eq!(
-            markup(
-                &tree,
-                2,
-                &css,
-                ((20.0, 20.0), (10.0, 10.0)),
-                None,
-                Some(&turn)
-            ),
-            concat!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="28.284271" height="28.284271" viewBox="-2.0710678 -2.0710678 14.142136 14.142136">"#,
-                r#"<g transform="translate(5 5) rotate(45) scale(1 1) translate(-5 -5)"><rect width="10" height="10" rx="2" fill="rgba(0,0,255,1)"/>"#,
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" stroke="none" viewBox="0 0 24 24"><path d="M1 1L2 2" fill="rgba(0,0,255,1)" opacity="0.5"></path></svg></g></svg>"#
-            )
+            markup(&tree, 2, &css, ((20.0, 20.0), (10.0, 10.0)), None),
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" stroke="none" viewBox="0 0 24 24"><path d="M1 1L2 2" fill="rgba(0,0,255,1)" opacity="0.5"></path></svg>"#
         );
     }
 }

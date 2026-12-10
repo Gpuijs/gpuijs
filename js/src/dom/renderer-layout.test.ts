@@ -59,6 +59,31 @@ test("ResizeObserver asks the host to measure and reports host sizes", async () 
   expect(requireOp(commitOps(sent.at(-1))[0], "set")[1].measure).toBeUndefined();
 });
 
+test("a newer scroll moves a client rect in the scroller's viewport axes", async () => {
+  let scroller!: HostElement, box!: HostElement;
+  const { r } = setup(h("div", { ref: (node) => (scroller = node) }, h("div", { ref: (node) => (box = node) })));
+  await tick();
+  const report = {
+    x: 100, y: 100, width: 40, height: 20, layoutFrame: 1,
+    viewportTransform: [0, -2, 2, 0, 300, -100],
+    scrollAncestors: [[hostId(scroller), 0, 10, [[2, 0], [0, 2]]]],
+  } as const;
+  r.dispatch({ type: "resize", id: box.hid, rect: report });
+  expect(box.getBoundingClientRect()).toMatchObject({ x: 60, y: 100, width: 40, height: 80 });
+
+  r.dispatch({ type: "scroll", id: scroller.hid, scrollLeft: 3, scrollTop: 15, layoutFrame: 2 });
+  expect(box.getBoundingClientRect()).toMatchObject({ x: 54, y: 90 });
+  expect(r.measureElements([box as unknown as Element])[0]).toMatchObject({ x: 54, y: 90 });
+  expect(box.laidOut()).toMatchObject({ x: 97, y: 95, width: 40, height: 20 });
+
+  r.dispatch({ type: "resize", id: box.hid, rect: {
+    ...report, x: 97, y: 95, layoutFrame: 2,
+    viewportTransform: [0, -2, 2, 0, 284, -104],
+    scrollAncestors: [[hostId(scroller), 3, 15, [[2, 0], [0, 2]]]],
+  } });
+  expect(box.getBoundingClientRect()).toMatchObject({ x: 54, y: 90 });
+});
+
 test("page coordinates follow the scrolled page, as <body>'s rect reports it", async () => {
   let box!: HostElement;
   const { r } = setup(h("div", { ref: (n) => (box = n) }));

@@ -134,42 +134,18 @@ impl Root {
                 hidden: c.disp == Disp::None || c.base.visibility == Some(gpui::Visibility::Hidden),
             })
         };
-        // gpui can't rotate or scale a box; an SVG box is turned inside its own image instead.
-        // With a `clip-path`/`mask-image` the turn is left to the group composite instead:
-        // baking it into the image would cut the turned drawing in layout space.
-        let mut style = self.shown(id, c);
-        let shaped = style.clip_path.is_some() || style.mask_gradient.is_some();
-        let transform = (!shaped
-            && (style.rotate.is_some_and(|r| r != 0.0)
-                || style.scale.is_some_and(|s| s.x != 1.0 || s.y != 1.0)))
-        .then(|| {
-            let scale = style.scale.unwrap_or(gpui::point(1.0, 1.0));
-            let background = style
-                .background
-                .take()
-                .and_then(|gpui::Fill::Color(b)| b.solid_color())
-                .map(|color| {
-                    let radius = match style.corner_radii.top_left {
-                        Some(AbsoluteLength::Pixels(r)) => f32::from(r),
-                        _ => 0.0,
-                    };
-                    (color, radius)
-                });
-            svg::BoxTransform {
-                rotate: style.rotate.unwrap_or(0.0),
-                scale: (scale.x, scale.y),
-                background,
-            }
-        });
+        // The GPUI box composites the SVG through its CSS transform. The raster can be reused
+        // across transform changes, and input and measured geometry follow the same transform.
+        let style = self.shown(id, c);
         let sizes = ((w * k, h * k), (w, h));
         let font = font.as_ref().map(|f| f.as_ref());
         // A big plain drawing is drawn in layers, so what changes is redrawn without the rest.
-        let layers = match (w * h > SVG_SYNC_AREA && transform.is_none())
+        let layers = match (w * h > SVG_SYNC_AREA)
             .then(|| svg::parts(&self.tree, id, &paints_of, sizes, font))
             .flatten()
         {
             Some(parts) => self.svg_layers(&parts),
-            None => vec![svg::markup(&self.tree, id, &paints_of, sizes, font, transform.as_ref())],
+            None => vec![svg::markup(&self.tree, id, &paints_of, sizes, font)],
         };
         // Nothing to draw (a chart before it's measured, a hidden root): the box keeps its place,
         // events and size reports.
@@ -255,9 +231,6 @@ impl Root {
                     if !c.no_pointer {
                         plain = plain.hitbox_tag(id);
                     }
-                    if transform.is_some() {
-                        (style.rotate, style.scale) = (None, None);
-                    }
                     *plain.style() = style;
                     plain
                 }
@@ -269,16 +242,9 @@ impl Root {
             });
             return wrapper.children(layers).into_any_element();
         }
-        let (mx, my) = transform
-            .as_ref()
-            .map_or((0.0, 0.0), |t| t.overflow((w, h)));
-        // The image already shows the transform; the box itself must not turn again.
-        if transform.is_some() {
-            (style.rotate, style.scale) = (None, None);
-        }
         let mut el = img(ImageSource::Render(image));
         let props = &self.tree.get(id).props;
-        if (mx, my) == (0.0, 0.0) && (props.measure || !props.events.is_empty()) {
+        if props.measure || !props.events.is_empty() {
             // JS hit-tests inside the drawing (a chart's bars, a map's regions) and measures it:
             // the box carries the events and the rect reports, the image fills it.
             let mut wrapper = self.boxed(id, c);
@@ -286,30 +252,13 @@ impl Root {
             wrapper.style().size.height.get_or_insert(px(h).into());
             return wrapper.child(el.size_full()).into_any_element();
         }
-        if (mx, my) == (0.0, 0.0) {
-            if !c.no_pointer {
-                el = el.hitbox_tag(id);
-            }
-            *el.style() = style;
-            el.style().size.width.get_or_insert(px(w).into());
-            el.style().size.height.get_or_insert(px(h).into());
-            return el.into_any_element();
-        }
-        // The turned corners reach past the box: the box keeps its layout, the image overhangs it.
-        let mut wrapper = div();
-        *wrapper.style() = style;
-        wrapper.style().size.width.get_or_insert(px(w).into());
-        wrapper.style().size.height.get_or_insert(px(h).into());
         if !c.no_pointer {
             el = el.hitbox_tag(id);
         }
-        let image = el
-            .absolute()
-            .left(px(-mx))
-            .top(px(-my))
-            .w(px(w + 2.0 * mx))
-            .h(px(h + 2.0 * my));
-        wrapper.child(image).into_any_element()
+        *el.style() = style;
+        el.style().size.width.get_or_insert(px(w).into());
+        el.style().size.height.get_or_insert(px(h).into());
+        el.into_any_element()
     }
 
     /// A big drawing's layers: runs of its top-level parts alike in whether they changed lately,

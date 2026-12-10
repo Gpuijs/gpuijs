@@ -13,6 +13,15 @@ export interface Fixtures {
   dialog: HTMLDialogElement;
 }
 
+async function capturePixel(bench: Bench, path: string, x: number, y: number) {
+  const reply = await bench.cmd({ cmd: "screenshot", path }, 700);
+  if (!reply.screenshot) throw new Error(String(reply.error ?? "GPUiJS frame capture failed"));
+  const frame = decodePng(new Uint8Array(await Bun.file(path).arrayBuffer()));
+  const scale = devicePixelRatio;
+  const offset = (Math.floor(y * scale) * frame.width + Math.floor(x * scale)) * 4;
+  return Array.from(frame.data.subarray(offset, offset + 4));
+}
+
 export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: Fixtures): Probe[] {
   const socket = process.env.GPUIJS_BENCH_SOCKET;
   return [
@@ -691,6 +700,89 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         outer.remove();
       }
     } },
+    { name: "Layout · Client rectangles follow native CSS transforms", async run(signal) {
+      const panel = document.createElement("div");
+      panel.style.cssText = "position:fixed;left:40px;top:90px;width:160px;height:110px;overflow:auto;transform-origin:0 0;z-index:30";
+      panel.innerHTML = '<div style="height:240px"></div><div style="position:absolute;left:10px;top:16px;width:40px;height:20px;transform-origin:0 0"></div>';
+      const box = panel.lastElementChild as HTMLElement;
+      const sizes: number[][] = [];
+      const observer = new ResizeObserver(([entry]) => {
+        const size = entry.borderBoxSize[0];
+        sizes.push([size.inlineSize, size.blockSize]);
+      });
+      let observed: IntersectionObserverEntry | undefined;
+      const intersection = new IntersectionObserver(([entry]) => { observed = entry; }, { root: panel });
+      const coords = (rect: DOMRect) => [rect.x, rect.y, rect.width, rect.height].map(Math.round);
+      document.body.append(panel);
+      try {
+        observer.observe(box, { box: "border-box" });
+        equal(coords(box.getBoundingClientRect()), [50, 106, 40, 20]);
+        while (!sizes.length) await untilFrame(signal);
+        panel.style.transform = "translate(45px, 15px) scale(2)";
+        box.style.transform = "translateX(7px)";
+        equal(coords(box.getBoundingClientRect()), [119, 137, 80, 40]);
+        equal(coords(box.getClientRects().item(0)!), [119, 137, 80, 40]);
+        equal(document.elementFromPoint(129, 147) === box, true);
+        equal([box.offsetWidth, box.clientWidth, box.offsetHeight, box.clientHeight], [40, 40, 20, 20]);
+        intersection.observe(box);
+        while (!observed) await untilFrame(signal);
+        equal(observed.isIntersecting, true);
+        equal(coords(observed.rootBounds!), [85, 105, 320, 220]);
+        equal(coords(observed.boundingClientRect), [119, 137, 80, 40]);
+
+        box.style.transform = "translateX(7px) rotate(90deg)";
+        equal(coords(box.getBoundingClientRect()), [79, 137, 40, 80]);
+        equal(document.elementFromPoint(89, 147) === box, true);
+        panel.scrollTop = 12;
+        while (Math.round(box.getBoundingClientRect().top) === 137) await untilFrame(signal);
+        equal(coords(box.getBoundingClientRect()), [79, 113, 40, 80]);
+        equal(sizes, [[40, 20]]);
+
+        box.style.transform = "";
+        panel.style.transform = "";
+        equal(coords(box.getBoundingClientRect()), [50, 94, 40, 20]);
+      } finally {
+        observer.disconnect();
+        intersection.disconnect();
+        panel.remove();
+      }
+    } },
+    ...(socket ? [{ name: "Layout · A transformed SVG shape matches native paint and pointer input", async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const png = join(dirname(socket), "compat-transformed-svg.png");
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 80 60");
+      svg.style.cssText = "position:fixed;left:290px;top:70px;width:80px;height:60px;transform:scale(2);transform-origin:0 0;z-index:30";
+      svg.innerHTML = '<rect x="12" y="7" width="20" height="10" fill="#2354b8"/>';
+      const shape = svg.firstElementChild!;
+      let target: EventTarget | null = null;
+      svg.addEventListener("click", (event) => { target = event.target; });
+      document.body.append(svg);
+      try {
+        const box = shape.getBoundingClientRect();
+        equal([box.x, box.y, box.width, box.height].map(Math.round), [314, 84, 40, 20]);
+        const x = Math.round(box.x + box.width / 2);
+        const y = Math.round(box.y + box.height / 2);
+        equal(await capturePixel(bench, png, x, y), [35, 84, 184, 255]);
+        const input = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x, y } }, 500);
+        if (input.injected !== true) throw new Error(String(input.error ?? "Native pointer click was not injected"));
+        while (!target) await untilFrame(signal);
+        equal(target === shape, true);
+
+        const move = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "move", x: 2, y: 2 } }, 500);
+        equal(move.injected, true);
+        await untilFrame(signal);
+        svg.style.backgroundColor = "#118a5d";
+        svg.style.transform = "rotate(90deg)";
+        const turned = shape.getBoundingClientRect();
+        equal([turned.x, turned.y, turned.width, turned.height].map(Math.round), [273, 82, 10, 20]);
+        equal(await capturePixel(bench, png, 240, 145), [17, 138, 93, 255]);
+      } finally {
+        bench.close();
+        await unlink(png).catch(() => {});
+        svg.remove();
+      }
+    } }] : []),
     { name: "Layout · Hit testing excludes the edge outside the viewport", run() {
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
       equal(document.elementFromPoint(1, innerHeight) === null, true);
@@ -718,19 +810,11 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         const y = box.top + 12;
         equal(document.elementFromPoint(x, y) === panel, true);
         if (bench && png) {
-          const pixel = async () => {
-            const reply = await bench.cmd({ cmd: "screenshot", path: png }, 700);
-            if (!reply.screenshot) throw new Error(String(reply.error ?? "GPUiJS frame capture failed"));
-            const frame = decodePng(new Uint8Array(await Bun.file(png).arrayBuffer()));
-            const scale = devicePixelRatio;
-            const offset = (Math.floor(y * scale) * frame.width + Math.floor(x * scale)) * 4;
-            return Array.from(frame.data.subarray(offset, offset + 4));
-          };
           await move(x, y);
           while (!entered) await untilFrame(signal);
-          equal(await pixel(), [17, 138, 93, 255]);
+          equal(await capturePixel(bench, png, x, y), [17, 138, 93, 255]);
           await move(2, 2);
-          equal(await pixel(), [35, 84, 184, 255]);
+          equal(await capturePixel(bench, png, x, y), [35, 84, 184, 255]);
         }
         panel.style.visibility = "hidden";
         equal(document.elementFromPoint(x, y) === panel, false);

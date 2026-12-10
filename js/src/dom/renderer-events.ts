@@ -11,7 +11,7 @@ import { captureOutside, propagate } from "./event-dispatch.ts";
 import { DOM_EVENTS, makeDomEvent } from "./event-mapping.ts";
 import { disabledClickTarget, isDraggableNode, isRangeInput } from "./form-fields.ts";
 import { viewBoxScale, type HostElement } from "./host-node.ts";
-import { layoutRect, reportLayoutRect, reportScroll } from "./layout-rect.ts";
+import { reportLayoutRect, reportScroll, viewportToLayout } from "./layout-rect.ts";
 import { subtree } from "./wire-props.ts";
 import type { createRendererFrames } from "./renderer-frames.ts";
 import type { createRendererDomEvents, EventFields, RendererReport } from "./renderer-dom-events.ts";
@@ -477,10 +477,13 @@ export function createRendererEvents({
       // its box is asked for and reported by the next frame. Laying out on the spot would block
       // every move, as drawings mount under the pointer (a chart tooltip's marks) or stay hidden.
       if (!svg.rect) svg.measure?.();
-      const r = layoutRect(svg) ?? {};
-      if (r.x == null || r.y == null || r.width == null || r.height == null || x < r.x || y < r.y || x > r.x + r.width || y > r.y + r.height) continue;
+      const r = svg.rect;
+      const local = viewportToLayout(svg, x, y);
+      if (!local || r?.x == null || r.y == null || r.width == null || r.height == null) continue;
+      const [left, top] = local;
+      if (left < r.x || top < r.y || left > r.x + r.width || top > r.y + r.height) continue;
       const [k, ox, oy] = viewBoxScale(svg, r);
-      return (hitTest(svg as unknown as SvgNode, (x - r.x) / k + ox, (y - r.y) / k + oy) as HostElement | null) ?? svg;
+      return (hitTest(svg as unknown as SvgNode, (left - r.x) / k + ox, (top - r.y) / k + oy) as HostElement | null) ?? svg;
     }
     return null;
   }

@@ -205,6 +205,7 @@ export interface LayoutAnswer {
 }
 
 type Edges = readonly [top: number, right: number, bottom: number, left: number];
+export type ViewportAxes = readonly [readonly [number, number], readonly [number, number]];
 
 export interface LayoutRect {
   hasBox?: false;
@@ -223,5 +224,6 @@ export interface LayoutRect {
   layoutFrame?: number;
   scrollMax?: readonly [x: number, y: number];
   scrollBehavior?: "auto" | "smooth";
-  scrollAncestors?: readonly (readonly [id: number, left: number, top: number])[];
+  viewportTransform?: readonly [a: number, b: number, c: number, d: number, tx: number, ty: number];
+  scrollAncestors?: readonly (readonly [id: number, left: number, top: number, axes?: ViewportAxes])[];
 }

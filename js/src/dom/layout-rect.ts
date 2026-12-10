@@ -1,9 +1,9 @@
-import type { LayoutRect } from "../protocol/messages.ts";
+import type { LayoutRect, ViewportAxes } from "../protocol/messages.ts";
 import type { HostElement } from "./host-node.ts";
 
 type Rect = Partial<LayoutRect>;
 type ScrollOffset = readonly [left: number, top: number];
-type ScrollSample = readonly [node: HostElement, x: number, y: number];
+type ScrollSample = readonly [node: HostElement, x: number, y: number, axes?: ViewportAxes];
 
 interface ScrollReport {
   left: number;
@@ -46,9 +46,9 @@ export function reportLayoutRect(node: HostElement, rect: Rect, instance: (id: n
 
   const scrolls: ScrollSample[] = [];
   if (rect.scrollAncestors) {
-    for (const [id, x, y] of rect.scrollAncestors) {
+    for (const [id, x, y, axes] of rect.scrollAncestors) {
       const ancestor = instance(id);
-      if (ancestor) scrolls.push([ancestor, x, y]);
+      if (ancestor) scrolls.push([ancestor, x, y, axes]);
     }
   } else if (rect.hasBox !== false) {
     // Older hosts send window coordinates without a scroll snapshot.
@@ -62,27 +62,72 @@ export function reportLayoutRect(node: HostElement, rect: Rect, instance: (id: n
   return true;
 }
 
-export function layoutRect<R extends Rect>(node: { rect?: R | null }): R | undefined {
-  const rect = node.rect;
-  if (rect?.hasBox === false) return undefined;
-  if (rect?.x == null || rect.y == null) return rect ?? undefined;
+function scrollDelta(node: object, viewport: boolean): ScrollOffset {
   const snapshot = snapshots.get(node);
-  if (!snapshot) return rect;
-
   let dx = 0;
   let dy = 0;
-  for (const [ancestor, x, y] of snapshot.scrolls) {
+  if (!snapshot) return [dx, dy];
+  const frame = snapshot.frame;
+  for (const [ancestor, x, y, axes] of snapshot.scrolls) {
     const scroll = scrollReports.get(ancestor);
     if (!scroll) continue;
-    if (snapshot.frame == null) {
-      dx += scroll.dx - x;
-      dy += scroll.dy - y;
-    } else if (scroll.frame != null && scroll.frame > snapshot.frame) {
-      dx += scroll.left - x;
-      dy += scroll.top - y;
+    if (frame != null && (scroll.frame == null || scroll.frame <= frame)) continue;
+    const left = (frame == null ? scroll.dx : scroll.left) - x;
+    const top = (frame == null ? scroll.dy : scroll.top) - y;
+    if (viewport && axes) {
+      // A scroll moves descendant transform origins with the content. Only the transforms
+      // at and above the scroller apply to its delta.
+      const [[a, b], [c, d]] = axes;
+      dx += a * left + b * top;
+      dy += c * left + d * top;
+    } else {
+      dx += left;
+      dy += top;
     }
   }
+  return [dx, dy];
+}
+
+function translateRect<R extends Rect>(node: object, rect: R, viewport: boolean): R {
+  if (rect.x == null || rect.y == null) return rect;
+  const [dx, dy] = scrollDelta(node, viewport);
   return dx || dy ? { ...rect, x: rect.x - dx, y: rect.y - dy } : rect;
+}
+
+export function layoutRect<R extends Rect>(node: { rect?: R | null }): R | undefined {
+  const rect = node.rect;
+  if (!rect || rect.hasBox === false) return undefined;
+  return translateRect(node, rect, false);
+}
+
+// An optional sub-box (SVG geometry, or a clipping ancestor's padding box) is in the
+// original layout snapshot's coordinates, before transforms and newer scroll reports.
+export function viewportRect(node: { rect?: Rect | null }, rect = node.rect) {
+  if (!rect || node.rect?.hasBox === false) return undefined;
+  const matrix = node.rect?.viewportTransform;
+  const { x = 0, y = 0, width = 0, height = 0 } = rect;
+  if (!matrix) return translateRect(node, { x, y, width, height }, false);
+  const [a, b, c, d, tx, ty] = matrix;
+  const [ax, bx, cy, dy] = [a * width, b * height, c * width, d * height];
+  return translateRect(node, {
+    x: a * x + b * y + tx + Math.min(0, ax) + Math.min(0, bx),
+    y: c * x + d * y + ty + Math.min(0, cy) + Math.min(0, dy),
+    width: Math.abs(ax) + Math.abs(bx),
+    height: Math.abs(cy) + Math.abs(dy),
+  }, true);
+}
+
+/** Returns a pointer's location in the original layout snapshot's coordinates. */
+export function viewportToLayout(node: { rect?: Rect | null }, x: number, y: number) {
+  const matrix = node.rect?.viewportTransform;
+  const [dx, dy] = scrollDelta(node, Boolean(matrix));
+  if (!matrix) return [x + dx, y + dy] as const;
+  const [a, b, c, d, tx, ty] = matrix;
+  const det = a * d - b * c;
+  if (!det) return null;
+  const left = x + dx - tx;
+  const top = y + dy - ty;
+  return [(d * left - b * top) / det, (a * top - c * left) / det] as const;
 }
 
 export function forgetLayoutRect(node: HostElement) {
