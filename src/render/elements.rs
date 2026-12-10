@@ -118,7 +118,7 @@ impl Root {
             if !c.no_pointer {
                 image = image.hitbox_tag(id);
             }
-            *image.style() = c.base.clone();
+            *image.style() = visible_shadows(self.shown(id, c));
             // gpui clips overflow to rectangles, so an image takes the rounded corners of the box
             // clipping it (an avatar's `overflow-hidden rounded-full`) unless it has its own.
             let own = &image.style().corner_radii;

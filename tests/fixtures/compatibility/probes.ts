@@ -941,6 +941,31 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         panel.remove();
         sheet.remove();
       }
+    } }, { name: "Rendering · A native image paints its hover style", async run() {
+      const bench = await Bench.connect(socket);
+      const png = join(dirname(socket), "compat-image-hover.png");
+      const sheet = document.createElement("style");
+      sheet.textContent = "#compat-image-hover { background: #2354b8 } #compat-image-hover:hover { background: #118a5d }";
+      const image = document.createElement("img");
+      image.id = "compat-image-hover";
+      image.src = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+      image.style.cssText = "position:fixed;left:26px;top:84px;width:160px;height:48px;z-index:30";
+      try {
+        document.head.append(sheet);
+        document.body.append(image);
+        const x = 40, y = 100;
+        equal(document.elementFromPoint(x, y) === image, true);
+        const move = (x: number, y: number) => bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "move", x, y } }, 600);
+        equal((await move(260, 100)).injected, true);
+        equal(await capturePixel(bench, png, x, y), [35, 84, 184, 255]);
+        equal((await move(x, y)).injected, true);
+        equal(await capturePixel(bench, png, x, y), [17, 138, 93, 255]);
+      } finally {
+        bench.close();
+        await unlink(png).catch(() => {});
+        image.remove();
+        sheet.remove();
+      }
     } }, { name: "Rendering · Native input reports GPU frame completion", timeoutMs: 3000, async run() {
       const bench = await Bench.connect(socket);
       const button = document.createElement("button");
