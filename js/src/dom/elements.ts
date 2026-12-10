@@ -1,6 +1,8 @@
 // `<details>`, `<dialog>` and `<img>` elements' DOM API, on top of the renderer's host nodes. What
 // needs the renderer (firing events, focus, files) goes through `this.dom`.
 
+import type { LayoutRect } from "../protocol/messages.ts";
+
 interface AttributeHost {
   hasAttribute(name: string): boolean;
   getAttribute(name: string): string | null;
@@ -35,6 +37,8 @@ type DecodedImage = import("@napi-rs/canvas").Image;
 
 interface ImageHost extends AttributeHost {
   props: { src?: unknown };
+  isConnected: boolean;
+  laidOut(): Partial<LayoutRect>;
   _size?: ImageSize | null;
   _image?: DecodedImage | null;
   size(): ImageSize | null;
@@ -99,6 +103,23 @@ export const DialogNode = {
   },
 } satisfies ThisType<DialogHost>;
 
+function imageDimension(image: ImageHost, axis: "width" | "height"): number {
+  const rect = image.isConnected ? image.laidOut() : undefined;
+  const horizontal = axis === "width";
+  if (rect && rect[axis] != null) {
+    const padding = rect.layoutPadding ?? rect.padding;
+    const border = rect.layoutBorder ?? rect.border;
+    const start = horizontal ? 3 : 0;
+    const end = horizontal ? 1 : 2;
+    const edges = (padding?.[start] ?? 0) + (padding?.[end] ?? 0)
+      + (border?.[start] ?? 0) + (border?.[end] ?? 0);
+    return Math.max(0, Math.round(rect[axis] - edges));
+  }
+  const attr = Number.parseInt(image.getAttribute(axis) ?? "", 10);
+  if (Number.isFinite(attr) && attr >= 0) return Math.max(0, attr);
+  return horizontal ? image.naturalWidth : image.naturalHeight;
+}
+
 // `<img>` and `new Image()`. The host draws an image from its file on its own; JS decodes it only
 // when something asks: load listeners, `naturalWidth`, `decode()`, a WebGL texture.
 // An <img> learns its size from the file's header. Its pixels are decoded only for one that is
@@ -118,16 +139,15 @@ export const ImageNode = {
     if (this._size === undefined) this.dom.probeImage(this);
     return this._size ?? null;
   },
-  // Its `width`/`height` attribute, else its natural size (Three.js sizes textures by these).
-  // shortcut: not the laid-out size of a CSS-sized image; measure it when a library needs that.
+  // The content box when rendered, or the specified or natural size otherwise.
   get width() {
-    return Number.parseInt(this.getAttribute("width") ?? "") || this.naturalWidth;
+    return imageDimension(this, "width");
   },
   set width(v: number) {
     this.setAttribute("width", v);
   },
   get height() {
-    return Number.parseInt(this.getAttribute("height") ?? "") || this.naturalHeight;
+    return imageDimension(this, "height");
   },
   set height(v: number) {
     this.setAttribute("height", v);

@@ -879,6 +879,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
           return [x, y, width, height];
         };
         equal(bounds(), [26, 84, 144, 96]);
+        equal([image.width, image.height], [84, 36]);
         image.style.pointerEvents = "none";
         equal(document.elementFromPoint(30, 88) === image, false);
         equal(bounds(), [26, 84, 144, 96]);
@@ -901,6 +902,9 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         image.style.display = "none";
         equal(bounds(), [0, 0, 0, 0]);
         equal(image.getClientRects().length, 0);
+        image.width = 0;
+        image.height = 60;
+        equal([image.width, image.height], [0, 60]);
       } finally {
         observer.disconnect();
         image.remove();

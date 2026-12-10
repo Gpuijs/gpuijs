@@ -18811,6 +18811,22 @@ var DialogNode = {
       this.close(returnValue);
   }
 };
+function imageDimension(image, axis) {
+  const rect = image.isConnected ? image.laidOut() : undefined;
+  const horizontal = axis === "width";
+  if (rect && rect[axis] != null) {
+    const padding = rect.layoutPadding ?? rect.padding;
+    const border = rect.layoutBorder ?? rect.border;
+    const start = horizontal ? 3 : 0;
+    const end = horizontal ? 1 : 2;
+    const edges = (padding?.[start] ?? 0) + (padding?.[end] ?? 0) + (border?.[start] ?? 0) + (border?.[end] ?? 0);
+    return Math.max(0, Math.round(rect[axis] - edges));
+  }
+  const attr = Number.parseInt(image.getAttribute(axis) ?? "", 10);
+  if (Number.isFinite(attr) && attr >= 0)
+    return Math.max(0, attr);
+  return horizontal ? image.naturalWidth : image.naturalHeight;
+}
 var ImageNode = {
   get complete() {
     return !this.props.src || this._size !== undefined;
@@ -18827,13 +18843,13 @@ var ImageNode = {
     return this._size ?? null;
   },
   get width() {
-    return Number.parseInt(this.getAttribute("width") ?? "") || this.naturalWidth;
+    return imageDimension(this, "width");
   },
   set width(v) {
     this.setAttribute("width", v);
   },
   get height() {
-    return Number.parseInt(this.getAttribute("height") ?? "") || this.naturalHeight;
+    return imageDimension(this, "height");
   },
   set height(v) {
     this.setAttribute("height", v);
