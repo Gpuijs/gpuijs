@@ -175,7 +175,8 @@ impl<'a> El<'a> {
     fn writable(&self) -> bool {
         let node = self.node();
         if matches!(node.tag.as_str(), "input" | "textarea") {
-            return !node.props.disabled && !node.props.attrs.contains_key("readonly");
+            return self.tree.disabled_state(self.id) == Some(false)
+                && !node.props.attrs.contains_key("readonly");
         }
         if self.tree.editable.is_empty() {
             return false;
@@ -592,9 +593,9 @@ impl<'a, 'i> Element<'i> for El<'a> {
             "input" | "button" | "select" | "textarea"
         );
         match pc {
-            PseudoClass::Disabled => form && node.props.disabled,
+            PseudoClass::Disabled => self.tree.disabled_state(self.id) == Some(true),
             PseudoClass::Checked => node.tag == "input" && node.props.attrs.contains_key("checked"),
-            PseudoClass::Enabled => form && !node.props.disabled,
+            PseudoClass::Enabled => self.tree.disabled_state(self.id) == Some(false),
             PseudoClass::Required => form && node.props.attrs.contains_key("required"),
             PseudoClass::Optional => form && !node.props.attrs.contains_key("required"),
             // Text fields and editable content are writable.

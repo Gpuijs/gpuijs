@@ -4,7 +4,7 @@ use std::rc::Rc;
 use gpui::{
     AbsoluteLength, AnyElement, AppContext, Context, DefiniteLength, Div, Entity, FocusHandle,
     Focusable, ImageSource, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
-    Rgba, SharedString, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription,
+    Rgba, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription,
     Window, div, img, point, px,
 };
 use serde_json::json;
@@ -15,6 +15,13 @@ use crate::protocol::Props;
 
 use super::Root;
 use super::images::{bg_image, css_image, mask_image, natural_size};
+
+struct SelectOption {
+    id: u64,
+    value: String,
+    label: String,
+    disabled: bool,
+}
 
 /// Whether a node's `type` attribute is `expected`: HTML enumerated types are ASCII
 /// case-insensitive (`type="Range"` is a slider, `type="SUBMIT"` a submit button), so
@@ -132,7 +139,8 @@ impl Root {
             stack.extend(&node.children);
         }
         for id in ids {
-            let props = tree.get(id).props.clone();
+            let mut props = tree.get(id).props.clone();
+            props.disabled = tree.disabled_state(id) == Some(true);
             match self.inputs.get(&id) {
                 Some(input) => input
                     .entity
@@ -198,7 +206,8 @@ impl Root {
             }
         }
         for id in ids {
-            let props = tree.get(id).props.clone();
+            let mut props = tree.get(id).props.clone();
+            props.disabled = tree.disabled_state(id) == Some(true);
             match self.ranges.get(&id) {
                 Some(range) => range.entity.update(cx, |range, cx| range.set_props(props, cx)),
                 None => {
@@ -303,7 +312,7 @@ impl Root {
         range.inert.set(c.no_pointer);
         range.accent.set(c.accent);
         let el = self.boxed(id, c).child(range.entity.clone());
-        if c.no_pointer {
+        if c.no_pointer || self.tree.disabled_state(id) == Some(true) {
             return el.into_any_element();
         }
         let (focus, this) = (range.focus.clone(), self.this.clone());
@@ -319,7 +328,8 @@ impl Root {
     /// and picking one reports `change`, like the browser's own popup.
     pub(super) fn select(&self, id: u64, c: &Computed) -> AnyElement {
         let node = self.tree.get(id);
-        let options: Vec<(String, String)> = node
+        let disabled = self.tree.disabled_state(id) == Some(true);
+        let options: Vec<_> = node
             .children
             .iter()
             .flat_map(|&ch| match self.tree.get(ch).tag.as_str() {
@@ -327,29 +337,33 @@ impl Root {
                 _ => vec![ch],
             })
             .filter(|&o| self.tree.get(o).tag == "option")
-            .map(|o| {
-                let o = self.tree.get(o);
-                let label: String = o
+            .map(|option_id| {
+                let option = self.tree.get(option_id);
+                let label: String = option
                     .children
                     .iter()
                     .filter_map(|&t| self.tree.get(t).text.clone())
                     .collect();
-                let value = o.props.value.clone().unwrap_or_else(|| label.clone());
-                (value, c.case.apply(&label).into_owned())
+                SelectOption {
+                    id: option_id,
+                    value: option.props.value.clone().unwrap_or_else(|| label.clone()),
+                    label: c.case.apply(&label).into_owned(),
+                    disabled: self.tree.disabled_state(option_id) == Some(true),
+                }
             })
             .collect();
         let chosen = options
             .iter()
-            .find(|(v, _)| Some(v) == node.props.value.as_ref())
-            .or(options.first())
-            .map_or(String::new(), |(_, label)| label.clone());
+            .find(|option| Some(&option.value) == node.props.value.as_ref())
+            .or_else(|| options.iter().find(|option| !option.disabled))
+            .map_or(String::new(), |option| option.label.clone());
         let this = self.this.clone();
         let mut el = self.boxed(id, c);
         // An author/mask image paints as before; otherwise the native chevron is host-drawn.
         // A browser's arrow is not CSS, so an author `background` shorthand can't erase it.
         if let Some(layer) = mask_image(c).or_else(|| bg_image(c)) {
             el = el.child(layer);
-        } else if let Some(layer) = select_chevron(c, node.props.disabled) {
+        } else if let Some(layer) = select_chevron(c, disabled) {
             el = el.child(layer);
         }
         // The chosen label sits at the start, vertically centered in the box, as a browser
@@ -376,7 +390,7 @@ impl Root {
         if el.style().position.is_none() {
             el.style().position = Some(gpui::Position::Relative);
         }
-        if !node.props.disabled {
+        if !disabled {
             // Tells the root this press is the select's own, so it doesn't close the list first.
             let reported = self.reported.clone();
             el = el.on_mouse_down(MouseButton::Left, move |_, _, _| {
@@ -384,12 +398,14 @@ impl Root {
             });
             el = el.on_click(move |_, _, cx| {
                 let _ = this.update(cx, |root, cx| {
-                    root.open_select = (root.open_select != Some(id)).then_some(id);
-                    cx.notify();
+                    if root.tree.disabled_state(id) == Some(false) {
+                        root.open_select = (root.open_select != Some(id)).then_some(id);
+                        cx.notify();
+                    }
                 });
             });
         }
-        if self.open_select == Some(id) {
+        if !disabled && self.open_select == Some(id) {
             let mut list = div()
                 .id(("options", id))
                 .flex()
@@ -404,26 +420,32 @@ impl Root {
                 .shadow_md()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-            for (value, label) in options {
-                let (this, bridge) = (self.this.clone(), self.bridge.clone());
+            for option in options {
+                let SelectOption {
+                    id: option_id,
+                    value,
+                    label,
+                    disabled,
+                } = option;
+                let item = div().id(("option", option_id)).px_2().py_1().rounded_sm().child(label);
+                if disabled {
+                    list = list.child(item.text_color(c.color.opacity(0.45)));
+                    continue;
+                }
+                let this = self.this.clone();
                 let hover = c.color.opacity(0.08);
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("option-{id}-{value}")))
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .hover(move |s| s.bg(hover))
-                        .child(label)
-                        .on_click(move |_, _, cx| {
-                            bridge.event(id, "change", json!({ "value": value }));
-                            let _ = this.update(cx, |root, cx| {
-                                root.open_select = None;
-                                cx.notify();
-                            });
-                            cx.stop_propagation();
-                        }),
-                );
+                list = list.child(item.hover(move |s| s.bg(hover)).on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |root, cx| {
+                        if root.open_select == Some(id)
+                            && root.tree.disabled_state(option_id) == Some(false)
+                        {
+                            root.bridge.event(id, "change", json!({ "value": value }));
+                            root.open_select = None;
+                            cx.notify();
+                        }
+                    });
+                    cx.stop_propagation();
+                }));
             }
             // Anchored at the select's bottom-left corner, drawn above everything, kept inside the window.
             let popup = gpui::deferred(
@@ -435,6 +457,28 @@ impl Root {
             el = el.child(div().absolute().left_0().top_full().child(popup));
         }
         el.into_any_element()
+    }
+
+    pub(super) fn clear_disabled_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let disabled = |id| self.tree.disabled_state(id) == Some(true);
+        if self.open_select.is_some_and(disabled) {
+            self.open_select = None;
+        }
+        if self.js_focused.is_some_and(disabled)
+            && let Some(id) = self.js_focused.take()
+        {
+            self.set_state(id, |state| state.focused = false, cx);
+            self.bridge.event(id, "blur", json!({}));
+        }
+        if window.focused(cx).is_some() {
+            let mut controls = self.inputs.iter().map(|(&id, input)| (id, &input.focus))
+                .chain(self.ranges.iter().map(|(&id, range)| (id, &range.focus)));
+            if controls.any(|(id, focus)| {
+                focus.is_focused(window) && self.tree.disabled_state(id) == Some(true)
+            }) {
+                window.blur();
+            }
+        }
     }
 
     fn focus_control(&mut self, id: u64, cx: &mut Context<Self>) {

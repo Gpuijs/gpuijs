@@ -67,7 +67,7 @@ impl Root {
             input.selection_style.set(c.selection);
             input.grows.set(c.field_grows);
             let el = self.boxed(id, c).child(input.entity.clone());
-            if c.no_pointer {
+            if c.no_pointer || self.tree.disabled_state(id) == Some(true) {
                 return Some(el.into_any_element());
             }
             // Clicking anywhere in the box focuses the field, and shows the focus style on this press

@@ -451,6 +451,12 @@ pub fn restyle_in_place(
     // An attached node may have moved under new ancestors, which descendant selectors read.
     subtrees.extend(changes.attached.iter().filter(alive));
     let reparented = || changes.children.iter().filter(alive).copied();
+    // Reordering a disabled fieldset may change its first legend, and with it the disabled
+    // state of controls in two otherwise unchanged subtrees.
+    subtrees.extend(reparented().filter(|&id| {
+        let node = tree.get(id);
+        node.tag == "fieldset" && node.declares_disabled()
+    }));
     for id in sibling_parents.iter().copied().chain(reparented()) {
         // Without sibling selectors, siblings can't restyle: an unchanged child (a row next to
         // the one that changed or moved) keeps its style.
@@ -654,6 +660,10 @@ impl Walk<'_> {
         }
         let node = self.tree.get(id);
         let p = node.parent?;
+        // Identical legends can pass different disabled states to their descendants.
+        if node.tag == "legend" && self.tree.get(p).tag == "fieldset" && self.tree.get(p).declares_disabled() {
+            return None;
+        }
         let key = self.twins.borrow().get(&p).copied().unwrap_or(p);
         let recent = self.recent.borrow();
         let passed = self.cache.passed.borrow();

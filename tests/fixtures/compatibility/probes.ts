@@ -1265,6 +1265,135 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         sample.remove();
       }
     } },
+    ...(socket ? [{ name: "Forms · A disabled fieldset restyles both legends when their order changes", timeoutMs: 3000, async run() {
+      const bench = await Bench.connect(socket);
+      const png = join(dirname(socket), "compat-disabled-legend.png");
+      const sheet = document.createElement("style");
+      sheet.textContent = `.compat-disabled-legend button:enabled { background: #118a5d; }
+        .compat-disabled-legend button:disabled { background: #2354b8; }`;
+      const group = document.createElement("fieldset");
+      group.className = "compat-disabled-legend";
+      group.disabled = true;
+      group.style.cssText = "position:fixed;top:84px;left:26px;width:155px;z-index:30;background:white";
+      group.innerHTML = `<legend><button style="display:block;width:125px;height:30px;border:0">Legend</button></legend>
+        <legend><button style="display:block;width:125px;height:30px;border:0">Legend</button></legend>`;
+      const [first, second] = Array.from(group.querySelectorAll("button"));
+      const colors = async () => {
+        const points = [first, second].map((button) => button.getBoundingClientRect());
+        const reply = await bench.cmd({ cmd: "screenshot", path: png }, 700);
+        if (!reply.screenshot) throw new Error(String(reply.error ?? "GPUiJS frame capture failed"));
+        const frame = decodePng(new Uint8Array(await Bun.file(png).arrayBuffer()));
+        const scale = devicePixelRatio;
+        return points.map((point) => {
+          const offset = (Math.floor((point.top + 5) * scale) * frame.width + Math.floor((point.left + 5) * scale)) * 4;
+          return Array.from(frame.data.subarray(offset, offset + 4));
+        });
+      };
+      const enabled = [17, 138, 93, 255];
+      const disabled = [35, 84, 184, 255];
+      document.head.append(sheet);
+      document.body.append(group);
+      try {
+        equal(await colors(), [enabled, disabled]);
+        group.prepend(second.parentElement!);
+        equal([first.matches(":disabled"), second.matches(":enabled")], [true, true]);
+        equal(second.getBoundingClientRect().top < first.getBoundingClientRect().top, true);
+        equal(await colors(), [disabled, enabled]);
+        group.disabled = false;
+        equal(await colors(), [enabled, enabled]);
+      } finally {
+        bench.close();
+        await unlink(png).catch(() => {});
+        group.remove();
+        sheet.remove();
+      }
+    } }, { name: "Forms · Disabled descendants reject native and scripted activation", timeoutMs: 3000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const form = document.createElement("form");
+      form.style.cssText = "position:fixed;top:84px;left:26px;width:195px;z-index:30;background:white";
+      form.innerHTML = `<label for="compat-disabled-check">Check label</label><fieldset disabled>
+        <button style="display:block;height:28px">Submit</button>
+        <input id="compat-disabled-check" type="checkbox" style="display:block;width:22px;height:22px">
+        <input type="text" value="Original" style="display:block;height:28px">
+        <input type="range" value="20" style="display:block;width:150px;height:24px"></fieldset>`;
+      const group = form.querySelector("fieldset")!;
+      const button = form.querySelector("button")!;
+      const check = form.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+      const input = form.querySelector<HTMLInputElement>("input[type=text]")!;
+      const slider = form.querySelector<HTMLInputElement>("input[type=range]")!;
+      let clicks = 0;
+      let submits = 0;
+      button.addEventListener("click", () => { clicks++; });
+      form.addEventListener("submit", (event) => { submits++; event.preventDefault(); });
+      const inject = async (input: Record<string, unknown>) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 600);
+        equal(reply.injected, true);
+      };
+      const click = (element: HTMLElement, proportion = 0.5) => {
+        const box = element.getBoundingClientRect();
+        return inject({ kind: "click", x: box.left + box.width * proportion, y: box.top + box.height / 2 });
+      };
+      document.body.append(form);
+      try {
+        button.click();
+        equal([clicks, submits], [0, 0]);
+        await click(button);
+        await click(check);
+        await click(form.querySelector("label")!);
+        await click(slider, 0.9);
+        await click(input);
+        await inject({ kind: "key", text: "x" });
+        await untilFrame(signal);
+        equal([clicks, submits, check.checked, slider.value, input.value], [0, 0, false, "20", "Original"]);
+        equal(document.activeElement === input, false);
+
+        group.disabled = false;
+        await click(button);
+        await click(input);
+        while (document.activeElement !== input) await untilFrame(signal);
+        equal([clicks, submits], [1, 1]);
+        group.disabled = true;
+        input.getBoundingClientRect();
+        while (document.activeElement === input) await untilFrame(signal);
+        await inject({ kind: "key", text: "y" });
+        equal(input.value, "Original");
+      } finally {
+        bench.close();
+        form.remove();
+      }
+    } }, { name: "Forms · The native select skips a disabled option group", async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const select = document.createElement("select");
+      select.style.cssText = "position:fixed;top:148px;left:26px;width:155px;height:28px;z-index:30";
+      select.innerHTML = `<optgroup label="Group" disabled><option value="blocked">Blocked</option></optgroup>
+        <option value="ready">Ready</option>`;
+      const changes: string[] = [];
+      select.addEventListener("change", () => changes.push(select.value));
+      document.body.append(select);
+      const click = async (x: number, y: number) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x, y } }, 600);
+        equal(reply.injected, true);
+      };
+      try {
+        equal(select.value, "ready");
+        const box = select.getBoundingClientRect();
+        const x = box.left + 12;
+        await click(x, box.top + 12);
+        await untilFrame(signal);
+        await click(x, box.bottom + 12);
+        await untilFrame(signal);
+        equal([select.value, changes], ["ready", []]);
+
+        select.querySelector("optgroup")!.disabled = false;
+        select.getBoundingClientRect();
+        await click(x, box.bottom + 12);
+        while (!changes.length) await untilFrame(signal);
+        equal([select.value, changes], ["blocked", ["blocked"]]);
+      } finally {
+        bench.close();
+        select.remove();
+      }
+    } }] : []),
     { name: "Forms · FormData includes the submitter and emits formdata", run() {
       const sample = document.createElement("form");
       sample.innerHTML = '<button name="action" value="save">Save</button><button name="action" value="cancel">Cancel</button>';

@@ -245,6 +245,7 @@ impl Root {
         &self, mut el: Stateful<Div>, id: u64, c: &Computed, no_pointer: bool,
     ) -> Stateful<Div> {
         let props = &self.tree.get(id).props;
+        let disabled = self.tree.disabled_state(id) == Some(true);
         // A right press opens a context menu (`menu.popup()` in an `onContextMenu`); JS bubbles it.
         if props.listens("contextmenu") && !no_pointer {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
@@ -273,7 +274,7 @@ impl Root {
         // JS bubbles events itself, so for each press only the innermost listener reports; the root
         // resets these flags as each event starts. Propagation is never stopped, so ancestors' gpui
         // clicks and the root's blur still see the press.
-        if props.listens("click") && !props.disabled && !no_pointer {
+        if props.listens("click") && !disabled && !no_pointer {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             let up_too = props.listens("mouseup");
             el = el.on_click(move |_, window, _| {
@@ -303,7 +304,7 @@ impl Root {
             });
         }
         // gpui counts clicks: the second of a pair is a double-click.
-        if props.listens("dblclick") && !props.disabled && !no_pointer {
+        if props.listens("dblclick") && !disabled && !no_pointer {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             el = el.on_click(move |e, window, _| {
                 if e.click_count() == 2 && !reported.dblclick.replace(true) {
@@ -348,9 +349,10 @@ impl Root {
         &self, mut el: Stateful<Div>, id: u64, c: &Computed,
     ) -> Stateful<Div> {
         let props = &self.tree.get(id).props;
+        let disabled = self.tree.disabled_state(id) == Some(true);
         // Every box hears presses, innermost first, so `document` gets the real target of one no
         // element reports (a menu's click-outside check sees the press land inside the menu).
-        let listens_down = props.listens("mousedown") && !props.disabled;
+        let listens_down = props.listens("mousedown") && !disabled;
         let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
         el = el.on_mouse_down(MouseButton::Left, move |_, window, _| {
             if reported.down_target.get().is_none() {
@@ -378,7 +380,7 @@ impl Root {
                 }
             });
         }
-        if !(props.listens("mouseup") || props.listens("click")) || props.disabled {
+        if !(props.listens("mouseup") || props.listens("click")) || disabled {
             let reported = self.reported.clone();
             el = el.on_mouse_up(MouseButton::Left, move |_, _, _| {
                 if reported.up_target.get().is_none() {
@@ -386,7 +388,7 @@ impl Root {
                 }
             });
         }
-        if props.listens("mouseup") && !props.disabled {
+        if props.listens("mouseup") && !disabled {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             el = el.on_mouse_up(MouseButton::Left, move |_, window, _| {
                 let hit = Some(deepest(reported.up_target.get(), id));
@@ -440,6 +442,13 @@ impl Root {
         if let Some(prev) = self.js_focused.take() {
             self.set_state(prev, |s| s.focused = false, cx);
         }
+        let target = target.filter(|&id| {
+            if self.tree.disabled_state(id) == Some(true) {
+                self.bridge.event(id, "blur", json!({}));
+                return false;
+            }
+            true
+        });
         match target.and_then(|id| {
             self.inputs
                 .get(&id)

@@ -255,6 +255,7 @@ impl Render for Root {
         if self.dirty || self.env != Some(env) {
             self.sync_inputs(window, cx);
             self.sync_ranges(window, cx);
+            self.clear_disabled_controls(window, cx);
             self.apply_pending_selections(cx);
             self.restyle_frame(env, cx);
             self.env = Some(env);

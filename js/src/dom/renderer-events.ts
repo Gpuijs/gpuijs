@@ -9,7 +9,7 @@ import { DataTransfer } from "./data-transfer.ts";
 import type { mediaUpdate } from "../env/media.ts";
 import { captureOutside, propagate } from "./event-dispatch.ts";
 import { DOM_EVENTS, makeDomEvent } from "./event-mapping.ts";
-import { isDraggableNode, isRangeInput } from "./form-fields.ts";
+import { disabledClickTarget, isDraggableNode, isRangeInput } from "./form-fields.ts";
 import { viewBoxScale, type HostElement } from "./host-node.ts";
 import { layoutRect, reportLayoutRect, reportScroll } from "./layout-rect.ts";
 import { subtree } from "./wire-props.ts";
@@ -316,6 +316,7 @@ export function createRendererEvents({
       if (msg.type !== "mousedown" && msg.type !== "mouseup" && msg.type !== "click") hoverSvg(msg.type === "mouseleave" ? null : inner, msg);
       if (inner && msg.type !== "mouseenter" && msg.type !== "mouseleave") target = inner;
     }
+    if ((msg.type === "click" || msg.type === "dblclick") && disabledClickTarget(target)) return;
     if (msg.type === "scroll" && msg.scrollLeft != null && msg.scrollTop != null) {
       // The first report only says the box scrolls; the page's scroll is heard on document.
       if (!reportScroll(target, [msg.scrollLeft, msg.scrollTop], msg.init, msg.layoutFrame) || msg.init) return;
@@ -367,7 +368,7 @@ export function createRendererEvents({
         for (const type of msg.events ?? []) {
           // A click bundled into a drag's release (or following an Escape-cancelled
           // drag as this bundle) must not fire, though its release still does.
-          if (type === "click" && (dnd.active() || dnd.takeSuppressClick())) continue;
+          if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget))) continue;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
           const event = domEvent(type, type === "click" ? clickTarget : from, msg, true);
           seen.push(event);

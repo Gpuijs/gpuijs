@@ -22,6 +22,7 @@ interface CommitOptions {
 
 export function createRendererCommits({ offscreen, send, instances, wire, syncEditing, dispatch, flushSheets, sheetsPending }: CommitOptions) {
   let ops: CommitOp[] = [];
+  let treeLayoutPending = false;
   let hostClosed = Boolean(offscreen);
   // Nodes whose style changed outside a React commit, and canvases drawn in this task.
   const restyled = new Set<HostElement>();
@@ -163,12 +164,17 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
       ranges.clear();
       send({ t: "commit", ops });
       ops = [];
+      treeLayoutPending = false;
     }
     syncEditing();
   }
 
   return {
-    queue: (op: CommitOp) => { if (!offscreen) ops.push(op); },
+    queue(op: CommitOp) {
+      if (offscreen) return;
+      ops.push(op);
+      treeLayoutPending ||= "append" in op || "insert" in op || "remove" in op || "detach" in op || "settext" in op;
+    },
     flush,
     later,
     live,
@@ -180,7 +186,7 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
     inspectRange,
     flushStyleWrites,
     queueStyleWrite,
-    treeLayoutPending: () => ops.some((op) => "append" in op || "insert" in op || "remove" in op || "detach" in op || "settext" in op),
+    treeLayoutPending: () => treeLayoutPending,
     stylesPending: () => restyled.size > 0 || sheetsPending(),
     markStyle: (node: HostElement) => { if (!offscreen) restyled.add(node); },
     paint(node: HostElement) {

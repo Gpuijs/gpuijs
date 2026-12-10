@@ -66,6 +66,18 @@ export function disabledState<Node extends ControlTree<Node>>(node: Node): boole
   }
 }
 
+/** A click inside a control can come from its rendered label or icon. Fieldsets themselves
+ * never block clicks on their other contents, including controls in the first legend. */
+export function disabledClickTarget<Node extends ControlTree<Node>>(node: Node): boolean {
+  for (let element: Node | null | undefined = node; element; element = element.parent) {
+    switch (element.tag) {
+      case "button": case "input": case "select": case "textarea": case "option":
+        return disabledState(element) === true;
+    }
+  }
+  return false;
+}
+
 // Text selection (`selectionStart`/`setSelectionRange()`/…) and range-value sanitization,
 // shared by the control accessors on `HostNode` below. Offsets are JS string (UTF-16) units,
 // as the DOM's are; the host converts to and from its byte offsets.

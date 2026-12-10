@@ -20987,6 +20987,19 @@ function disabledState(node) {
     }
   }
 }
+function disabledClickTarget(node) {
+  for (let element = node;element; element = element.parent) {
+    switch (element.tag) {
+      case "button":
+      case "input":
+      case "select":
+      case "textarea":
+      case "option":
+        return disabledState(element) === true;
+    }
+  }
+  return false;
+}
 function inputTypeOf(n) {
   return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
 }
@@ -22328,9 +22341,10 @@ var HostNode = {
           k.tag === "option" ? options.push(k) : walk(k);
       };
       walk(this);
-      if (this._value == null)
-        return options.length ? String(options[0].value) : "";
-      const current = String(this._value);
+      const value = this._value ?? this.props.value ?? this.props.defaultValue;
+      if (value == null)
+        return String(options.find((option) => !optionDisabled(option))?.value ?? "");
+      const current = String(value);
       return options.some((o) => o.value === current) ? current : "";
     }
     if (isRangeInput(this))
@@ -22975,7 +22989,7 @@ var HostNode = {
     return bbox(this).width;
   },
   laidOut(children = []) {
-    if (!this.rect || this.dom?.stylesPending() || children.some((child) => !child.rect)) {
+    if (!this.rect || this.dom?.stylesPending() || this.dom?.treeLayoutPending?.() || children.some((child) => !child.rect)) {
       this.measureNow?.(children);
     }
     return layoutRect(this) ?? {};
@@ -22988,7 +23002,7 @@ var HostNode = {
       const b = rootBox(this) ?? { x: 0, y: 0, width: 0, height: 0 };
       return domRect({ x: at.x + (b.x - ox) * k, y: at.y + (b.y - oy) * k, width: b.width * k, height: b.height * k });
     }
-    return domRect(this.rect && !this.dom?.stylesPending() ? layoutRect(this) : this.laidOut());
+    return domRect(this.laidOut());
   },
   closestSvg() {
     for (let n = this.parent;n?.tag; n = n.parent)
@@ -23458,6 +23472,7 @@ function waitForHost() {
 // src/dom/renderer-commits.ts
 function createRendererCommits({ offscreen, send, instances, wire, syncEditing, dispatch, flushSheets, sheetsPending }) {
   let ops = [];
+  let treeLayoutPending = false;
   let hostClosed = Boolean(offscreen);
   const restyled = new Set;
   const painted = new Set;
@@ -23609,13 +23624,16 @@ ${stack}`);
       ranges.clear();
       send({ t: "commit", ops });
       ops = [];
+      treeLayoutPending = false;
     }
     syncEditing();
   }
   return {
-    queue: (op) => {
-      if (!offscreen)
-        ops.push(op);
+    queue(op) {
+      if (offscreen)
+        return;
+      ops.push(op);
+      treeLayoutPending ||= "append" in op || "insert" in op || "remove" in op || "detach" in op || "settext" in op;
     },
     flush,
     later,
@@ -23628,7 +23646,7 @@ ${stack}`);
     inspectRange,
     flushStyleWrites,
     queueStyleWrite,
-    treeLayoutPending: () => ops.some((op) => ("append" in op) || ("insert" in op) || ("remove" in op) || ("detach" in op) || ("settext" in op)),
+    treeLayoutPending: () => treeLayoutPending,
     stylesPending: () => restyled.size > 0 || sheetsPending(),
     markStyle: (node) => {
       if (!offscreen)
@@ -23674,6 +23692,8 @@ function createRendererDefaults({
         const id = n.props.htmlFor;
         const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
         if (control && checkable(control)) {
+          if (disabledState(control))
+            return;
           const pre = flipCheckable(control);
           const ev = fire(control, "click");
           if (pre) {
@@ -23692,7 +23712,7 @@ function createRendererDefaults({
   }
   function flipCheckable(input) {
     const radio = inputTypeOf(input) === "radio";
-    if (on(input.props.disabled) || radio && input.checked)
+    if (disabledState(input) || radio && input.checked)
       return null;
     const peers = [];
     if (radio && input.props.name != null) {
@@ -23758,7 +23778,7 @@ function createRendererDefaults({
     if ((msg.key === "Enter" || msg.key === " ") && state.focused && instances.has(state.focused.hid)) {
       const pressed = state.focused;
       const activatable = pressed.tag === "summary" || pressed.tag === "button" || msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href"));
-      if (activatable && !on(pressed.props.disabled)) {
+      if (activatable && !disabledState(pressed)) {
         const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, pressed, msg, bubbles));
         for (const e of dom)
           captureOutside(e);
@@ -23865,7 +23885,7 @@ function createRendererDefaults({
         if (n.tag === "button" || n.tag === "input" && ["submit", "reset"].includes(String(n.props?.type ?? n.getAttribute?.("type") ?? "").trim().toLowerCase()))
           source = n;
       const buttonType = String(source?.props?.type ?? source?.getAttribute?.("type") ?? "submit").trim().toLowerCase();
-      if (source && (on(source.props?.disabled) || source.hasAttribute?.("disabled")))
+      if (source && disabledState(source))
         return;
       if (source && buttonType === "reset") {
         const form = ownerForm(source);
@@ -23878,7 +23898,7 @@ function createRendererDefaults({
     } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
       source = target;
     }
-    if (!source)
+    if (!source || disabledState(source))
       return;
     const formId = source.props.form;
     let form = null;
@@ -24529,6 +24549,8 @@ function createRendererEvents({
       if (inner && msg.type !== "mouseenter" && msg.type !== "mouseleave")
         target = inner;
     }
+    if ((msg.type === "click" || msg.type === "dblclick") && disabledClickTarget(target))
+      return;
     if (msg.type === "scroll" && msg.scrollLeft != null && msg.scrollTop != null) {
       if (!reportScroll(target, [msg.scrollLeft, msg.scrollTop], msg.init, msg.layoutFrame) || msg.init)
         return;
@@ -24572,7 +24594,7 @@ function createRendererEvents({
         const clickTarget = hit ? commonAncestor(from, hit) : from;
         const seen = [];
         for (const type of msg.events ?? []) {
-          if (type === "click" && (dnd.active() || dnd.takeSuppressClick()))
+          if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget)))
             continue;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
           const event = domEvent(type, type === "click" ? clickTarget : from, msg, true);

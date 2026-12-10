@@ -6,7 +6,7 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, clampSelectionIndex, isDraggableNode, isRangeInput, on, sanitizeRange, selectionSupported } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, isDraggableNode, isRangeInput, on, optionDisabled, sanitizeRange, selectionSupported } from "./form-fields.ts";
 import type { createHead } from "./head.ts";
 import { isRawTextElement, parseMarkup, type MarkupNode } from "./markup.ts";
 import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
@@ -339,10 +339,11 @@ export const HostNode = {
         for (const k of n.kids ?? []) (k.tag === "option" ? options.push(k) : walk(k));
       };
       walk(this);
-      // With nothing set, the select shows its first option, so that option is its value.
-      if (this._value == null) return options.length ? String(options[0].value) : "";
+      // An unset select starts at the first option that can be chosen.
+      const value = this._value ?? this.props.value ?? this.props.defaultValue;
+      if (value == null) return String(options.find((option) => !optionDisabled(option))?.value ?? "");
       // A value no option has is no selection: the control shows its blank placeholder.
-      const current = String(this._value);
+      const current = String(value);
       return options.some((o) => o.value === current) ? current : "";
     }
     // A range's value is always sanitized (clamped, snapped, the midpoint when unset), as in
@@ -930,7 +931,7 @@ export const HostNode = {
   // Pending style writes are laid out first too, as a browser's forced reflow does: MUI's Collapse
   // sets a px height and reads a size before setting 0, which then transitions from the px.
   laidOut(children: readonly HostElement[] = []): Partial<LayoutRect> {
-    if (!this.rect || this.dom?.stylesPending() || children.some((child) => !child.rect)) {
+    if (!this.rect || this.dom?.stylesPending() || this.dom?.treeLayoutPending?.() || children.some((child) => !child.rect)) {
       this.measureNow?.(children);
     }
     return layoutRect(this) ?? {};
@@ -944,7 +945,7 @@ export const HostNode = {
       const b = rootBox(this as unknown as SvgNode) ?? { x: 0, y: 0, width: 0, height: 0 };
       return domRect({ x: at.x + (b.x - ox) * k, y: at.y + (b.y - oy) * k, width: b.width * k, height: b.height * k });
     }
-    return domRect(this.rect && !this.dom?.stylesPending() ? layoutRect(this) : this.laidOut());
+    return domRect(this.laidOut());
   },
   closestSvg() {
     for (let n = this.parent; n?.tag; n = n.parent) if (n.tag === "svg") return n;

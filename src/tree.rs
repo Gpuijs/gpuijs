@@ -65,6 +65,10 @@ impl Node {
     pub fn is_text(&self) -> bool {
         self.text.is_some()
     }
+
+    pub fn declares_disabled(&self) -> bool {
+        self.props.disabled || self.props.attrs.contains_key("disabled")
+    }
 }
 
 pub struct Tree {
@@ -173,6 +177,68 @@ impl Tree {
 
     pub fn get(&self, id: u64) -> &Node {
         &self.nodes[&id]
+    }
+
+    /// The live disabled state for form selectors and native controls. `None` means the node
+    /// participates in neither `:disabled` nor `:enabled`.
+    pub fn disabled_state(&self, id: u64) -> Option<bool> {
+        let node = self.nodes.get(&id)?;
+        match node.tag.as_str() {
+            "button" | "input" | "select" | "textarea" | "fieldset" => {
+                Some(self.disabled_form_control(id))
+            }
+            "option" | "optgroup" => Some(
+                node.declares_disabled()
+                    || (node.tag == "option" && self.disabled_option_group(node.parent))
+                    || self.nearest_select(node.parent).is_some_and(|id| self.disabled_form_control(id)),
+            ),
+            _ => None,
+        }
+    }
+
+    fn disabled_form_control(&self, mut branch: u64) -> bool {
+        if self.get(branch).declares_disabled() {
+            return true;
+        }
+        while let Some(id) = self.get(branch).parent {
+            let parent = self.get(id);
+            if parent.tag == "fieldset" && parent.declares_disabled() {
+                let legend = parent.children.iter().find(|&&kid| self.get(kid).tag == "legend");
+                if legend != Some(&branch) {
+                    return true;
+                }
+            }
+            branch = id;
+        }
+        false
+    }
+
+    fn disabled_option_group(&self, mut parent: Option<u64>) -> bool {
+        while let Some(id) = parent {
+            let node = self.get(id);
+            match node.tag.as_str() {
+                "select" | "datalist" | "hr" | "option" => return false,
+                "optgroup" => return node.declares_disabled(),
+                _ => parent = node.parent,
+            }
+        }
+        false
+    }
+
+    fn nearest_select(&self, mut parent: Option<u64>) -> Option<u64> {
+        let mut inside_group = false;
+        while let Some(id) = parent {
+            let node = self.get(id);
+            match node.tag.as_str() {
+                "select" => return Some(id),
+                "datalist" | "hr" | "option" | "selectedcontent" => return None,
+                "optgroup" if inside_group => return None,
+                "optgroup" => inside_group = true,
+                _ => {}
+            }
+            parent = node.parent;
+        }
+        None
     }
 
     #[cfg(test)]

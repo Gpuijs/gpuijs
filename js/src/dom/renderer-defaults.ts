@@ -47,6 +47,7 @@ export function createRendererDefaults({
         const id = n.props.htmlFor;
         const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
         if (control && checkable(control)) {
+          if (disabledState(control)) return;
           const pre = flipCheckable(control);
           const ev = fire(control, "click");
           if (pre) {
@@ -66,7 +67,7 @@ export function createRendererDefaults({
   // during the click); `undo` restores it when the click is canceled.
   function flipCheckable(input: HostElement) {
     const radio = inputTypeOf(input) === "radio";
-    if (on(input.props.disabled) || (radio && input.checked)) return null;
+    if (disabledState(input) || (radio && input.checked)) return null;
     // Uncontrolled radios in the group give up their check; React re-renders controlled ones.
     const peers: HostElement[] = [];
     if (radio && input.props.name != null)
@@ -143,7 +144,7 @@ export function createRendererDefaults({
         pressed.tag === "summary" ||
         pressed.tag === "button" ||
         (msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href")));
-      if (activatable && !on(pressed.props.disabled)) {
+      if (activatable && !disabledState(pressed)) {
         // The same pipeline as a host click: DOM listeners (Vue's, Solid's) hear it too.
         const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, pressed, msg, bubbles));
         for (const e of dom) captureOutside(e);
@@ -262,10 +263,8 @@ export function createRendererDefaults({
     if (msg.type === "click") {
       for (let n: HostElement | null = target; n && !source; n = n.parent)
         if (n.tag === "button" || (n.tag === "input" && ["submit", "reset"].includes(String(n.props?.type ?? n.getAttribute?.("type") ?? "").trim().toLowerCase()))) source = n;
-      // A button's type is ASCII case-insensitive, and `disabled` is a presence attribute:
-      // `disabled=""` (or any value) disables, so "" must not read as false here.
       const buttonType = String(source?.props?.type ?? source?.getAttribute?.("type") ?? "submit").trim().toLowerCase();
-      if (source && (on(source.props?.disabled) || source.hasAttribute?.("disabled"))) return;
+      if (source && disabledState(source)) return;
       if (source && buttonType === "reset") {
         const form = ownerForm(source);
         if (form && !dispatchReset(form).defaultPrevented) resetFormControls(form);
@@ -275,7 +274,7 @@ export function createRendererDefaults({
     } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
       source = target;
     }
-    if (!source) return;
+    if (!source || disabledState(source)) return;
     const formId = source.props.form;
     let form: HostElement | null | undefined = null;
     if (formId) form = [...instances.values()].find((i) => i.tag === "form" && i.props.id === formId);
