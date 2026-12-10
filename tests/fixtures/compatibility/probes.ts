@@ -900,6 +900,55 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         image.remove();
       }
     } },
+    { name: "Layout · Image dimensions from HTML yield to CSS", async run(signal) {
+      const sheet = document.createElement("style");
+      sheet.textContent = ".compat-image-dimensions { width: 84px }";
+      document.head.append(sheet);
+      const frame = document.createElement("div");
+      frame.style.cssText = "position:fixed;left:20px;top:140px;width:240px;height:140px;z-index:30";
+      const image = document.createElement("img");
+      image.style.display = "block";
+      image.width = 120;
+      image.height = 60;
+      frame.append(image);
+      document.body.append(frame);
+      const size = () => {
+        const rect = image.getBoundingClientRect();
+        return [rect.width, rect.height];
+      };
+      try {
+        equal(size(), [120, 60]);
+        image.style.maxWidth = "90px";
+        equal(size(), [90, 60]);
+        image.style.removeProperty("max-width");
+        image.classList.add("compat-image-dimensions");
+        equal(size(), [84, 60]);
+        image.style.height = "auto";
+        equal(size(), [84, 42]);
+        image.style.aspectRatio = "3";
+        equal(size(), [84, 28]);
+
+        image.src = transparentImage;
+        image.style.aspectRatio = "auto";
+        while (size()[1] === 0) await untilFrame(signal);
+        equal(size(), [84, 84]);
+        image.style.aspectRatio = "3";
+        equal(size(), [84, 28]);
+
+        image.classList.remove("compat-image-dimensions");
+        image.style.cssText = "display:block";
+        image.setAttribute("width", " 37.5%");
+        image.setAttribute("height", "30.0px");
+        equal(size(), [90, 30]);
+        image.setAttribute("width", "-20");
+        equal(size(), [30, 30]);
+        image.setAttribute("width", "0");
+        equal(size(), [0, 30]);
+      } finally {
+        frame.remove();
+        sheet.remove();
+      }
+    } },
     { name: "Layout · Newly measured fixed panels receive the first native hover", async run(signal) {
       const bench = socket ? await Bench.connect(socket) : undefined;
       const png = socket === undefined ? undefined : join(dirname(socket), "compat-fixed-hover.png");

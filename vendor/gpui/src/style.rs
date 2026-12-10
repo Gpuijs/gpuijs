@@ -200,6 +200,8 @@ pub struct Style {
     pub max_size: Size<Length>,
     /// Sets the preferred aspect ratio for the item. The ratio is calculated as width divided by height.
     pub aspect_ratio: Option<f32>,
+    /// GPUiJS CSS aspect-ratio with `auto`: prefer the image's intrinsic ratio when known.
+    pub aspect_ratio_from_image: bool,
     /// gpuijs patch: CSS inline-size containment (`container-type: inline-size`): content doesn't
     /// count toward the element's intrinsic width.
     pub contain_inline_size: bool,
@@ -1100,6 +1102,7 @@ impl Default for Style {
             min_size: Size::auto(),
             max_size: Size::auto(),
             aspect_ratio: None,
+            aspect_ratio_from_image: false,
             contain_inline_size: false,
             content_box: false,
             grid_table_columns: false,

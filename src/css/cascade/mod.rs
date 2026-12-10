@@ -1,6 +1,7 @@
 //! Per-node cascade: matched rules + inline style -> resolved GPUI styles, walking the tree top-down.
 
 mod declarations;
+mod presentational;
 mod pseudo;
 mod resolve;
 mod variables;
@@ -820,6 +821,14 @@ impl Walk<'_> {
             block
         });
 
+        let dimensions = presentational::ImageDimensions::from_node(node);
+        let cascade = |entries: &[&Entry]| {
+            let mut values = self.memo_cascade(entries, &inline, parent);
+            if let Some(dimensions) = &dimensions {
+                dimensions.apply(&mut values.style, values.inherited.zoom);
+            }
+            values
+        };
         let Cascaded {
             mut style,
             disp,
@@ -852,7 +861,7 @@ impl Walk<'_> {
             bg_layers,
             order,
             dark,
-        } = self.memo_cascade(&base, &inline, parent);
+        } = cascade(&base);
         // A modal dialog participates in the browser top layer even when an author
         // class (Desktop's `.tooltip-host`) sets another `position`. gpui marks
         // fixed boxes separately and represents the position itself as absolute.
@@ -930,7 +939,7 @@ impl Walk<'_> {
                 return None;
             }
             let all: Vec<&Entry> = base.iter().copied().chain(extra).collect();
-            Some(self.memo_cascade(&all, &inline, parent))
+            Some(cascade(&all))
         };
         let with_state = |states: States| {
             with_group(states, group.filter(|_| group_is_ancestor && states & HOVER != 0))

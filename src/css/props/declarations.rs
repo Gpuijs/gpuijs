@@ -159,7 +159,9 @@ impl Builder<'_> {
             P::MaxWidth(v) | P::MaxInlineSize(v) => self.s.max_size.width = self.max_size(v),
             P::MaxHeight(v) | P::MaxBlockSize(v) => self.s.max_size.height = self.max_size(v),
             P::AspectRatio(a) => {
-                self.s.aspect_ratio = a.ratio.as_ref().map(|r| r.0 / r.1);
+                self.s.aspect_ratio = a.ratio.as_ref().map(|r| r.0 / r.1)
+                    .filter(|r| r.is_finite() && *r > 0.0);
+                self.s.aspect_ratio_from_image = Some(a.auto);
             }
 
             P::MarginTop(v) | P::MarginBlockStart(v) => self.s.margin.top = self.lpa(v),

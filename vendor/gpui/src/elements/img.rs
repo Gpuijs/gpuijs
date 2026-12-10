@@ -328,6 +328,13 @@ impl Element for Img {
                 cx,
                 |mut style, window, cx| {
                     let mut replacement_id = None;
+                    let width_auto = style.size.width == Length::Auto;
+                    let height_auto = style.size.height == Length::Auto;
+                    // A fallback ratio must not transfer a max width into the height
+                    // when both image dimensions are definite.
+                    if style.aspect_ratio_from_image && !width_auto && !height_auto {
+                        style.aspect_ratio = None;
+                    }
 
                     match self.source.use_data(
                         self.image_cache
@@ -360,24 +367,21 @@ impl Element for Img {
                             }
 
                             let image_size = data.render_size(frame_index);
-                            // gpuijs patch: the natural ratio only sizes an auto dimension, as in
-                            // CSS; with both set, taffy would still turn `max-width: 100%` into a
-                            // max height through it (a `fill` image squashed in its square).
-                            if style.size.width == Length::Auto || style.size.height == Length::Auto {
-                                style.aspect_ratio = Some(image_size.width / image_size.height);
+                            let natural_ratio = image_size.width / image_size.height;
+                            let ratio = if style.aspect_ratio_from_image {
+                                natural_ratio
+                            } else {
+                                style.aspect_ratio.unwrap_or(natural_ratio)
+                            };
+                            if width_auto || height_auto {
+                                style.aspect_ratio = Some(ratio);
                             }
 
-                            let width_auto = style.size.width == Length::Auto;
-                            let height_auto = style.size.height == Length::Auto;
                             if width_auto {
                                 style.size.width = match style.size.height {
                                     Length::Definite(DefiniteLength::Absolute(abs_length)) => {
                                         let height_px = abs_length.to_pixels(window.rem_size());
-                                        Length::Definite(
-                                            px(image_size.width.0 * height_px.0
-                                                / image_size.height.0)
-                                            .into(),
-                                        )
+                                        Length::Definite((height_px * ratio).into())
                                     }
                                     // A percentage height resolves later; leaving width auto lets
                                     // the aspect ratio transfer it instead of leaking the natural
@@ -393,11 +397,7 @@ impl Element for Img {
                                         if width_auto =>
                                     {
                                         let width_px = abs_length.to_pixels(window.rem_size());
-                                        Length::Definite(
-                                            px(image_size.height.0 * width_px.0
-                                                / image_size.width.0)
-                                            .into(),
-                                        )
+                                        Length::Definite((width_px / ratio).into())
                                     }
                                     // With `width: 100%; height: auto`, the natural height must
                                     // not become a definite size either: together with the aspect
