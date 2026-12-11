@@ -204,8 +204,14 @@ impl Builder<'_> {
             P::RowGap(g) => self.s.gap.height = self.gap(g),
             P::ColumnGap(g) => self.s.gap.width = self.gap(g),
 
-            P::GridTemplateColumns(t) => self.s.grid_template_columns = self.grid_template(t),
-            P::GridTemplateRows(t) => self.s.grid_template_rows = self.grid_template(t),
+            P::GridTemplateColumns(t) => {
+                self.grid_column_lines = self.grid_line_names(t);
+                self.s.grid_template_columns = self.grid_template(t);
+            }
+            P::GridTemplateRows(t) => {
+                self.grid_row_lines = self.grid_line_names(t);
+                self.s.grid_template_rows = self.grid_template(t);
+            }
             P::GridAutoColumns(l) => self.s.grid_auto_columns = Some(l.0.iter().map(|t| self.track(t)).collect()),
             P::GridAutoRows(l) => self.s.grid_auto_rows = Some(l.0.iter().map(|t| self.track(t)).collect()),
             P::JustifySelf(j) => self.s.justify_self = justify_self(j),

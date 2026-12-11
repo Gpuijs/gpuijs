@@ -1064,6 +1064,101 @@ fn table_columns_share_space_by_their_content() {
 }
 
 #[test]
+fn block_width_min_content_uses_the_widest_word() {
+    let mut t: TaffyTree<f32> = TaffyTree::new();
+    // Two 30px words: max-content is 62px including the space, min-content is 30px.
+    let text = t.new_leaf_with_context(Style::default(), 62.0).unwrap();
+    let min_width = unsafe { Dimension::from_raw(taffy::style::CompactLength::min_content()) };
+    let p = t
+        .new_with_children(
+            Style {
+                display: Display::Block,
+                size: Size {
+                    width: min_width,
+                    height: auto(),
+                },
+                ..Default::default()
+            },
+            &[text],
+        )
+        .unwrap();
+    let root = t
+        .new_with_children(
+            Style {
+                display: Display::Block,
+                size: Size {
+                    width: length(200.0_f32),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
+            &[p],
+        )
+        .unwrap();
+    t.compute_layout_with_measure(root, Size::MAX_CONTENT, |known, avail, _, width, _| {
+        let Some(&mut max_width) = width else { return Size::ZERO };
+        let width = match avail.width {
+            AvailableSpace::MinContent => 30.0,
+            AvailableSpace::MaxContent => max_width,
+            AvailableSpace::Definite(w) => max_width.min(w),
+        };
+        Size {
+            width: known.width.unwrap_or(width),
+            height: 10.0,
+        }
+    })
+    .unwrap();
+    assert_eq!(t.layout(p).unwrap().size.width, 30.0);
+}
+
+#[test]
+fn auto_fit_repeat_accepts_a_calc_min_track() {
+    // min(100%, 30px): a percentage term and a 30px term under the min operator.
+    #[repr(align(8))]
+    struct CalcOps([f32; 10]);
+    static MIN_100_30: CalcOps = CalcOps([3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 30.0, 1.0, 2.0, 0.0]);
+    let mut t: TaffyTree<()> = TaffyTree::new();
+    let item = || {
+        Style {
+            size: Size {
+                width: auto(),
+                height: length(10.0_f32),
+            },
+            ..Default::default()
+        }
+    };
+    let items: Vec<_> = (0..5).map(|_| t.new_leaf(item()).unwrap()).collect();
+    let track = minmax(
+        MinTrackSizingFunction::calc(MIN_100_30.0.as_ptr() as *const ()),
+        fr(1.0_f32),
+    );
+    let grid = t
+        .new_with_children(
+            Style {
+                display: Display::Grid,
+                grid_template_columns: vec![repeat("auto-fit", vec![track])],
+                gap: Size {
+                    width: length(2.0_f32),
+                    height: length(2.0_f32),
+                },
+                size: Size {
+                    width: length(140.0_f32),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
+            &items,
+        )
+        .unwrap();
+    t.compute_layout(grid, Size::MAX_CONTENT).unwrap();
+    assert_eq!(t.layout(items[0]).unwrap().location.x, 0.0);
+    assert_eq!(t.layout(items[1]).unwrap().location.x, 36.0);
+    assert_eq!(t.layout(items[3]).unwrap().location.x, 107.0);
+    assert_eq!(t.layout(items[4]).unwrap().location.x, 0.0, "the fifth item wraps to the next row");
+    assert_eq!(t.layout(items[4]).unwrap().location.y, 12.0, "the fifth item wraps to the next row");
+}
+
+#[test]
 fn calc_programs_take_mins_and_maxes() {
     // clamp(10px, 50%, 200px): max(10px, min(50%, 200px)).
     let clamp = [0.0, 0.0, 10.0, 0.0, 0.5, 0.0, 0.0, 0.0, 200.0, 1.0, 2.0, 0.0, 2.0, 2.0, 0.0];

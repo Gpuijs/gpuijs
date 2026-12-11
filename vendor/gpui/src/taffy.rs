@@ -642,6 +642,8 @@ impl ToTaffy<taffy::style::LengthPercentageAuto> for Length {
         match self {
             Length::Definite(length) => length.to_taffy(rem_size, scale_factor),
             Length::Auto => taffy::prelude::LengthPercentageAuto::auto(),
+            Length::MinContent => taffy::prelude::LengthPercentageAuto::auto(),
+            Length::MaxContent => taffy::prelude::LengthPercentageAuto::auto(),
         }
     }
 }
@@ -651,6 +653,10 @@ impl ToTaffy<taffy::style::Dimension> for Length {
         match self {
             Length::Definite(length) => length.to_taffy(rem_size, scale_factor),
             Length::Auto => taffy::prelude::Dimension::auto(),
+            // Dimension has no intrinsic constructors upstream, but CompactLength carries them
+            // for CSS grid/flex/block sizing.
+            Length::MinContent => unsafe { taffy::prelude::Dimension::from_raw(taffy::style::CompactLength::min_content()) },
+            Length::MaxContent => unsafe { taffy::prelude::Dimension::from_raw(taffy::style::CompactLength::max_content()) },
         }
     }
 }

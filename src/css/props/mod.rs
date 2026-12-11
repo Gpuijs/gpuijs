@@ -285,6 +285,11 @@ pub struct Builder<'f> {
     pub grid_areas: Option<GridAreas>,
     /// The parent's, which `grid-area: name` places this element in.
     pub parent_areas: Option<GridAreas>,
+    /// This grid's explicit named lines, and the parent's for item placement.
+    pub grid_column_lines: Option<GridLineNames>,
+    pub grid_row_lines: Option<GridLineNames>,
+    pub parent_column_lines: Option<GridLineNames>,
+    pub parent_row_lines: Option<GridLineNames>,
     /// An `<img>`'s `object-fit` and `object-position`.
     pub image: Placement,
     pub list: ListStyle,
@@ -335,6 +340,8 @@ pub struct Builder<'f> {
 }
 
 pub type GridAreas = std::rc::Rc<Vec<(String, [i16; 4])>>;
+/// Explicit `grid-template-*` line names resolved to their 1-based line numbers.
+pub type GridLineNames = std::rc::Rc<Vec<(String, i16)>>;
 
 /// A CSS box a background is positioned from or clipped to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -617,6 +624,10 @@ impl<'f> Builder<'f> {
             animation: AnimationParts::default(),
             grid_areas: None,
             parent_areas: None,
+            grid_column_lines: None,
+            grid_row_lines: None,
+            parent_column_lines: None,
+            parent_row_lines: None,
             image: Placement { fit: ObjectFit::Fill, at: (0.5, 0.5), repeat: [false, false], size: [None, None] },
             list: ListStyle::default(),
             table: TableStyle::default(),

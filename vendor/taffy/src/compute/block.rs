@@ -28,6 +28,8 @@ struct BlockItem {
 
     /// The base size of this item
     size: Size<Option<f32>>,
+    /// Whether `width` is an intrinsic keyword and therefore must not stretch to the container.
+    intrinsic_width: bool,
     /// The minimum allowable size of this item
     min_size: Size<Option<f32>>,
     /// The maximum allowable size of this item
@@ -168,6 +170,13 @@ fn compute_inner(tree: &mut impl LayoutBlockContainer, node_id: NodeId, inputs: 
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
+    // gpuijs patch: explicit intrinsic widths choose the sizing mode even when the containing
+    // block has a definite width; otherwise `width: min-content` would behave like `auto`.
+    let intrinsic_width_space = match style.size().width.tag() {
+        crate::CompactLength::MIN_CONTENT_TAG => Some(AvailableSpace::MinContent),
+        crate::CompactLength::MAX_CONTENT_TAG => Some(AvailableSpace::MaxContent),
+        _ => None,
+    };
 
     // Determine margin collapsing behaviour
     let own_margins_collapse_with_children = Line {
@@ -205,7 +214,9 @@ fn compute_inner(tree: &mut impl LayoutBlockContainer, node_id: NodeId, inputs: 
 
     // 2. Compute container width
     let container_outer_width = known_dimensions.width.unwrap_or_else(|| {
-        let available_width = available_space.width.maybe_sub(content_box_inset.horizontal_axis_sum());
+        let available_width = intrinsic_width_space
+            .unwrap_or(available_space.width)
+            .maybe_sub(content_box_inset.horizontal_axis_sum());
         let intrinsic_width = determine_content_based_container_width(tree, &items, available_width)
             + content_box_inset.horizontal_axis_sum();
         intrinsic_width.maybe_clamp(min_size.width, max_size.width).maybe_max(Some(padding_border_size.width))
@@ -322,6 +333,13 @@ fn generate_item_list(
                 node_id: child_node_id,
                 order: order as u32,
                 is_table: child_style.is_table(),
+                intrinsic_width: matches!(
+                    child_style.size().width.tag(),
+                    crate::CompactLength::MIN_CONTENT_TAG
+                        | crate::CompactLength::MAX_CONTENT_TAG
+                        | crate::CompactLength::FIT_CONTENT_PX_TAG
+                        | crate::CompactLength::FIT_CONTENT_PERCENT_TAG
+                ),
                 size: child_style
                     .size()
                     .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
@@ -436,13 +454,14 @@ fn perform_final_layout_on_in_flow_children(
             } else {
                 item.size
                     .map_width(|width| {
-                        // TODO: Allow stretch-sizing to be conditional, as there are exceptions.
-                        // e.g. Table children of blocks do not stretch fit
-                        Some(
-                            width
-                                .unwrap_or(container_inner_width - item_non_auto_x_margin_sum)
-                                .maybe_clamp(item.min_size.width, item.max_size.width),
-                        )
+                        // Auto block widths stretch. Intrinsic keywords do not: they are
+                        // content-sized inside the child layout.
+                        let width = match width {
+                            Some(width) => Some(width),
+                            None if item.intrinsic_width => None,
+                            None => Some(container_inner_width - item_non_auto_x_margin_sum),
+                        };
+                        width.map(|width| width.maybe_clamp(item.min_size.width, item.max_size.width))
                     })
                     .maybe_clamp(item.min_size, item.max_size)
             };

@@ -274,6 +274,9 @@ struct Inherited {
     layout: ParentLayout,
     /// The parent's `grid-template-areas`, for `grid-area: name`.
     grid_areas: Option<GridAreas>,
+    /// The parent's explicit grid line names, for `grid-column: name` and `grid-row: name`.
+    grid_column_lines: Option<crate::css::props::GridLineNames>,
+    grid_row_lines: Option<crate::css::props::GridLineNames>,
 }
 
 /// Cascade results kept between restyles. A cascade depends only on the rules that matched, the
@@ -337,6 +340,8 @@ impl Inherited {
             && self.backdrop == other.backdrop
             && self.layout == other.layout
             && self.grid_areas == other.grid_areas
+            && self.grid_column_lines == other.grid_column_lines
+            && self.grid_row_lines == other.grid_row_lines
     }
 }
 
@@ -369,6 +374,8 @@ struct MemoKey {
     layout: ParentLayout,
     /// The parent's grid areas by identity: cascades are cached, so equal areas share an `Rc`.
     grid_areas: usize,
+    grid_column_lines: usize,
+    grid_row_lines: usize,
 }
 
 /// Bound on remembered cascades; dropped wholesale when exceeded (e.g. a long animation of
@@ -509,6 +516,8 @@ pub fn restyle_in_place(
         backdrop: white(),
         layout: ParentLayout::Flow,
         grid_areas: None,
+        grid_column_lines: None,
+        grid_row_lines: None,
     };
     let walk = Walk {
         tree,
@@ -1112,6 +1121,8 @@ impl Walk<'_> {
             backdrop: hsla_bits(parent.backdrop),
             layout: parent.layout,
             grid_areas: parent.grid_areas.as_ref().map_or(0, |a| Rc::as_ptr(a) as usize),
+            grid_column_lines: parent.grid_column_lines.as_ref().map_or(0, |a| Rc::as_ptr(a) as usize),
+            grid_row_lines: parent.grid_row_lines.as_ref().map_or(0, |a| Rc::as_ptr(a) as usize),
         };
         if let Some(hit) = self.cache.cascades.borrow().get(&key) {
             return hit.clone();

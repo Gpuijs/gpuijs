@@ -1100,7 +1100,19 @@ impl TrackSizingFunction {
     }
     /// Determine whether at least one of the components ("min" and "max") are fixed sizing function
     pub fn has_fixed_component(&self) -> bool {
-        self.min.0.is_length_or_percentage() || self.max.0.is_length_or_percentage()
+        let fixed = |c: crate::CompactLength| {
+            c.is_length_or_percentage() || {
+                #[cfg(feature = "calc")]
+                {
+                    c.is_calc()
+                }
+                #[cfg(not(feature = "calc"))]
+                {
+                    false
+                }
+            }
+        };
+        fixed(self.min.0) || fixed(self.max.0)
     }
 }
 impl TaffyAuto for TrackSizingFunction {

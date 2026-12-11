@@ -21,7 +21,7 @@ use lightningcss::values::length::LengthPercentageOrAuto;
 use crate::css::warn_once;
 
 use super::Lp;
-use super::{Builder, Disp, GridAreas, TableRole};
+use super::{Builder, Disp, GridAreas, GridLineNames, TableRole};
 
 /// CSS `zoom`: a positive number or percentage.
 pub(super) fn parse_zoom(text: &str) -> Option<f32> {
@@ -265,11 +265,10 @@ impl Builder<'_> {
             Size::Auto => Some(Length::Auto),
             Size::LengthPercentage(l) => self.definite(l).map(Length::Definite),
             Size::Stretch(_) => Some(Length::Definite(DefiniteLength::Fraction(1.0))),
-            // Content-sized widths are auto plus no stretching; see `fit_width`.
-            Size::FitContent(_)
-            | Size::FitContentFunction(_)
-            | Size::MinContent(_)
-            | Size::MaxContent(_) => Some(Length::Auto),
+            Size::MinContent(_) => Some(Length::MinContent),
+            Size::MaxContent(_) => Some(Length::MaxContent),
+            // fit-content remains auto plus no stretching; see `fit_width`.
+            Size::FitContent(_) | Size::FitContentFunction(_) => Some(Length::Auto),
             other => {
                 warn_once(&format!("size {other:?} (treated as auto)"));
                 Some(Length::Auto)
@@ -293,6 +292,33 @@ impl Builder<'_> {
             GapValue::Normal => Some(px(0.0).into()),
             GapValue::LengthPercentage(l) => self.definite(l),
         }
+    }
+
+    /// Explicit line names of a template as (name, 1-based line number). Line names inside
+    /// repeat() are not expanded: their repetition count can depend on the container's size.
+    pub(super) fn grid_line_names(&self, t: &TrackSizing) -> Option<GridLineNames> {
+        let TrackSizing::TrackList(list) = t else {
+            return None;
+        };
+        let mut out = Vec::new();
+        let mut line = 1i16;
+        for (i, item) in list.items.iter().enumerate() {
+            if let Some(names) = list.line_names.get(i) {
+                out.extend(names.iter().map(|n| (n.0.to_string(), line)));
+            }
+            line += match item {
+                TrackListItem::TrackSize(_) => 1,
+                TrackListItem::TrackRepeat(r) => match r.count {
+                    RepeatCount::Number(n) => (n as i16).saturating_mul(r.track_sizes.len() as i16),
+                    // An auto repetition's line positions depend on the laid-out repetition count.
+                    RepeatCount::AutoFill | RepeatCount::AutoFit => 1,
+                },
+            };
+        }
+        if let Some(names) = list.line_names.get(list.items.len()) {
+            out.extend(names.iter().map(|n| (n.0.to_string(), line)));
+        }
+        (!out.is_empty()).then_some(std::rc::Rc::new(out))
     }
 
     pub(super) fn grid_template(&self, t: &TrackSizing) -> Option<Vec<GridTrack>> {
@@ -359,6 +385,10 @@ impl Builder<'_> {
         let GridLine::Area { name } = l else {
             return grid_line(l);
         };
+        let lines = if side >= 2 { &self.parent_column_lines } else { &self.parent_row_lines };
+        if let Some((_, line)) = lines.iter().flat_map(|a| a.iter()).find(|(n, _)| n == name.0.as_ref()) {
+            return GridPlacement::Line(*line);
+        }
         let area = self.parent_areas.iter().flat_map(|a| a.iter());
         area.clone()
             .find(|(n, _)| n == name.0.as_ref())
