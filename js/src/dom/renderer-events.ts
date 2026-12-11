@@ -200,6 +200,20 @@ export function createRendererEvents({
     }
   }
 
+  // Legacy `keypress`: only an uncanceled keydown for a printable key (or Enter) produces one,
+  // before the editing/default input step. React handlers and DOM listeners both participate in
+  // canceling it, as they do for the original keydown.
+  function fireKeypress(target: HostElement, msg: RendererReport) {
+    if (msg.type !== "keydown" || msg.ctrlKey || msg.altKey || msg.metaKey) return false;
+    if (!(msg.key === "Enter" || msg.key?.length === 1)) return false;
+    const dom = newDomEvent("keypress", target, msg, true);
+    captureOutside(dom);
+    const event = fire(target, "keypress", msg, dom.defaultPrevented);
+    if (event.defaultPrevented) dom.preventDefault();
+    bubbleDomEvent(dom, target);
+    return dom.defaultPrevented;
+  }
+
   // The drag cursor rides the injected-styles channel (as react-resizable-panels'
   // drag cursor does): one `* { cursor: ... !important }` sheet while a drag runs,
   // swapped between the copy/link/not-allowed cursors the host can show. `move` has
@@ -553,7 +567,10 @@ export function createRendererEvents({
         // A window-level wheel (rare: the host reports wheels from the wired element) is
         // answered like any other, so canceling it stops the host's scrolling too.
         if (type === "wheel" && msg.seq != null) send({ t: "wheel", seq: msg.seq, prevented: dom.defaultPrevented });
-        if (type === "keydown") keyDefault(msg, dom.defaultPrevented);
+        if (type === "keydown") {
+          const keypress = !dom.defaultPrevented && fireKeypress(el ?? body, msg);
+          keyDefault(msg, dom.defaultPrevented || keypress);
+        }
         return;
       }
       // Browser order: `document`'s capture listeners, React's handlers, then DOM listeners bubbling
@@ -608,8 +625,9 @@ export function createRendererEvents({
       if (!event.defaultPrevented) submitFrom(target, msg);
       if (msg.type === "keydown") {
         const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
-        if (preventedHere) suppressKey(msg);
-        keyDefault(msg, preventedHere, "input");
+        const keypress = !preventedHere && fireKeypress(target, msg);
+        if (preventedHere || keypress) suppressKey(msg);
+        keyDefault(msg, preventedHere || keypress, "input");
       }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target, preToggle?.input ?? null);
       else if (preToggle) preToggle.undo();

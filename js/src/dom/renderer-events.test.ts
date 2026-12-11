@@ -820,6 +820,24 @@ test("a window key reaches the focused element's handlers, then document", async
   delete testGlobals.document;
 });
 
+test("printable keydowns synthesize cancelable keypress events", async () => {
+  const seen: unknown[] = [];
+  let box!: HostElement;
+  const { r, sent } = setup(
+    h("div", {
+      ref: (n) => (box = n),
+      onKeyPress: (e) => seen.push(`react ${e.key}`),
+    }),
+  );
+  await tick();
+  const [id, , wired] = elementOp(commitOps(sent[0]), "div");
+  expect(wired.events).toEqual(["keydown"]);
+  box.addEventListener("keypress", testListener((e) => seen.push(`dom ${e.key}`)));
+  r.dispatch({ t: "event", type: "keydown", id, key: "a" });
+  r.dispatch({ t: "event", type: "keydown", id, key: "Escape" });
+  expect(seen).toEqual(["react a", "dom a"]);
+});
+
 test("DOM listeners hear typing, focus, keys and toggles; boolean props read back", async () => {
   const doc = new EventTarget();
   testGlobals.document = { dispatchCapture: () => {}, dispatchBubble: (e: TestEvent) => doc.dispatchEvent(e) };
