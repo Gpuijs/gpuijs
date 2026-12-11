@@ -1,28 +1,30 @@
-# Official PixiJS 3D in GPUiJS
+# Native Three.js and PixiJS 3D compatibility probe
 
-A standalone integration probe for `@pixi/3d@0.1.0` and `pixi.js@8.23.0`.
-It is not part of the GPUiJS workspace install and does not change the core dependencies.
-Copy this small probe into an independent directory (outside the repository's Bun workspace)
-before installing its pinned dependencies.
-
-From the root of a GPUiJS checkout with a built native host:
+Run from the GPUiJS checkout with Bun and a built native host:
 
 ```sh
-GPU_REPO="$PWD"
-PROBE="$(mktemp -d)"
-cp -r examples/webgl-demo/pixi-3d-smoke/{src,package.json,bun.lock} "$PROBE/"
-cd "$PROBE"
-bun install --frozen-lockfile
-mkdir -p node_modules/@gpuijs
-ln -s "$GPU_REPO/js" node_modules/@gpuijs/core
-GPUIJS_HOST="$GPU_REPO/target/debug/gpuijs" bun "$GPU_REPO/js/bin/gpuijs.js" dev .
+GPUIJS_HOST="$PWD/target/debug/gpuijs" bun examples/webgl-demo/pixi-3d-smoke/tools/run.ts
 ```
 
-The probe requires WebGL2, draws a lit cube and a green 2D Pixi marker, then
-checks that actual framebuffer pixels change after rotating the mesh. Set
-`PIXI_ANIMATE=1` for continuous motion, or `PIXI_PREFERENCE=default` to test
-automatic renderer selection. The optional `PIXI_PREFERENCE=webgpu` still
-selects WebGL2 here: GPUiJS does not currently expose native WebGPU.
+The runner installs pinned example-only dependencies in a temporary directory.
+On Linux, it needs a running Wayland or X11 session. For a software/headless
+Wayland run, start a headless compositor such as Weston and set
+`LIBGL_ALWAYS_SOFTWARE=1`. On macOS it checks GL readbacks only because the
+GPUI framebuffer capture is Linux-only. `--readback-only` uses that mode
+explicitly on Linux too. To save the Linux native frame, set
+`GPUIJS_3D_SCREENSHOT=/absolute/path/to/3d.png`.
 
-This is the current official [PixiJS 3D renderer](https://pixijs.com/3d/guides/concepts/webgl-and-webgpu),
-not the legacy `pixi3d/pixi7` package.
+The probe exercises Three.js 0.170.0's `GLTFLoader.loadAsync` and official
+`@pixi/3d@0.1.0` with `pixi.js@8.23.0`'s `Assets.load`. Both load the same
+local glTF 2.0 fixture with external uncompressed BIN data and a PNG UV
+checker, check that the actual WebGL2 pixels move when applying an authored
+animation, and verify that the texture still draws after resize. On Linux,
+two independently cropped regions of the native screenshot must match the
+positions of the WebGL readbacks; a blank canvas or the wrong window cannot
+pass. The fixture uses project-authored geometry and colors, no downloaded
+model or runtime network asset.
+
+Set `PIXI_PREFERENCE=default` to test automatic selection or
+`PIXI_PREFERENCE=webgpu` to check [Pixi's fallback](https://pixijs.com/3d/guides/concepts/webgl-and-webgpu).
+The probe requires actual WebGL2 for both engines. It does not claim native
+WebGPU, compressed glTF, all PBR/shader extensions, or complete browser parity.

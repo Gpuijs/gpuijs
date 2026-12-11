@@ -29,6 +29,9 @@ jobs:
       - run: bun run typecheck && bun test src --timeout 15000
         working-directory: js
       - run: bun docs/build.ts
+      - run: cargo build --locked --bin gpuijs
+      - name: Verify Three.js and PixiJS 3D framebuffer readback
+        run: bun examples/webgl-demo/pixi-3d-smoke/tools/run.ts --readback-only
 
   linux:
     runs-on: ubuntu-24.04
@@ -71,3 +74,7 @@ jobs:
         env:
           GPUIJS_TEST_COMPOSITOR: weston
         run: tools/run-linux-surface-checks.sh
+      - name: Verify Three.js and PixiJS 3D glTF rendering
+        env:
+          GPUIJS_TEST_COMPOSITOR: weston
+        run: tools/run-linux-surface-checks.sh --3d

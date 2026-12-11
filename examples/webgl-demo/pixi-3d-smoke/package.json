@@ -1,1 +1,13 @@
-{"name":"gpuijs-pixi-official","private":true,"type":"module","dependencies":{"@pixi/3d":"0.1.0","pixi.js":"8.23.0"}}
+{
+  "name": "gpuijs-3d-compatibility",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@pixi/3d": "0.1.0",
+    "pixi.js": "8.23.0",
+    "three": "0.170.0"
+  },
+  "scripts": {
+    "test": "bun tools/run.ts"
+  }
+}
