@@ -96,6 +96,10 @@ export class Bench {
     this.disconnect();
     this.sock.destroy();
   }
+
+  [Symbol.dispose](): void {
+    this.close();
+  }
 }
 
 export function parseSelectors(path: string | undefined): { selector: string; index: number }[] {

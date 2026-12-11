@@ -2222,7 +2222,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       }
     } },
     ...(socket ? [{ name: "Forms · Native indeterminate states paint and update", timeoutMs: 6000, async run(signal: AbortSignal) {
-      const bench = await Bench.connect(socket);
+      using bench = await Bench.connect(socket);
       const style = document.createElement("style");
       style.textContent = ".compat-indeterminate-radio:indeterminate { background-color: rgb(255, 0, 0); }";
       document.head.append(style);
@@ -2239,7 +2239,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         return input;
       });
       document.body.append(checkbox);
-      const path = "/tmp/gpuijs-indeterminate-compat.png";
+      const path = join(dirname(socket), "compat-indeterminate.png");
       const frames = async () => {
         await untilFrame(signal);
         await untilFrame(signal);
@@ -2267,9 +2267,10 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         checkbox.remove();
         radios.forEach((radio) => radio.remove());
         style.remove();
+        await unlink(path).catch(() => {});
       }
     } }, { name: "Editing · Native vertical caret movement keeps its horizontal goal", timeoutMs: 5000, async run(signal: AbortSignal) {
-      const bench = await Bench.connect(socket);
+      using bench = await Bench.connect(socket);
       const host = document.createElement("div");
       host.contentEditable = "true";
       host.style.cssText = "position:fixed;left:24px;top:300px;width:240px;font:16px monospace;line-height:20px;z-index:30;background:white";
@@ -2304,7 +2305,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         host.remove();
       }
     } }, { name: "Forms · Native readonly inputs focus and select but reject edits", timeoutMs: 5000, async run(signal: AbortSignal) {
-      const bench = await Bench.connect(socket);
+      using bench = await Bench.connect(socket);
       const input = document.createElement("input");
       input.value = "abc";
       input.setAttribute("readonly", "false");
@@ -2335,7 +2336,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         input.remove();
       }
     } }, { name: "Forms · Native number input filters typing and steps with arrows", timeoutMs: 8000, async run(signal: AbortSignal) {
-      const bench = await Bench.connect(socket);
+      using bench = await Bench.connect(socket);
       const number = document.createElement("input");
       number.setAttribute("type", "number");
       number.id = "compat-number";
