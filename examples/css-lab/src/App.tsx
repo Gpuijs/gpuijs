@@ -518,6 +518,7 @@ const pages: Record<string, ReactNode> = {
       <Cell name="file picker"><input type="file" style={{ width: 190 }} /></Cell>
       <Cell name="textarea resize"><textarea defaultValue={"one\ntwo"} style={{ width: 110, height: 58, resize: "both" }} /></Cell>
       <Cell name="textarea resize none"><textarea defaultValue={"fixed"} style={{ width: 110, height: 58, resize: "none" }} /></Cell>
+      <Cell name="default input widths"><div style={{ display: "grid", gap: 4, justifyItems: "start" }}><input defaultValue="text" /><input type="number" defaultValue={5} /><input type="file" /></div></Cell>
       <Cell name="progress / meter"><progress value={40} max={100} /> <meter value={0.6} /></Cell>
       <Cell name="styled input"><input defaultValue="rounded" style={{ width: 110, border: '2px solid #2563eb', borderRadius: 8, padding: '4px 8px', background: '#eff6ff' }} /></Cell>
       <Cell name="styled button"><button style={{ background: '#111827', color: '#fff', border: 0, borderRadius: 6, padding: '6px 12px', fontWeight: 600 }}>Styled</button></Cell>

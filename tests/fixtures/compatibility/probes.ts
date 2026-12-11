@@ -2338,6 +2338,21 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         slider.remove();
       }
 
+      const intrinsic = ["text", "number", "file"].map((type, i) => {
+        const input = document.createElement("input");
+        input.setAttribute("type", type);
+        input.style.cssText = `position:fixed;left:280px;top:${120 + i * 28}px;z-index:30`;
+        document.body.append(input);
+        return input;
+      });
+      try {
+        await frames();
+        const widths = intrinsic.map((input) => input.getBoundingClientRect().width);
+        equal(widths.map((w) => Math.round(w)).join(","), "176,176,253");
+      } finally {
+        intrinsic.forEach((input) => input.remove());
+      }
+
       const area = document.createElement("textarea");
       area.style.cssText = "position:fixed;left:26px;top:252px;width:100px;height:50px;z-index:30";
       document.body.append(area);

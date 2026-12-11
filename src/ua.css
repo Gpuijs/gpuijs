@@ -65,6 +65,9 @@ progress, meter { display: inline-block; block-size: 1em; vertical-align: -0.2em
 progress { inline-size: 10em; }
 meter { inline-size: 5em; }
 input[type=range] { width: 129px; height: 16px; margin: 2px; padding: 0; border: 0; background-color: transparent; }
+/* A file input has no text-field box in Chrome; its intrinsic width is the chooser button plus
+   the empty label, and HTML's `size` does not apply to it. */
+input[type=file] { width: 252.5px; padding: 0; border: 0; border-radius: 0; background-color: transparent; }
 input, textarea, select, button { line-height: normal; }
 select { padding-right: 20px; }
 input[type=checkbox], input[type=radio] { width: 13px; height: 13px; padding: 0; margin: 3px 3px 3px 4px; }

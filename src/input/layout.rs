@@ -103,7 +103,9 @@ impl Element for TextElement {
         let width = match input.multiline {
             // Chrome counts a scrollbar's width in.
             true => font_size * 0.6 * attr("cols", 20.0) + px(15.0),
-            false => font_size * 0.55 * attr("size", 20.0),
+            // Chrome's size=20 text field is 8px wider per character plus its fixed inner
+            // control padding. (File inputs ignore `size`; their fixed intrinsic width is in the UA sheet.)
+            false => font_size * 0.6 * attr("size", 20.0) + px(10.5) - if is_number(&input.props) { px(15.0) } else { px(0.0) },
         };
         let rows = attr("rows", 2.0);
         let (multiline, grows) = (input.multiline, input.grows.get());
