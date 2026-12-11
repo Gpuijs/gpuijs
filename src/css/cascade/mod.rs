@@ -18,7 +18,7 @@ use lightningcss::declaration::DeclarationBlock;
 use pseudo::generated;
 
 use crate::css::props::{
-    AppRegion, BgLayer, ColorScheme, Counters, Disp, Float, GridAreas, ListStyle, Paint, Placement,
+    AppRegion, BgBox, BgLayer, ColorScheme, Counters, Disp, Float, GridAreas, ListStyle, Paint, Placement,
     REM, ScrollbarWidth, TableStyle, TextCase, Ws,
 };
 use crate::css::{
@@ -122,6 +122,8 @@ pub struct Computed {
     pub sticky: bool,
     /// `field-sizing: content`: a text field grows with its text.
     pub field_grows: bool,
+    /// `resize`; CSS's initial `none` stays `None`, and textarea applies its UA default.
+    pub resize: Option<lightningcss::properties::ui::Resize>,
     /// Whether a control keeps its native chrome (`appearance` isn't `none`).
     pub native_appearance: bool,
     /// Paint order among overlapping positioned boxes.
@@ -158,6 +160,9 @@ pub struct Computed {
     pub bg_image: Option<(String, Placement)>,
     /// Gradient layers the element's own background can't draw, top first (`crate::background`).
     pub bg_layers: Rc<[BgLayer]>,
+    /// First-layer `background-origin` and `background-clip` boxes.
+    pub bg_origin: BgBox,
+    pub bg_clip: BgBox,
     /// `order` among flex and grid siblings.
     pub order: i32,
     /// A text field's `::placeholder` style.
@@ -210,6 +215,7 @@ struct Cascaded {
     fixed: bool,
     sticky: bool,
     field_grows: bool,
+    resize: Option<lightningcss::properties::ui::Resize>,
     native_appearance: bool,
     app_region: Option<AppRegion>,
     z_index: Option<i32>,
@@ -236,6 +242,8 @@ struct Cascaded {
     mask_image: Option<(String, Hsla)>,
     bg_image: Option<(String, Placement)>,
     bg_layers: Rc<[BgLayer]>,
+    bg_origin: BgBox,
+    bg_clip: BgBox,
     order: i32,
     dark: bool,
 }
@@ -269,6 +277,9 @@ struct Inherited {
     layout: ParentLayout,
     /// The parent's `grid-template-areas`, for `grid-area: name`.
     grid_areas: Option<GridAreas>,
+    /// The parent's explicit grid line names, for `grid-column: name` and `grid-row: name`.
+    grid_column_lines: Option<crate::css::props::GridLineNames>,
+    grid_row_lines: Option<crate::css::props::GridLineNames>,
 }
 
 /// Cascade results kept between restyles. A cascade depends only on the rules that matched, the
@@ -332,6 +343,8 @@ impl Inherited {
             && self.backdrop == other.backdrop
             && self.layout == other.layout
             && self.grid_areas == other.grid_areas
+            && self.grid_column_lines == other.grid_column_lines
+            && self.grid_row_lines == other.grid_row_lines
     }
 }
 
@@ -364,6 +377,8 @@ struct MemoKey {
     layout: ParentLayout,
     /// The parent's grid areas by identity: cascades are cached, so equal areas share an `Rc`.
     grid_areas: usize,
+    grid_column_lines: usize,
+    grid_row_lines: usize,
 }
 
 /// Bound on remembered cascades; dropped wholesale when exceeded (e.g. a long animation of
@@ -504,6 +519,8 @@ pub fn restyle_in_place(
         backdrop: white(),
         layout: ParentLayout::Flow,
         grid_areas: None,
+        grid_column_lines: None,
+        grid_row_lines: None,
     };
     let walk = Walk {
         tree,
@@ -653,8 +670,9 @@ pub(super) fn over(top: Hsla, bottom: Hsla) -> Hsla {
     .into()
 }
 
-/// The marker property put before a background whose gradients interpolate in Oklab.
+/// Marker properties put before a background whose gradients interpolate in Oklab/Oklch.
 pub(super) const OKLAB_GRADIENT: &str = "-gpuijs-oklab-gradient";
+pub(super) const OKLCH_GRADIENT: &str = "-gpuijs-oklch-gradient";
 
 impl Walk<'_> {
     /// A node styled in this pass whose style this one can take as is (style sharing, as browsers
@@ -847,6 +865,7 @@ impl Walk<'_> {
             fixed,
             sticky,
             field_grows,
+            resize,
             native_appearance,
             app_region,
             z_index,
@@ -865,6 +884,8 @@ impl Walk<'_> {
             mask_image,
             bg_image,
             bg_layers,
+            bg_origin,
+            bg_clip,
             order,
             dark,
         } = cascade(&base);
@@ -994,6 +1015,7 @@ impl Walk<'_> {
             fixed,
             sticky,
             field_grows,
+            resize,
             native_appearance,
             app_region,
             z_index,
@@ -1014,6 +1036,8 @@ impl Walk<'_> {
             mask_image,
             bg_image,
             bg_layers,
+            bg_origin,
+            bg_clip,
             order,
             placeholder: None,
             marker: None,
@@ -1103,6 +1127,8 @@ impl Walk<'_> {
             backdrop: hsla_bits(parent.backdrop),
             layout: parent.layout,
             grid_areas: parent.grid_areas.as_ref().map_or(0, |a| Rc::as_ptr(a) as usize),
+            grid_column_lines: parent.grid_column_lines.as_ref().map_or(0, |a| Rc::as_ptr(a) as usize),
+            grid_row_lines: parent.grid_row_lines.as_ref().map_or(0, |a| Rc::as_ptr(a) as usize),
         };
         if let Some(hit) = self.cache.cascades.borrow().get(&key) {
             return hit.clone();

@@ -59,6 +59,23 @@ fn grid_areas_place_items_by_name() {
 }
 
 #[test]
+fn explicit_grid_line_names_place_items() {
+    use gpui::GridPlacement::Line;
+    let css = r#".g { display: grid; grid-template-columns: [a] 1fr [b] 2fr [c] }
+        .item { grid-column: b / c }"#;
+    let loc = styles(css, "g", "item", None, WIDE)[&3].base.grid_location.clone().unwrap();
+    assert_eq!((loc.column.start, loc.column.end), (Line(2), Line(3)));
+}
+
+#[test]
+fn intrinsic_width_keywords_are_passed_to_layout() {
+    let c = inner(".min { width: min-content }", "min");
+    assert_eq!(c.base.size.width, Some(Length::MinContent));
+    let c = inner(".max { width: max-content }", "max");
+    assert_eq!(c.base.size.width, Some(Length::MaxContent));
+}
+
+#[test]
 fn fit_content_width_stops_stretching() {
     let fit = ".fit { width: fit-content }";
     let in_grid = styles(

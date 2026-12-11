@@ -101,8 +101,27 @@ fn text_decoration_parts_refine_the_line() {
     let c = inner(css, "c");
     let u = c.base.text.as_ref().and_then(|t| t.underline).unwrap();
     assert!(u.wavy);
+    assert_eq!(u.line_style, gpui::DecorationLineStyle::Solid);
     assert_eq!(u.thickness, px(2.0));
     assert_eq!(u.color, Some(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }.into()));
+}
+
+#[test]
+fn text_decoration_styles_and_overline_reach_the_text_style() {
+    let line = |css: &str| inner(css, "c").base.text.unwrap().underline.unwrap();
+    assert_eq!(line(".c { text-decoration: underline dotted }").line_style, gpui::DecorationLineStyle::Dotted);
+    assert_eq!(line(".c { text-decoration: underline dashed }").line_style, gpui::DecorationLineStyle::Dashed);
+    assert_eq!(line(".c { text-decoration: underline double }").line_style, gpui::DecorationLineStyle::Double);
+    assert!(line(".c { text-decoration: overline }").overline);
+}
+
+#[test]
+fn direction_rtl_aligns_start_to_the_right_and_justify_is_kept() {
+    let align = |css: &str| inner(css, "c").base.text.unwrap().text_align;
+    assert_eq!(align(".c { direction: rtl }"), Some(gpui::TextAlign::Right));
+    assert_eq!(align(".c { direction: rtl; text-align: end }"), Some(gpui::TextAlign::Left));
+    assert_eq!(align(".c { direction: rtl; text-align: start }"), Some(gpui::TextAlign::Right));
+    assert_eq!(align(".c { text-align: justify }"), Some(gpui::TextAlign::Justify));
 }
 
 #[test]
@@ -119,6 +138,15 @@ fn caps_and_numeric_variants_and_feature_settings_become_font_features() {
     let css = ".c { font: small-caps 13px serif }";
     let c = inner(css, "c");
     let f = c.base.text.as_ref().and_then(|t| t.font_features.clone()).unwrap();
+    assert_eq!(f.tag_value_list(), [("smcp".to_owned(), 1)]);
+
+    let css = ".c { font-variant: small-caps }";
+    let c = inner(css, "c");
+    let f = c.base.text.as_ref().and_then(|t| t.font_features.clone()).unwrap();
+    assert_eq!(f.tag_value_list(), [("smcp".to_owned(), 1)]);
+
+    let s = styles("", "", "", Some("font-variant:small-caps"), WIDE);
+    let f = s[&3].base.text.as_ref().and_then(|t| t.font_features.clone()).unwrap();
     assert_eq!(f.tag_value_list(), [("smcp".to_owned(), 1)]);
 }
 

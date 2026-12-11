@@ -65,24 +65,55 @@ fn range_spec(props: &Props) -> RangeSpec {
     RangeSpec { min, max, step }
 }
 
-/// A range value clamped to [min, max] and snapped to the step grid anchored at min, as a
-/// browser's value sanitization does (the maximum itself is always allowed, step or not).
+/// A range value clamped to [min, max] and snapped to the step grid anchored at min. An
+/// off-lattice maximum is not an allowed value: past the end the largest in-range grid point
+/// is used (`min=0 max=10 step=3` gives 9).
 fn sanitize_range(spec: RangeSpec, value: f64) -> f64 {
     let value = if value.is_finite() { value } else { (spec.min + spec.max) / 2.0 };
     let clamped = value.clamp(spec.min, spec.max);
-    // The limits themselves are always allowed values (a slider at the far end reads max,
-    // step or not); anything between snaps to the nearest grid point within them.
-    if clamped == spec.min || clamped == spec.max {
-        return clamped;
-    }
     match spec.step {
-        Some(step) if step > 0.0 => (spec.min + ((clamped - spec.min) / step).round() * step).clamp(spec.min, spec.max),
+        Some(step) if step > 0.0 => {
+            let mut snapped = spec.min + ((clamped - spec.min) / step).round() * step;
+            if snapped > spec.max {
+                snapped = spec.min + ((spec.max - spec.min) / step).floor() * step;
+            }
+            snapped.max(spec.min)
+        }
         _ => clamped,
     }
 }
 
 /// The sanitized value a range field shows for a raw `value` prop: an unparsable value is the
 /// midpoint (snapped), as in a browser.
+/// A keyboard step on a range: the next lattice point in the step direction, then any
+/// further steps, with the ends clamped to lattice points. Unlike value sanitization this
+/// never stops on an off-lattice maximum (`min=0 max=10 step=3` steps end at 9).
+fn stepped_range_value(spec: RangeSpec, value: f64, steps: f64) -> f64 {
+    let Some(step) = spec.step.filter(|step| *step > 0.0) else {
+        return (value + steps).clamp(spec.min, spec.max);
+    };
+    if steps == 0.0 {
+        return value.clamp(spec.min, spec.max);
+    }
+    let quotient = (value - spec.min) / step;
+    let near = quotient.round();
+    let integral = if (quotient - near).abs() < 1e-9 {
+        near
+    } else if steps > 0.0 {
+        quotient.floor()
+    } else {
+        quotient.ceil()
+    };
+    let mut target = spec.min + (integral + steps) * step;
+    if target > spec.max {
+        target = spec.min + ((spec.max - spec.min) / step).floor() * step;
+    }
+    if target < spec.min {
+        target = spec.min;
+    }
+    target.clamp(spec.min, spec.max)
+}
+
 fn sanitize_range_value(props: &Props, raw: Option<&str>) -> f64 {
     let spec = range_spec(props);
     let parsed = raw.and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
@@ -145,6 +176,8 @@ pub struct RangeInput {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// `accent-color`, set by the root as it builds the field's box.
     pub accent: Rc<Cell<Option<Hsla>>>,
+    /// Whether `appearance` leaves the native track visible (the thumb still is).
+    pub native_appearance: Rc<Cell<bool>>,
     /// `pointer-events: none`, set likewise.
     pub inert: Rc<Cell<bool>>,
 }
@@ -162,6 +195,7 @@ impl RangeInput {
             dragging: false,
             bounds: Rc::default(),
             accent: Rc::default(),
+            native_appearance: Rc::new(Cell::new(true)),
             inert: Rc::default(),
         }
     }
@@ -182,7 +216,8 @@ impl RangeInput {
     }
 
     fn readonly(&self) -> bool {
-        self.props.attrs.get("readonly").is_some_and(|v| !v.trim().eq_ignore_ascii_case("false"))
+        // Boolean HTML attribute: presence alone makes the control readonly.
+        self.props.attrs.contains_key("readonly")
     }
 
     /// Whether a press or key may change the value: not disabled (unfocusable), not readonly
@@ -214,8 +249,7 @@ impl RangeInput {
 
     fn step(&mut self, steps: f64, cx: &mut Context<Self>) {
         // With `step="any"` the arrows still move by 1, as in a browser.
-        let by = self.spec().step.unwrap_or(1.0);
-        self.set_value(self.value + steps * by, cx);
+        self.set_value(stepped_range_value(self.spec(), self.value, steps), cx);
     }
 
     fn step_back(&mut self, _: &RangeStepBack, _: &mut Window, cx: &mut Context<Self>) {
@@ -340,7 +374,7 @@ impl Render for RangeInput {
         let drawn = div()
             .relative()
             .size_full()
-            .child(track)
+            .children(self.native_appearance.get().then_some(track))
             .child(knob)
             .child(gpui::canvas(move |b, _, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().size_full());
         if disabled || self.inert.get() {
@@ -386,11 +420,12 @@ mod tests {
         assert_eq!(sanitize_range_value(&plain, Some("abc")), 50.0);
         assert_eq!(sanitize_range_value(&plain, Some("250")), 100.0, "clamped to max");
         assert_eq!(sanitize_range_value(&plain, Some("-5")), 0.0, "clamped to min");
-        // Snapping to a step grid anchored at min; the maximum itself is always allowed.
+        // Snapping to a step grid anchored at min; an off-lattice maximum is not allowed.
         assert_eq!(sanitize_range(spec(0.0, 100.0, Some(3.0)), 10.0), 9.0);
-        assert_eq!(sanitize_range(spec(0.0, 10.0, Some(6.0)), 10.0), 10.0, "max beats the grid");
-        assert_eq!(sanitize_range(spec(0.0, 10.0, Some(3.0)), 10.0), 10.0, "max itself is allowed");
-        assert_eq!(sanitize_range(spec(0.0, 10.0, Some(3.0)), 250.0), 10.0, "past max clamps to max, unsnapped");
+        assert_eq!(sanitize_range(spec(0.0, 10.0, Some(6.0)), 10.0), 6.0, "an off-lattice max snaps down the grid");
+        assert_eq!(sanitize_range(spec(0.0, 10.0, Some(3.0)), 10.0), 9.0, "max itself must still fit the grid");
+        assert_eq!(sanitize_range(spec(0.0, 10.0, Some(3.0)), 250.0), 9.0, "past max clamps to the last grid point");
+        assert_eq!(sanitize_range(spec(0.0, 5.0, Some(3.0)), 4.6), 3.0, "a nearest point past max is not allowed");
         assert_eq!(sanitize_range(spec(10.0, 90.0, Some(5.0)), 32.0), 30.0);
         assert_eq!(sanitize_range(spec(0.0, 1.0, None), 0.37), 0.37, "step=any does not snap");
         // Attrs drive the spec: step=any, a bad step is 1, max below min collapses to min.
@@ -409,6 +444,20 @@ mod tests {
         assert_eq!(format_range_value(0.30000000000000004), "0.3");
         assert_eq!(format_range_value(2.5), "2.5");
         assert_eq!(format_range_value(sanitize_range(spec(0.0, 1.0, Some(0.1)), 0.37)), "0.4");
+    }
+
+    #[test]
+    fn range_keys_step_to_directional_lattice_points() {
+        let spec = RangeSpec { min: 0.0, max: 10.0, step: Some(3.0) };
+        assert_eq!(stepped_range_value(spec, 1.0, 1.0), 3.0);
+        assert_eq!(stepped_range_value(spec, 2.0, -1.0), 0.0);
+        assert_eq!(stepped_range_value(spec, 4.0, 1.0), 6.0);
+        assert_eq!(stepped_range_value(spec, 4.0, -1.0), 3.0);
+        assert_eq!(stepped_range_value(spec, 6.0, 1.0), 9.0);
+        assert_eq!(stepped_range_value(spec, 9.0, 1.0), 9.0, "the off-lattice max is not a step");
+        assert_eq!(stepped_range_value(spec, 9.0, -1.0), 6.0);
+        let any = RangeSpec { step: None, ..spec };
+        assert_eq!(stepped_range_value(any, 4.25, 1.0), 5.25);
     }
 
     #[test]

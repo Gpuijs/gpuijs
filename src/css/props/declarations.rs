@@ -1,15 +1,15 @@
 use gpui::{
-    AbsoluteLength, BlendMode as GpuiBlendMode, ClipPath as GpuiClipPath, DefiniteLength, Fill,
-    Filter as GpuiFilter, FlexDirection, FlexWrap, FontStyle, FontWeight, GridAutoFlow,
-    MaskGradient, ObjectFit, Position, StrikethroughStyle, TextAlign, UnderlineStyle, Visibility,
-    WhiteSpace, WordBreak, point, px,
+    AbsoluteLength, BlendMode as GpuiBlendMode, ClipPath as GpuiClipPath, DecorationLineStyle,
+    DefiniteLength, Fill, Filter as GpuiFilter, FlexDirection, FlexWrap, FontStyle, FontWeight,
+    GridAutoFlow, MaskGradient, ObjectFit, Position, StrikethroughStyle, TextAlign, UnderlineStyle,
+    Visibility, WhiteSpace, WordBreak, point, px,
 };
 use lightningcss::properties::Property;
 use lightningcss::properties::animation::{
     AnimationDirection, AnimationIterationCount, AnimationName, AnimationPlayState,
 };
 use lightningcss::properties::background::{
-    BackgroundClip, BackgroundRepeatKeyword, BackgroundSize,
+    BackgroundClip, BackgroundOrigin, BackgroundRepeatKeyword, BackgroundSize,
 };
 use lightningcss::properties::border::LineStyle;
 use lightningcss::properties::contain::{ContainerNameList, ContainerType};
@@ -204,8 +204,14 @@ impl Builder<'_> {
             P::RowGap(g) => self.s.gap.height = self.gap(g),
             P::ColumnGap(g) => self.s.gap.width = self.gap(g),
 
-            P::GridTemplateColumns(t) => self.s.grid_template_columns = self.grid_template(t),
-            P::GridTemplateRows(t) => self.s.grid_template_rows = self.grid_template(t),
+            P::GridTemplateColumns(t) => {
+                self.grid_column_lines = self.grid_line_names(t);
+                self.s.grid_template_columns = self.grid_template(t);
+            }
+            P::GridTemplateRows(t) => {
+                self.grid_row_lines = self.grid_line_names(t);
+                self.s.grid_template_rows = self.grid_template(t);
+            }
             P::GridAutoColumns(l) => self.s.grid_auto_columns = Some(l.0.iter().map(|t| self.track(t)).collect()),
             P::GridAutoRows(l) => self.s.grid_auto_rows = Some(l.0.iter().map(|t| self.track(t)).collect()),
             P::JustifySelf(j) => self.s.justify_self = justify_self(j),
@@ -278,7 +284,7 @@ impl Builder<'_> {
                     LengthPercentageOrAuto::Auto => None,
                     LengthPercentageOrAuto::LengthPercentage(l) => self.lp(l),
                 };
-                self.bg_sizes = sizes
+                let bg_sizes: Vec<_> = sizes
                     .iter()
                     .map(|s| match s {
                         BackgroundSize::Explicit { width, height } => [auto_or(width), auto_or(height)],
@@ -289,20 +295,19 @@ impl Builder<'_> {
                 let full = |l: &LengthPercentageOrAuto| {
                     matches!(l, LengthPercentageOrAuto::LengthPercentage(l) if self.lp(l) == Some(Lp::Fraction(1.0)))
                 };
-                self.bg_place.fit = match sizes.first() {
+                let explicit = match sizes.first() {
+                    Some(BackgroundSize::Explicit { width, height }) => [auto_or(width), auto_or(height)],
+                    _ => [None, None],
+                };
+                let fit = match sizes.first() {
                     Some(BackgroundSize::Cover) => ObjectFit::Cover,
                     Some(BackgroundSize::Contain) => ObjectFit::Contain,
                     Some(BackgroundSize::Explicit { width, height }) if full(width) && full(height) => ObjectFit::Fill,
-                    Some(BackgroundSize::Explicit {
-                        width: LengthPercentageOrAuto::Auto,
-                        height: LengthPercentageOrAuto::Auto,
-                    })
-                    | None => ObjectFit::None,
-                    Some(BackgroundSize::Explicit { .. }) => {
-                        warn_once("background-size other than cover, contain, auto and 100% 100% (using contain)");
-                        ObjectFit::Contain
-                    }
-                }
+                    _ => ObjectFit::None,
+                };
+                self.bg_sizes = bg_sizes;
+                self.bg_place.size = explicit;
+                self.bg_place.fit = fit;
             }
             P::BackgroundPositionX(xs) => {
                 self.bg_at[0] = xs
@@ -400,9 +405,14 @@ impl Builder<'_> {
                 self.text().line_height = Some(lh);
             }
             P::TextAlign(a) => {
+                let rtl = self.ctx.rtl;
                 self.text().text_align = Some(match a {
                     CssTextAlign::Center => TextAlign::Center,
-                    CssTextAlign::Right | CssTextAlign::End => TextAlign::Right,
+                    CssTextAlign::Right => TextAlign::Right,
+                    CssTextAlign::End if rtl => TextAlign::Left,
+                    CssTextAlign::End => TextAlign::Right,
+                    CssTextAlign::Justify | CssTextAlign::JustifyAll => TextAlign::Justify,
+                    CssTextAlign::Start | CssTextAlign::MatchParent if rtl => TextAlign::Right,
                     _ => TextAlign::Left,
                 })
             }
@@ -410,7 +420,17 @@ impl Builder<'_> {
                 let color = None;
                 let thickness = px(1.0);
                 let t = self.text();
-                t.underline = line.contains(TextDecorationLine::Underline).then_some(UnderlineStyle { thickness, color, wavy: false, offset: None });
+                let underline = line.contains(TextDecorationLine::Underline);
+                let overline = line.contains(TextDecorationLine::Overline);
+                // GPUI has one underline slot; if both are present the underline wins.
+                t.underline = (underline || overline).then_some(UnderlineStyle {
+                    thickness,
+                    color,
+                    wavy: false,
+                    line_style: DecorationLineStyle::Solid,
+                    overline: overline && !underline,
+                    offset: None,
+                });
                 t.strikethrough = line.contains(TextDecorationLine::LineThrough).then_some(StrikethroughStyle { thickness, color });
             }
             P::WhiteSpace(w) => {
@@ -425,10 +445,19 @@ impl Builder<'_> {
                 })
             }
             P::TextDecorationColor(c, _) => self.decoration.0 = self.color(c),
-            // shortcut: dotted, dashed and double lines are drawn solid.
-            P::TextDecorationStyle(s, _) => self.decoration.1 = *s == TextDecorationStyle::Wavy,
+            P::TextDecorationStyle(s, _) => {
+                let (line_style, wavy) = match s {
+                    TextDecorationStyle::Solid => (DecorationLineStyle::Solid, false),
+                    TextDecorationStyle::Double => (DecorationLineStyle::Double, false),
+                    TextDecorationStyle::Dotted => (DecorationLineStyle::Dotted, false),
+                    TextDecorationStyle::Dashed => (DecorationLineStyle::Dashed, false),
+                    TextDecorationStyle::Wavy => (DecorationLineStyle::Solid, true),
+                };
+                self.decoration.1 = line_style;
+                self.decoration.2 = wavy;
+            }
             P::TextDecorationThickness(t) => {
-                self.decoration.2 = match t {
+                self.decoration.3 = match t {
                     TextDecorationThickness::LengthPercentage(l) => match self.lp(l) {
                         Some(Lp::Px(v)) => Some(v),
                         Some(Lp::Fraction(f)) => Some(f * self.ctx.font_px),
@@ -438,6 +467,26 @@ impl Builder<'_> {
                 }
             }
             P::FontVariantCaps(caps) => self.features[0] = Some(caps_features(caps)),
+            // lightningcss does not expand the CSS2 `font-variant` shorthand; the caps token is
+            // the only part gpuijs can use, as `font: small-caps ...` expands above.
+            P::Custom(c) if c.name.as_ref() == "font-variant" => {
+                let value = crate::css::value_text(p);
+                for token in value.split_whitespace() {
+                    let caps = match token {
+                        "small-caps" => Some(lightningcss::properties::font::FontVariantCaps::SmallCaps),
+                        "all-small-caps" => Some(lightningcss::properties::font::FontVariantCaps::AllSmallCaps),
+                        "petite-caps" => Some(lightningcss::properties::font::FontVariantCaps::PetiteCaps),
+                        "all-petite-caps" => Some(lightningcss::properties::font::FontVariantCaps::AllPetiteCaps),
+                        "unicase" => Some(lightningcss::properties::font::FontVariantCaps::Unicase),
+                        "titling-caps" => Some(lightningcss::properties::font::FontVariantCaps::TitlingCaps),
+                        _ => None,
+                    };
+                    if let Some(caps) = caps {
+                        self.features[0] = Some(caps_features(&caps));
+                        break;
+                    }
+                }
+            }
             P::Custom(c) if c.name.as_ref() == "font-variant-numeric" => {
                 self.features[1] = Some(numeric_features(&crate::css::value_text(p)))
             }
@@ -716,7 +765,8 @@ impl Builder<'_> {
                     }
                 }
             }
-            P::Custom(c) if c.name.as_ref() == crate::css::cascade::OKLAB_GRADIENT => self.bg_oklab = true,
+            P::Custom(c) if c.name.as_ref() == crate::css::cascade::OKLAB_GRADIENT => self.bg_space = gpui::ColorSpace::Oklab,
+            P::Custom(c) if c.name.as_ref() == crate::css::cascade::OKLCH_GRADIENT => self.bg_space = gpui::ColorSpace::Oklch,
             // A control without its native look keeps none of the UA sheet's drawing of it (the
             // checkbox tick); author images set after this still apply.
             // shortcut: an author image from a rule cascading before `appearance: none` goes too.
@@ -730,7 +780,7 @@ impl Builder<'_> {
             // shortcut: applies to the underline set on the same element, not one it inherits.
             P::Custom(c) if c.name.as_ref() == "text-underline-offset" => {
                 let text = crate::css::value_text(p);
-                self.decoration.3 = CssLength::parse_string(text.trim()).ok().and_then(|l| self.length(&l));
+                self.decoration.4 = CssLength::parse_string(text.trim()).ok().and_then(|l| self.length(&l));
             }
             // `text-wrap` is `-mode` (Tailwind's `text-nowrap`) and `-style` together.
             // shortcut: `pretty` wraps as `wrap` does.
@@ -895,6 +945,7 @@ impl Builder<'_> {
             P::BoxSizing(b, _) => {
                 self.s.content_box = Some(*b == lightningcss::properties::size::BoxSizing::ContentBox)
             }
+            P::Resize(r) => self.resize = Some(*r),
             // Old flexbox spellings Emotion writes beside the standard properties, which are applied.
             | P::BoxFlex(..)
             | P::BoxFlexGroup(..)
@@ -920,7 +971,6 @@ impl Builder<'_> {
             | P::TextRendering(..)
             | P::ListStyleImage(..)
             | P::UserSelect(..)
-            | P::Resize(..)
             // shortcut: where scrolling into view stops; elements scroll flush to the edge.
             | P::ScrollMarginTop(..)
             | P::ScrollMarginBottom(..)
@@ -940,7 +990,8 @@ impl Builder<'_> {
             | P::ScrollPaddingInlineEnd(..)
             // Longhands every `background:` shorthand expands into that aren't drawn.
             | P::BackgroundAttachment(..)
-            | P::BackgroundOrigin(..)
+            // Cascade order already applied the reset; the surviving `all` marker itself draws nothing.
+            | P::All(..)
             | P::FontSize(..)
             | P::Color(..)
             | P::Custom(..)
@@ -979,7 +1030,25 @@ impl Builder<'_> {
                 let on = |k: &BackgroundRepeatKeyword| *k != BackgroundRepeatKeyword::NoRepeat;
                 self.bg_repeats = repeats.iter().map(|r| [on(&r.x), on(&r.y)]).collect();
             }
-            P::BackgroundClip(clips, _) => self.clip_text = clips.contains(&BackgroundClip::Text),
+            P::BackgroundOrigin(origins) => {
+                if let Some(origin) = origins.first() {
+                    self.bg_origin = match origin {
+                        BackgroundOrigin::BorderBox => crate::css::props::BgBox::BorderBox,
+                        BackgroundOrigin::PaddingBox => crate::css::props::BgBox::PaddingBox,
+                        BackgroundOrigin::ContentBox => crate::css::props::BgBox::ContentBox,
+                    };
+                }
+            }
+            P::BackgroundClip(clips, _) => {
+                self.clip_text = clips.contains(&BackgroundClip::Text);
+                if let Some(clip) = clips.iter().find(|c| **c != BackgroundClip::Text) {
+                    self.bg_clip = match clip {
+                        BackgroundClip::PaddingBox | BackgroundClip::Border => crate::css::props::BgBox::PaddingBox,
+                        BackgroundClip::ContentBox => crate::css::props::BgBox::ContentBox,
+                        _ => crate::css::props::BgBox::BorderBox,
+                    };
+                }
+            }
             other => warn_once(other.property_id().name()),
         }
     }

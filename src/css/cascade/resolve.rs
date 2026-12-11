@@ -131,6 +131,8 @@ impl Walk<'_> {
         };
         let mut b = Builder::new(ctx, self.fonts);
         b.parent_areas = parent.grid_areas.clone();
+        b.parent_column_lines = parent.grid_column_lines.clone();
+        b.parent_row_lines = parent.grid_row_lines.clone();
         // The winning `color-scheme` (the last in cascade order) before anything else,
         // wherever it was declared: this element's `light-dark()`s and system colors
         // resolve against its used scheme. Losing declarations must not be applied
@@ -158,7 +160,8 @@ impl Walk<'_> {
         // Before the tuple below reads `gradient_mid`: finalizing the layers can refresh it
         // (a `background-color` written after `background-image` still composites under it).
         let bg_layers = b.bg_layers().into();
-        let (bg, gradient_mid, fit, float, clip_polygon, fixed, sticky, app_region) = (
+        let (bg_origin, bg_clip) = (b.bg_origin, b.bg_clip);
+        let (bg, gradient_mid, fit, float, clip_polygon, fixed, sticky, app_region, resize) = (
             b.bg,
             b.gradient_mid,
             b.fit_width,
@@ -167,6 +170,7 @@ impl Walk<'_> {
             b.fixed,
             b.sticky,
             b.app_region,
+            b.resize,
         );
         let container = b.contain_inline.then(|| b.container_names.clone());
         let (z_index, fill, stroke) = (b.z_index, b.fill.take(), b.stroke.take());
@@ -174,6 +178,7 @@ impl Walk<'_> {
         let counters = b.counters.take().map(Rc::new);
         let presentation = std::mem::take(&mut b.presentation);
         let grid_areas = b.grid_areas.take();
+        let (grid_column_lines, grid_row_lines) = (b.grid_column_lines.take(), b.grid_row_lines.take());
         let (image, order, list, table, text_shadow) = (b.image, b.order, b.list.clone(), b.table, b.text_shadow);
         let border_sides = b.border_sides();
         let mask_image = b
@@ -265,6 +270,7 @@ impl Walk<'_> {
             fixed,
             sticky,
             field_grows,
+            resize,
             native_appearance,
             app_region,
             z_index,
@@ -295,6 +301,8 @@ impl Walk<'_> {
                 backdrop,
                 layout: parent.layout,
                 grid_areas,
+                grid_column_lines,
+                grid_row_lines,
             },
             fit_block,
             float,
@@ -312,6 +320,8 @@ impl Walk<'_> {
             mask_image,
             bg_image,
             bg_layers,
+            bg_origin,
+            bg_clip,
             order,
             dark: ctx.dark,
         }

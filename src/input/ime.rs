@@ -5,7 +5,7 @@ use crate::geometry::{layout_position, viewport_bounds};
 
 use crate::editing::clamp_range_to_text;
 
-use super::{MASK_CHAR, TextInput, utf8_offset_for_utf16};
+use super::{MASK_CHAR, TextInput, is_readonly, utf8_offset_for_utf16};
 
 impl EntityInputHandler for TextInput {
     fn text_for_range(
@@ -69,7 +69,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.props.disabled {
+        if self.props.disabled || is_readonly(&self.props) {
             return;
         }
         let range = clamp_range_to_text(

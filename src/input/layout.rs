@@ -11,7 +11,27 @@ use gpui::{
 
 use crate::editing::clamp_range_to_text;
 
-use super::{CONTEXT, TextInput, display_offset_for_content, masked_text};
+use super::{CONTEXT, TextInput, display_offset_for_content, is_button_input, is_color, is_file, is_number, masked_text};
+
+/// The label a button input draws. Empty submit/reset values fall back to Chrome's default
+/// labels; `button` has none.
+fn button_label(input: &TextInput) -> Option<SharedString> {
+    if !is_button_input(&input.props) {
+        return None;
+    }
+    let kind = input.props.attrs.get("type")?.trim().to_ascii_lowercase();
+    Some(if !input.content.is_empty() {
+        input.content.clone()
+    } else if input.props.value.is_none() {
+        SharedString::from(match kind.as_str() {
+            "submit" => "Submit",
+            "reset" => "Reset",
+            _ => "",
+        })
+    } else {
+        SharedString::from("")
+    })
+}
 
 /// The shaped text: one wrapped line per `\n`-separated line, with its byte offset and top.
 #[derive(Clone)]
@@ -103,14 +123,30 @@ impl Element for TextElement {
         let width = match input.multiline {
             // Chrome counts a scrollbar's width in.
             true => font_size * 0.6 * attr("cols", 20.0) + px(15.0),
-            false => font_size * 0.55 * attr("size", 20.0),
+            // Chrome's size=20 text field is 8px wider per character plus its fixed inner
+            // control padding. (File inputs ignore `size`; their fixed intrinsic width is in the UA sheet.)
+            false => font_size * 0.6 * attr("size", 20.0) + px(10.5) - if is_number(&input.props) && input.native_appearance.get() { px(15.0) } else { px(0.0) },
         };
         let rows = attr("rows", 2.0);
         let (multiline, grows) = (input.multiline, input.grows.get());
         let content = input.content.clone();
-        let run = text.to_run(content.len());
+        let measured_content = button_label(input).unwrap_or_else(|| content.clone());
+        let run = text.to_run(measured_content.len());
+        let button = is_button_input(&input.props);
         let layout = window.request_measured_layout(style, move |known, _, window, _| {
-            let width = known.width.unwrap_or(width);
+            let width = known.width.unwrap_or_else(|| {
+                if button {
+                    window
+                        .text_system()
+                        .shape_text(measured_content.clone(), font_size, std::slice::from_ref(&run), None, None)
+                        .ok()
+                        .and_then(|lines| lines.first().map(|line| line.width()))
+                        .unwrap_or(width)
+                        + px(6.0)
+                } else {
+                    width
+                }
+            });
             let height = known.height.unwrap_or_else(|| match (multiline, grows) {
                 (false, _) => line_height,
                 (true, false) => line_height * rows,
@@ -150,7 +186,14 @@ impl Element for TextElement {
         // (the value keeps the real text; only this display is masked, and offsets into it are
         // mapped by `display_offset_for_content`), else the value itself.
         let masked = input.is_masked();
-        let (display_text, text_color, shown) = if content.is_empty() {
+        let (display_text, text_color, shown) = if is_color(&input.props) {
+            (SharedString::from(""), style.color, style.clone())
+        } else if let Some(label) = button_label(input) {
+            (label, style.color, style.clone())
+        } else if content.is_empty() && is_file(&input.props) {
+            // A file input has no editable placeholder: its empty label is control text.
+            (SharedString::from("No file chosen"), style.color, style.clone())
+        } else if content.is_empty() {
             let placeholder = input.props.placeholder.clone().unwrap_or_default();
             let mut shown = style.clone();
             let mut color = style.color.opacity(0.5);
@@ -226,6 +269,8 @@ impl Element for TextElement {
                         color: Some(color),
                         thickness: px(1.0),
                         wavy: false,
+                        line_style: gpui::DecorationLineStyle::Solid,
+                        overline: false,
                     }),
                     color,
                     ..run.clone()
@@ -254,7 +299,9 @@ impl Element for TextElement {
         let layout = Layout { lines, line_height };
 
         let at = |ix: usize| bounds.origin + layout.position(ix);
-        let (selection, cursor) = if selected_range.is_empty() {
+        let (selection, cursor) = if is_file(&input.props) || is_button_input(&input.props) || is_color(&input.props) {
+            (Vec::new(), None)
+        } else if selected_range.is_empty() {
             let caret = Bounds::new(at(in_display(&(cursor..cursor)).start), size(px(1.), line_height));
             let caret_color = input.caret_color.get().unwrap_or(style.color);
             (Vec::new(), Some(fill(caret, caret_color)))
@@ -296,6 +343,21 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let resizing = self.input.read(cx).resizing.is_some();
+        if resizing {
+            let input = self.input.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    input.update(cx, |input, cx| input.on_mouse_move(event, window, cx));
+                }
+            });
+            let input = self.input.clone();
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    input.update(cx, |input, cx| input.on_mouse_up(event, window, cx));
+                }
+            });
+        }
         let focus_handle = self.input.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,
@@ -308,7 +370,8 @@ impl Element for TextElement {
         let layout = prepaint.layout.take().unwrap();
         for (_, top, line) in &layout.lines {
             let origin = bounds.origin + point(px(0.0), *top);
-            line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx)
+            let align = if is_button_input(&self.input.read(cx).props) { TextAlign::Center } else { TextAlign::Left };
+            line.paint(origin, layout.line_height, align, None, window, cx)
                 .ok();
         }
 
@@ -326,12 +389,167 @@ impl Element for TextElement {
     }
 }
 
+/// The browser number field's pair of step buttons. They are part of the control rather
+/// than author-visible DOM: a press steps the value through the same input/change path the
+/// arrow keys use, and the raw click still targets the input itself for JS.
+fn number_spinner(id: u64, cx: &mut Context<TextInput>) -> impl IntoElement {
+    let up = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+        if !this.props.disabled {
+            window.focus(&this.focus_handle);
+            this.step_number(1.0, cx);
+        }
+        cx.stop_propagation();
+    });
+    let down = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+        if !this.props.disabled {
+            window.focus(&this.focus_handle);
+            this.step_number(-1.0, cx);
+        }
+        cx.stop_propagation();
+    });
+    let button = |id, glyph: &'static str| {
+        div()
+            .id(id)
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::Arrow)
+            .text_size(px(7.0))
+            .text_color(gpui::rgba(0x00000099))
+            .child(glyph)
+    };
+    div()
+        .absolute()
+        .top(px(1.0))
+        .bottom(px(1.0))
+        .right(px(1.0))
+        .w(px(14.0))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .border_l_1()
+        .border_color(gpui::rgba(0x00000026))
+        .bg(gpui::rgba(0xf5f5f5cc))
+        .child(button(("number-spin-up", id), "▲").on_mouse_down(MouseButton::Left, up))
+        .child(div().h(px(1.0)).bg(gpui::rgba(0x00000026)))
+        .child(button(("number-spin-down", id), "▼").on_mouse_down(MouseButton::Left, down))
+}
+
+/// The file input's control chrome. It is visual only: activation still goes through the
+/// input's ordinary click path, so scripts see the same single click target as in a browser.
+fn file_chrome() -> impl IntoElement {
+    div()
+        .flex_none()
+        .mr(px(6.0))
+        .px(px(7.0))
+        .py(px(1.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(gpui::rgba(0x0000003a))
+        .bg(gpui::rgb(0xf0f0f0))
+        .text_size(px(11.0))
+        .text_color(gpui::rgb(0x111111))
+        .child("Choose File")
+}
+
+/// The textarea resize grip. Its diagonal lines are host chrome; pressing it drives the
+/// resize gesture rather than placing a text caret.
+fn resize_grip(input: &TextInput, cx: &mut Context<TextInput>) -> Option<impl IntoElement> {
+    let mode = input.resize_mode()?;
+    let cursor = match mode {
+        lightningcss::properties::ui::Resize::Horizontal | lightningcss::properties::ui::Resize::Inline => CursorStyle::ResizeLeftRight,
+        lightningcss::properties::ui::Resize::Vertical | lightningcss::properties::ui::Resize::Block => CursorStyle::ResizeUpDown,
+        _ => CursorStyle::ResizeUpRightDownLeft,
+    };
+    let lines = gpui::canvas(
+        |_, _, _, _| {},
+        |bounds, _, window, _| {
+            for offset in [3.0, 6.0, 9.0] {
+                let mut path = gpui::PathBuilder::stroke(px(1.0));
+                path.move_to(point(bounds.right() - px(1.5), bounds.bottom() - px(offset)));
+                path.line_to(point(bounds.right() - px(offset), bounds.bottom() - px(1.5)));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, gpui::rgba(0x00000059));
+                }
+            }
+        },
+    );
+    Some(
+        div()
+            .id(("textarea-resize", input.id))
+            .absolute()
+            .bottom(px(1.0))
+            .right(px(1.0))
+            .size(px(12.0))
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event, window, cx| this.start_resize(event, window, cx)))
+            .on_mouse_move(cx.listener(|this, event, window, cx| this.on_mouse_move(event, window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event, window, cx| this.on_mouse_up(event, window, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event, window, cx| this.on_mouse_up(event, window, cx)))
+            .child(lines.absolute().size_full()),
+    )
+}
+
+fn hex_color(text: &str) -> gpui::Rgba {
+    let value = text
+        .strip_prefix('#')
+        .filter(|hex| hex.len() == 6)
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .unwrap_or(0);
+    gpui::rgb(value)
+}
+
+/// The filled swatch of a color input, inset inside the control as Chrome's is.
+fn color_swatch(input: &TextInput) -> impl IntoElement {
+    let color = hex_color(&input.content);
+    gpui::canvas(
+        |_, _, _, _| {},
+        move |bounds, _, window, _| {
+            let inset = Bounds {
+                origin: bounds.origin + point(px(3.0), px(3.0)),
+                size: size(
+                    (bounds.size.width - px(6.0)).max(px(0.0)),
+                    (bounds.size.height - px(6.0)).max(px(0.0)),
+                ),
+            };
+            window.paint_quad(
+                fill(inset, color)
+                    .border_widths(px(1.0))
+                    .border_color(gpui::rgba(0x00000033)),
+            );
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// Adds the text element and any control-internal chrome. The number trailing padding keeps
+/// the value from painting underneath the spinner buttons.
+fn finish_text_input<E: ParentElement>(el: E, input: &TextInput, spinner_visible: bool, cx: &mut Context<TextInput>) -> E {
+    let el = if is_file(&input.props) { el.child(file_chrome()) } else { el };
+    let el = if is_color(&input.props) { el.child(color_swatch(input)) } else { el };
+    let el = el.child(TextElement { input: cx.entity() });
+    if let Some(grip) = resize_grip(input, cx) {
+        return el.child(grip);
+    }
+    if spinner_visible {
+        return el.child(number_spinner(input.id, cx));
+    }
+    el
+}
+
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let el = div().size_full().flex().key_context(CONTEXT);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let el = div().size_full().flex().relative().key_context(CONTEXT);
         let el = if self.multiline { el.items_start() } else { el.items_center() };
+        let number = !self.multiline && is_number(&self.props) && self.native_appearance.get();
+        let el = if number { el.pr(px(15.0)) } else { el };
+        let spinner_visible = number && self.focus_handle.is_focused(window);
         if self.props.disabled {
-            return el.child(TextElement { input: cx.entity() });
+            return finish_text_input(el, self, spinner_visible, cx);
         }
         let el = el
             .track_focus(&self.focus_handle(cx))
@@ -353,13 +571,13 @@ impl Render for TextInput {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up));
         if self.inert.get() {
-            return el.child(TextElement { input: cx.entity() });
+            return finish_text_input(el, self, spinner_visible, cx);
         }
-        el.cursor(CursorStyle::IBeam)
+        let el = el.cursor(if is_file(&self.props) || is_button_input(&self.props) || is_color(&self.props) { CursorStyle::Arrow } else { CursorStyle::IBeam })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .child(TextElement { input: cx.entity() })
+            .on_mouse_move(cx.listener(Self::on_mouse_move));
+        finish_text_input(el, self, spinner_visible, cx)
     }
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use gpui::{
     Hsla, Image, ImageFormat, ImageSource, Length, ObjectFit, Rgba, StyleRefinement, Styled,
-    StyledImage, img, point, px,
+    ImageObjectSize, StyledImage, img, point, px,
 };
 
 use crate::css::cascade::Computed;
@@ -42,6 +42,11 @@ pub(super) fn mask_image(c: &Computed) -> Option<gpui::Img> {
 /// A background image as a layer under the content, over the background color.
 pub(super) fn bg_image(c: &Computed) -> Option<gpui::Img> {
     let (url, at) = c.bg_image.as_ref()?;
+    let object_size = |axis: usize| match at.size[axis] {
+        Some(crate::css::props::Lp::Px(v)) => ImageObjectSize::Px(px(v)),
+        Some(crate::css::props::Lp::Fraction(f)) => ImageObjectSize::Fraction(f),
+        None => ImageObjectSize::Auto,
+    };
     let mut layer = img(css_image(url)?)
         .absolute()
         .top_0()
@@ -49,6 +54,7 @@ pub(super) fn bg_image(c: &Computed) -> Option<gpui::Img> {
         .size_full()
         .object_fit(at.fit)
         .object_position(point(at.at.0, at.at.1))
+        .object_size([object_size(0), object_size(1)])
         .tiled(at.repeat);
     layer.style().corner_radii = c.base.corner_radii.clone();
     Some(layer)
@@ -270,6 +276,9 @@ pub(super) fn decode_base64(text: &str) -> Option<Vec<u8>> {
 /// under the app's public/ dir (beside the packaged app's executable once built).
 // shortcut: remote and `data:` URLs aren't loaded; JS downloads only `<img src>`.
 pub(super) fn css_asset(url: &str) -> Option<PathBuf> {
+    if let Some(file) = file_url_path(url) {
+        return file.exists().then_some(file);
+    }
     if url.contains("://") {
         warn_once("url() that is remote");
         return None;
@@ -314,5 +323,14 @@ mod tests {
     fn file_urls_decode_to_local_paths() {
         assert_eq!(file_url_path("file:///tmp/a%20b.svg"), Some(std::path::PathBuf::from("/tmp/a b.svg")));
         assert_eq!(file_url_path("https://example.test/x.svg"), None);
+    }
+
+    #[test]
+    fn css_file_urls_resolve_as_local_assets() {
+        let file = std::env::temp_dir().join(format!("gpuijs-css-file-{}.png", std::process::id()));
+        std::fs::write(&file, b"png").unwrap();
+        let url = format!("file://{}", file.display());
+        assert_eq!(css_asset(&url), Some(file.clone()));
+        let _ = std::fs::remove_file(file);
     }
 }

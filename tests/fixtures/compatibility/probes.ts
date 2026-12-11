@@ -2204,6 +2204,368 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         filter.value = previous;
       }
     } },
+    ...(socket ? [{ name: "Forms · Native readonly inputs focus and select but reject edits", timeoutMs: 5000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const input = document.createElement("input");
+      input.value = "abc";
+      input.setAttribute("readonly", "false");
+      input.style.cssText = "position:fixed;left:26px;top:118px;width:90px;height:26px;z-index:30";
+      document.body.append(input);
+      const key = async (text: string) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "key", text } }, 700);
+        equal(reply.injected, true);
+      };
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      try {
+        input.focus();
+        equal(document.activeElement === input, true);
+        await frames();
+        await key("z");
+        await frames();
+        equal(input.value, "abc", "readonly text does not change even when the attribute value is false");
+        input.removeAttribute("readonly");
+        input.setSelectionRange(3, 3);
+        await frames();
+        await key("z");
+        await frames();
+        equal(input.value, "abcz");
+      } finally {
+        input.remove();
+      }
+    } }, { name: "Forms · Native number input filters typing and steps with arrows", timeoutMs: 8000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const number = document.createElement("input");
+      number.setAttribute("type", "number");
+      number.id = "compat-number";
+      number.style.cssText = "position:fixed;left:26px;top:150px;width:90px;height:26px;z-index:30";
+      document.body.append(number);
+      let lastNativeInput: unknown;
+      const key = async (text: string) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, diagnostics: true, input: { kind: "key", text } }, 700);
+        equal(reply.injected, true);
+        lastNativeInput = (reply.diagnostics as { after?: { nativeInput?: unknown } } | undefined)?.after?.nativeInput;
+      };
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      try {
+        number.focus();
+        equal(document.activeElement === number, true);
+        await frames();
+        await key("a");
+        await frames();
+        equal(number.value, "");
+        for (const [text, expected, badInput, hostExpected] of [
+          ["1", "1", false, "1"],
+          [".", "1", false, "1."],
+          [".", "1", false, "1."],
+          ["5", "1.5", false, "1.5"],
+          ["e", "", true, "1.5e"],
+          ["x", "", true, "1.5e"],
+          ["-", "", true, "1.5e-"],
+          ["2", "1.5e-2", false, "1.5e-2"],
+        ] as const) {
+          await key(text);
+          await frames();
+          equal((lastNativeInput as { value?: unknown } | undefined)?.value, hostExpected, "native visible text");
+          equal(number.value, expected);
+          equal(number.validity?.badInput, badInput);
+        }
+      } finally {
+        number.remove();
+      }
+
+      const stepping = document.createElement("input");
+      stepping.setAttribute("type", "number");
+      stepping.setAttribute("min", "1");
+      stepping.setAttribute("max", "8");
+      stepping.setAttribute("step", "2");
+      stepping.value = "2";
+      stepping.style.cssText = "position:fixed;left:26px;top:184px;width:90px;height:26px;z-index:30";
+      document.body.append(stepping);
+      try {
+        stepping.focus();
+        equal(document.activeElement === stepping, true);
+        await frames();
+        for (const [arrow, expected] of [["up", "3"], ["up", "5"], ["up", "7"], ["up", "7"], ["down", "5"]]) {
+          await key(arrow);
+          await frames();
+          equal(stepping.value, expected);
+        }
+        let spinClicks = 0;
+        stepping.addEventListener("click", () => spinClicks++);
+        const spinBox = stepping.getBoundingClientRect();
+        const spinnerClick = async (up: boolean) => {
+          const reply = await bench.cmd({
+            cmd: "input", acknowledge: true,
+            input: { kind: "click", x: spinBox.x + spinBox.width - 7, y: spinBox.y + (up ? 7 : spinBox.height - 7) },
+          }, 700);
+          equal(reply.injected, true);
+        };
+        await spinnerClick(true);
+        await frames();
+        equal(stepping.value, "7", "the upper spinner button steps up");
+        await spinnerClick(false);
+        await frames();
+        equal(stepping.value, "5", "the lower spinner button steps down");
+        equal(spinClicks, 2, "spinner clicks still target the input");
+      } finally {
+        stepping.remove();
+      }
+
+      const unspun = document.createElement("input");
+      unspun.setAttribute("type", "number");
+      unspun.value = "5";
+      unspun.style.cssText = "position:fixed;left:280px;top:92px;width:90px;height:26px;z-index:30;appearance:none";
+      document.body.append(unspun);
+      try {
+        unspun.focus();
+        await frames();
+        const box = unspun.getBoundingClientRect();
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x: box.x + box.width - 7, y: box.y + 7 } }, 700);
+        equal(reply.injected, true);
+        await frames();
+        equal(unspun.value, "5", "appearance:none removes the number spinner");
+      } finally {
+        unspun.remove();
+      }
+
+      const slider = document.createElement("input");
+      slider.setAttribute("type", "range");
+      slider.setAttribute("min", "0");
+      slider.setAttribute("max", "10");
+      slider.setAttribute("step", "3");
+      slider.value = "6";
+      slider.style.cssText = "position:fixed;left:26px;top:218px;width:120px;height:24px;z-index:30";
+      document.body.append(slider);
+      try {
+        slider.focus();
+        equal(document.activeElement === slider, true);
+        await frames();
+        for (const [arrow, expected] of [["up", "9"], ["up", "9"], ["down", "6"]]) {
+          await key(arrow);
+          await frames();
+          equal(slider.value, expected);
+        }
+      } finally {
+        slider.remove();
+      }
+
+      const buttonInputs = ["submit", "reset", "button"].map((type, i) => {
+        const input = document.createElement("input");
+        input.setAttribute("type", type);
+        if (type === "button") input.value = "Go";
+        input.style.cssText = `position:fixed;left:520px;top:${120 + i * 28}px;z-index:30`;
+        document.body.append(input);
+        return input;
+      });
+      try {
+        await frames();
+        const widths = buttonInputs.map((input) => Math.round(input.getBoundingClientRect().width));
+        equal(widths[0] > widths[1] && widths[1] > widths[2], true);
+        buttonInputs[2].focus();
+        await key("x");
+        await frames();
+        const reply = await bench.cmd({ cmd: "query", selector: "input[type=button]" }, 700);
+        equal((reply.rect as { value?: unknown } | null)?.value, "Go");
+        equal(buttonInputs[2].value, "Go");
+      } finally {
+        buttonInputs.forEach((input) => input.remove());
+      }
+
+      const color = document.createElement("input");
+      color.setAttribute("type", "color");
+      color.value = "#12ab34";
+      color.style.cssText = "position:fixed;left:520px;top:214px;z-index:30";
+      document.body.append(color);
+      try {
+        await frames();
+        equal(Math.round(color.getBoundingClientRect().width), 50);
+        equal(Math.round(color.getBoundingClientRect().height), 27);
+        color.focus();
+        await key("x");
+        await frames();
+        const reply = await bench.cmd({ cmd: "query", selector: "input[type=color]" }, 700);
+        equal((reply.rect as { value?: unknown } | null)?.value, "#12ab34");
+        equal(color.value, "#12ab34");
+      } finally {
+        color.remove();
+      }
+
+      const date = document.createElement("input");
+      date.setAttribute("type", "date");
+      date.setAttribute("min", "2024-01-10");
+      date.setAttribute("step", "2");
+      document.body.append(date);
+      try {
+        date.value = "2023-02-29";
+        equal(date.value, "");
+        date.value = "2024-01-11";
+        equal(date.validity?.stepMismatch, true);
+        date.stepUp();
+        equal(date.value, "2024-01-12");
+        equal(date.valueAsNumber, Date.UTC(2024, 0, 12));
+        equal(date.valueAsDate?.toISOString(), "2024-01-12T00:00:00.000Z");
+        date.valueAsDate = new Date(Date.UTC(2024, 1, 3));
+        equal(date.value, "2024-02-03");
+      } finally {
+        date.remove();
+      }
+
+      const temporals = Object.fromEntries(["month", "week", "time", "datetime-local"].map((type) => {
+        const input = document.createElement("input");
+        input.setAttribute("type", type);
+        document.body.append(input);
+        return [type, input];
+      })) as Record<string, HTMLInputElement>;
+      try {
+        temporals.month.value = "2024-02";
+        equal(temporals.month.valueAsNumber, 649);
+        temporals.week.value = "2020-W53";
+        equal(temporals.week.value, "2020-W53");
+        temporals.week.value = "2021-W53";
+        equal(temporals.week.value, "");
+        temporals.time.value = "23:59:59.999";
+        equal(temporals.time.valueAsNumber, 86399999);
+        temporals["datetime-local"].value = "2024-01-01 12:30";
+        equal(temporals["datetime-local"].value, "2024-01-01T12:30");
+        temporals["datetime-local"].stepUp();
+        equal(temporals["datetime-local"].value, "2024-01-01T12:31");
+      } finally {
+        Object.values(temporals).forEach((input) => input.remove());
+      }
+
+      const intrinsic = ["text", "number", "file"].map((type, i) => {
+        const input = document.createElement("input");
+        input.setAttribute("type", type);
+        input.style.cssText = `position:fixed;left:280px;top:${120 + i * 28}px;z-index:30`;
+        document.body.append(input);
+        return input;
+      });
+      try {
+        await frames();
+        const widths = intrinsic.map((input) => input.getBoundingClientRect().width);
+        equal(widths.map((w) => Math.round(w)).join(","), "176,176,253");
+      } finally {
+        intrinsic.forEach((input) => input.remove());
+      }
+
+      const area = document.createElement("textarea");
+      area.style.cssText = "position:fixed;left:26px;top:252px;width:100px;height:50px;z-index:30";
+      document.body.append(area);
+      try {
+        await frames();
+        const box = area.getBoundingClientRect();
+        const gripX = box.x + box.width - 7;
+        const gripY = box.y + box.height - 7;
+        for (const input of [
+          { kind: "mousedown", x: gripX, y: gripY },
+          { kind: "move", x: gripX + 30, y: gripY + 20, button: "left" },
+        ]) {
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 700);
+          equal(reply.injected, true);
+        }
+        await frames();
+        equal(area.style.width, "130px");
+        equal(area.style.height, "70px");
+        const resized = area.getBoundingClientRect();
+        equal(Math.round(resized.width), 130);
+        equal(Math.round(resized.height), 70);
+        const up = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "mouseup", x: gripX + 30, y: gripY + 20 } }, 700);
+        equal(up.injected, true);
+      } finally {
+        area.remove();
+        bench.close();
+      }
+    } }] : []),
+    { name: "Forms · Number inputs validate the step lattice", run() {
+      const number = document.createElement("input");
+      number.setAttribute("type", "number");
+      number.setAttribute("min", "1");
+      number.setAttribute("max", "8");
+      number.setAttribute("step", "2");
+      number.value = "4";
+      document.body.append(number);
+      try {
+        equal(number.validity?.stepMismatch, true);
+        equal(number.validationMessage, "Please enter a valid value. The two nearest valid values are 3 and 5.");
+        number.value = "7.5";
+        equal(number.validationMessage, "Please enter a valid value. The nearest valid value is 7.");
+        number.value = "5";
+        equal(number.validity?.valid, true);
+        number.value = "+5";
+        equal(number.value, "", "a scripted invalid number write becomes empty");
+        number.value = "05";
+        equal(number.value, "05", "valid number spelling is preserved");
+      } finally {
+        number.remove();
+      }
+    } },
+    { name: "Forms · File inputs expose FileList and filename value rules", run() {
+      const input = document.createElement("input");
+      input.setAttribute("type", "file");
+      document.body.append(input);
+      try {
+        equal(input.value, "");
+        equal(input.getAttribute("type"), "file");
+        if (input.files == null) throw new Error("file input exposes no FileList");
+        equal(input.files?.length, 0);
+        equal(input.files instanceof FileList, true);
+        equal(input.files?.item(0), null);
+        equal(input.selectionStart, null);
+        let message = "";
+        try { input.value = "secret.txt"; } catch (error) { message = (error as Error).name; }
+        equal(message, "InvalidStateError");
+        equal(input.value, "");
+        input.files = new DataTransfer().files;
+        equal(input.files?.length, 0);
+        try { input.files = [] as unknown as FileList; equal(true, false, "a plain array is not a FileList"); }
+        catch (error) { equal((error as Error).name, "TypeError"); }
+      } finally {
+        input.remove();
+      }
+    } },
+    { name: "Forms · Number and range inputs expose browser stepper methods", run() {
+      const number = document.createElement("input");
+      number.setAttribute("type", "number");
+      number.setAttribute("min", "1");
+      number.setAttribute("max", "8");
+      number.setAttribute("step", "2");
+      const range = document.createElement("input");
+      range.setAttribute("type", "range");
+      range.setAttribute("min", "0");
+      range.setAttribute("max", "10");
+      range.setAttribute("step", "3");
+      document.body.append(number, range);
+      try {
+        number.value = "4";
+        number.stepUp!();
+        equal(number.value, "5");
+        number.stepUp!(3);
+        equal(number.value, "7", "the off-lattice maximum itself is not a step");
+        number.stepDown!(2);
+        equal(number.value, "3");
+        number.value = "9";
+        number.stepUp!();
+        equal(number.value, "9", "an aligned value past max does not step backwards");
+        number.value = "10";
+        number.stepUp!();
+        equal(number.value, "7", "a mismatched value consumes its upward snap first");
+        range.value = "200";
+        equal(range.value, "9", "range sanitization uses the last lattice point inside max");
+        range.stepUp!();
+        equal(range.value, "9");
+        range.stepDown!();
+        equal(range.value, "6");
+      } finally {
+        number.remove();
+        range.remove();
+      }
+    } },
     { name: "Forms · FormData uses associated controls in document order", run() {
       const sample = document.createElement("section");
       sample.innerHTML = `

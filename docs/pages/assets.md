@@ -53,7 +53,7 @@ Files are written to a temporary name and renamed, so a half-written download is
 }
 ```
 
-`background-image: url(...)` takes a local file: a root-relative URL is looked up in `public/`, and anything else is tried as a file path. Remote and `data:` URLs aren't loaded in CSS (a warning is logged). Use `<img>` for remote images. `background-size` (`cover`, `contain`, `100% 100%` or `auto`) and `background-position` place it. Gradients are covered in [CSS support: backgrounds](css.html#backgrounds-and-borders).
+`background-image: url(...)` resolves like `<img src>`: a root-relative URL is looked up in `public/`, a `file:` URL or path is read directly, a `data:` URL decodes inline, and a remote URL downloads into the asset cache. A remote background first paints nothing, then the stylesheet is resent when its download lands. `background-size` and `background-position` place it. Gradients are covered in [CSS support: backgrounds](css.html#backgrounds-and-borders).
 
 ## Inline SVG
 

@@ -257,10 +257,13 @@ pub struct Builder<'f> {
     /// Outline width, whether its style is `none`, and its color (`None` is currentColor).
     outline: (f32, bool, Option<Hsla>),
     outline_offset: f32,
-    /// `text-decoration-color`, wavy `-style`, `-thickness` in px, and `text-underline-offset`.
-    decoration: (Option<Hsla>, bool, Option<f32>, Option<f32>),
+    /// `text-decoration-color`, `-style`, `-thickness` in px, and `text-underline-offset`.
+    decoration: (Option<Hsla>, gpui::DecorationLineStyle, bool, Option<f32>, Option<f32>),
     /// OpenType features from `font-variant-caps`, `font-variant-numeric` and `font-feature-settings`, in that order.
     features: [Option<Vec<(String, u32)>>; 3],
+    /// `resize`, where it won in the cascade. CSS's initial value is `none`; textareas get
+    /// their browser default only when the control uses this.
+    pub resize: Option<lightningcss::properties::ui::Resize>,
     /// `container-type: inline-size | size`: size containment keeps content from widening the box,
     /// and `@container` rules query it.
     pub contain_inline: bool,
@@ -285,6 +288,11 @@ pub struct Builder<'f> {
     pub grid_areas: Option<GridAreas>,
     /// The parent's, which `grid-area: name` places this element in.
     pub parent_areas: Option<GridAreas>,
+    /// This grid's explicit named lines, and the parent's for item placement.
+    pub grid_column_lines: Option<GridLineNames>,
+    pub grid_row_lines: Option<GridLineNames>,
+    pub parent_column_lines: Option<GridLineNames>,
+    pub parent_row_lines: Option<GridLineNames>,
     /// An `<img>`'s `object-fit` and `object-position`.
     pub image: Placement,
     pub list: ListStyle,
@@ -306,11 +314,14 @@ pub struct Builder<'f> {
     /// Each `background-image` layer's gradient (`None` for `url()` and `none`), then the
     /// `background-size`, `-position` and `-repeat` lists they take their values from, cycling.
     bg_layers: Vec<Option<BgLayer>>,
-    /// The next `background-image`'s gradients interpolate in Oklab.
-    bg_oklab: bool,
+    /// The next `background-image`'s gradients' interpolation space.
+    bg_space: gpui::ColorSpace,
     bg_sizes: Vec<[Option<Lp>; 2]>,
     bg_at: [Vec<Lp>; 2],
     pub bg_repeats: Vec<[bool; 2]>,
+    /// First-layer `background-origin` and `background-clip` boxes.
+    pub bg_origin: BgBox,
+    pub bg_clip: BgBox,
     /// Flex and grid items are laid out in `order`, then tree order.
     pub order: i32,
     /// The independent `translate` property's x/y parts as (fraction of the box, px).
@@ -332,6 +343,17 @@ pub struct Builder<'f> {
 }
 
 pub type GridAreas = std::rc::Rc<Vec<(String, [i16; 4])>>;
+/// Explicit `grid-template-*` line names resolved to their 1-based line numbers.
+pub type GridLineNames = std::rc::Rc<Vec<(String, i16)>>;
+
+/// A CSS box a background is positioned from or clipped to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BgBox {
+    BorderBox,
+    #[default]
+    PaddingBox,
+    ContentBox,
+}
 
 /// Where an image sits in its box: how it is fitted, and its position as fractions of the room
 /// left around it (`object-fit`/`-position`, or `background-size`/`-position`).
@@ -341,6 +363,8 @@ pub struct Placement {
     pub at: (f32, f32),
     /// `background-repeat` per axis (ignored for an `<img>`'s object placement).
     pub repeat: [bool; 2],
+    /// Explicit `background-size` per axis (`None` is auto).
+    pub size: [Option<Lp>; 2],
 }
 
 /// `counter-reset` (and `-set`) and `counter-increment`: (name, value) pairs.
@@ -588,8 +612,9 @@ impl<'f> Builder<'f> {
             transition: TransitionParts::default(),
             outline: (3.0, true, None),
             outline_offset: 0.0,
-            decoration: (None, false, None, None),
+            decoration: (None, gpui::DecorationLineStyle::Solid, false, None, None),
             features: [None, None, None],
+            resize: None,
             contain_inline: false,
             container_names: Vec::new(),
             position_static: false,
@@ -603,7 +628,11 @@ impl<'f> Builder<'f> {
             animation: AnimationParts::default(),
             grid_areas: None,
             parent_areas: None,
-            image: Placement { fit: ObjectFit::Fill, at: (0.5, 0.5), repeat: [false, false] },
+            grid_column_lines: None,
+            grid_row_lines: None,
+            parent_column_lines: None,
+            parent_row_lines: None,
+            image: Placement { fit: ObjectFit::Fill, at: (0.5, 0.5), repeat: [false, false], size: [None, None] },
             list: ListStyle::default(),
             table: TableStyle::default(),
             text_shadow: None,
@@ -613,12 +642,15 @@ impl<'f> Builder<'f> {
             mask_luminance: false,
             bg_url: None,
             // `auto` draws the image at its natural size; `background-repeat` defaults to tiling.
-            bg_place: Placement { fit: ObjectFit::None, at: (0.0, 0.0), repeat: [true, true] },
+            bg_place: Placement { fit: ObjectFit::None, at: (0.0, 0.0), repeat: [true, true], size: [None, None] },
             bg_layers: Vec::new(),
-            bg_oklab: false,
+            bg_space: gpui::ColorSpace::Srgb,
             bg_sizes: Vec::new(),
             bg_at: [Vec::new(), Vec::new()],
             bg_repeats: Vec::new(),
+            bg_origin: BgBox::PaddingBox,
+            // CSS defaults to clipping at the border box.
+            bg_clip: BgBox::BorderBox,
             order: 0,
             translate_property: [(0.0, 0.0); 2],
             translate_seen: false,
@@ -692,11 +724,12 @@ impl<'f> Builder<'f> {
             self.s.min_size.width.get_or_insert(px(0.0).into());
         }
         // `text-decoration-*` refine the lines this element draws, whatever order they came in.
-        let (color, wavy, thickness, offset) = self.decoration;
+        let (color, line_style, wavy, thickness, offset) = self.decoration;
         if let Some(t) = &mut self.s.text {
             if let Some(u) = &mut t.underline {
                 u.color = color.or(u.color);
                 u.wavy = wavy;
+                u.line_style = line_style;
                 u.thickness = thickness.map_or(u.thickness, px);
                 u.offset = offset.map(px).or(u.offset);
             }
@@ -770,6 +803,12 @@ impl<'f> Builder<'f> {
                     _ => b.left = w,
                 }
             }
+        }
+        // With no explicit `text-align`, `start` is the right edge in RTL content.
+        if self.ctx.rtl
+            && self.s.text.as_ref().and_then(|t| t.text_align).is_none()
+        {
+            self.text().text_align = Some(gpui::TextAlign::Right);
         }
         (self.s, self.disp)
     }

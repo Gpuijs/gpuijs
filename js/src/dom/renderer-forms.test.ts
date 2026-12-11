@@ -3,6 +3,9 @@ import { waitForRender as tick, captureRender as setup, testListener, testGlobal
 import type { HostElement } from "./host-node.ts";
 import { expect, test } from "bun:test";
 import { useState } from "react";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 test("change events update target.value and the input seq", async () => {
   let seen: unknown;
@@ -294,6 +297,167 @@ test("forms validate their controls before submitting", async () => {
   input.value = "";
   expect(form.reportValidity!()).toBe(false);
   expect(r.activeElement()).toBe(input);
+});
+
+test("file inputs expose fake-path values and File objects", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpuijs-file-input-"));
+  try {
+    const path = join(dir, "chosen.txt");
+    await writeFile(path, "chosen");
+    let input!: HostElement;
+    setup(h("input", { type: "file", ref: (n) => (input = n) }));
+    await tick();
+    expect(input.value).toBe("");
+    expect(input.files).toHaveLength(0);
+    expect(input.files).toBe(input.files);
+    expect(input.files?.item(0)).toBeNull();
+    expect(input.selectionStart).toBeNull();
+    expect(() => (input.value = "chosen.txt")).toThrow("only be programmatically set to the empty string");
+
+    input._setFilePaths?.([path]);
+    expect(input.value).toBe("C:\\fakepath\\chosen.txt");
+    expect(input.files).toHaveLength(1);
+    expect(input.files?.[0].name).toBe("chosen.txt");
+    expect(input.files?.item(0)).toBe(input.files?.[0]);
+    expect(await input.files?.[0].text()).toBe("chosen");
+
+    input.value = "";
+    expect(input.value).toBe("");
+    expect(input.files).toHaveLength(0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("host textarea resize gestures write the inline size", async () => {
+  let area!: HostElement;
+  const { r } = setup(h("textarea", { ref: (n) => (area = n) }));
+  await tick();
+  area.rect = { x: 0, y: 0, width: 100, height: 40 };
+  r.dispatch({ t: "event", id: area.hid, type: "textarea-resize", dx: 25, dy: 10, resizeX: true, resizeY: true });
+  expect(area.style.width).toBe("125px");
+  expect(area.style.height).toBe("50px");
+  area.rect = { x: 0, y: 0, width: 125, height: 50 };
+  r.dispatch({ t: "event", id: area.hid, type: "textarea-resize", dx: -15, dy: 30, resizeX: true, resizeY: false });
+  expect(area.style.width).toBe("110px");
+  expect(area.style.height).toBe("50px");
+});
+
+test("clicking a file input opens the native picker and selects its reply", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpuijs-file-picker-"));
+  try {
+    const path = join(dir, "photo.png");
+    await writeFile(path, "png");
+    const seen: string[] = [];
+    let input!: HostElement;
+    const { r, sent } = setup(h("input", {
+      type: "file", accept: ".png,image/jpeg", multiple: true,
+      ref: (n) => (input = n),
+      onChange: () => seen.push("react-change"),
+    }));
+    await tick();
+    input.addEventListener("input", () => seen.push("input"));
+    input.addEventListener("change", () => seen.push("change"));
+
+    r.dispatch({ t: "event", id: input.hid, type: "click" });
+    const request = sent.find((frame) => frame.t === "dialog") as Extract<(typeof sent)[number], { t: "dialog" }> | undefined;
+    const req = request?.req;
+    expect(typeof req).toBe("number");
+    expect(request).toMatchObject({
+      kind: "open",
+      options: {
+        properties: ["openFile", "multiSelections"],
+        filters: [{ name: "Accepted files", extensions: ["png", "jpg", "jpeg"] }],
+      },
+    });
+    const [, , wired] = elementOp(opsOf(sent), "input");
+    expect(wired.attrs).toMatchObject({ type: "file", accept: ".png,image/jpeg", multiple: "true", readonly: "" });
+
+    r.dispatch({ t: "event", id: 0, type: "dialog", req, canceled: false, filePaths: [path] });
+    expect(input.files).toHaveLength(1);
+    expect(input.value).toBe("C:\\fakepath\\photo.png");
+    expect(input.written).toBe("photo.png");
+    expect(seen).toEqual(["react-change", "input", "change"]);
+    expect(input.files?.[0] instanceof File).toBe(true);
+
+    input._setFilePaths?.([path, path]);
+    expect(input.value).toBe("C:\\fakepath\\photo.png");
+    expect(input.written).toBe("2 files");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("color values normalize as #rrggbb and default to black", async () => {
+  let input!: HostElement;
+  const { sent } = setup(h("input", { type: "color", defaultValue: "red", ref: (n) => (input = n) }));
+  await tick();
+  expect(input.value).toBe("#000000");
+  expect(elementOp(commitOps(sent[0]), "input")[2].value).toBe("#000000");
+  input.value = "#AbC123";
+  expect(input.value).toBe("#abc123");
+  input.value = "blue";
+  expect(input.value).toBe("#000000");
+  input.value = "";
+  expect(input.value).toBe("#000000");
+});
+
+test("number values sanitize script writes and typed intermediate input", async () => {
+  let input!: HostElement;
+  const { r } = setup(h("input", { type: "number", defaultValue: "04", ref: (n) => (input = n) }));
+  await tick();
+  expect(input.value, "valid spelling is preserved").toBe("04");
+  input.value = "4.50";
+  expect(input.value).toBe("4.50");
+  input.value = "4.e2";
+  expect(input.value).toBe("4.e2");
+  for (const invalid of ["+4", " 4", "4 ", "abc", "1e", "1e+", "-", ".", "4.", "NaN", "Infinity", "0x10"]) {
+    input.value = invalid;
+    expect(input.value, invalid).toBe("");
+  }
+
+  r.dispatch({ t: "event", id: input.hid, type: "change", value: "1.", seq: 1 });
+  expect(input.value, "a typed trailing decimal point reads as its integer").toBe("1");
+  expect(input.validity!.badInput).toBe(false);
+  r.dispatch({ t: "event", id: input.hid, type: "change", value: "1e", seq: 2 });
+  expect(input.value, "an incomplete exponent has no numeric value").toBe("");
+  expect(input.validity!.badInput).toBe(true);
+  expect(input.validationMessage).toBe("Please enter a number.");
+});
+
+test("controlled number values sanitize before reading and reaching the host", async () => {
+  let input!: HostElement;
+  const { sent } = setup(h("input", { type: "number", value: "+4", ref: (n) => (input = n) }));
+  await tick();
+  expect(input.value).toBe("");
+  const [, , props] = elementOp(opsOf(sent), "input");
+  expect(props.value, "the host shows the sanitized value").toBe("");
+});
+
+test("number validation checks min, max and the step lattice", async () => {
+  let input!: HostElement;
+  setup(h("input", { type: "number", min: "1", max: "8", step: "2", ref: (n) => (input = n) }));
+  await tick();
+  input.value = "4";
+  expect(input.validity!.stepMismatch).toBe(true);
+  expect(input.validationMessage).toBe("Please enter a valid value. The two nearest valid values are 3 and 5.");
+  expect(input.checkValidity!()).toBe(false);
+  input.value = "7.5";
+  expect(input.validationMessage, "only one lattice point remains below an off-lattice max").toBe("Please enter a valid value. The nearest valid value is 7.");
+  input.value = "5";
+  expect(input.validity!.valid).toBe(true);
+  input.value = "0";
+  expect(input.validity!.rangeUnderflow).toBe(true);
+  input.value = "9";
+  expect(input.validity!.rangeOverflow).toBe(true);
+
+  input.setAttribute("step", "any");
+  input.value = "4.25";
+  expect(input.validity!.stepMismatch).toBe(false);
+  input.setAttribute("step", "bogus");
+  expect(input.validity!.stepMismatch, "an invalid step falls back to 1").toBe(true);
+  input.value = "4";
+  expect(input.validity!.stepMismatch).toBe(false);
 });
 
 test("validation reads controlled values, radio groups, select defaults and outside controls", async () => {
@@ -629,6 +793,176 @@ test("mixed-case SUBMIT and Checkbox types keep their behavior", async () => {
   expect(changes).toEqual([true]);
 });
 
+test("number and range inputs expose stepUp and stepDown", async () => {
+  let number!: HostElement, range!: HostElement, text!: HostElement;
+  setup(
+    h(
+      "div",
+      null,
+      h("input", { type: "number", min: "1", max: "8", step: "2", ref: (n) => (number = n) }),
+      h("input", { type: "range", min: "0", max: "10", step: "3", ref: (n) => (range = n) }),
+      h("input", { type: "text", ref: (n) => (text = n) }),
+    ),
+  );
+  await tick();
+
+  number.stepUp!();
+  expect(number.value, "an empty value first clamps into a positive min").toBe("1");
+  number.stepUp!();
+  expect(number.value, "then follows the min-based step lattice").toBe("3");
+  number.stepUp!(3);
+  expect(number.value, "clamped to the last lattice point before max").toBe("7");
+  number.stepDown!(2);
+  expect(number.value).toBe("3");
+  number.value = "4";
+  number.stepUp!();
+  expect(number.value, "an off-lattice value first snaps upward").toBe("5");
+  number.value = "4";
+  number.stepDown!();
+  expect(number.value, "or downward").toBe("3");
+  number.value = "9";
+  number.stepUp!();
+  expect(number.value, "an aligned value past max does not step backwards").toBe("9");
+  number.value = "10";
+  number.stepUp!();
+  expect(number.value, "a mismatched value consumes its upward snap first").toBe("7");
+
+  range.stepUp!();
+  expect(range.value, "a range steps from its snapped midpoint").toBe("9");
+  range.stepDown!(2);
+  expect(range.value).toBe("3");
+  expect(() => text.stepUp!()).toThrow();
+  try {
+    text.stepUp!();
+  } catch (error) {
+    expect(error instanceof Error ? error.name : undefined).toBe("InvalidStateError");
+  }
+});
+
+test("date inputs sanitize values, expose date accessors and step on the date lattice", async () => {
+  let input!: HostElement;
+  setup(h("input", { type: "date", min: "2024-01-10", max: "2024-01-20", step: "2", ref: (n) => (input = n) }));
+  await tick();
+
+  input.value = "2024-02-29";
+  expect(input.value).toBe("2024-02-29");
+  input.value = "2023-02-29";
+  expect(input.value, "a nonexistent calendar date reads empty").toBe("");
+  input.value = "2024-2-3";
+  expect(input.value, "the strict yyyy-mm-dd form is required").toBe("");
+
+  input.value = "2024-01-15";
+  expect(input.valueAsNumber).toBe(Date.UTC(2024, 0, 15));
+  expect(input.valueAsDate?.toISOString()).toBe("2024-01-15T00:00:00.000Z");
+  input.valueAsNumber = Date.UTC(2024, 0, 20);
+  expect(input.value).toBe("2024-01-20");
+  input.valueAsNumber = Date.UTC(2024, 0, 20) + 86_399_999;
+  expect(input.value, "timestamps floor to their UTC day").toBe("2024-01-20");
+  input.valueAsDate = new Date(Date.UTC(2024, 1, 3));
+  expect(input.value).toBe("2024-02-03");
+
+  input.value = "2024-01-11";
+  expect(input.validity!.stepMismatch, "the lattice starts at min").toBe(true);
+  input.stepUp!();
+  expect(input.value).toBe("2024-01-12");
+  input.stepDown!(2);
+  expect(input.value).toBe("2024-01-10");
+  input.value = "2024-01-05";
+  expect(input.validity!.rangeUnderflow).toBe(true);
+  input.value = "2024-01-25";
+  expect(input.validity!.rangeOverflow).toBe(true);
+
+  input.removeAttribute("min");
+  input.removeAttribute("max");
+  input.removeAttribute("step");
+  input.value = "";
+  input.stepUp!();
+  expect(input.value, "an empty date steps from the epoch").toBe("1970-01-02");
+  input.value = "";
+  input.stepDown!();
+  expect(input.value).toBe("1969-12-31");
+  input.setAttribute("step", "any");
+  expect(() => input.stepUp!()).toThrow(/allowed value step/);
+});
+
+test("month, week, time and datetime-local inputs sanitize and step their values", async () => {
+  let month!: HostElement, week!: HostElement, time!: HostElement, local!: HostElement;
+  setup(
+    h(
+      "div",
+      null,
+      h("input", { type: "month", ref: (n) => (month = n) }),
+      h("input", { type: "week", ref: (n) => (week = n) }),
+      h("input", { type: "time", ref: (n) => (time = n) }),
+      h("input", { type: "datetime-local", ref: (n) => (local = n) }),
+    ),
+  );
+  await tick();
+
+  month.value = "2024-02";
+  expect(month.value).toBe("2024-02");
+  expect(month.valueAsNumber).toBe(649);
+  expect(month.valueAsDate?.toISOString()).toBe("2024-02-01T00:00:00.000Z");
+  month.value = "2024-2";
+  expect(month.value).toBe("");
+  month.stepUp!();
+  expect(month.value, "an empty month steps from the epoch").toBe("1970-02");
+
+  week.value = "2020-W53";
+  expect(week.value).toBe("2020-W53");
+  expect(week.valueAsNumber).toBe(Date.UTC(2020, 11, 28));
+  week.value = "2021-W53";
+  expect(week.value, "2021 has no week 53").toBe("");
+  week.stepUp!();
+  expect(week.value, "an empty week steps to the week after the epoch week").toBe("1970-W02");
+  week.value = "";
+  week.stepDown!();
+  expect(week.value).toBe("1970-W01");
+  week.value = "2024-W01";
+  week.stepUp!();
+  expect(week.value).toBe("2024-W02");
+
+  time.value = "23:59:59.999";
+  expect(time.value).toBe("23:59:59.999");
+  expect(time.valueAsNumber).toBe(86_399_999);
+  time.value = "24:00";
+  expect(time.value).toBe("");
+  time.stepUp!();
+  expect(time.value, "time defaults to a one-minute step").toBe("00:01");
+  time.setAttribute("step", "1");
+  time.value = "12:00";
+  time.stepUp!();
+  expect(time.value).toBe("12:00:01");
+  time.valueAsNumber = -1;
+  expect(time.value, "time-of-day conversion wraps around midnight").toBe("23:59:59.999");
+  time.setAttribute("step", "any");
+  expect(() => time.stepUp!()).toThrow(/allowed value step/);
+
+  local.value = "2024-01-01 12:30";
+  expect(local.value, "a space separator normalizes to T").toBe("2024-01-01T12:30");
+  expect(local.valueAsNumber).toBe(Date.UTC(2024, 0, 1, 12, 30));
+  expect(local.valueAsDate).toBe(null);
+  local.value = "2023-02-29T12:00";
+  expect(local.value).toBe("");
+  local.value = "2024-01-01T12:30";
+  local.stepUp!();
+  expect(local.value).toBe("2024-01-01T12:31");
+  local.stepDown!(2);
+  expect(local.value).toBe("2024-01-01T12:29");
+
+  month.setAttribute("min", "2024-02");
+  month.setAttribute("max", "2024-10");
+  month.setAttribute("step", "2");
+  month.value = "2024-03";
+  expect(month.validity!.stepMismatch, "months step on the min lattice").toBe(true);
+  month.value = "2024-01";
+  expect(month.validity!.rangeUnderflow).toBe(true);
+  month.value = "2024-11";
+  expect(month.validity!.rangeOverflow).toBe(true);
+  month.value = "2024-04";
+  expect(month.validity!.valid).toBe(true);
+});
+
 test("a range's value sanitizes (clamp, snap, midpoint) and host steps fire onInput and onChange", async () => {
   let input!: HostElement;
   const seen: unknown[] = [];
@@ -648,7 +982,7 @@ test("a range's value sanitizes (clamp, snap, midpoint) and host steps fire onIn
   await tick();
   expect(input.value, "7 snaps to the step grid").toBe("6");
   input.value = "200";
-  expect(input.value, "clamped to max").toBe("10");
+  expect(input.value, "clamped to the last lattice point inside max").toBe("9");
   input.value = "abc";
   expect(input.value, "an unparsable value is the snapped midpoint").toBe("6");
   expect(input.selectionStart, "a range has no text selection").toBe(null);

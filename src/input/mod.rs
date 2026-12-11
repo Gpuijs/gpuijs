@@ -14,6 +14,7 @@ use gpui::{
     SharedString, TransformationMatrix, Window, actions, point, px, size,
 };
 use layout::Layout;
+use lightningcss::properties::ui::Resize;
 use serde_json::json;
 use unicode_segmentation::*;
 
@@ -85,6 +86,14 @@ struct EditSnapshot {
     selection_reversed: bool,
 }
 
+/// State of an active textarea resize drag. The pointer stays anchored where the gesture
+/// started; JS applies the resized inline style against the element's current border box.
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    pointer: Point<Pixels>,
+    mode: Resize,
+}
+
 pub struct TextInput {
     id: u64,
     bridge: Bridge,
@@ -114,6 +123,11 @@ pub struct TextInput {
     pub caret_color: Rc<Cell<Option<gpui::Hsla>>>,
     /// `field-sizing: content`, set likewise.
     pub grows: Rc<Cell<bool>>,
+    /// `resize`, set likewise; `None` means no author declaration, not `resize: none`.
+    pub resize: Rc<Cell<Option<Resize>>>,
+    /// Whether native control chrome survives `appearance` (the number spinner, here).
+    pub native_appearance: Rc<Cell<bool>>,
+    resizing: Option<ResizeDrag>,
     /// Set when anything in the page listens for `copy`/`cut`/`paste` (see render): the
     /// clipboard actions then defer their default to JS's answer instead of running at once.
     /// Shared with the root and every other field.
@@ -135,6 +149,15 @@ enum PendingClipboard {
 }
 
 impl TextInput {
+    /// Native text state for bench diagnostics (the JS-visible value intentionally differs for
+    /// a number input's intermediate typed states).
+    pub(crate) fn bench_state(&self) -> serde_json::Value {
+        json!({
+            "value": self.content.as_ref(),
+            "selection": [self.selected_range.start, self.selected_range.end],
+        })
+    }
+
     pub fn new(id: u64, props: Props, multiline: bool, bridge: Bridge, cx: &mut Context<Self>) -> Self {
         TextInput {
             id,
@@ -158,6 +181,9 @@ impl TextInput {
             selection_style: Rc::default(),
             caret_color: Rc::default(),
             grows: Rc::default(),
+            resize: Rc::default(),
+            native_appearance: Rc::new(Cell::new(true)),
+            resizing: None,
             clipboard_listening: Rc::default(),
             clipboard_pending: std::collections::HashMap::new(),
             clipboard_seq: 0,
@@ -214,6 +240,9 @@ impl TextInput {
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if is_readonly(&self.props) {
+            return;
+        }
         let current = self.snapshot();
         if let Some(previous) = self.undo_stack.pop() {
             self.redo_stack.push(current);
@@ -222,6 +251,9 @@ impl TextInput {
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if is_readonly(&self.props) {
+            return;
+        }
         let current = self.snapshot();
         if let Some(next) = self.redo_stack.pop() {
             self.undo_stack.push(current);
@@ -254,6 +286,18 @@ impl TextInput {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if !self.multiline
+            && is_number(&self.props)
+            && !k.modifiers.platform
+            && !k.modifiers.control
+            && !k.modifiers.alt
+            && matches!(k.key.as_str(), "up" | "down")
+        {
+            // Native number fields step with the vertical arrows. The keydown is still
+            // reported below; shortcut: unlike a browser, JS can't cancel this default
+            // asynchronously after the host has applied it.
+            self.step_number(if k.key == "up" { 1.0 } else { -1.0 }, cx);
+        }
         if self.multiline && !k.modifiers.platform && !k.modifiers.control {
             match k.key.as_str() {
                 "enter" => self.replace_text_in_range(None, "\n", window, cx),
@@ -346,6 +390,9 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if is_readonly(&self.props) {
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.previous_boundary(self.cursor_offset()), cx)
         }
@@ -353,10 +400,49 @@ impl TextInput {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if is_readonly(&self.props) {
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.next_boundary(self.cursor_offset()), cx)
         }
         self.replace_text_in_range(None, "", window, cx)
+    }
+
+    /// The textarea resize mode: the CSS initial is none, but a textarea with no declaration
+    /// is resizable in both directions in a browser's UA sheet. Horizontal-writing `inline`/`block`
+    /// map to x/y here.
+    fn resize_mode(&self) -> Option<Resize> {
+        if !self.multiline || self.props.disabled {
+            return None;
+        }
+        let mode = self.resize.get().unwrap_or(Resize::Both);
+        (mode != Resize::None).then_some(mode)
+    }
+
+    fn start_resize(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(mode), Some(position)) = (
+            self.resize_mode(),
+            layout_position(event.position, self.last_transform),
+        ) else {
+            return;
+        };
+        window.focus(&self.focus_handle);
+        self.resizing = Some(ResizeDrag {
+            pointer: position,
+            mode,
+        });
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn resize_axes(mode: Resize) -> (bool, bool) {
+        match mode {
+            Resize::Both => (true, true),
+            Resize::Horizontal | Resize::Inline => (true, false),
+            Resize::Vertical | Resize::Block => (false, true),
+            Resize::None => (false, false),
+        }
     }
 
     fn on_mouse_down(
@@ -369,6 +455,11 @@ impl TextInput {
             return;
         }
         window.focus(&self.focus_handle);
+        // Control labels are not editable text: clicking activates the control through the
+        // page click path, but must not leave a caret or start a selection.
+        if is_file(&self.props) || is_button_input(&self.props) || is_color(&self.props) {
+            return;
+        }
         self.is_selecting = true;
         let index = self.index_for_mouse_position(event.position).unwrap_or_else(|| self.cursor_offset());
         if event.modifiers.shift {
@@ -378,11 +469,31 @@ impl TextInput {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.is_selecting = false;
+        if self.resizing.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.resizing
+            && let Some(position) = layout_position(event.position, self.last_transform)
+        {
+            let (x, y) = Self::resize_axes(drag.mode);
+            self.bridge.event(
+                self.id,
+                "textarea-resize",
+                json!({
+                    "dx": f32::from(position.x - drag.pointer.x),
+                    "dy": f32::from(position.y - drag.pointer.y),
+                    "resizeX": x,
+                    "resizeY": y,
+                }),
+            );
+            cx.stop_propagation();
+            return;
+        }
         if self.is_selecting && let Some(index) = self.index_for_mouse_position(event.position) {
             self.select_to(index, cx);
         }
@@ -453,7 +564,7 @@ impl TextInput {
     /// the deferred clipboard default runs it from the root's message handling, where there is
     /// no window.
     fn replace_content(&mut self, range_utf16: Option<Range<usize>>, new_text: &str, cx: &mut Context<Self>) {
-        if self.props.disabled {
+        if self.props.disabled || is_readonly(&self.props) || is_file(&self.props) || is_button_input(&self.props) || is_color(&self.props) {
             return;
         }
         let range = clamp_range_to_text(
@@ -465,9 +576,19 @@ impl TextInput {
                 .unwrap_or(self.selected_range.clone()),
         );
 
+        let new_text = if !self.multiline && is_number(&self.props) && !new_text.is_empty() {
+            let filtered = filter_number_insert(&self.content[..range.start], new_text, &self.content[range.end..]);
+            if filtered.is_empty() {
+                return;
+            }
+            filtered
+        } else {
+            new_text.to_owned()
+        };
+
         self.push_undo();
         self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+            (self.content[0..range.start].to_owned() + &new_text + &self.content[range.end..])
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.marked_range.take();
@@ -656,6 +777,26 @@ impl TextInput {
         }
     }
 
+    /// Steps a number input by `direction` steps, clamped to its min/max. Browsers base the
+    /// stepping lattice on `min` when one is present and otherwise on zero.
+    fn step_number(&mut self, direction: f64, cx: &mut Context<Self>) {
+        if self.props.disabled || is_readonly(&self.props) {
+            return;
+        }
+        let attr = |name: &str| self.props.attrs.get(name).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+        let value = stepped_number_value(&self.content, attr("min"), attr("max"), attr("step"), direction);
+        if self.content.trim().parse::<f64>().ok() == Some(value) {
+            return;
+        }
+        self.push_undo();
+        self.content = format!("{value}").into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.edited();
+        cx.notify();
+    }
+
     /// Reports the selection to JS, in JS string (UTF-16) offsets into the real value, so
     /// `selectionStart`/`selectionEnd`/`selectionDirection` read what the field shows.
     fn report_selection(&self) {
@@ -750,6 +891,128 @@ fn is_password(props: &Props, multiline: bool) -> bool {
             .attrs
             .get("type")
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
+}
+
+/// The value an arrow step moves to, as HTML's step algorithm applies it: a value off the
+/// lattice first snaps in the arrow's direction and consumes that one step; the lattice ends
+/// clamp the result. The reversed-direction guard uses the count left after that snap.
+fn stepped_number_value(content: &str, min: Option<f64>, max: Option<f64>, step: Option<f64>, direction: f64) -> f64 {
+    let step = step.filter(|v| *v > 0.0 && v.is_finite()).unwrap_or(1.0);
+    let base = min.unwrap_or(0.0);
+    let parsed = content.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    let current = parsed.unwrap_or(0.0);
+    if direction == 0.0 {
+        return current;
+    }
+    let quotient = (current - base) / step;
+    let near = quotient.round();
+    let mut value = current;
+    let mut remaining = direction;
+    if (quotient - near).abs() >= 1e-9 {
+        value = if direction < 0.0 {
+            remaining += 1.0;
+            base + quotient.floor() * step
+        } else {
+            remaining -= 1.0;
+            base + quotient.ceil() * step
+        };
+    }
+    value += step * remaining;
+    if let Some(max) = max.filter(|max| value > *max) {
+        value = base + ((max - base) / step).floor() * step;
+    }
+    if let Some(min) = min.filter(|min| value < *min) {
+        value = base + ((min - base) / step).ceil() * step;
+    }
+    if parsed.is_some() && ((remaining < 0.0 && current < value) || (remaining > 0.0 && current > value)) {
+        return current;
+    }
+    if let Some(min) = min {
+        value = value.max(min);
+    }
+    if let Some(max) = max {
+        value = value.min(max);
+    }
+    value
+}
+
+/// Whether a text field rejects user edits. `readonly` is a boolean HTML attribute: even
+/// `readonly="false"` is readonly because the attribute is present.
+pub(super) fn is_readonly(props: &Props) -> bool {
+    props.attrs.contains_key("readonly")
+}
+
+/// Whether these props are a file field. Its native text is only the chosen-file label;
+/// the browser-style button is control chrome drawn by layout.
+pub(super) fn is_file(props: &Props) -> bool {
+    props
+        .attrs
+        .get("type")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("file"))
+}
+
+/// Whether these props are a button input (`submit`, `reset` or `button`). It remains a text
+/// entity so its label participates in input focus and activation, but its text is control chrome.
+pub(super) fn is_button_input(props: &Props) -> bool {
+    props.attrs.get("type").is_some_and(|t| {
+        let t = t.trim();
+        t.eq_ignore_ascii_case("submit") || t.eq_ignore_ascii_case("reset") || t.eq_ignore_ascii_case("button")
+    })
+}
+
+/// Whether these props are a color input. It keeps the input entity for focus and activation,
+/// but its shown color is control chrome rather than editable text.
+pub(super) fn is_color(props: &Props) -> bool {
+    props
+        .attrs
+        .get("type")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("color"))
+}
+
+/// Whether these props are a number field: a single-line `<input type=number>`.
+fn is_number(props: &Props) -> bool {
+    props
+        .attrs
+        .get("type")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("number"))
+}
+
+/// The characters of an insertion a number field accepts in their position. This keeps the
+/// partial states typing passes through (`1.`, `1e`, `1e-`), while rejecting other letters,
+/// extra signs/decimals/exponents and misplaced signs.
+fn filter_number_insert(before: &str, text: &str, after: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        let prefix = String::new() + before + &out;
+        let joined = String::new() + &prefix + after;
+        let exponent = joined.find(['e', 'E']);
+        let before_exponent = exponent.is_none_or(|at| prefix.len() <= at);
+        let allow = match ch {
+            '0'..='9' => true,
+            '.' => !joined.contains('.') && before_exponent,
+            'e' | 'E' => {
+                exponent.is_none()
+                    && prefix.chars().any(|c| c.is_ascii_digit())
+                    && !after.starts_with(['e', 'E'])
+            }
+            '+' | '-' => {
+                let position = prefix.len();
+                let after_sign = position == 0
+                    || prefix.ends_with('e')
+                    || prefix.ends_with('E');
+                let duplicate_at_start = position == 0 && after.starts_with(['+', '-']);
+                let duplicate_after_e = position > 0
+                    && (prefix.ends_with('e') || prefix.ends_with('E'))
+                    && after.starts_with(['+', '-']);
+                after_sign && !duplicate_at_start && !duplicate_after_e
+            }
+            _ => false,
+        };
+        if allow {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// A password's display text: one bullet per character, so the character count (and with it
@@ -868,6 +1131,64 @@ mod tests {
         assert_eq!(char_index_of_byte(content, 7), 3);
         assert_eq!(byte_offset_of_char(content, 2), 3);
         assert_eq!(byte_offset_of_char(content, 99), 7);
+    }
+
+    #[test]
+    fn textarea_resize_modes_map_to_axes() {
+        assert_eq!(TextInput::resize_axes(Resize::Both), (true, true));
+        assert_eq!(TextInput::resize_axes(Resize::Horizontal), (true, false));
+        assert_eq!(TextInput::resize_axes(Resize::Inline), (true, false));
+        assert_eq!(TextInput::resize_axes(Resize::Vertical), (false, true));
+        assert_eq!(TextInput::resize_axes(Resize::Block), (false, true));
+        assert_eq!(TextInput::resize_axes(Resize::None), (false, false));
+    }
+
+    #[test]
+    fn number_insertions_keep_only_numeric_characters_in_valid_positions() {
+        let filter = |before, text, after| filter_number_insert(before, text, after);
+        assert_eq!(filter("", "abc", ""), "");
+        assert_eq!(filter("", "12.5", ""), "12.5");
+        assert_eq!(filter("1", "e", ""), "e");
+        assert_eq!(filter("1e", "-", ""), "-");
+        assert_eq!(filter("", "e", ""), "");
+        assert_eq!(filter("1", "e", "e2"), "");
+        assert_eq!(filter("1.", ".", ""), "");
+        assert_eq!(filter("1e", "e", ""), "");
+        assert_eq!(filter("", "-", ""), "-");
+        assert_eq!(filter("1", "-", ""), "");
+        assert_eq!(filter("", "-", "-1"), "");
+        assert_eq!(filter("12", "x3y", ""), "3");
+    }
+
+    #[test]
+    fn number_arrows_step_on_the_min_lattice_and_clamp_to_max() {
+        assert_eq!(stepped_number_value("2", Some(0.0), Some(3.0), Some(0.5), 1.0), 2.5);
+        assert_eq!(stepped_number_value("2.5", Some(0.0), Some(3.0), Some(0.5), 1.0), 3.0);
+        assert_eq!(stepped_number_value("3", Some(0.0), Some(3.0), Some(0.5), 1.0), 3.0);
+        assert_eq!(stepped_number_value("3", Some(0.0), Some(3.0), Some(0.5), -1.0), 2.5);
+        assert_eq!(stepped_number_value("", Some(1.0), None, Some(2.0), 1.0), 1.0);
+        assert_eq!(stepped_number_value("", Some(1.0), None, Some(2.0), -1.0), 1.0);
+        assert_eq!(stepped_number_value("", None, Some(-1.0), Some(2.0), 1.0), -2.0);
+        assert_eq!(stepped_number_value("", None, Some(-1.0), Some(2.0), -1.0), -2.0);
+        assert_eq!(stepped_number_value("invalid", None, None, None, -1.0), -1.0);
+        assert_eq!(stepped_number_value("7", Some(1.0), Some(8.0), Some(2.0), 1.0), 7.0, "an off-lattice max does not become a step");
+        assert_eq!(stepped_number_value("7", Some(1.0), Some(8.0), Some(2.0), -1.0), 5.0);
+        assert_eq!(stepped_number_value("4", Some(1.0), Some(8.0), Some(2.0), 1.0), 5.0, "an off-lattice value steps to the next lattice point");
+        assert_eq!(stepped_number_value("2", Some(1.0), Some(8.0), Some(2.0), -1.0), 1.0);
+        assert_eq!(stepped_number_value("9", Some(1.0), Some(8.0), Some(2.0), 1.0), 9.0, "an aligned value past max does not step backwards");
+        assert_eq!(stepped_number_value("10", Some(1.0), Some(8.0), Some(2.0), 1.0), 7.0, "a mismatched value consumes the step snapping first");
+        assert_eq!(stepped_number_value("-3", Some(1.0), Some(8.0), Some(2.0), -1.0), -3.0);
+    }
+
+    #[test]
+    fn readonly_is_a_boolean_attribute() {
+        let with_readonly = |v: &str| Props {
+            attrs: [("readonly".to_string(), v.to_string())].into(),
+            ..Default::default()
+        };
+        assert!(is_readonly(&with_readonly("")));
+        assert!(is_readonly(&with_readonly("false")), "a present boolean attribute is true");
+        assert!(!is_readonly(&Props::default()));
     }
 
     #[test]

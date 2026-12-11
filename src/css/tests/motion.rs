@@ -443,6 +443,7 @@ fn text_transform_inherits_and_line_clamp_applies() {
         "Hello  Wide-world"
     );
     assert_eq!(s[&3].base.text.as_ref().and_then(|t| t.line_clamp), Some(2));
+    assert!(s[&3].base.text.as_ref().is_some_and(|t| t.text_overflow.is_some()));
     assert_eq!(s[&3].disp, Disp::Block);
 }
 

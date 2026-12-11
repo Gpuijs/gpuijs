@@ -46,6 +46,7 @@ import { createMediaQueryList, MediaQueryListChange, refreshMediaQueries } from 
 import { getComputedStyle } from "./computed-style.ts";
 import { cssSupports } from "./css-supports.ts";
 import { FormDataEvent, formDataConstructor } from "./form-data.ts";
+import { GPUiJSFileList } from "../dom/file-list.ts";
 import { createTreeWalker, nodeFilter } from "./tree-walker.ts";
 import { escapeIdentifier, querySelectorTree } from "../dom/selectors.ts";
 import type { HostElement } from "../dom/host-node.ts";
@@ -247,7 +248,8 @@ globals.Document = class {
 // Used for `instanceof` checks (zod, Radix form association, MUI X charts' gestures) and by Radix's
 // hidden native inputs, which borrow the prototype's `value`/`checked` setters; host nodes are never instances.
 // The setters are no-ops: Radix sets a hidden input through them, then dispatches the event itself.
-for (const name of ["FileList", "ShadowRoot"]) globals[name] ??= class {};
+globals.FileList ??= GPUiJSFileList;
+for (const name of ["ShadowRoot"]) globals[name] ??= class {};
 for (const [name, tag] of [["HTMLInputElement", "input"], ["HTMLSelectElement", "select"], ["HTMLTextAreaElement", "textarea"], ["HTMLFormElement", "form"], ["HTMLIFrameElement", "iframe"]]) {
   globals[name] = class {
     set value(_: unknown) {}

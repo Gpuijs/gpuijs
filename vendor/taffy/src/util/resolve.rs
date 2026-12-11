@@ -65,6 +65,12 @@ impl MaybeResolve<Option<f32>, Option<f32>> for Dimension {
             CompactLength::PERCENT_TAG => context.map(|dim| dim * self.0.value()),
             #[cfg(feature = "calc")]
             _ if self.0.is_calc() => context.map(|dim| calc(self.0.calc_value(), dim)),
+            // Intrinsic sizes are definite only after content-based layout, so they resolve
+            // like auto here rather than being invalid input.
+            CompactLength::MIN_CONTENT_TAG
+            | CompactLength::MAX_CONTENT_TAG
+            | CompactLength::FIT_CONTENT_PX_TAG
+            | CompactLength::FIT_CONTENT_PERCENT_TAG => None,
             _ => unreachable!(),
         }
     }

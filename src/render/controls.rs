@@ -48,6 +48,10 @@ pub(super) struct Input {
     pub(super) selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
     pub(super) caret_color: Rc<Cell<Option<gpui::Hsla>>>,
     pub(super) grows: Rc<Cell<bool>>,
+    /// `resize`, set likewise.
+    pub(super) resize: Rc<Cell<Option<lightningcss::properties::ui::Resize>>>,
+    /// Whether native control chrome survives `appearance`, set likewise.
+    pub(super) native_appearance: Rc<Cell<bool>>,
     _subscription: Subscription,
 }
 
@@ -56,6 +60,7 @@ pub(super) struct RangeEntry {
     pub(super) entity: Entity<RangeInput>,
     pub(super) focus: FocusHandle,
     pub(super) accent: Rc<Cell<Option<gpui::Hsla>>>,
+    pub(super) native_appearance: Rc<Cell<bool>>,
     pub(super) inert: Rc<Cell<bool>>,
     _subscription: Subscription,
 }
@@ -159,6 +164,8 @@ impl Root {
                     let selection_style = entity.read(cx).selection_style.clone();
                     let caret_color = entity.read(cx).caret_color.clone();
                     let grows = entity.read(cx).grows.clone();
+                    let resize = entity.read(cx).resize.clone();
+                    let native_appearance = entity.read(cx).native_appearance.clone();
                     let _subscription = observe_control_focus(id, &focus, window, cx);
                     self.inputs.insert(
                         id,
@@ -170,6 +177,8 @@ impl Root {
                             selection_style,
                             caret_color,
                             grows,
+                            resize,
+                            native_appearance,
                             _subscription,
                         },
                     );
@@ -207,13 +216,14 @@ impl Root {
                 None => {
                     let bridge = self.bridge.clone();
                     let entity = cx.new(|cx| RangeInput::new(id, props, bridge, cx));
-                    let (focus, accent, inert) = (
+                    let (focus, accent, native_appearance, inert) = (
                         entity.read(cx).focus_handle(cx),
                         entity.read(cx).accent.clone(),
+                        entity.read(cx).native_appearance.clone(),
                         entity.read(cx).inert.clone(),
                     );
                     let _subscription = observe_control_focus(id, &focus, window, cx);
-                    self.ranges.insert(id, RangeEntry { entity, focus, accent, inert, _subscription });
+                    self.ranges.insert(id, RangeEntry { entity, focus, accent, native_appearance, inert, _subscription });
                 }
             }
         }
@@ -297,6 +307,7 @@ impl Root {
         };
         range.inert.set(c.no_pointer);
         range.accent.set(c.accent);
+        range.native_appearance.set(c.native_appearance);
         let el = self.boxed(id, c).child(range.entity.clone());
         if c.no_pointer || self.tree.disabled_state(id) == Some(true) {
             return el.into_any_element();

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     AbsoluteLength, AnyElement, App, Bounds, DefiniteLength, Div, IntoElement, LayoutId,
     ParentElement, Pixels, ScrollHandle, Stateful, StyleRefinement, Styled, WeakEntity, Window, canvas, div,
-    point, px,
+    point, px, size,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -633,6 +633,8 @@ impl Root {
             && !c.bg_layers.is_empty()
         {
             let (layers, radii) = (c.bg_layers.clone(), c.base.corner_radii.clone());
+            let (padding, border) = box_edges(&c.base);
+            let (origin_box, clip_box) = (c.bg_origin, c.bg_clip);
             let layer = canvas(
                 |_, _, _, _| {},
                 move |bounds, _, window, _| {
@@ -644,7 +646,22 @@ impl Root {
                         bottom_right: r(radii.bottom_right),
                         bottom_left: r(radii.bottom_left),
                     };
-                    crate::background::paint(&layers, bounds, radii, window);
+                    let inset = |b: Bounds<Pixels>, edges: [f32; 4]| {
+                        let (top, right, bottom, left) = (edges[0], edges[1], edges[2], edges[3]);
+                        Bounds::new(
+                            b.origin + point(px(left), px(top)),
+                            size(
+                                (b.size.width - px(left + right)).max(px(0.0)),
+                                (b.size.height - px(top + bottom)).max(px(0.0)),
+                            ),
+                        )
+                    };
+                    let edges = |b: crate::css::props::BgBox| match b {
+                        crate::css::props::BgBox::BorderBox => [0.0; 4],
+                        crate::css::props::BgBox::PaddingBox => border,
+                        crate::css::props::BgBox::ContentBox => std::array::from_fn(|i| border[i] + padding[i]),
+                    };
+                    crate::background::paint(&layers, inset(bounds, edges(origin_box)), inset(bounds, edges(clip_box)), radii, window);
                 },
             );
             el = el.child(layer.absolute().top_0().left_0().size_full());

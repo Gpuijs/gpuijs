@@ -3,6 +3,7 @@ import Reconciler from "react-reconciler";
 import { DefaultEventPriority } from "react-reconciler/constants.js";
 import type { CommitOp, WireProps } from "../protocol/messages.ts";
 import type { HostElement } from "./host-node.ts";
+import { controlWriteValue } from "./form-fields.ts";
 import { canonicalProps, sameProps, type Props } from "./props.ts";
 
 type HostContainer = HostElement;
@@ -81,7 +82,10 @@ export function createHostReconciler({
     preparePortalMount() {},
 
     createInstance(type, props, _root, _context, fiber) {
-      const inst = createElement({ hid: allocateId(), tag: type, props: canonicalProps(props), fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
+      const canonical = canonicalProps(props);
+      const initial = props.value ?? props.defaultValue;
+      const control = { tag: type, props: canonical };
+      const inst = createElement({ hid: allocateId(), tag: type, props: canonical, fiber, parent: null, seq: 0, _value: initial == null ? initial : controlWriteValue(control, initial) });
       register(inst);
       inst.wired = wire(inst);
       queue({ el: [inst.hid, type, inst.wired] });
@@ -102,7 +106,7 @@ export function createHostReconciler({
       // A new value from React replaces one a script wrote, and is what the control now shows.
       if (oldProps.value !== newProps.value) {
         inst.written = undefined;
-        if (newProps.value != null) inst._value = String(newProps.value);
+        if (newProps.value != null) inst._value = controlWriteValue({ tag: inst.tag, props: canonicalProps(newProps) }, newProps.value);
       }
       // So does one for an attribute a script wrote; the others keep the script's value.
       if (inst.attrWrites) {

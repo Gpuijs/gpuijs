@@ -92,6 +92,7 @@ pub fn quad(layer: &BgLayer, tile: Bounds<Pixels>) -> (Bounds<Pixels>, Backgroun
         Bounds::new(tile.origin + point(px(cx - hx), px(cy - hy)), size(px(2.0 * hx), px(2.0 * hy)))
     };
     match layer.shape {
+        BgShape::Solid(color) => (tile, color.into()),
         BgShape::Linear(angle) => {
             let a = angle.to_radians();
             let line = (w * a.sin()).abs() + (h * a.cos()).abs();
@@ -132,10 +133,16 @@ pub fn quad(layer: &BgLayer, tile: Bounds<Pixels>) -> (Bounds<Pixels>, Backgroun
 
 /// Paints `layers` (top first) over `bounds`; a layer filling it once takes its corner radii.
 // shortcut: tiles of a smaller layer ignore the corner radii; the box clips them square.
-pub fn paint(layers: &[BgLayer], bounds: Bounds<Pixels>, radii: Corners<Pixels>, window: &mut Window) {
+pub fn paint(
+    layers: &[BgLayer],
+    bounds: Bounds<Pixels>,
+    clip: Bounds<Pixels>,
+    radii: Corners<Pixels>,
+    window: &mut Window,
+) {
     let Size { width, height } = bounds.size;
     let (w, h) = (f32::from(width), f32::from(height));
-    window.with_content_mask(Some(ContentMask { bounds, ..Default::default() }), |window| {
+    window.with_content_mask(Some(ContentMask { bounds: clip, ..Default::default() }), |window| {
         for layer in layers.iter().rev() {
             let tw = layer.size[0].map_or(w, |s| resolve(s, w));
             let th = layer.size[1].map_or(h, |s| resolve(s, h));

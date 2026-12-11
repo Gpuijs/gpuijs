@@ -81,6 +81,25 @@ fn counter_value(tree: &Tree, styles: &IdMap<std::rc::Rc<Computed>>, owner: u64,
     }
 }
 
+/// An element's DOM children that generate boxes. A closed details box slots only its
+/// first summary; unlike the element children, direct text cannot be hidden by the UA rule.
+fn tree_children(tree: &Tree, id: u64) -> Vec<u64> {
+    let node = tree.get(id);
+    if node.tag != "details" || node.props.attrs.contains_key("open") {
+        return node.children.clone();
+    }
+    let mut summary = false;
+    node.children
+        .iter()
+        .copied()
+        .filter(|&c| {
+            let is_summary = tree.get(c).tag == "summary" && !summary;
+            summary |= is_summary;
+            is_summary
+        })
+        .collect()
+}
+
 impl Root {
     pub(super) fn restyle_frame(&mut self, env: Env, cx: &mut Context<Self>) {
         if self.env != Some(env) {
@@ -278,6 +297,12 @@ impl Root {
         let state = self.states.get(&id);
         let target = self.target(id, c);
         let mut style = target.clone();
+        if matches!(
+            self.tree.get(id).tag.as_str(),
+            "img" | "input" | "textarea" | "select" | "canvas" | "video" | "audio" | "embed" | "object" | "iframe"
+        ) {
+            style.item_is_replaced = Some(true);
+        }
         if let (Some(t), Some((since, from))) = (&c.transition, state.and_then(|s| s.changed.as_ref())) {
             if !t.is_done(since.elapsed()) {
                 Look::mix(
@@ -491,7 +516,7 @@ impl Root {
             Some(pseudo_id(id, kind))
                 .filter(|p| id & PSEUDO == 0 && self.tree.nodes.contains_key(p))
         };
-        let children = &self.tree.get(id).children;
+        let children = tree_children(&self.tree, id);
         let mut out = Vec::new();
         for c in generated(Pseudo::Before)
             .into_iter()
@@ -543,5 +568,30 @@ mod tests {
         let styles = crate::css::cascade::compute(&tree, &sheet, &env, &|_| Some(0.5));
         let at = |id| counter_value(&tree, &styles, id, false, "n");
         assert_eq!([3, 4, 6, 7, 8].map(at), [5, 6, 5, 6, 7]);
+    }
+
+    #[test]
+    fn closed_details_layout_keeps_only_the_first_summary() {
+        use crate::protocol::{Op, Props};
+        use crate::tree::{BODY, Tree};
+        let mut tree = Tree::default();
+        let el = |id, tag: &str| Op::El(id, tag.into(), Props::default());
+        for op in [
+            el(2, "details"),
+            Op::Append(BODY, 2),
+            Op::Txt(3, "hidden".into()),
+            Op::Append(2, 3),
+            el(4, "summary"),
+            Op::Append(2, 4),
+            el(5, "div"),
+            Op::Append(2, 5),
+            el(6, "summary"),
+            Op::Append(2, 6),
+        ] {
+            tree.apply(op);
+        }
+        assert_eq!(tree_children(&tree, 2), vec![4]);
+        tree.apply(Op::Set(2, Props { attrs: [("open".to_string(), String::new())].into_iter().collect(), ..Default::default() }));
+        assert_eq!(tree_children(&tree, 2), vec![3, 4, 5, 6]);
     }
 }

@@ -88,7 +88,7 @@ Libraries not listed here may well work. Try them, and watch the terminal for er
 Libraries that need these don't work yet:
 
 - **Exact `IntersectionObserver` edge cases**: the observer supports window and element roots with ancestor clipping, `rootMargin` and thresholds (see [Browser environment](environment.html#what-isn-t-there)); only unlaid-out clipping ancestors are approximated.
-- **Browser form internals**: `form.elements` and constraint validation.
+- **Browser form internals**: native date/color picker popups and exact platform control behavior; `form.elements` and constraint validation themselves exist.
 - **iframes**.
 
 ## Making a library work

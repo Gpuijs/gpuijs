@@ -210,6 +210,8 @@ pub struct Style {
     /// gpuijs patch: a grid laying out a table: free space goes to its columns in proportion to
     /// their content.
     pub grid_table_columns: bool,
+    /// gpuijs patch: a compressible replaced element (`img`, form control, canvas/video).
+    pub item_is_replaced: bool,
 
     // Spacing Properties
     /// How large should the margin be on each side?
@@ -624,6 +626,9 @@ pub enum TextAlign {
 
     /// Align the text to the right of the element
     Right,
+
+    /// Expand word separators so every wrapped row but the last fills the element.
+    Justify,
 }
 
 /// The properties that can be used to style text in GPUI
@@ -1111,6 +1116,7 @@ impl Default for Style {
             contain_inline_size: false,
             content_box: false,
             grid_table_columns: false,
+            item_is_replaced: false,
             gap: Size::default(),
             // Alignment
             align_items: None,
@@ -1163,6 +1169,20 @@ impl Default for Style {
     }
 }
 
+/// gpuijs patch: CSS `text-decoration-style` beyond GPUI's solid/wavy lines.
+#[derive(Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum DecorationLineStyle {
+    /// A continuous line.
+    #[default]
+    Solid,
+    /// A row of dots.
+    Dotted,
+    /// A row of dashes.
+    Dashed,
+    /// Two parallel continuous lines.
+    Double,
+}
+
 /// The properties that can be applied to an underline.
 #[derive(
     Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema,
@@ -1176,6 +1196,12 @@ pub struct UnderlineStyle {
 
     /// Whether the underline should be wavy, like in a spell checker.
     pub wavy: bool,
+
+    /// gpuijs patch: the line pattern (`solid` when `wavy` is set).
+    pub line_style: DecorationLineStyle,
+
+    /// gpuijs patch: paint over the text rather than under it (`text-decoration-line: overline`).
+    pub overline: bool,
 
     /// gpuijs patch: CSS `text-underline-offset`, below the baseline; `None` is the font's own.
     pub offset: Option<Pixels>,
@@ -1707,6 +1733,8 @@ mod tests {
                 thickness: px(2.),
                 color: Some(red()),
                 wavy: true,
+                line_style: DecorationLineStyle::Solid,
+                overline: false,
             }),
         };
         let expected_style = style_b;
@@ -1740,6 +1768,8 @@ mod tests {
                 thickness: px(4.),
                 color: None,
                 wavy: false,
+                line_style: DecorationLineStyle::Solid,
+                overline: false,
             }),
         };
 
@@ -1759,6 +1789,8 @@ mod tests {
                 thickness: px(4.),
                 color: None,
                 wavy: false,
+                line_style: DecorationLineStyle::Solid,
+                overline: false,
             }),
         };
 

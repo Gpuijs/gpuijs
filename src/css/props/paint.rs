@@ -109,6 +109,8 @@ pub struct BgLayer {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BgShape {
+    /// A background-color layer, needed when it is clipped inside the element's border box.
+    Solid(Hsla),
     /// The angle, clockwise from "to top".
     Linear(f32),
     Radial { circle: bool, center: [Lp; 2], size: RadialSize },
@@ -760,10 +762,7 @@ impl Builder<'_> {
     pub(super) fn background_image(&mut self, images: &[Image]) {
         self.bg_url = None;
         self.bg_layers.clear();
-        let space = match std::mem::take(&mut self.bg_oklab) {
-            true => gpui::ColorSpace::Oklab,
-            false => gpui::ColorSpace::Srgb,
-        };
+        let space = std::mem::replace(&mut self.bg_space, gpui::ColorSpace::Srgb);
         for image in images {
             let layer = match image {
                 Image::Gradient(g) => self.gradient_layer(g).map(|l| BgLayer { space, ..l }),
@@ -786,7 +785,7 @@ impl Builder<'_> {
                     self.s.background = match l.shape {
                         BgShape::Linear(angle) => Some(linear_gradient_stops(angle, &stops).color_space(space).into()),
                         BgShape::Radial { circle, .. } => Some(radial_gradient(circle, &stops).color_space(space).into()),
-                        BgShape::Conic { .. } => self.s.background.take(),
+                        BgShape::Solid(_) | BgShape::Conic { .. } => self.s.background.take(),
                     };
                 }
             }
@@ -971,6 +970,7 @@ impl Builder<'_> {
                 && l.stops.len() <= MAX_GRADIENT_STOPS
                 && l.stops.iter().all(|s| !matches!(s.1, Some(Lp::Px(_))))
                 && match l.shape {
+                    BgShape::Solid(_) => false,
                     BgShape::Linear(_) => true,
                     BgShape::Radial { center, size, .. } => {
                         center == [Lp::Fraction(0.5); 2] && size == RadialSize::FarthestCorner
@@ -978,11 +978,29 @@ impl Builder<'_> {
                     BgShape::Conic { .. } => false,
                 }
         };
+        let mut layers = layers;
+        let clipped_color = self.bg_clip != crate::css::props::BgBox::BorderBox && self.bg.is_some();
+        if clipped_color
+            && let Some(color) = self.bg
+        {
+            // background-color is the bottom layer; painting bottom-first reverses this list.
+            layers.push(BgLayer {
+                shape: BgShape::Solid(color),
+                stops: Vec::new(),
+                repeating: false,
+                size: [None, None],
+                at: [Lp::Px(0.0), Lp::Px(0.0)],
+                repeat: [true, true],
+                space: gpui::ColorSpace::Srgb,
+            });
+        }
+        let default_boxes = self.bg_clip == crate::css::props::BgBox::BorderBox
+            && self.bg_origin == crate::css::props::BgBox::PaddingBox;
         let images = self.bg_url.is_some() as usize + layers.len();
         if layers.is_empty() {
             return Vec::new();
         }
-        if images == 1 && one_fill(&layers[0]) {
+        if images == 1 && default_boxes && one_fill(&layers[0]) {
             // Rebuild the one `Fill` here, once every declaration is in: `background_image`'s
             // eager fill flattened the stops over the backdrop before a `background-color`
             // written after `background-image` was seen (and that color's handler would have
@@ -996,11 +1014,11 @@ impl Builder<'_> {
             self.s.background = match layer.shape {
                 BgShape::Linear(angle) => Some(linear_gradient_stops(angle, &stops).color_space(layer.space).into()),
                 BgShape::Radial { circle, .. } => Some(radial_gradient(circle, &stops).color_space(layer.space).into()),
-                BgShape::Conic { .. } => self.s.background.take(),
+                BgShape::Solid(_) | BgShape::Conic { .. } => self.s.background.take(),
             };
             return Vec::new();
         }
-        self.s.background = self.bg.map(Fill::from);
+        self.s.background = if clipped_color { None } else { self.bg.map(Fill::from) };
         layers
     }
 

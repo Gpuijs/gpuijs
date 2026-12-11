@@ -12,7 +12,7 @@ use std::{
 use super::LineWrapper;
 
 /// A laid out and styled line of text
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct LineLayout {
     /// The font size for this line
     pub font_size: Pixels,
@@ -231,7 +231,7 @@ impl LineLayout {
 }
 
 /// A line of text that has been wrapped to fit a given width
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct WrappedLineLayout {
     /// The line layout, pre-wrapping.
     pub unwrapped_layout: Arc<LineLayout>,
@@ -542,6 +542,7 @@ impl LineLayoutCache {
             font_size,
             runs,
             wrap_width,
+            max_lines,
             force_width: None,
             first_line_indent,
         } as &dyn AsCacheKeyRef;
@@ -591,6 +592,7 @@ impl LineLayoutCache {
                 font_size,
                 runs: SmallVec::from(runs),
                 wrap_width,
+                max_lines,
                 force_width: None,
                 first_line_indent,
             });
@@ -621,6 +623,7 @@ impl LineLayoutCache {
             font_size,
             runs,
             wrap_width: None,
+            max_lines: None,
             force_width,
             first_line_indent: px(0.),
         } as &dyn AsCacheKeyRef;
@@ -641,6 +644,7 @@ impl LineLayoutCache {
             let mut layout = self
                 .platform_text_system
                 .layout_line(&text, font_size, runs);
+            expand_tabs(&mut layout, &text, font_size, self.platform_text_system.as_ref());
             letter_space(&mut layout, runs);
             word_space(&mut layout, &text, runs);
 
@@ -661,6 +665,7 @@ impl LineLayoutCache {
                 font_size,
                 runs: SmallVec::from(runs),
                 wrap_width: None,
+                max_lines: None,
                 force_width,
                 first_line_indent: px(0.),
             });
@@ -694,6 +699,7 @@ struct CacheKey {
     font_size: Pixels,
     runs: SmallVec<[FontRun; 1]>,
     wrap_width: Option<Pixels>,
+    max_lines: Option<usize>,
     force_width: Option<Pixels>,
     first_line_indent: Pixels,
 }
@@ -704,6 +710,7 @@ struct CacheKeyRef<'a> {
     font_size: Pixels,
     runs: &'a [FontRun],
     wrap_width: Option<Pixels>,
+    max_lines: Option<usize>,
     force_width: Option<Pixels>,
     first_line_indent: Pixels,
 }
@@ -729,6 +736,7 @@ impl AsCacheKeyRef for CacheKey {
             font_size: self.font_size,
             runs: self.runs.as_slice(),
             wrap_width: self.wrap_width,
+            max_lines: self.max_lines,
             force_width: self.force_width,
             first_line_indent: self.first_line_indent,
         }
@@ -757,6 +765,78 @@ impl AsCacheKeyRef for CacheKeyRef<'_> {
     fn as_cache_key_ref(&self) -> CacheKeyRef<'_> {
         *self
     }
+}
+
+/// gpuijs patch: expand tabs to the default CSS tab stops (eight spaces). Shapers give the
+/// control character no advance, which otherwise erases the indentation it carries.
+fn expand_tabs(
+    layout: &mut LineLayout,
+    text: &str,
+    font_size: Pixels,
+    platform: &dyn PlatformTextSystem,
+) {
+    if !text.contains('\t') {
+        return;
+    }
+
+    let mut glyphs = layout
+        .runs
+        .iter()
+        .enumerate()
+        .flat_map(|(run_ix, run)| {
+            run.glyphs.iter().enumerate().map(move |(glyph_ix, glyph)| {
+                (run_ix, glyph_ix, glyph.position.x, glyph.index, run.font_id)
+            })
+        })
+        .collect::<Vec<_>>();
+    glyphs.sort_by(|a, b| f32::from(a.2).total_cmp(&f32::from(b.2)));
+
+    let mut space_widths = FxHashMap::default();
+    let mut positions = FxHashMap::default();
+    let mut shift = Pixels::ZERO;
+    for (ix, &(run_ix, glyph_ix, x, index, font_id)) in glyphs.iter().enumerate() {
+        let adjusted = x + shift;
+        positions.insert((run_ix, glyph_ix), adjusted);
+        if text[index..].chars().next() != Some('\t') {
+            continue;
+        }
+
+        let space_width = *space_widths.entry(font_id).or_insert_with(|| {
+            platform
+                .glyph_for_char(font_id, ' ')
+                .and_then(|glyph| platform.advance(font_id, glyph).ok())
+                .map(|advance| {
+                    px(advance.width / platform.font_metrics(font_id).units_per_em as f32 * f32::from(font_size))
+                })
+                .unwrap_or(font_size / 4.)
+        });
+        let tab_width = space_width * 8.;
+        if tab_width <= Pixels::ZERO {
+            continue;
+        }
+
+        let natural = glyphs
+            .get(ix + 1)
+            .map_or(layout.width, |next| next.2)
+            - x;
+        let start = f32::from(adjusted);
+        let tab = f32::from(tab_width);
+        // At exactly a tab stop a tab advances to the next one, never zero.
+        let end = (start / tab).floor() * tab + tab;
+        shift += px(end - start) - natural.max(Pixels::ZERO);
+    }
+
+    if shift == Pixels::ZERO {
+        return;
+    }
+    for (run_ix, run) in layout.runs.iter_mut().enumerate() {
+        for (glyph_ix, glyph) in run.glyphs.iter_mut().enumerate() {
+            if let Some(x) = positions.get(&(run_ix, glyph_ix)) {
+                glyph.position.x = *x;
+            }
+        }
+    }
+    layout.width += shift;
 }
 
 /// gpuijs patch: CSS `letter-spacing`: each glyph moves by the spacing of the characters before

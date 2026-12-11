@@ -160,6 +160,19 @@ fn color_scheme_drives_light_dark_system_colors_and_ua_controls() {
 }
 
 #[test]
+fn hidden_inputs_have_no_box_in_the_ua_sheet() {
+    let mut tree = Tree::default();
+    tree.apply(Op::El(
+        2,
+        "input".into(),
+        Props { attrs: [("type".into(), "hidden".into())].into_iter().collect(), ..Default::default() },
+    ));
+    tree.apply(Op::Append(BODY, 2));
+    let out = compute(&tree, &Stylesheet::parse("").unwrap(), &WIDE, &|_| Some(0.5));
+    assert_eq!(out[&2].disp, Disp::None);
+}
+
+#[test]
 fn winning_color_scheme_resolves_early_color_and_background() {
     use crate::css::props::ColorScheme;
     // Inline `dark` beats the rule's `light`: both the early `color` and the later
@@ -516,6 +529,26 @@ fn object_fit_and_background_url_place_images() {
     assert!(c.base.background.is_some(), "the color is still drawn under it");
     let c = inner(".c { background-image: url(a.png); background-image: linear-gradient(red, blue) }", "c");
     assert!(c.bg_image.is_none(), "a later background-image replaces the url");
+    let c = inner(".c { background: url(a.png) 0 0 / 40px auto repeat }", "c");
+    let (_, at) = c.bg_image.unwrap();
+    assert_eq!(at.size, [Some(crate::css::props::Lp::Px(40.0)), None]);
+    assert_eq!(at.repeat, [true, true]);
+}
+
+#[test]
+fn background_clip_and_origin_keep_backgrounds_in_paint_layers() {
+    use crate::css::props::{BgBox, BgShape};
+    let c = inner(".c { padding: 10px; background-color: green; background-clip: content-box }", "c");
+    assert_eq!((c.bg_origin, c.bg_clip), (BgBox::PaddingBox, BgBox::ContentBox));
+    assert!(c.base.background.is_none(), "the unclipped element fill would cover the padding");
+    assert!(matches!(c.bg_layers.last().map(|l| &l.shape), Some(BgShape::Solid(_))));
+    let c = inner(
+        ".c { background: linear-gradient(red, blue) no-repeat 0 0 / 20px 20px; background-origin: content-box }",
+        "c",
+    );
+    assert_eq!(c.bg_origin, BgBox::ContentBox);
+    assert_eq!(c.bg_layers.len(), 1, "the positioning box needs canvas painting");
+    assert!(c.base.background.as_ref().is_none_or(|f| f.color().is_none_or(|c| c.is_transparent())), "{:?}", c.base.background);
 }
 
 #[test]
@@ -748,4 +781,16 @@ fn text_clipped_to_a_linear_gradient_tints_per_glyph() {
     assert!(c.base.background.is_none());
     assert!(c.base.text.as_ref().and_then(|t| t.text_gradient.clone()).is_none());
     assert_eq!(text_color(&c), rgb(0.0, 0.5019608, 0.0));
+}
+
+#[test]
+fn the_ua_rule_gives_hr_a_visible_line() {
+    let mut tree = crate::tree::Tree::default();
+    tree.apply(crate::protocol::Op::El(2, "hr".into(), crate::protocol::Props::default()));
+    tree.apply(crate::protocol::Op::Append(crate::tree::BODY, 2));
+    let sheet = Stylesheet::parse("").unwrap();
+    let s = compute(&tree, &sheet, &WIDE, &|_| Some(0.5));
+    let c = &s[&2];
+    assert_eq!(c.base.size.height, pxl(1.0));
+    assert_eq!(c.base.background, Some(gpui::black().into()));
 }

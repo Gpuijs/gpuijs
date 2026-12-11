@@ -1,4 +1,5 @@
 import { statSync } from "node:fs";
+import { fileList } from "./file-list.ts";
 
 // Formats are ASCII-lowercased, with the spec's two legacy aliases (`text`, `url`).
 const dtFormat = (type: unknown) => {
@@ -105,7 +106,7 @@ export class DataTransfer {
   #dropEffect: DropEffect = "none";
   #effectAllowed: EffectAllowed = "all";
   #dropEffectTouched = false;
-  files: File[] = [];
+  files = fileList();
   constructor() {
     Object.defineProperty(this.#items, "_transfer", { value: this });
   }
@@ -166,20 +167,20 @@ export class DataTransfer {
       const at = this.#items.findIndex((i) => i.type === format);
       if (at >= 0) this.#items.splice(at, 1);
       if (format === "files") {
-        this.files = [];
+        this.files = fileList();
         for (let i = this.#items.length - 1; i >= 0; i--) if (this.#items[i].kind === "file") this.#items.splice(i, 1);
       }
     } else {
       this.#data.clear();
       this.#items.length = 0;
-      this.files = [];
+      this.files = fileList();
     }
   }
   // Internals for the drag session (dnd.ts), not the spec surface.
   // Installs an OS file drop's files (and their `kind: "file"` items). Files
   // read in every mode: unlike string data they are not protected mid-drag.
   _setFiles(files: File[]) {
-    this.files = files;
+    this.files = fileList(files);
     for (let i = this.#items.length - 1; i >= 0; i--) if (this.#items[i].kind === "file") this.#items.splice(i, 1);
     for (const file of files) {
       this.#items.push({

@@ -29,7 +29,7 @@ function pointerEventType(type: string, msg: EventFields) {
     ? msg.pointerEvent : type;
 }
 // Host events that aren't input; the rest get a `settled` once handled (`NOT_INPUT` in render/bridge.rs).
-const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
+const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection", "textarea-resize"]);
 
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
@@ -200,6 +200,20 @@ export function createRendererEvents({
     }
   }
 
+  // Legacy `keypress`: only an uncanceled keydown for a printable key (or Enter) produces one,
+  // before the editing/default input step. React handlers and DOM listeners both participate in
+  // canceling it, as they do for the original keydown.
+  function fireKeypress(target: HostElement, msg: RendererReport) {
+    if (msg.type !== "keydown" || msg.ctrlKey || msg.altKey || msg.metaKey) return false;
+    if (!(msg.key === "Enter" || msg.key?.length === 1)) return false;
+    const dom = newDomEvent("keypress", target, msg, true);
+    captureOutside(dom);
+    const event = fire(target, "keypress", msg, dom.defaultPrevented);
+    if (event.defaultPrevented) dom.preventDefault();
+    bubbleDomEvent(dom, target);
+    return dom.defaultPrevented;
+  }
+
   // The drag cursor rides the injected-styles channel (as react-resizable-panels'
   // drag cursor does): one `* { cursor: ... !important }` sheet while a drag runs,
   // swapped between the copy/link/not-allowed cursors the host can show. `move` has
@@ -267,6 +281,8 @@ export function createRendererEvents({
       state.pointerFocus = msg.pointerFocus;
       return;
     }
+    if (msg.type === "dialog" && defaults.filePickerAnswer(msg)) return;
+    if (msg.type === "textarea-resize" && defaults.textareaResize(msg)) return;
     if (msg.type === "visibilitychange") return setHidden(Boolean(msg.hidden));
     if (msg.type === "frame") return runFrame();
     // The system's light/dark appearance: `window` hears it for `matchMedia("(prefers-color-scheme)")`.
@@ -466,10 +482,13 @@ export function createRendererEvents({
     }
     if (msg.type === "change") {
       target.seq = msg.seq;
-      // The host already shows what was typed; only library-built inputs keep it as an attribute,
-      // and a range, which the host draws from the value it is sent.
-      if (target.imperative || isRangeInput(target)) target.value = msg.value;
-      else target._value = msg.value;
+      // The host already shows what was typed. Keep an imperative control's raw text as its
+      // written value too, so a later commit doesn't reset it; don't use the value setter here,
+      // since scripted number-input sanitation would erase intermediate typed states (`1.`).
+      if (target.imperative || isRangeInput(target)) {
+        target._value = target.written = msg.value;
+        target.dom.touch(target);
+      } else target._value = msg.value;
       if (msg.selStart != null) {
         target._selectionStart = msg.selStart;
         target._selectionEnd = msg.selEnd;
@@ -553,7 +572,10 @@ export function createRendererEvents({
         // A window-level wheel (rare: the host reports wheels from the wired element) is
         // answered like any other, so canceling it stops the host's scrolling too.
         if (type === "wheel" && msg.seq != null) send({ t: "wheel", seq: msg.seq, prevented: dom.defaultPrevented });
-        if (type === "keydown") keyDefault(msg, dom.defaultPrevented);
+        if (type === "keydown") {
+          const keypress = !dom.defaultPrevented && fireKeypress(el ?? body, msg);
+          keyDefault(msg, dom.defaultPrevented || keypress);
+        }
         return;
       }
       // Browser order: `document`'s capture listeners, React's handlers, then DOM listeners bubbling
@@ -608,8 +630,9 @@ export function createRendererEvents({
       if (!event.defaultPrevented) submitFrom(target, msg);
       if (msg.type === "keydown") {
         const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
-        if (preventedHere) suppressKey(msg);
-        keyDefault(msg, preventedHere, "input");
+        const keypress = !preventedHere && fireKeypress(target, msg);
+        if (preventedHere || keypress) suppressKey(msg);
+        keyDefault(msg, preventedHere || keypress, "input");
       }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target, preToggle?.input ?? null);
       else if (preToggle) preToggle.undo();

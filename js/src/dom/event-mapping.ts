@@ -41,6 +41,10 @@ HANDLERS.keyup = ["onKeyUp"];
 // Pointer capture lifecycle events are synthesized in JS (never reported by the host).
 HANDLERS.gotpointercapture = ["onGotPointerCapture"];
 HANDLERS.lostpointercapture = ["onLostPointerCapture"];
+// `keypress` is synthesized from an uncanceled keydown (see renderer-events.ts); React still
+// registers it through the host's keydown wire.
+EVENTS.onKeyPress = EVENTS.onKeyPressCapture = "keydown";
+HANDLERS.keypress = ["onKeyPress"];
 export const EVENT_ENTRIES = Object.entries(EVENTS);
 // Not reported by the host: synthesized here when a button or Enter submits a form. The
 // lowercase spelling is read too: non-React JSX/`h()` props arrive as `onsubmit`, and it
@@ -88,6 +92,7 @@ for (const [wire, types] of Object.entries(DOM_EVENTS)) for (const [type] of typ
 // A DOM `keyup` listener asks the host for real key-ups (the host reports them unasked,
 // like keydowns, so this wiring only matters for Solid's delegated `$$keyup` handlers).
 WIRE_FOR_DOM.keyup = "keyup";
+WIRE_FOR_DOM.keypress = "keydown";
 // Drag events are synthesized in JS from pointer events (dnd.ts); a listener for one
 // asks the host for the pointer event that drives it: presses for a source, moves
 // while over a target, the release for the drop.

@@ -31,7 +31,7 @@ The `Mouse` and `Pointer` names map to the same host events. The pointer is alwa
 
 ### Not supported yet
 
-`onKeyPress` and `onTouch*` never fire. (In-app HTML5 drag and drop does fire — see [Drag and drop](#drag-and-drop).)
+`onTouch*` never fires. (In-app HTML5 drag and drop does fire — see [Drag and drop](#drag-and-drop).)
 
 `onScroll` fires when the host scrolls a container, and `scrollTop`/`scrollLeft` read the current offset. `onWheel` is cancelable, as in a browser: a handler that calls `preventDefault()` (React or DOM, capture or bubble) stops the host's scrolling for that event, so a chart or map can zoom and pan itself instead. The host still applies its scroll first and undoes exactly that delta when JS answers canceled — before the frame presents — so canceling is per event; a handler that also scrolls the same container programmatically in the same dispatch has that movement undone with it. With no `wheel` listener anywhere, scrolling is immediate and never waits for an answer. `onKeyUp` fires on the physical release of the key: holding a key sends repeated `keydown`s (with `repeat: true`) and no `keyup` until the release.
 

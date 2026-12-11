@@ -6,7 +6,9 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, clampSelectionIndex, inputTypeOf, isDraggableNode, isRangeInput, on, optionDisabled, sanitizeRange, selectionSupported } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, inputTypeOf, isColorInput, isDateInput, isDraggableNode, isFileInput, isRangeInput, controlWriteValue, dateStepIsAny, formatDateValue, numberValueForReading, on, optionDisabled, parseDateValue, parseTemporalValue, sanitizeColorValue, sanitizeDateValue, sanitizeNumberValue, sanitizeRange, sanitizeTemporalValue, selectionSupported, steppedDateValue, steppedInputValue, steppedTemporalValue, temporalStepIsAny, temporalTypeOf, temporalValueAsDateMs, formatTemporalValue } from "./form-fields.ts";
+import { osFileFromPath } from "./data-transfer.ts";
+import { fileList, GPUiJSFileList } from "./file-list.ts";
 import type { createHead } from "./head.ts";
 import { isRawTextElement, parseMarkup, type MarkupNode } from "./markup.ts";
 import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
@@ -79,6 +81,12 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   requestClose?(): void;
   close?(returnValue?: string): void;
   focus(options?: FocusOptions): void;
+  click(): void;
+  files?: GPUiJSFileList | null;
+  stepUp?(count?: number): void;
+  stepDown?(count?: number): void;
+  showPicker?(): void;
+  _setFilePaths?(paths: readonly string[]): void;
   tabIndex: number;
   contains(other: HostElement | null): boolean;
   querySelector(selector: string): HostElement | null;
@@ -181,6 +189,7 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   _checked?: boolean;
   _value?: unknown;
   written?: unknown;
+  _files?: GPUiJSFileList;
   _selectionStart?: number;
   _selectionEnd?: number;
   _selectionDirection?: SelectionDirection;
@@ -188,6 +197,8 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   content?: HostElement;
   tagName?: string;
   value?: unknown;
+  valueAsNumber?: number;
+  valueAsDate?: Date | null;
   selectionStart?: number | null;
   selectionEnd?: number | null;
   kids?: HostElement[];
@@ -311,6 +322,9 @@ function serialize(n: HostElement): string {
 
 const selectionError = (message: string, name = "InvalidStateError") => new DOMException(message, name);
 
+// What the control shows for chosen files: one filename, or the count as browser file inputs do.
+const fileLabel = (files: readonly File[]) => files.length === 0 ? "" : files.length === 1 ? files[0].name : `${files.length} files`;
+
 // What a ref to a host element exposes. Libraries like Radix call DOM methods on refs in effects;
 // gpuijs has no DOM, so these answer from the tree where they can and do nothing otherwise.
 export const HostNode = {
@@ -353,9 +367,31 @@ export const HostNode = {
       const current = String(value);
       return options.some((o) => o.value === current) ? current : "";
     }
+    // A file input's value is only the fake path of its first chosen file.
+    if (isFileInput(this)) {
+      const file = this._files?.[0];
+      return file ? `C:\\fakepath\\${file.name}` : "";
+    }
+    if (isColorInput(this)) {
+      return sanitizeColorValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "#000000");
+    }
+    if (isDateInput(this)) {
+      return sanitizeDateValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "");
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      return sanitizeTemporalValue(temporal, this._value ?? this.props?.value ?? this.props?.defaultValue ?? "");
+    }
     // A range's value is always sanitized (clamped, snapped, the midpoint when unset), as in
     // a browser: `el.value` never reads back what was set out of range.
     if (isRangeInput(this)) return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
+    // A number preserves valid spelling but reads invalid input as empty; typed trailing
+    // decimal points read as the integer before them (`1.` reads `1`).
+    if (this.tag === "input" && inputTypeOf(this) === "number") {
+      if (this._value != null) return numberValueForReading(this._value);
+      const configuredNumber = this.props.value ?? this.props.defaultValue;
+      if (configuredNumber != null) return sanitizeNumberValue(configuredNumber);
+    }
     const configured = this.props.value ?? this.props.defaultValue;
     if (this._value != null || configured != null) return String(this._value ?? configured);
     if (this.tag === "textarea") return this.textContent;
@@ -367,8 +403,48 @@ export const HostNode = {
       this.setAttribute("value", v);
       return;
     }
-    this._value = this.written = isRangeInput(this) ? sanitizeRange(this, v) : String(v);
+    if (isFileInput(this)) {
+      if (String(v) !== "") {
+        throw selectionError("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
+      }
+      this._files = fileList();
+      this._value = "";
+      this.written = "";
+      this.dom.touch(this);
+      return;
+    }
+    this._value = this.written = controlWriteValue(this, v);
     this.dom.touch(this);
+  },
+  get files() {
+    if (!isFileInput(this)) return null;
+    return (this._files ??= fileList());
+  },
+  set files(v: unknown) {
+    if (!isFileInput(this)) return;
+    const List = (globalThis.FileList ?? GPUiJSFileList) as unknown as typeof Object;
+    if (v !== null && !(v instanceof List)) {
+      throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
+    }
+    this._files = v == null ? fileList() : fileList(Array.from(v as ArrayLike<File>));
+    this._value = this.value;
+    this.written = fileLabel(this._files);
+    this.dom.touch(this);
+  },
+  /** Chosen native paths, reported by the host file chooser. Reads stay lazy through the same
+   * File wrapper an OS drop uses. */
+  _setFilePaths(paths: readonly string[]) {
+    if (!isFileInput(this)) return;
+    this._files = fileList(paths.map((path) => osFileFromPath(path)));
+    this._value = this.value;
+    this.written = fileLabel(this._files);
+    this.dom.touch(this);
+  },
+  showPicker() {
+    if (!isFileInput(this)) {
+      throw selectionError("Failed to execute 'showPicker' on 'HTMLInputElement': This input element does not support the picker.");
+    }
+    this.click();
   },
   // The native selection: reads are what the host last reported (typed, clicked or set here),
   // writes drive the host's caret at once. Types with no selection (range, number, …) read
@@ -470,6 +546,95 @@ export const HostNode = {
     this._selectionEnd = ne;
     this._selectionDirection = direction;
     this.dom?.setSelection?.(this, ns, ne, direction === "backward");
+  },
+  get valueAsNumber() {
+    if (this.tag !== "input") return undefined;
+    if (isDateInput(this)) return parseDateValue(this.value) ?? NaN;
+    const temporal = temporalTypeOf(this);
+    if (temporal) return parseTemporalValue(temporal, this.value) ?? NaN;
+    if (["number", "range"].includes(inputTypeOf(this))) {
+      const text = String(this.value ?? "");
+      return text === "" ? NaN : Number(text);
+    }
+    return NaN;
+  },
+  set valueAsNumber(v: unknown) {
+    if (this.tag !== "input") return;
+    const num = Number(v);
+    if (isDateInput(this)) {
+      this.value = Number.isFinite(num) ? formatDateValue(num) : "";
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      this.value = Number.isFinite(num) ? formatTemporalValue(temporal, num) : "";
+      return;
+    }
+    if (["number", "range"].includes(inputTypeOf(this))) this.value = Number.isFinite(num) ? String(num) : "";
+  },
+  get valueAsDate() {
+    if (isDateInput(this)) {
+      const ms = parseDateValue(this.value);
+      return ms == null ? null : new Date(ms);
+    }
+    const temporal = temporalTypeOf(this);
+    if (!temporal) return null;
+    const value = parseTemporalValue(temporal, this.value);
+    const ms = value == null ? null : temporalValueAsDateMs(temporal, value);
+    return ms == null ? null : new Date(ms);
+  },
+  set valueAsDate(v: unknown) {
+    const time = v instanceof Date ? v.getTime() : NaN;
+    if (isDateInput(this)) {
+      this.value = Number.isFinite(time) ? formatDateValue(time) : "";
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (!temporal || temporal === "datetime-local") return;
+    if (!Number.isFinite(time)) {
+      this.value = "";
+      return;
+    }
+    if (temporal === "month") {
+      const date = new Date(time);
+      this.value = formatTemporalValue("month", (date.getUTCFullYear() - 1970) * 12 + date.getUTCMonth());
+    } else {
+      this.value = formatTemporalValue(temporal, time);
+    }
+  },
+  stepUp(count = 1) {
+    if (this.tag !== "input" || !["number", "range", "date", "month", "week", "time", "datetime-local"].includes(inputTypeOf(this))) {
+      throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    if (isDateInput(this)) {
+      if (dateStepIsAny(this)) throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedDateValue(this, this.value, Math.trunc(Number(count) || 0));
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      if (temporalStepIsAny(this, temporal)) throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedTemporalValue(this, temporal, this.value, Math.trunc(Number(count) || 0));
+      return;
+    }
+    this.value = steppedInputValue(this, this.value, Math.trunc(Number(count) || 0));
+  },
+  stepDown(count = 1) {
+    if (this.tag !== "input" || !["number", "range", "date", "month", "week", "time", "datetime-local"].includes(inputTypeOf(this))) {
+      throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    if (isDateInput(this)) {
+      if (dateStepIsAny(this)) throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedDateValue(this, this.value, -Math.trunc(Number(count) || 0));
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      if (temporalStepIsAny(this, temporal)) throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedTemporalValue(this, temporal, this.value, -Math.trunc(Number(count) || 0));
+      return;
+    }
+    this.value = steppedInputValue(this, this.value, -Math.trunc(Number(count) || 0));
   },
   select() {
     if (!selectionSupported(this)) return;

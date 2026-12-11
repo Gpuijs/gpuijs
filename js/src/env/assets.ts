@@ -80,3 +80,48 @@ export function imageBytes(source: unknown) {
     return null;
   }
 }
+
+// Stylesheet `url()`s the host can't read. Remote images download through the same cache as
+// `<img src>`; public/relative paths are rewritten to the local file they already mean. Font
+// files are left for the font resolver, which may also have to decode WOFF2.
+export function createCssAssetResolver(onchange: () => void) {
+  const cache = new Map<string, string>();
+  const pending = new Set<string>();
+  const fontFile = (src: string) => /\.(woff2?|ttf|otf)(?:[?#]|$)/i.test(src);
+  const skip = (src: string) => !src || src.startsWith("data:") || src.startsWith("#") || fontFile(src);
+
+  function resolve(src: string) {
+    if (skip(src)) return;
+    if (!isRemote(src)) {
+      const file = assetPath(src);
+      if (file !== src) cache.set(src, file);
+      return;
+    }
+    pending.add(src);
+    void fetchAsset(src).then((file) => {
+      pending.delete(src);
+      if (!file) return; // a later rewrite asks again, as fetchAsset does for `<img>`
+      cache.set(src, file);
+      onchange();
+    });
+  }
+
+  /** css with resolved image/asset URLs replaced by local files; unresolved remote URLs start downloading. */
+  function rewrite(css: string) {
+    for (const m of css.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\)"'\s]+))\s*\)/g)) {
+      const src = m[1] ?? m[2] ?? m[3];
+      if (src && !cache.has(src) && !pending.has(src)) resolve(src);
+    }
+    if (!cache.size) return css;
+    return css.replace(
+      /url\(\s*(?:"([^"]+)"|'([^']+)'|([^\)"'\s]+))\s*\)/g,
+      (whole, quoted, squo, bare) => {
+        const src = quoted ?? squo ?? bare;
+        const hit = cache.get(src);
+        return hit ? `url("${hit}")` : whole;
+      },
+    );
+  }
+
+  return { rewrite };
+}

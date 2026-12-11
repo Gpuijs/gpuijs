@@ -1,7 +1,7 @@
 import { assetPath, fetchAsset, isRemote } from "../env/assets.ts";
 import type { WireProps } from "../protocol/messages.ts";
 import { DRAG_HANDLER_PROPS, EVENT_ENTRIES, WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, isDraggableNode, on } from "./form-fields.ts";
+import { checkable, controlWriteValue, isDraggableNode, isFileInput, on } from "./form-fields.ts";
 import { ATTRS, type Props } from "./props.ts";
 import { styleToCss, type StyleDecl } from "./style.ts";
 
@@ -117,7 +117,12 @@ export function wireProps<Node extends WireNode>(inst: Node, loadImage: (node: N
     else if (k.includes("-")) attrs[k] = String(v);
     else if (svg && !SVG_SKIP.has(k)) attrs[svgAttr(k)] = String(v);
   }
-  const value = inst.written ?? props.value ?? props.defaultValue;
+  // A file input is not directly editable; its text is the chosen fake path written after
+  // the native picker answers. Keeping it host-readonly also makes clicks selection-only.
+  if (isFileInput({ tag: inst.tag, props, getAttribute: (name: string) => attrs[name] ?? null })) attrs.readonly ??= "";
+  const configured = props.value ?? props.defaultValue;
+  const control = { tag: inst.tag, props, getAttribute: (name: string) => attrs[name] ?? null };
+  const value = inst.written ?? (configured == null ? undefined : controlWriteValue(control, configured));
   if (value != null) out.value = String(value);
   if (props.placeholder != null) out.placeholder = String(props.placeholder);
   if (on(props.disabled)) {

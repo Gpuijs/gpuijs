@@ -2,7 +2,7 @@ use crate::{
     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, Corners, DefiniteLength, Element, ElementId,
     Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
     Interactivity, IntoElement, LayoutId, Length, ObjectFit, Pixels, Point, RenderImage, Resource,
-    SMOOTH_SVG_SCALE_FACTOR, SharedString, SharedUri, StyleRefinement, Styled, SvgSize, Task,
+    SMOOTH_SVG_SCALE_FACTOR, SharedString, SharedUri, Size, StyleRefinement, Styled, SvgSize, Task,
     Window, point, px, swap_rgba_pa_to_bgra,
 };
 use anyhow::{Context as _, Result};
@@ -124,6 +124,19 @@ where
     }
 }
 
+/// gpuijs patch: one axis of an explicitly sized CSS background image. `Fraction` is of the
+/// element's background positioning area; `Auto` is the natural size, or the aspect-ratioed
+/// other axis when exactly one axis is explicit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImageObjectSize {
+    /// No explicit size.
+    Auto,
+    /// An absolute CSS size.
+    Px(Pixels),
+    /// A percentage of the element box on this axis.
+    Fraction(f32),
+}
+
 /// The style of an image element.
 pub struct ImageStyle {
     grayscale: bool,
@@ -133,6 +146,8 @@ pub struct ImageStyle {
     object_position: Point<f32>,
     /// gpuijs patch: CSS `background-repeat` per axis — the image tiles instead of fitting.
     tile: [bool; 2],
+    /// gpuijs patch: CSS `background-size` explicitly resolved against the element box.
+    object_size: [ImageObjectSize; 2],
     loading: Option<Box<dyn Fn() -> AnyElement>>,
     fallback: Option<Box<dyn Fn() -> AnyElement>>,
 }
@@ -144,6 +159,7 @@ impl Default for ImageStyle {
             object_fit: ObjectFit::Contain,
             object_position: point(0.5, 0.5),
             tile: [false, false],
+            object_size: [ImageObjectSize::Auto, ImageObjectSize::Auto],
             loading: None,
             fallback: None,
         }
@@ -177,6 +193,12 @@ pub trait StyledImage: Sized {
     /// instead of fitting it into the box once.
     fn tiled(mut self, tile: [bool; 2]) -> Self {
         self.image_style().tile = tile;
+        self
+    }
+
+    /// gpuijs patch: CSS `background-size` for a background image layer.
+    fn object_size(mut self, size: [ImageObjectSize; 2]) -> Self {
+        self.image_style().object_size = size;
         self
     }
 
@@ -290,6 +312,29 @@ pub struct ImgLayoutState {
     replacement: Option<AnyElement>,
 }
 
+fn object_size(style: [ImageObjectSize; 2], bounds: Size<Pixels>, natural: Size<Pixels>) -> Option<Size<Pixels>> {
+    if style == [ImageObjectSize::Auto, ImageObjectSize::Auto] {
+        return None;
+    }
+    let axis = |s: ImageObjectSize, room: Pixels| match s {
+        ImageObjectSize::Auto => None,
+        ImageObjectSize::Px(v) => Some(v),
+        ImageObjectSize::Fraction(f) => Some(room * f),
+    };
+    let mut width = axis(style[0], bounds.width);
+    let mut height = axis(style[1], bounds.height);
+    if width.is_none() && height.is_some() && natural.height > px(0.) {
+        width = Some(height.unwrap() * (natural.width / natural.height));
+    }
+    if height.is_none() && width.is_some() && natural.width > px(0.) {
+        height = Some(width.unwrap() * (natural.height / natural.width));
+    }
+    Some(Size {
+        width: width.unwrap_or(natural.width),
+        height: height.unwrap_or(natural.height),
+    })
+}
+
 impl Element for Img {
     type RequestLayoutState = ImgLayoutState;
     type PrepaintState = Option<Hitbox>;
@@ -328,6 +373,7 @@ impl Element for Img {
                 cx,
                 |mut style, window, cx| {
                     let mut replacement_id = None;
+                    let mut intrinsic_size = None;
                     let width_auto = style.size.width == Length::Auto;
                     let height_auto = style.size.height == Length::Auto;
                     // A fallback ratio must not transfer a max width into the height
@@ -367,6 +413,7 @@ impl Element for Img {
                             }
 
                             let image_size = data.render_size(frame_index);
+                            intrinsic_size = Some(image_size);
                             let natural_ratio = image_size.width / image_size.height;
                             let ratio = if style.aspect_ratio_from_image {
                                 natural_ratio
@@ -447,7 +494,17 @@ impl Element for Img {
                         }
                     }
 
-                    window.request_layout(style, replacement_id, cx)
+                    if let Some(replacement_id) = replacement_id {
+                        window.request_layout(style, [replacement_id], cx)
+                    } else if let Some(intrinsic_size) = intrinsic_size {
+                        // Taffy only asks the measure callback when the style leaves a dimension
+                        // indefinite. Supplying the natural size there gives percentage-sized
+                        // images a real max-content flex basis without letting that percentage
+                        // pin their min-content size.
+                        window.request_measured_layout(style, move |_, _, _, _| intrinsic_size)
+                    } else {
+                        window.request_layout(style, [], cx)
+                    }
                 },
             );
 
@@ -521,10 +578,11 @@ impl Element for Img {
                         let natural = data
                             .size(layout_state.frame_index)
                             .map(|dimension| Pixels::from(u32::from(dimension)));
+                        let tile_size = object_size(self.style.object_size, bounds.size, natural).unwrap_or(natural);
                         let at = self.style.object_position;
                         let anchor = point(
-                            bounds.origin.x + (bounds.size.width - natural.width) * at.x,
-                            bounds.origin.y + (bounds.size.height - natural.height) * at.y,
+                            bounds.origin.x + (bounds.size.width - tile_size.width) * at.x,
+                            bounds.origin.y + (bounds.size.height - tile_size.height) * at.y,
                         );
                         // Tiles repeat in both directions from the anchor; on a no-repeat axis
                         // there is just the anchor's own row or column.
@@ -538,13 +596,13 @@ impl Element for Img {
                         let end = |anchor: Pixels, tile: Pixels, edge: Pixels, repeat: bool| {
                             if repeat { edge } else { anchor + tile }
                         };
-                        let mut y = start(anchor.y, natural.height, bounds.origin.y, self.style.tile[1]);
-                        let stop_y = end(anchor.y, natural.height, bounds.origin.y + bounds.size.height, self.style.tile[1]);
+                        let mut y = start(anchor.y, tile_size.height, bounds.origin.y, self.style.tile[1]);
+                        let stop_y = end(anchor.y, tile_size.height, bounds.origin.y + bounds.size.height, self.style.tile[1]);
                         while y < stop_y {
-                            let mut x = start(anchor.x, natural.width, bounds.origin.x, self.style.tile[0]);
-                            let stop_x = end(anchor.x, natural.width, bounds.origin.x + bounds.size.width, self.style.tile[0]);
+                            let mut x = start(anchor.x, tile_size.width, bounds.origin.x, self.style.tile[0]);
+                            let stop_x = end(anchor.x, tile_size.width, bounds.origin.x + bounds.size.width, self.style.tile[0]);
                             while x < stop_x {
-                                let placed = Bounds { origin: point(x, y), size: natural };
+                                let placed = Bounds { origin: point(x, y), size: tile_size };
                                 let visible = placed.intersect(&bounds);
                                 if visible.size.width > px(0.) && visible.size.height > px(0.) {
                                     window
@@ -558,24 +616,25 @@ impl Element for Img {
                                         )
                                         .log_err();
                                 }
-                                if natural.width <= px(0.) {
+                                if tile_size.width <= px(0.) {
                                     break;
                                 }
-                                x += natural.width;
+                                x += tile_size.width;
                             }
-                            if natural.height <= px(0.) {
+                            if tile_size.height <= px(0.) {
                                 break;
                             }
-                            y += natural.height;
+                            y += tile_size.height;
                         }
                         return;
                     }
                     // gpuijs patch: placed by `object_position`, and what falls outside the box
                     // (`cover`, `none`) cropped away, as CSS clips replaced content to its box.
-                    let fit = self
-                        .style
-                        .object_fit
-                        .get_bounds(bounds, data.size(layout_state.frame_index));
+                    let natural = data.size(layout_state.frame_index);
+                    let natural_px = natural.map(|dimension| Pixels::from(u32::from(dimension)));
+                    let fit = object_size(self.style.object_size, bounds.size, natural_px)
+                        .map(|size| Bounds { origin: bounds.origin, size })
+                        .unwrap_or_else(|| self.style.object_fit.get_bounds(bounds, natural));
                     let at = self.style.object_position;
                     let placed = Bounds {
                         origin: point(

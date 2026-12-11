@@ -20,7 +20,7 @@ function Search() {
 
 In Vue, `v-model` works on text fields, checkboxes, radios and `<select>`. In Solid, pair `value` with `onInput`.
 
-Every `<input>` that isn't a checkbox, radio or range becomes a native single-line text field, and every `<textarea>` becomes a native multiline one.
+Most `<input>` types become a native single-line text field, and every `<textarea>` becomes a native multiline one. Button inputs draw as buttons (below), and `type="hidden"` has no box.
 
 ### Typing never waits on JavaScript
 
@@ -50,11 +50,34 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 | `type="password"` | Masked with bullets, as in a browser (see below) |
 | `selectionStart`, `selectionEnd`, `selectionDirection`, `setSelectionRange()`, `setRangeText()`, `select()` | Yes, on text-like inputs and textareas (see below) |
 | `disabled` | Yes, and `:disabled` matches |
+| `readonly` | Focus and selection still work; typing, deletion, paste/cut mutation, undo/redo and number stepping are rejected. As a boolean attribute, even `readonly="false"` is readonly. |
 | `:placeholder-shown`, `:focus`, `:focus-visible` | Yes |
 
 ### Password fields
 
 `type="password"` shows a bullet (`•`) per character while the value keeps the real text, so caret and selection positions are the value's own. Toggling `type` between `password` and `text` masks and unmasks the same field. Copy and cut are suppressed entirely in a password field: nothing (real text or bullets) reaches the clipboard, and cut deletes nothing.
+
+### Number fields
+
+`type="number"` is a text field with browser-style spinner buttons at its trailing edge (`appearance: none` removes them). Typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). The spinner buttons, ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. Scripted writes keep valid number spelling exactly and become empty when invalid; while typing, a trailing decimal point reads as its integer and an incomplete exponent reads empty with `validity.badInput`, as in a browser.
+
+### Date fields
+
+`type="date"` uses the browser's value semantics: scripted/default values must be valid `yyyy-mm-dd` calendar dates, invalid writes read empty, `valueAsNumber` is the UTC-midnight timestamp and `valueAsDate` round-trips a `Date`. `stepUp()`/`stepDown()` step in days on the `min` lattice (or the epoch), clamped to `min`/`max`; `step="any"` makes them throw `InvalidStateError`, and constraint validation reports `rangeUnderflow`, `rangeOverflow` and `stepMismatch`. Editing is still plain text and there is no calendar popup yet.
+
+`month`, `week`, `time` and `datetime-local` have the same scripted-value treatment: strict formats validate calendar dates, ISO week numbers and clock times; invalid writes read empty; `datetime-local` accepts a space separator and normalizes it to `T`; `valueAsNumber` uses each type's browser unit (months, milliseconds or milliseconds since the epoch); `valueAsDate` is exposed where browsers expose one. Their default steps are one month, one week and one minute, and fractional/declared steps use the same lattice and validation rules. Editing is still plain text and there are no picker popups yet.
+
+### File fields
+
+`type="file"` opens the native file chooser when clicked, label-clicked, activated from the keyboard, or sent `showPicker()`/`click()`. `multiple` forwards multi-selection and common `accept` extensions/MIME wildcards filter the chooser. Chosen paths become `File` objects in `input.files` (a `FileList`); their bytes read lazily from disk, like files dropped from the OS, and `FormData` serializes them. `input.value` is the browser's fake path (`C:\fakepath\name`) for the first file, assigning anything except `""` throws `InvalidStateError`, and assigning `""` clears the selection. The control draws a browser-style “Choose File” button plus the chosen filename (or “No file chosen”/“N files”).
+
+### Color fields
+
+`type="color"` draws as a native-style color well: its value is normalized to lowercase `#rrggbb` and invalid or empty writes become `#000000`. The swatch follows scripted value changes, and typing does not edit it. There is no color-picker popup yet.
+
+### Button inputs
+
+`type="submit"`, `type="reset"` and `type="button"` draw as native buttons rather than editable text fields. Empty submit/reset controls use their browser default labels (“Submit”/“Reset”) unless `value=""` is explicit, labels center in the control, and clicks still carry out form submission/reset activation. Typing does not edit the label.
 
 ### Selection
 
@@ -66,8 +89,8 @@ Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s 
 
 ### Limitations
 
-- **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. The resize-handle grip is missing.
-- **Other input types are text fields.** `number`, `date`, `file` and `color` have no special behaviour yet (they edit as plain text). `password` and `range` do, below.
+- **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. It has a browser-style resize grip; `resize: both` (the textarea default), `horizontal`/`inline`, `vertical`/`block` and `none` control which axes dragging writes to the inline size.
+- **Other input types are text fields.** `date` and the other temporal types have browser value/step/validation semantics but edit as plain text and have no picker popups yet. `color` has value normalization and a color well but no picker popup yet. `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
 
 ## Checkboxes and radios
 
@@ -98,7 +121,7 @@ The text caret follows `caret-color` (inherited as in CSS); `auto` uses the fiel
 
 `type="range"` is a native slider: a track filled to a thumb, in the accent color (`accent-color`, else the link blue). Pressing or dragging along it sets the value, and `onInput`/`onChange` fire with the new value in `e.target.value` (Vue's `v-model` and Solid's `onInput` hear the DOM `input` event, as with text fields). The arrow keys step when it has focus (Left/Right and Up/Down), Home and End jump to the limits, and PageUp/PageDown step by ten.
 
-`min`, `max` and `step` work as in a browser (defaults 0, 100 and 1; `step="any"` disables snapping, and the arrows then move by 1). The value is always sanitized — clamped to `[min, max]` and snapped to the step grid — so `el.value` reads back the snapped value, a value of the maximum reads back the maximum, and with no value at all it reads the (snapped) midpoint. A `disabled` range is unfocusable and painted grey; a `readOnly` one takes focus but ignores presses and keys. CSS sizes and styles the box as usual; vertical sliders (`orient`, writing modes) aren't supported.
+`min`, `max` and `step` work as in a browser (defaults 0, 100 and 1; `step="any"` disables snapping, and the arrows then move by 1). The value is always sanitized — clamped to `[min, max]` and snapped to the step grid — so `el.value` reads back the snapped value, including the largest in-range step when `max` itself is off the grid, and with no value at all it reads the (snapped) midpoint. A `disabled` range is unfocusable and painted grey; a `readOnly` one takes focus but ignores presses and keys. CSS sizes and styles the box as usual; `appearance: none` hides the native track while leaving the thumb, as in Chrome. Vertical sliders (`orient`, writing modes) aren't supported.
 
 ## Labels
 
@@ -147,7 +170,7 @@ The form is the button's `form` attribute (a form `id`), or its nearest `<form>`
 
 ### Constraint validation
 
-Before a submit fires, the form validates as a browser does: an invalid control blocks the submission, hears `invalid` (React `onInvalid` too) and the first one takes focus — unless the form has `noValidate` or the submitter `formNoValidate`. Controls expose `validity`, `validationMessage`, `willValidate`, `checkValidity()`, `reportValidity()` and `setCustomValidity()`; forms expose `checkValidity()`, `reportValidity()` and `requestSubmit()`. `required`, `type="email"`/`"url"`, `pattern`, `minLength`/`maxLength` and `min`/`max` on numbers are checked; `step` and date constraints aren't yet, and there is no native validation bubble — `reportValidity` is `checkValidity` plus focus.
+Before a submit fires, the form validates as a browser does: an invalid control blocks the submission, hears `invalid` (React `onInvalid` too) and the first one takes focus — unless the form has `noValidate` or the submitter `formNoValidate`. Controls expose `validity`, `validationMessage`, `willValidate`, `checkValidity()`, `reportValidity()` and `setCustomValidity()`; forms expose `checkValidity()`, `reportValidity()` and `requestSubmit()`. `required`, `type="email"`/`"url"`, `pattern`, `minLength`/`maxLength` and `min`/`max`/`step` on numbers are checked; date constraints aren't yet, and there is no native validation bubble — `reportValidity` is `checkValidity` plus focus.
 
 ## Form libraries
 

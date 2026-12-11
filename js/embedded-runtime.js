@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/tmp/gpuijs-pr29/js/src/env";
+  var __dirname = "/home/ubuntu/repos/gpuijs/js/src/env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -2890,7 +2890,7 @@ var require_woff2_glue = __commonJS(function(exports, module) {
     exports["Module"] = Module;
 });
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react@19.3.1/node_modules/react/cjs/react.development.js
+// ../node_modules/.bun/react@19.3.1/node_modules/react/cjs/react.development.js
 var require_react_development = __commonJS(function(exports, module) {
   (function() {
     function defineDeprecationWarning(methodName, info) {
@@ -3736,7 +3736,7 @@ See https://react.dev/link/invalid-hook-call for tips about how to debug and fix
   })();
 });
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react@19.3.1/node_modules/react/index.js
+// ../node_modules/.bun/react@19.3.1/node_modules/react/index.js
 var require_react = __commonJS(function(exports, module) {
   var react_development = __toESM(require_react_development());
   if (false) {} else {
@@ -3744,7 +3744,7 @@ var require_react = __commonJS(function(exports, module) {
   }
 });
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/cjs/scheduler.development.js
+// ../node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/cjs/scheduler.development.js
 var require_scheduler_development = __commonJS(function(exports) {
   (function() {
     function performWorkUntilDeadline() {
@@ -3999,7 +3999,7 @@ var require_scheduler_development = __commonJS(function(exports) {
   })();
 });
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/index.js
+// ../node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/index.js
 var require_scheduler = __commonJS(function(exports, module) {
   var scheduler_development = __toESM(require_scheduler_development());
   if (false) {} else {
@@ -4007,7 +4007,7 @@ var require_scheduler = __commonJS(function(exports, module) {
   }
 });
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler.development.js
+// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler.development.js
 var require_react_reconciler_development = __commonJS(function(exports, module) {
   var React = __toESM(require_react());
   var Scheduler = __toESM(require_scheduler());
@@ -15216,19 +15216,19 @@ No matching component was found for:
   }, module.exports.default = module.exports, Object.defineProperty(module.exports, "__esModule", { value: true });
 });
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/index.js
+// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/index.js
 var require_react_reconciler = __commonJS(function(exports, module) {
   if (false) {} else {
     module.exports = require_react_reconciler_development();
   }
 });
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler-constants.development.js
+// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler-constants.development.js
 var require_react_reconciler_constants_development = __commonJS(function(exports) {
   exports.ConcurrentRoot = 1, exports.ContinuousEventPriority = 8, exports.DefaultEventPriority = 32, exports.DiscreteEventPriority = 2, exports.IdleEventPriority = 268435456, exports.LegacyRoot = 0, exports.NoEventPriority = 0;
 });
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/constants.js
+// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/constants.js
 var require_constants = __commonJS(function(exports, module) {
   if (false) {} else {
     module.exports = require_react_reconciler_constants_development();
@@ -15710,10 +15710,127 @@ function createFontResolver(onchange) {
   return { rewrite };
 }
 
+// src/env/assets.ts
+import { createHash } from "crypto";
+import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import path2 from "path";
+var isRemote = (src) => /^https?:\/\//i.test(src);
+var remoteDir = process.env.GPUIJS_CACHE_DIR ?? path2.join(tmpdir(), "gpuijs-assets");
+var cached = (url) => path2.join(remoteDir, createHash("sha1").update(url).digest("hex"));
+var downloads = new Map;
+function fetchAsset(url) {
+  const file = cached(url);
+  if (existsSync2(file))
+    return Promise.resolve(file);
+  let download = downloads.get(url);
+  if (!download) {
+    download = fetch(url).then(async (res) => {
+      if (!res.ok)
+        return null;
+      mkdirSync(remoteDir, { recursive: true });
+      const part = `${file}.${process.pid}.part`;
+      writeFileSync(part, Buffer.from(await res.arrayBuffer()));
+      renameSync(part, file);
+      return file;
+    }).catch(() => null);
+    downloads.set(url, download);
+    download.then((f) => f ?? downloads.delete(url));
+  }
+  return download;
+}
+function assetPath(src) {
+  if (isRemote(src)) {
+    const file = cached(src);
+    return existsSync2(file) ? file : src;
+  }
+  if (!process.env.GPUIJS_PUBLIC)
+    return src;
+  const url = new URL(src, globalThis.location?.href ?? "http://localhost/");
+  const pathname = decodeURIComponent(url.pathname);
+  if ((url.protocol === "file:" || src.startsWith("/")) && existsSync2(pathname))
+    return src;
+  if (!url.protocol.startsWith("http") && url.protocol !== "file:")
+    return src;
+  const parts = pathname.split("/").filter(Boolean);
+  for (let i = 0;i < parts.length; i++) {
+    const pub = path2.join(process.env.GPUIJS_PUBLIC, ...parts.slice(i));
+    if (existsSync2(pub))
+      return pub;
+  }
+  return src;
+}
+function dataBytes(url) {
+  const m = url.match(/^data:([^,]*?)(;base64)?,(.*)$/s);
+  if (!m)
+    return null;
+  return m[2] ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]));
+}
+function imageBytes(source) {
+  const src = String(source ?? "");
+  if (src.startsWith("data:"))
+    return dataBytes(src);
+  const file = assetPath(src);
+  if (isRemote(file))
+    return null;
+  try {
+    return readFileSync2(file);
+  } catch {
+    return null;
+  }
+}
+function createCssAssetResolver(onchange) {
+  const cache = new Map;
+  const pending = new Set;
+  const fontFile = (src) => /\.(woff2?|ttf|otf)(?:[?#]|$)/i.test(src);
+  const skip = (src) => !src || src.startsWith("data:") || src.startsWith("#") || fontFile(src);
+  function resolve(src) {
+    if (skip(src))
+      return;
+    if (!isRemote(src)) {
+      const file = assetPath(src);
+      if (file !== src)
+        cache.set(src, file);
+      return;
+    }
+    pending.add(src);
+    fetchAsset(src).then((file) => {
+      pending.delete(src);
+      if (!file)
+        return;
+      cache.set(src, file);
+      onchange();
+    });
+  }
+  function rewrite(css) {
+    for (const m of css.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\)"'\s]+))\s*\)/g)) {
+      const src = m[1] ?? m[2] ?? m[3];
+      if (src && !cache.has(src) && !pending.has(src))
+        resolve(src);
+    }
+    if (!cache.size)
+      return css;
+    return css.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\)"'\s]+))\s*\)/g, (whole, quoted, squo, bare) => {
+      const src = quoted ?? squo ?? bare;
+      const hit = cache.get(src);
+      return hit ? `url("${hit}")` : whole;
+    });
+  }
+  return { rewrite };
+}
+
 // src/native/native.ts
 import { EventEmitter } from "events";
 import os from "os";
-import path2 from "path";
+import path3 from "path";
+
+// src/dialog-requests.ts
+var nextDialogRequest = 1;
+function allocateDialogRequest() {
+  return nextDialogRequest++;
+}
+
+// src/native/native.ts
 var host;
 function attachHost(h) {
   host = h;
@@ -16170,21 +16287,21 @@ var app = Object.assign(new EventEmitter, {
   focus: () => sendApp("focus"),
   getPath(name) {
     const home = os.homedir();
-    const library = path2.join(home, "Library");
+    const library = path3.join(home, "Library");
     const id = process.env.GPUIJS_BUNDLE_ID ?? "gpuijs";
     const paths = {
       home,
       temp: os.tmpdir(),
-      appData: path2.join(library, "Application Support"),
-      userData: process.env.GPUIJS_DATA_DIR ?? path2.join(library, "Application Support", id),
-      cache: process.env.GPUIJS_CACHE_DIR ?? path2.join(library, "Caches", id),
-      logs: path2.join(library, "Logs", appName()),
-      documents: path2.join(home, "Documents"),
-      downloads: path2.join(home, "Downloads"),
-      desktop: path2.join(home, "Desktop"),
-      music: path2.join(home, "Music"),
-      pictures: path2.join(home, "Pictures"),
-      videos: path2.join(home, "Videos")
+      appData: path3.join(library, "Application Support"),
+      userData: process.env.GPUIJS_DATA_DIR ?? path3.join(library, "Application Support", id),
+      cache: process.env.GPUIJS_CACHE_DIR ?? path3.join(library, "Caches", id),
+      logs: path3.join(library, "Logs", appName()),
+      documents: path3.join(home, "Documents"),
+      downloads: path3.join(home, "Downloads"),
+      desktop: path3.join(home, "Desktop"),
+      music: path3.join(home, "Music"),
+      pictures: path3.join(home, "Pictures"),
+      videos: path3.join(home, "Videos")
     };
     if (!paths[name])
       throw new Error(`gpuijs: unknown app path ${name}`);
@@ -16420,9 +16537,8 @@ var clipboard = {
   }
 };
 var pending = new Map;
-var nextReq = 1;
 function request(msg) {
-  const req = nextReq++;
+  const req = allocateDialogRequest();
   return new Promise((resolve) => {
     pending.set(req, resolve);
     host.send({ ...msg, req });
@@ -16439,11 +16555,12 @@ function hostEvent(msg) {
     case "protocol":
     case "dialog": {
       const { t, id, type, req, window: _window, ...result } = msg;
-      if (typeof req === "number") {
+      if (typeof req === "number" && pending.has(req)) {
         pending.get(req)?.(result);
         pending.delete(req);
+        return true;
       }
-      return true;
+      return false;
     }
     case "window":
       windowEvent(msg);
@@ -16479,8 +16596,545 @@ var import_react = __toESM(require_react(), 1);
 var import_react_reconciler = __toESM(require_react_reconciler(), 1);
 var import_constants = __toESM(require_constants(), 1);
 
+// src/dom/form-fields.ts
+function disabledForForm(control) {
+  if (control.getAttribute("disabled") !== null)
+    return true;
+  let branch = control;
+  for (let parent = control.parent;parent; parent = parent.parent) {
+    if (parent.tag === "fieldset" && parent.getAttribute("disabled") !== null) {
+      const legend = parent.kids?.find((child) => child.tag === "legend");
+      if (branch !== legend)
+        return true;
+    }
+    branch = parent;
+  }
+  return false;
+}
+function optionDisabled(option) {
+  if (option.getAttribute("disabled") !== null)
+    return true;
+  for (let parent = option.parent;parent; parent = parent.parent) {
+    switch (parent.tag) {
+      case "select":
+      case "datalist":
+      case "hr":
+      case "option":
+        return false;
+      case "optgroup":
+        return parent.getAttribute("disabled") !== null;
+    }
+  }
+  return false;
+}
+function nearestSelect(node) {
+  let inGroup = false;
+  for (let parent = node.parent;parent; parent = parent.parent) {
+    switch (parent.tag) {
+      case "select":
+        return parent;
+      case "datalist":
+      case "hr":
+      case "option":
+      case "selectedcontent":
+        return;
+      case "optgroup":
+        if (inGroup)
+          return;
+        inGroup = true;
+        break;
+    }
+  }
+}
+function disabledState(node) {
+  if (node.svg)
+    return;
+  switch (node.tag) {
+    case "button":
+    case "input":
+    case "select":
+    case "textarea":
+    case "fieldset":
+      return disabledForForm(node);
+    case "optgroup":
+    case "option": {
+      const disabled = node.tag === "option" ? optionDisabled(node) : node.getAttribute("disabled") !== null;
+      const select = nearestSelect(node);
+      return disabled || select !== undefined && disabledForForm(select);
+    }
+  }
+}
+function disabledClickTarget(node) {
+  for (let element = node;element; element = element.parent) {
+    switch (element.tag) {
+      case "button":
+      case "input":
+      case "select":
+      case "textarea":
+      case "option":
+        return disabledState(element) === true;
+    }
+  }
+  return false;
+}
+function inputTypeOf(n) {
+  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
+}
+var SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
+function selectionSupported(n) {
+  return n.tag === "textarea" || n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n));
+}
+var isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
+var isFileInput = (n) => n.tag === "input" && inputTypeOf(n) === "file";
+function rangeSpecOf(n) {
+  const num = (k, d) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    if (raw == null || raw === "")
+      return d;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : d;
+  };
+  const min = num("min", 0);
+  let max = num("max", 100);
+  if (max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
+  return { min, max, step };
+}
+var NUMBER_VALUE = /^-?(?:(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?|\d+\.[eE][+-]?\d+)$/;
+function sanitizeNumberValue(raw) {
+  const text = String(raw);
+  return NUMBER_VALUE.test(text) ? text : "";
+}
+function numberValueForReading(raw) {
+  const text = String(raw);
+  if (NUMBER_VALUE.test(text))
+    return text;
+  if (/^-?\d+\.$/.test(text))
+    return text.slice(0, -1);
+  return "";
+}
+function numberBadInput(raw) {
+  const text = String(raw);
+  return text !== "" && numberValueForReading(text) === "";
+}
+function stepSpecOf(n) {
+  const range = isRangeInput(n);
+  const num = (k, d) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    if (raw == null || raw === "")
+      return d;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : d;
+  };
+  const min = num("min", range ? 0 : -Infinity);
+  let max = num("max", range ? 100 : Infinity);
+  if (max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
+  return { min, max, step };
+}
+var stepIndex = (v, round) => {
+  const near = Math.round(v);
+  return Math.abs(v - near) < 0.000000001 ? near : round(v);
+};
+function steppedInputValue(n, raw, count) {
+  const { min, max, step } = stepSpecOf(n);
+  const text = raw == null ? "" : String(raw).trim();
+  const parsed = text === "" ? NaN : Number(text);
+  const current = Number.isFinite(parsed) ? parsed : 0;
+  if (count === 0)
+    return text;
+  if (step == null) {
+    const v = Math.min(max, Math.max(min, current + count));
+    const r = Math.round(v * 10000000000) / 10000000000;
+    return String(Object.is(r, -0) ? 0 : r);
+  }
+  const base = Number.isFinite(min) ? min : 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 0.000000001) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (Number.isFinite(max) && v > max)
+    v = base + Math.floor((max - base) / step) * step;
+  if (Number.isFinite(min) && v < min)
+    v = base + Math.ceil((min - base) / step) * step;
+  if (Number.isFinite(parsed) && (remaining < 0 && current < v || remaining > 0 && current > v))
+    return text;
+  v = Math.min(max, Math.max(min, v));
+  const r = Math.round(v * 10000000000) / 10000000000;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+function sanitizeRange(n, raw) {
+  const { min, max, step } = rangeSpecOf(n);
+  const text = raw == null ? "" : String(raw).trim();
+  let v = text === "" ? NaN : Number(text);
+  if (!Number.isFinite(v))
+    v = (min + max) / 2;
+  v = Math.min(max, Math.max(min, v));
+  if (step != null) {
+    v = min + Math.round((v - min) / step) * step;
+    if (v > max)
+      v = min + Math.floor((max - min) / step) * step;
+    if (v < min)
+      v = min;
+  }
+  const r = Math.round(v * 10000000000) / 10000000000;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+var DAY_MS = 86400000;
+var DATE_VALUE = /^(\d{4,})-(\d{2})-(\d{2})$/;
+var utcDateMs = (year, month, day) => {
+  const date = new Date(Date.UTC(2000, month - 1, day));
+  date.setUTCFullYear(year);
+  return date.getTime();
+};
+function parseDateValue(raw) {
+  const match = DATE_VALUE.exec(String(raw));
+  if (!match)
+    return null;
+  const [, y, m, d] = match;
+  const [year, month, day] = [Number(y), Number(m), Number(d)];
+  const ms = utcDateMs(year, month, day);
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8640000000000000)
+    return null;
+  const date = new Date(ms);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? ms : null;
+}
+function formatDateValue(ms) {
+  const rounded = Math.floor(ms / DAY_MS) * DAY_MS;
+  if (!Number.isFinite(rounded) || Math.abs(rounded) > 8640000000000000)
+    return "";
+  const date = new Date(rounded);
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+function sanitizeDateValue(raw) {
+  const ms = parseDateValue(raw);
+  return ms == null ? "" : formatDateValue(ms);
+}
+var isDateInput = (n) => n.tag === "input" && inputTypeOf(n) === "date";
+function dateSpecOf(n) {
+  const date = (k) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    const ms = raw == null ? null : parseDateValue(raw);
+    return ms == null ? null : ms / DAY_MS;
+  };
+  const min = date("min");
+  let max = date("max");
+  if (min != null && max != null && max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const any = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any";
+  const stepNumber = Number(stepRaw);
+  const step = !any && Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : 1;
+  return { min, max, step, any };
+}
+function steppedDateValue(n, raw, count) {
+  const { min, max, step } = dateSpecOf(n);
+  const text = raw == null ? "" : String(raw);
+  if (count === 0)
+    return text;
+  const parsedMs = parseDateValue(text);
+  const current = parsedMs == null ? 0 : parsedMs / DAY_MS;
+  const base = min ?? 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 0.000000001) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (max != null && v > max)
+    v = base + Math.floor((max - base) / step) * step;
+  if (min != null && v < min)
+    v = base + Math.ceil((min - base) / step) * step;
+  if (parsedMs != null && (remaining < 0 && current < v || remaining > 0 && current > v))
+    return text;
+  if (max != null)
+    v = Math.min(max, v);
+  if (min != null)
+    v = Math.max(min, v);
+  const rounded = Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+  return formatDateValue(rounded * DAY_MS);
+}
+function dateStepIsAny(n) {
+  return dateSpecOf(n).any;
+}
+function temporalTypeOf(n) {
+  if (n.tag !== "input")
+    return null;
+  const type = inputTypeOf(n);
+  return type === "month" || type === "week" || type === "time" || type === "datetime-local" ? type : null;
+}
+var roundHalfAway = (v) => Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+var MONTH_VALUE = /^(\d{4,})-(\d{2})$/;
+var WEEK_VALUE = /^(\d{4,})-W(\d{2})$/;
+var TIME_VALUE = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+var WEEK_MS = 7 * DAY_MS;
+var DAY_END_MS = DAY_MS - 1;
+var EPOCH_WEEK_MONDAY = -3 * DAY_MS;
+function parseMonthValue(raw) {
+  const match = MONTH_VALUE.exec(String(raw));
+  if (!match)
+    return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (year < 1 || month < 1 || month > 12)
+    return null;
+  if (utcDateMs(year, month, 1) > 8640000000000000)
+    return null;
+  return (year - 1970) * 12 + month - 1;
+}
+function formatMonthValue(months) {
+  months = roundHalfAway(months);
+  const year = 1970 + Math.floor(months / 12);
+  const month = (months % 12 + 12) % 12 + 1;
+  if (year < 1 || utcDateMs(year, month, 1) > 8640000000000000)
+    return "";
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
+}
+var leap = (year) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+var mondayIndex = (ms) => (new Date(ms).getUTCDay() + 6) % 7;
+var weeksInYear = (year) => {
+  const jan1 = utcDateMs(year, 1, 1);
+  const day = mondayIndex(jan1);
+  return day === 3 || day === 2 && leap(year) ? 53 : 52;
+};
+function weekOneMonday(year) {
+  const jan4 = utcDateMs(year, 1, 4);
+  return jan4 - mondayIndex(jan4) * DAY_MS;
+}
+function parseWeekValue(raw) {
+  const match = WEEK_VALUE.exec(String(raw));
+  if (!match)
+    return null;
+  const year = Number(match[1]);
+  const week = Number(match[2]);
+  if (year < 1 || week < 1 || week > weeksInYear(year))
+    return null;
+  const ms = weekOneMonday(year) + (week - 1) * WEEK_MS;
+  return Number.isFinite(ms) && Math.abs(ms) <= 8640000000000000 ? ms : null;
+}
+function formatWeekValue(ms) {
+  ms = Math.floor(ms / DAY_MS) * DAY_MS;
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8640000000000000)
+    return "";
+  const thursday = ms + (3 - mondayIndex(ms)) * DAY_MS;
+  const year = new Date(thursday).getUTCFullYear();
+  const week = Math.floor((thursday - weekOneMonday(year)) / WEEK_MS) + 1;
+  if (year < 1)
+    return "";
+  return `${String(year).padStart(4, "0")}-W${String(week).padStart(2, "0")}`;
+}
+function parseTimeValue(raw) {
+  const match = TIME_VALUE.exec(String(raw));
+  if (!match)
+    return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = match[3] == null ? 0 : Number(match[3]);
+  if (hour > 23 || minute > 59 || second > 59)
+    return null;
+  const fraction = match[4] == null ? 0 : Number(match[4].padEnd(3, "0"));
+  return ((hour * 60 + minute) * 60 + second) * 1000 + fraction;
+}
+function formatTimeValue(ms) {
+  ms = roundHalfAway(ms);
+  if (!Number.isFinite(ms))
+    return "";
+  ms = (ms % DAY_MS + DAY_MS) % DAY_MS;
+  const hour = Math.floor(ms / 3600000);
+  const minute = Math.floor(ms / 60000) % 60;
+  const second = Math.floor(ms / 1000) % 60;
+  const fraction = ms % 1000;
+  const head = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  if (!second && !fraction)
+    return head;
+  const tail = String(second).padStart(2, "0");
+  if (!fraction)
+    return `${head}:${tail}`;
+  return `${head}:${tail}.${String(fraction).padStart(3, "0").replace(/0+$/, "")}`;
+}
+function parseDateTimeValue(raw) {
+  const match = /^([^T\s]+)[T\s](.+)$/.exec(String(raw));
+  if (!match)
+    return null;
+  const date = parseDateValue(match[1]);
+  const time = parseTimeValue(match[2]);
+  return date == null || time == null ? null : date + time;
+}
+function formatDateTimeValue(ms) {
+  ms = roundHalfAway(ms);
+  const date = formatDateValue(ms);
+  if (!date)
+    return "";
+  const dayStart = Math.floor(ms / DAY_MS) * DAY_MS;
+  return `${date}T${formatTimeValue(ms - dayStart)}`;
+}
+function parseTemporalValue(type, raw) {
+  switch (type) {
+    case "month":
+      return parseMonthValue(raw);
+    case "week":
+      return parseWeekValue(raw);
+    case "time":
+      return parseTimeValue(raw);
+    case "datetime-local":
+      return parseDateTimeValue(raw);
+  }
+}
+function formatTemporalValue(type, value) {
+  switch (type) {
+    case "month":
+      return formatMonthValue(value);
+    case "week":
+      return formatWeekValue(value);
+    case "time":
+      return formatTimeValue(value);
+    case "datetime-local":
+      return formatDateTimeValue(value);
+  }
+}
+function sanitizeTemporalValue(type, raw) {
+  const parsed = parseTemporalValue(type, raw);
+  return parsed == null ? "" : formatTemporalValue(type, parsed);
+}
+function temporalValueAsDateMs(type, value) {
+  if (type === "datetime-local")
+    return null;
+  if (type === "month") {
+    const year = 1970 + Math.floor(value / 12);
+    const month = (value % 12 + 12) % 12 + 1;
+    return utcDateMs(year, month, 1);
+  }
+  return value;
+}
+function temporalSpecOf(n, type) {
+  const parse = (raw) => parseTemporalValue(type, raw);
+  const attr = (k) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    return raw == null ? null : parse(raw);
+  };
+  let min = attr("min");
+  let max = attr("max");
+  if (type === "time") {
+    min ??= 0;
+    max ??= DAY_END_MS;
+  }
+  if (min != null && max != null && max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const any = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any";
+  const stepNumber = Number(stepRaw);
+  const fallback = type === "time" || type === "datetime-local" ? 60 : 1;
+  const steps = !any && Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : fallback;
+  const unit = type === "month" ? 1 : type === "week" ? WEEK_MS : 1000;
+  const defaultBase = type === "week" ? EPOCH_WEEK_MONDAY : 0;
+  return { min, max, step: steps * unit, any, base: min ?? defaultBase };
+}
+function steppedTemporalValue(n, type, raw, count) {
+  const { min, max, step, base } = temporalSpecOf(n, type);
+  const text = raw == null ? "" : String(raw);
+  if (count === 0)
+    return text;
+  const parsed = parseTemporalValue(type, text);
+  const current = parsed ?? 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 0.000000001) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (max != null && v > max)
+    v = base + Math.floor((max - base) / step) * step;
+  if (min != null && v < min)
+    v = base + Math.ceil((min - base) / step) * step;
+  if (parsed != null && (remaining < 0 && current < v || remaining > 0 && current > v))
+    return text;
+  if (max != null)
+    v = Math.min(max, v);
+  if (min != null)
+    v = Math.max(min, v);
+  if (type === "month")
+    v = roundHalfAway(v);
+  else if (type === "week")
+    v = roundHalfAway(v / WEEK_MS) * WEEK_MS;
+  else
+    v = roundHalfAway(v);
+  return formatTemporalValue(type, v);
+}
+function temporalStepIsAny(n, type) {
+  return temporalSpecOf(n, type).any;
+}
+function temporalValidationSpec(n, type) {
+  const spec = temporalSpecOf(n, type);
+  return { ...spec, parse: (raw) => parseTemporalValue(type, raw) };
+}
+function sanitizeColorValue(raw) {
+  const text = String(raw);
+  return /^#[0-9a-fA-F]{6}$/.test(text) ? text.toLowerCase() : "#000000";
+}
+var isColorInput = (n) => n.tag === "input" && inputTypeOf(n) === "color";
+function controlWriteValue(n, raw) {
+  if (isRangeInput(n))
+    return sanitizeRange(n, raw);
+  if (n.tag === "input" && inputTypeOf(n) === "number")
+    return sanitizeNumberValue(raw);
+  if (isColorInput(n))
+    return sanitizeColorValue(raw);
+  if (isDateInput(n))
+    return sanitizeDateValue(raw);
+  const temporal = temporalTypeOf(n);
+  if (temporal)
+    return sanitizeTemporalValue(temporal, raw);
+  return String(raw);
+}
+function clampSelectionIndex(v, len) {
+  const n = Number(v);
+  if (Number.isNaN(n))
+    return 0;
+  const t = Math.trunc(n);
+  return t < 0 || t > len ? len : t;
+}
+var checkable = (n) => n.tag === "input" && (inputTypeOf(n) === "checkbox" || inputTypeOf(n) === "radio");
+var on = (v) => v === "" || Boolean(v);
+function isDraggableNode(n) {
+  const v = n?.props?.draggable ?? n?.getAttribute?.("draggable");
+  return v === true || v === "" || String(v).toLowerCase() === "true";
+}
+
 // src/dom/props.ts
-var ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+var ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", accept: "accept", multiple: "multiple", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
 var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
 var PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor" };
 var PROP_SPELLINGS = {};
@@ -16600,7 +17254,10 @@ function createHostReconciler({
     resetAfterCommit: flush,
     preparePortalMount() {},
     createInstance(type, props, _root, _context, fiber) {
-      const inst = createElement({ hid: allocateId(), tag: type, props: canonicalProps(props), fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
+      const canonical = canonicalProps(props);
+      const initial = props.value ?? props.defaultValue;
+      const control = { tag: type, props: canonical };
+      const inst = createElement({ hid: allocateId(), tag: type, props: canonical, fiber, parent: null, seq: 0, _value: initial == null ? initial : controlWriteValue(control, initial) });
       register(inst);
       inst.wired = wire(inst);
       queue({ el: [inst.hid, type, inst.wired] });
@@ -16621,7 +17278,7 @@ function createHostReconciler({
       if (oldProps.value !== newProps.value) {
         inst.written = undefined;
         if (newProps.value != null)
-          inst._value = String(newProps.value);
+          inst._value = controlWriteValue({ tag: inst.tag, props: canonicalProps(newProps) }, newProps.value);
       }
       if (inst.attrWrites) {
         const kept = {};
@@ -16697,76 +17354,6 @@ function createHostReconciler({
     resolveEventTimeStamp: () => -1.1
   };
   return import_react_reconciler.default(config);
-}
-
-// src/env/assets.ts
-import { createHash } from "crypto";
-import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import path3 from "path";
-var isRemote = (src) => /^https?:\/\//i.test(src);
-var remoteDir = process.env.GPUIJS_CACHE_DIR ?? path3.join(tmpdir(), "gpuijs-assets");
-var cached = (url) => path3.join(remoteDir, createHash("sha1").update(url).digest("hex"));
-var downloads = new Map;
-function fetchAsset(url) {
-  const file = cached(url);
-  if (existsSync2(file))
-    return Promise.resolve(file);
-  let download = downloads.get(url);
-  if (!download) {
-    download = fetch(url).then(async (res) => {
-      if (!res.ok)
-        return null;
-      mkdirSync(remoteDir, { recursive: true });
-      const part = `${file}.${process.pid}.part`;
-      writeFileSync(part, Buffer.from(await res.arrayBuffer()));
-      renameSync(part, file);
-      return file;
-    }).catch(() => null);
-    downloads.set(url, download);
-    download.then((f) => f ?? downloads.delete(url));
-  }
-  return download;
-}
-function assetPath(src) {
-  if (isRemote(src)) {
-    const file = cached(src);
-    return existsSync2(file) ? file : src;
-  }
-  if (!process.env.GPUIJS_PUBLIC)
-    return src;
-  const url = new URL(src, globalThis.location?.href ?? "http://localhost/");
-  const pathname = decodeURIComponent(url.pathname);
-  if ((url.protocol === "file:" || src.startsWith("/")) && existsSync2(pathname))
-    return src;
-  if (!url.protocol.startsWith("http") && url.protocol !== "file:")
-    return src;
-  const parts = pathname.split("/").filter(Boolean);
-  for (let i = 0;i < parts.length; i++) {
-    const pub = path3.join(process.env.GPUIJS_PUBLIC, ...parts.slice(i));
-    if (existsSync2(pub))
-      return pub;
-  }
-  return src;
-}
-function dataBytes(url) {
-  const m = url.match(/^data:([^,]*?)(;base64)?,(.*)$/s);
-  if (!m)
-    return null;
-  return m[2] ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]));
-}
-function imageBytes(source) {
-  const src = String(source ?? "");
-  if (src.startsWith("data:"))
-    return dataBytes(src);
-  const file = assetPath(src);
-  if (isRemote(file))
-    return null;
-  try {
-    return readFileSync2(file);
-  } catch {
-    return null;
-  }
 }
 
 // src/dom/renderer.ts
@@ -16922,6 +17509,18 @@ function writableStyle(n, later) {
 
 // src/dom/data-transfer.ts
 import { statSync } from "fs";
+
+// src/dom/file-list.ts
+class GPUiJSFileList extends Array {
+  item(index) {
+    return this[index] ?? null;
+  }
+}
+function fileList(files = []) {
+  return new GPUiJSFileList(...files);
+}
+
+// src/dom/data-transfer.ts
 var dtFormat = (type) => {
   const t = String(type).toLowerCase();
   return t === "text" ? "text/plain" : t === "url" ? "text/uri-list" : t;
@@ -16993,7 +17592,7 @@ class DataTransfer {
   #dropEffect = "none";
   #effectAllowed = "all";
   #dropEffectTouched = false;
-  files = [];
+  files = fileList();
   constructor() {
     Object.defineProperty(this.#items, "_transfer", { value: this });
   }
@@ -17057,7 +17656,7 @@ class DataTransfer {
       if (at >= 0)
         this.#items.splice(at, 1);
       if (format === "files") {
-        this.files = [];
+        this.files = fileList();
         for (let i = this.#items.length - 1;i >= 0; i--)
           if (this.#items[i].kind === "file")
             this.#items.splice(i, 1);
@@ -17065,11 +17664,11 @@ class DataTransfer {
     } else {
       this.#data.clear();
       this.#items.length = 0;
-      this.files = [];
+      this.files = fileList();
     }
   }
   _setFiles(files) {
-    this.files = files;
+    this.files = fileList(files);
     for (let i = this.#items.length - 1;i >= 0; i--)
       if (this.#items[i].kind === "file")
         this.#items.splice(i, 1);
@@ -20996,6 +21595,8 @@ EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keyup";
 HANDLERS.keyup = ["onKeyUp"];
 HANDLERS.gotpointercapture = ["onGotPointerCapture"];
 HANDLERS.lostpointercapture = ["onLostPointerCapture"];
+EVENTS.onKeyPress = EVENTS.onKeyPressCapture = "keydown";
+HANDLERS.keypress = ["onKeyPress"];
 var EVENT_ENTRIES = Object.entries(EVENTS);
 HANDLERS.submit = ["onSubmit", "onsubmit"];
 HANDLERS.reset = ["onReset", "onreset"];
@@ -21029,6 +21630,7 @@ for (const [wire, types] of Object.entries(DOM_EVENTS))
   for (const [type] of types)
     WIRE_FOR_DOM[type] = wire;
 WIRE_FOR_DOM.keyup = "keyup";
+WIRE_FOR_DOM.keypress = "keydown";
 Object.assign(WIRE_FOR_DOM, { dragstart: "mousedown", drag: "mousemove", dragend: "mouseup", dragenter: "mousemove", dragover: "mousemove", dragleave: "mousemove", drop: "mouseup" });
 Object.assign(DOM_EVENTS, {
   animationend: [["animationend", true]],
@@ -21073,137 +21675,6 @@ for (const type of ["toggle", "cancel", "close", "load"]) {
 }
 HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
-
-// src/dom/form-fields.ts
-function disabledForForm(control) {
-  if (control.getAttribute("disabled") !== null)
-    return true;
-  let branch = control;
-  for (let parent = control.parent;parent; parent = parent.parent) {
-    if (parent.tag === "fieldset" && parent.getAttribute("disabled") !== null) {
-      const legend = parent.kids?.find((child) => child.tag === "legend");
-      if (branch !== legend)
-        return true;
-    }
-    branch = parent;
-  }
-  return false;
-}
-function optionDisabled(option) {
-  if (option.getAttribute("disabled") !== null)
-    return true;
-  for (let parent = option.parent;parent; parent = parent.parent) {
-    switch (parent.tag) {
-      case "select":
-      case "datalist":
-      case "hr":
-      case "option":
-        return false;
-      case "optgroup":
-        return parent.getAttribute("disabled") !== null;
-    }
-  }
-  return false;
-}
-function nearestSelect(node) {
-  let inGroup = false;
-  for (let parent = node.parent;parent; parent = parent.parent) {
-    switch (parent.tag) {
-      case "select":
-        return parent;
-      case "datalist":
-      case "hr":
-      case "option":
-      case "selectedcontent":
-        return;
-      case "optgroup":
-        if (inGroup)
-          return;
-        inGroup = true;
-        break;
-    }
-  }
-}
-function disabledState(node) {
-  if (node.svg)
-    return;
-  switch (node.tag) {
-    case "button":
-    case "input":
-    case "select":
-    case "textarea":
-    case "fieldset":
-      return disabledForForm(node);
-    case "optgroup":
-    case "option": {
-      const disabled = node.tag === "option" ? optionDisabled(node) : node.getAttribute("disabled") !== null;
-      const select = nearestSelect(node);
-      return disabled || select !== undefined && disabledForForm(select);
-    }
-  }
-}
-function disabledClickTarget(node) {
-  for (let element = node;element; element = element.parent) {
-    switch (element.tag) {
-      case "button":
-      case "input":
-      case "select":
-      case "textarea":
-      case "option":
-        return disabledState(element) === true;
-    }
-  }
-  return false;
-}
-function inputTypeOf(n) {
-  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
-}
-var SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
-function selectionSupported(n) {
-  return n.tag === "textarea" || n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n));
-}
-var isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
-function rangeSpecOf(n) {
-  const num = (k, d) => {
-    const raw = n.props?.[k] ?? n.getAttribute?.(k);
-    if (raw == null || raw === "")
-      return d;
-    const v = Number(raw);
-    return Number.isFinite(v) ? v : d;
-  };
-  const min = num("min", 0);
-  let max = num("max", 100);
-  if (max < min)
-    max = min;
-  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
-  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
-  return { min, max, step };
-}
-function sanitizeRange(n, raw) {
-  const { min, max, step } = rangeSpecOf(n);
-  const text = raw == null ? "" : String(raw).trim();
-  let v = text === "" ? NaN : Number(text);
-  if (!Number.isFinite(v))
-    v = (min + max) / 2;
-  v = Math.min(max, Math.max(min, v));
-  if (step != null && v !== min && v !== max)
-    v = Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step));
-  const r = Math.round(v * 10000000000) / 10000000000;
-  return String(Object.is(r, -0) ? 0 : r);
-}
-function clampSelectionIndex(v, len) {
-  const n = Number(v);
-  if (Number.isNaN(n))
-    return 0;
-  const t = Math.trunc(n);
-  return t < 0 || t > len ? len : t;
-}
-var checkable = (n) => n.tag === "input" && (inputTypeOf(n) === "checkbox" || inputTypeOf(n) === "radio");
-var on = (v) => v === "" || Boolean(v);
-function isDraggableNode(n) {
-  const v = n?.props?.draggable ?? n?.getAttribute?.("draggable");
-  return v === true || v === "" || String(v).toLowerCase() === "true";
-}
 
 // src/dom/wire-props.ts
 var HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
@@ -21287,7 +21758,11 @@ function wireProps(inst, loadImage) {
     else if (svg && !SVG_SKIP.has(k))
       attrs[svgAttr(k)] = String(v);
   }
-  const value = inst.written ?? props.value ?? props.defaultValue;
+  if (isFileInput({ tag: inst.tag, props, getAttribute: (name) => attrs[name] ?? null }))
+    attrs.readonly ??= "";
+  const configured = props.value ?? props.defaultValue;
+  const control = { tag: inst.tag, props, getAttribute: (name) => attrs[name] ?? null };
+  const value = inst.written ?? (configured == null ? undefined : controlWriteValue(control, configured));
   if (value != null)
     out.value = String(value);
   if (props.placeholder != null)
@@ -21397,6 +21872,8 @@ function createForms({
     }
     if (required && !checkbox && empty)
       flags.valueMissing = true;
+    if (type === "number" && numberBadInput(inst._value ?? value))
+      flags.badInput = true;
     if (!empty) {
       if (type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
         flags.typeMismatch = true;
@@ -21420,17 +21897,47 @@ function createForms({
       const maxLength = Number(propOrAttr(inst, "maxLength") ?? propOrAttr(inst, "maxlength"));
       if (Number.isFinite(maxLength) && maxLength >= 0 && propOrAttr(inst, "maxLength") != null && value.length > maxLength)
         flags.tooLong = true;
-      if (type === "number" || type === "range") {
-        const num = Number(value);
+      const temporalType = temporalTypeOf(inst);
+      if (temporalType) {
+        const spec = temporalValidationSpec(inst, temporalType);
+        const num = spec.parse(value) ?? NaN;
         if (Number.isNaN(num))
           flags.badInput = true;
         else {
-          const min = Number(propOrAttr(inst, "min"));
-          const max = Number(propOrAttr(inst, "max"));
+          if (propOrAttr(inst, "min") != null && spec.min != null && num < spec.min)
+            flags.rangeUnderflow = true;
+          if (propOrAttr(inst, "max") != null && spec.max != null && num > spec.max)
+            flags.rangeOverflow = true;
+          if (!spec.any) {
+            const quotient = (num - spec.base) / spec.step;
+            if (Math.abs(quotient - Math.round(quotient)) > 0.00000001)
+              flags.stepMismatch = true;
+          }
+        }
+      }
+      if (type === "number" || type === "range" || type === "date") {
+        const date = type === "date";
+        const dayMs = 86400000;
+        const num = date ? (parseDateValue(value) ?? NaN) / dayMs : Number(value);
+        if (Number.isNaN(num))
+          flags.badInput = true;
+        else {
+          const parseLimit = (raw) => date ? (parseDateValue(raw) ?? NaN) / dayMs : Number(raw);
+          const min = parseLimit(propOrAttr(inst, "min"));
+          const max = parseLimit(propOrAttr(inst, "max"));
           if (propOrAttr(inst, "min") != null && Number.isFinite(min) && num < min)
             flags.rangeUnderflow = true;
           if (propOrAttr(inst, "max") != null && Number.isFinite(max) && num > max)
             flags.rangeOverflow = true;
+          const stepRaw = propOrAttr(inst, "step");
+          const stepNumber = Number(stepRaw);
+          const step = String(stepRaw ?? "").trim().toLowerCase() === "any" ? null : Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : 1;
+          if (step != null) {
+            const base = propOrAttr(inst, "min") != null && Number.isFinite(min) ? min : 0;
+            const quotient = (num - base) / step;
+            if (Math.abs(quotient - Math.round(quotient)) > 0.00000001)
+              flags.stepMismatch = true;
+          }
         }
       }
     }
@@ -21458,6 +21965,29 @@ function createForms({
       return `Value must be greater than or equal to ${propOrAttr(inst, "min")}.`;
     if (v.rangeOverflow)
       return `Value must be less than or equal to ${propOrAttr(inst, "max")}.`;
+    if (v.stepMismatch) {
+      const num = Number(inst.value ?? "");
+      const stepRaw = propOrAttr(inst, "step");
+      const parsedStep = Number(stepRaw);
+      const step = stepRaw == null || !Number.isFinite(parsedStep) || parsedStep <= 0 ? 1 : parsedStep;
+      const parsedMin = Number(propOrAttr(inst, "min"));
+      const base = propOrAttr(inst, "min") != null && Number.isFinite(parsedMin) ? parsedMin : 0;
+      const lower = base + Math.floor((num - base) / step) * step;
+      const upper = lower + step;
+      const minAligned = Number.isFinite(parsedMin) ? base + Math.ceil((parsedMin - base) / step) * step : -Infinity;
+      const maxRaw = Number(propOrAttr(inst, "max"));
+      const maxAligned = propOrAttr(inst, "max") != null && Number.isFinite(maxRaw) ? base + Math.floor((maxRaw - base) / step) * step : Infinity;
+      const lowValid = lower >= minAligned - 0.000000001 && lower <= maxAligned + 0.000000001;
+      const highValid = upper >= minAligned - 0.000000001 && upper <= maxAligned + 0.000000001;
+      const format = (v) => String(Math.round(v * 10000000000) / 10000000000);
+      if (lowValid && highValid && Math.abs(upper - lower) > 0.000000001) {
+        return `Please enter a valid value. The two nearest valid values are ${format(lower)} and ${format(upper)}.`;
+      }
+      if (lowValid)
+        return `Please enter a valid value. The nearest valid value is ${format(lower)}.`;
+      if (highValid)
+        return `Please enter a valid value. The nearest valid value is ${format(upper)}.`;
+    }
     if (v.badInput)
       return "Please enter a number.";
     return "";
@@ -22401,6 +22931,7 @@ function serialize(n) {
   return out + kids.map(serialize).join("") + `</${n.tag}>`;
 }
 var selectionError = (message, name = "InvalidStateError") => new DOMException(message, name);
+var fileLabel = (files) => files.length === 0 ? "" : files.length === 1 ? files[0].name : `${files.length} files`;
 var HostNode = {
   nodeType: 1,
   get tagName() {
@@ -22437,8 +22968,29 @@ var HostNode = {
       const current = String(value);
       return options.some((o) => o.value === current) ? current : "";
     }
+    if (isFileInput(this)) {
+      const file = this._files?.[0];
+      return file ? `C:\\fakepath\\${file.name}` : "";
+    }
+    if (isColorInput(this)) {
+      return sanitizeColorValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "#000000");
+    }
+    if (isDateInput(this)) {
+      return sanitizeDateValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "");
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      return sanitizeTemporalValue(temporal, this._value ?? this.props?.value ?? this.props?.defaultValue ?? "");
+    }
     if (isRangeInput(this))
       return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
+    if (this.tag === "input" && inputTypeOf(this) === "number") {
+      if (this._value != null)
+        return numberValueForReading(this._value);
+      const configuredNumber = this.props.value ?? this.props.defaultValue;
+      if (configuredNumber != null)
+        return sanitizeNumberValue(configuredNumber);
+    }
     const configured = this.props.value ?? this.props.defaultValue;
     if (this._value != null || configured != null)
       return String(this._value ?? configured);
@@ -22453,8 +23005,49 @@ var HostNode = {
       this.setAttribute("value", v);
       return;
     }
-    this._value = this.written = isRangeInput(this) ? sanitizeRange(this, v) : String(v);
+    if (isFileInput(this)) {
+      if (String(v) !== "") {
+        throw selectionError("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
+      }
+      this._files = fileList();
+      this._value = "";
+      this.written = "";
+      this.dom.touch(this);
+      return;
+    }
+    this._value = this.written = controlWriteValue(this, v);
     this.dom.touch(this);
+  },
+  get files() {
+    if (!isFileInput(this))
+      return null;
+    return this._files ??= fileList();
+  },
+  set files(v) {
+    if (!isFileInput(this))
+      return;
+    const List = globalThis.FileList ?? GPUiJSFileList;
+    if (v !== null && !(v instanceof List)) {
+      throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
+    }
+    this._files = v == null ? fileList() : fileList(Array.from(v));
+    this._value = this.value;
+    this.written = fileLabel(this._files);
+    this.dom.touch(this);
+  },
+  _setFilePaths(paths) {
+    if (!isFileInput(this))
+      return;
+    this._files = fileList(paths.map((path) => osFileFromPath(path)));
+    this._value = this.value;
+    this.written = fileLabel(this._files);
+    this.dom.touch(this);
+  },
+  showPicker() {
+    if (!isFileInput(this)) {
+      throw selectionError("Failed to execute 'showPicker' on 'HTMLInputElement': This input element does not support the picker.");
+    }
+    this.click();
   },
   get selectionStart() {
     if (this.tag !== "input" && this.tag !== "textarea")
@@ -22575,6 +23168,106 @@ var HostNode = {
     this._selectionEnd = ne;
     this._selectionDirection = direction;
     this.dom?.setSelection?.(this, ns, ne, direction === "backward");
+  },
+  get valueAsNumber() {
+    if (this.tag !== "input")
+      return;
+    if (isDateInput(this))
+      return parseDateValue(this.value) ?? NaN;
+    const temporal = temporalTypeOf(this);
+    if (temporal)
+      return parseTemporalValue(temporal, this.value) ?? NaN;
+    if (["number", "range"].includes(inputTypeOf(this))) {
+      const text = String(this.value ?? "");
+      return text === "" ? NaN : Number(text);
+    }
+    return NaN;
+  },
+  set valueAsNumber(v) {
+    if (this.tag !== "input")
+      return;
+    const num = Number(v);
+    if (isDateInput(this)) {
+      this.value = Number.isFinite(num) ? formatDateValue(num) : "";
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      this.value = Number.isFinite(num) ? formatTemporalValue(temporal, num) : "";
+      return;
+    }
+    if (["number", "range"].includes(inputTypeOf(this)))
+      this.value = Number.isFinite(num) ? String(num) : "";
+  },
+  get valueAsDate() {
+    if (isDateInput(this)) {
+      const ms = parseDateValue(this.value);
+      return ms == null ? null : new Date(ms);
+    }
+    const temporal = temporalTypeOf(this);
+    if (!temporal)
+      return null;
+    const value = parseTemporalValue(temporal, this.value);
+    const ms = value == null ? null : temporalValueAsDateMs(temporal, value);
+    return ms == null ? null : new Date(ms);
+  },
+  set valueAsDate(v) {
+    const time = v instanceof Date ? v.getTime() : NaN;
+    if (isDateInput(this)) {
+      this.value = Number.isFinite(time) ? formatDateValue(time) : "";
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (!temporal || temporal === "datetime-local")
+      return;
+    if (!Number.isFinite(time)) {
+      this.value = "";
+      return;
+    }
+    if (temporal === "month") {
+      const date = new Date(time);
+      this.value = formatTemporalValue("month", (date.getUTCFullYear() - 1970) * 12 + date.getUTCMonth());
+    } else {
+      this.value = formatTemporalValue(temporal, time);
+    }
+  },
+  stepUp(count = 1) {
+    if (this.tag !== "input" || !["number", "range", "date", "month", "week", "time", "datetime-local"].includes(inputTypeOf(this))) {
+      throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    if (isDateInput(this)) {
+      if (dateStepIsAny(this))
+        throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedDateValue(this, this.value, Math.trunc(Number(count) || 0));
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      if (temporalStepIsAny(this, temporal))
+        throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedTemporalValue(this, temporal, this.value, Math.trunc(Number(count) || 0));
+      return;
+    }
+    this.value = steppedInputValue(this, this.value, Math.trunc(Number(count) || 0));
+  },
+  stepDown(count = 1) {
+    if (this.tag !== "input" || !["number", "range", "date", "month", "week", "time", "datetime-local"].includes(inputTypeOf(this))) {
+      throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    if (isDateInput(this)) {
+      if (dateStepIsAny(this))
+        throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedDateValue(this, this.value, -Math.trunc(Number(count) || 0));
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      if (temporalStepIsAny(this, temporal))
+        throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedTemporalValue(this, temporal, this.value, -Math.trunc(Number(count) || 0));
+      return;
+    }
+    this.value = steppedInputValue(this, this.value, -Math.trunc(Number(count) || 0));
   },
   select() {
     if (!selectionSupported(this))
@@ -23786,6 +24479,7 @@ ${stack}`);
 
 // src/dom/renderer-defaults.ts
 function createRendererDefaults({
+  send,
   instances,
   body,
   state,
@@ -23797,12 +24491,96 @@ function createRendererDefaults({
 }) {
   const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
   const { formControls, ownerForm, validateForm } = forms;
+  const filePickers = new Map;
+  const WILDCARD_EXTENSIONS = {
+    image: ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "ico"],
+    audio: ["mp3", "wav", "ogg", "m4a", "flac", "aac"],
+    video: ["mp4", "webm", "mov", "mkv", "avi"]
+  };
+  const MIME_EXTENSIONS = {
+    "application/pdf": ["pdf"],
+    "text/plain": ["txt", "text", "md"],
+    "text/csv": ["csv"],
+    "application/json": ["json"],
+    "image/png": ["png"],
+    "image/jpeg": ["jpg", "jpeg"],
+    "image/gif": ["gif"],
+    "image/webp": ["webp"],
+    "image/svg+xml": ["svg"]
+  };
+  function acceptExtensions(input) {
+    const accept = String(input.props.accept ?? input.getAttribute?.("accept") ?? "").trim();
+    if (!accept)
+      return [];
+    const extensions = [];
+    for (const part of accept.split(",")) {
+      const token = part.trim().toLowerCase();
+      const found = token.startsWith(".") ? [token.slice(1)] : token.endsWith("/*") ? WILDCARD_EXTENSIONS[token.slice(0, -2)] ?? [] : MIME_EXTENSIONS[token] ?? [];
+      for (const extension of found)
+        if (extension && !extensions.includes(extension))
+          extensions.push(extension);
+    }
+    return extensions;
+  }
+  function openFilePicker(input) {
+    if (disabledState(input))
+      return;
+    const req = allocateDialogRequest();
+    filePickers.set(req, input);
+    const multiple = on(input.props.multiple ?? input.getAttribute?.("multiple"));
+    const extensions = acceptExtensions(input);
+    send({
+      t: "dialog",
+      req,
+      kind: "open",
+      options: {
+        properties: ["openFile", ...multiple ? ["multiSelections"] : []],
+        ...extensions.length ? { filters: [{ name: "Accepted files", extensions }] } : {}
+      }
+    });
+  }
+  function filePickerAnswer(msg) {
+    if (typeof msg.req !== "number")
+      return false;
+    const input = filePickers.get(msg.req);
+    if (!input)
+      return false;
+    filePickers.delete(msg.req);
+    if (!input.isConnected || !isFileInput(input) || msg.error != null || msg.canceled !== false)
+      return true;
+    const paths = Array.isArray(msg.filePaths) ? msg.filePaths.filter((p) => typeof p === "string") : typeof msg.filePath === "string" ? [msg.filePath] : [];
+    input._setFilePaths?.(paths);
+    fire(input, "change");
+    for (const type of ["input", "change"])
+      domEvent(type, input, {}, true);
+    flush();
+    return true;
+  }
+  function textareaResize(msg) {
+    if (typeof msg.id !== "number")
+      return false;
+    const target = instances.get(msg.id);
+    if (!target || target.tag !== "textarea" || disabledState(target))
+      return false;
+    const number = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
+    const rect = target.getBoundingClientRect();
+    if (msg.resizeX === true)
+      target.style.width = `${Math.max(0, rect.width + number(msg.dx))}px`;
+    if (msg.resizeY === true)
+      target.style.height = `${Math.max(0, rect.height + number(msg.dy))}px`;
+    flush();
+    return true;
+  }
   function activate(target, preInput = null) {
     for (let n = target;n?.tag; n = n.parent) {
       if (checkable(n)) {
         if (n === preInput)
           return postToggle(n);
         return toggle(n);
+      }
+      if (isFileInput(n)) {
+        openFilePicker(n);
+        return;
       }
       if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n) {
         n.parent.open = !n.parent.open;
@@ -23821,6 +24599,8 @@ function createRendererDefaults({
             else
               postToggle(control);
           }
+        } else if (control && isFileInput(control) && !disabledState(control)) {
+          control.click();
         } else
           control?.focus();
         return;
@@ -23910,7 +24690,7 @@ function createRendererDefaults({
     }
     if ((msg.key === "Enter" || msg.key === " ") && state.focused && instances.has(state.focused.hid)) {
       const pressed = state.focused;
-      const activatable = pressed.tag === "summary" || pressed.tag === "button" || msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href"));
+      const activatable = pressed.tag === "summary" || pressed.tag === "button" || isFileInput(pressed) || msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href"));
       if (activatable && !disabledState(pressed)) {
         const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, pressed, msg, bubbles));
         for (const e of dom)
@@ -24054,7 +24834,7 @@ function createRendererDefaults({
       dialog = dialog.parent;
     dialog?.close?.(source.tag === "button" ? source.getAttribute("value") ?? undefined : undefined);
   }
-  return { activate, preFlip, suppressKey, keyDefault, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
+  return { activate, preFlip, suppressKey, keyDefault, filePickerAnswer, textareaResize, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
 }
 
 // src/dom/renderer-dom-events.ts
@@ -24448,7 +25228,7 @@ var PRESSES = new Set(["mousedown", "mouseup", "click", "auxclick", "dblclick"])
 function pointerEventType(type, msg) {
   return (type === "pointerdown" || type === "pointerup") && msg.pointerEvent !== undefined ? msg.pointerEvent : type;
 }
-var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
+var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection", "textarea-resize"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
 var CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu", "dblclick"]);
@@ -24591,6 +25371,19 @@ function createRendererEvents({
       state.priority = prev;
     }
   }
+  function fireKeypress(target, msg) {
+    if (msg.type !== "keydown" || msg.ctrlKey || msg.altKey || msg.metaKey)
+      return false;
+    if (!(msg.key === "Enter" || msg.key?.length === 1))
+      return false;
+    const dom = newDomEvent("keypress", target, msg, true);
+    captureOutside(dom);
+    const event = fire(target, "keypress", msg, dom.defaultPrevented);
+    if (event.defaultPrevented)
+      dom.preventDefault();
+    bubbleDomEvent(dom, target);
+    return dom.defaultPrevented;
+  }
   let dragCursorStyle = null;
   function setDragCursor(effect) {
     if (!sheets)
@@ -24642,6 +25435,10 @@ function createRendererEvents({
       state.pointerFocus = msg.pointerFocus;
       return;
     }
+    if (msg.type === "dialog" && defaults.filePickerAnswer(msg))
+      return;
+    if (msg.type === "textarea-resize" && defaults.textareaResize(msg))
+      return;
     if (msg.type === "visibilitychange")
       return setHidden(Boolean(msg.hidden));
     if (msg.type === "frame")
@@ -24846,9 +25643,10 @@ function createRendererEvents({
     }
     if (msg.type === "change") {
       target.seq = msg.seq;
-      if (target.imperative || isRangeInput(target))
-        target.value = msg.value;
-      else
+      if (target.imperative || isRangeInput(target)) {
+        target._value = target.written = msg.value;
+        target.dom.touch(target);
+      } else
         target._value = msg.value;
       if (msg.selStart != null) {
         target._selectionStart = msg.selStart;
@@ -24923,8 +25721,10 @@ function createRendererEvents({
         }
         if (type === "wheel" && msg.seq != null)
           send({ t: "wheel", seq: msg.seq, prevented: dom.defaultPrevented });
-        if (type === "keydown")
-          keyDefault(msg, dom.defaultPrevented);
+        if (type === "keydown") {
+          const keypress = !dom.defaultPrevented && fireKeypress(el ?? body, msg);
+          keyDefault(msg, dom.defaultPrevented || keypress);
+        }
         return;
       }
       if (["copy", "cut", "paste"].includes(msg.type) && msg.seq != null) {
@@ -24964,9 +25764,10 @@ function createRendererEvents({
         submitFrom(target, msg);
       if (msg.type === "keydown") {
         const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
-        if (preventedHere)
+        const keypress = !preventedHere && fireKeypress(target, msg);
+        if (preventedHere || keypress)
           suppressKey(msg);
-        keyDefault(msg, preventedHere, "input");
+        keyDefault(msg, preventedHere || keypress, "input");
       }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
         activate(target, preToggle?.input ?? null);
@@ -25528,6 +26329,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
   const domEvents = createRendererDomEvents(body);
   const { fire, domEvent } = domEvents;
   const defaults = createRendererDefaults({
+    send,
     instances,
     body,
     state,
@@ -25831,16 +26633,19 @@ var appCss = () => {
   }
   return appCssText;
 };
-var fonts = createFontResolver(() => {
+var resendStyles = () => {
   if (!send)
     return;
   const css = appCss();
   for (const id of opened) {
     if (css != null)
-      send({ t: "css", text: fonts.rewrite(css), window: id });
+      send({ t: "css", text: rewriteCss(css), window: id });
     windows2.get(id)?.styles.resend();
   }
-});
+};
+var fonts = createFontResolver(resendStyles);
+var assets = createCssAssetResolver(resendStyles);
+var rewriteCss = (css) => assets.rewrite(fonts.rewrite(css));
 function instance(id = 1) {
   let state = windows2.get(id);
   if (!state) {
@@ -25848,7 +26653,7 @@ function instance(id = 1) {
       if (!closed.has(id) && windows2.has(id))
         toHost({ ...msg, window: id });
     };
-    const styles = createHead(forward, (css) => fonts.rewrite(css));
+    const styles = createHead(forward, rewriteCss);
     const renderer = createRenderer(forward, styles, {
       dispatchSelectionChange: () => withWindow({ id }, () => {
         globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
@@ -25898,7 +26703,7 @@ function open(windowOptions = {}, id = 1) {
   write({ t: "window", options: windowOptions, window: id });
   const css = appCss();
   if (css != null)
-    write({ t: "css", text: fonts.rewrite(css), window: id });
+    write({ t: "css", text: rewriteCss(css), window: id });
 }
 var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);
 function toHost(msg) {
@@ -26096,7 +26901,7 @@ function createStorage(file) {
   };
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/errors.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/errors.js
 var messages = {
   AbortError: "A request was aborted, for example through a call to IDBTransaction.abort.",
   ConstraintError: "A mutation operation in the transaction failed because a constraint was not satisfied. For example, an object such as an object store or index already exists and a request attempted to create a new one.",
@@ -26182,12 +26987,12 @@ class VersionError extends DOMException {
   }
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isSharedArrayBuffer.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isSharedArrayBuffer.js
 function isSharedArrayBuffer(input) {
   return typeof SharedArrayBuffer !== "undefined" && input instanceof SharedArrayBuffer;
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyWithoutThrowing.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyWithoutThrowing.js
 var INVALID_TYPE = Symbol("INVALID_TYPE");
 var INVALID_VALUE = Symbol("INVALID_VALUE");
 var valueToKeyWithoutThrowing = (input, seen) => {
@@ -26257,7 +27062,7 @@ var valueToKeyWithoutThrowing = (input, seen) => {
 };
 var valueToKeyWithoutThrowing_default = valueToKeyWithoutThrowing;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKey.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKey.js
 var valueToKey = (input, seen) => {
   const result = valueToKeyWithoutThrowing_default(input, seen);
   if (result === INVALID_VALUE || result === INVALID_TYPE) {
@@ -26267,7 +27072,7 @@ var valueToKey = (input, seen) => {
 };
 var valueToKey_default = valueToKey;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cmp.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cmp.js
 var getType = (x) => {
   if (typeof x === "number") {
     return "Number";
@@ -26361,7 +27166,7 @@ var cmp = (first, second) => {
 };
 var cmp_default = cmp;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js
 class FDBKeyRange {
   static only(value) {
     if (arguments.length === 0) {
@@ -26427,7 +27232,7 @@ class FDBKeyRange {
 }
 var FDBKeyRange_default = FDBKeyRange;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractKey.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractKey.js
 var extractKey = (keyPath, value) => {
   if (Array.isArray(keyPath)) {
     const result = [];
@@ -26476,7 +27281,7 @@ var extractKey = (keyPath, value) => {
 };
 var extractKey_default = extractKey;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cloneValueForInsertion.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cloneValueForInsertion.js
 function cloneValueForInsertion(value, transaction) {
   if (transaction._state !== "active") {
     throw new Error("Assert: transaction state is active");
@@ -26489,7 +27294,7 @@ function cloneValueForInsertion(value, transaction) {
   }
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursor.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursor.js
 var getEffectiveObjectStore = (cursor) => {
   if (cursor.source instanceof FDBObjectStore_default) {
     return cursor.source;
@@ -26910,7 +27715,7 @@ class FDBCursor {
 }
 var FDBCursor_default = FDBCursor;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursorWithValue.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursorWithValue.js
 class FDBCursorWithValue extends FDBCursor_default {
   value = undefined;
   constructor(source, range, direction, request) {
@@ -26922,7 +27727,7 @@ class FDBCursorWithValue extends FDBCursor_default {
 }
 var FDBCursorWithValue_default = FDBCursorWithValue;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEventTarget.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEventTarget.js
 var stopped = (event, listener) => {
   return event.immediatePropagationStopped || event.eventPhase === event.CAPTURING_PHASE && listener.capture === false || event.eventPhase === event.BUBBLING_PHASE && listener.capture === true;
 };
@@ -27027,7 +27832,7 @@ class FakeEventTarget {
 }
 var FakeEventTarget_default = FakeEventTarget;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRequest.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRequest.js
 class FDBRequest extends FakeEventTarget_default {
   _result = null;
   _error = null;
@@ -27060,7 +27865,7 @@ class FDBRequest extends FakeEventTarget_default {
 }
 var FDBRequest_default = FDBRequest;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeDOMStringList.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeDOMStringList.js
 class FakeDOMStringList {
   constructor(...values) {
     this._values = values;
@@ -27099,7 +27904,7 @@ class FakeDOMStringList {
 }
 var FakeDOMStringList_default = FakeDOMStringList;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyRange.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyRange.js
 var valueToKeyRange = (value, nullDisallowedFlag = false) => {
   if (value instanceof FDBKeyRange_default) {
     return value;
@@ -27115,13 +27920,13 @@ var valueToKeyRange = (value, nullDisallowedFlag = false) => {
 };
 var valueToKeyRange_default = valueToKeyRange;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/getKeyPath.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/getKeyPath.js
 var convertKey = (key) => typeof key === "object" && key ? key + "" : key;
 function getKeyPath(keyPath) {
   return Array.isArray(keyPath) ? keyPath.map(convertKey) : convertKey(keyPath);
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isPotentiallyValidKeyRange.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isPotentiallyValidKeyRange.js
 var isPotentiallyValidKeyRange = (value) => {
   if (value instanceof FDBKeyRange_default) {
     return true;
@@ -27131,7 +27936,7 @@ var isPotentiallyValidKeyRange = (value) => {
 };
 var isPotentiallyValidKeyRange_default = isPotentiallyValidKeyRange;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/enforceRange.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/enforceRange.js
 var enforceRange = (num, type) => {
   const min = 0;
   const max = type === "unsigned long" ? 4294967295 : 9007199254740991;
@@ -27144,7 +27949,7 @@ var enforceRange = (num, type) => {
 };
 var enforceRange_default = enforceRange;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractGetAllOptions.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractGetAllOptions.js
 var extractGetAllOptions = (queryOrOptions, count, numArguments) => {
   let query;
   let direction;
@@ -27173,7 +27978,7 @@ var extractGetAllOptions = (queryOrOptions, count, numArguments) => {
 };
 var extractGetAllOptions_default = extractGetAllOptions;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBIndex.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBIndex.js
 var confirmActiveTransaction = (index) => {
   if (index._rawIndex.deleted || index.objectStore._rawObjectStore.deleted) {
     throw new InvalidStateError;
@@ -27354,7 +28159,7 @@ class FDBIndex {
 }
 var FDBIndex_default = FDBIndex;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/canInjectKey.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/canInjectKey.js
 var canInjectKey = (keyPath, value) => {
   if (Array.isArray(keyPath)) {
     throw new Error("The key paths used in this section are always strings and never sequences, since it is not possible to create a object store which has a key generator and also has a key path that is a sequence.");
@@ -27378,7 +28183,7 @@ var canInjectKey = (keyPath, value) => {
 };
 var canInjectKey_default = canInjectKey;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRecord.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRecord.js
 class FDBRecord {
   constructor(key, primaryKey, value) {
     this._key = key;
@@ -27403,7 +28208,7 @@ class FDBRecord {
 }
 var FDBRecord_default = FDBRecord;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/binarySearchTree.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/binarySearchTree.js
 var MAX_TOMBSTONE_FACTOR = 2 / 3;
 var EVERYTHING_KEY_RANGE = new FDBKeyRange_default(undefined, undefined, false, false);
 
@@ -27643,7 +28448,7 @@ class BinarySearchTree {
   }
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/RecordStore.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/RecordStore.js
 class RecordStore {
   constructor(keysAreUnique) {
     this.keysAreUnique = keysAreUnique;
@@ -27727,7 +28532,7 @@ class RecordStore {
 }
 var RecordStore_default = RecordStore;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Index.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Index.js
 class Index {
   deleted = false;
   initialized = false;
@@ -27888,7 +28693,7 @@ class Index {
 }
 var Index_default = Index;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateKeyPath.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateKeyPath.js
 var validateKeyPath = (keyPath, parent) => {
   if (keyPath !== undefined && keyPath !== null && typeof keyPath !== "string" && keyPath.toString && (parent === "array" || !Array.isArray(keyPath))) {
     keyPath = keyPath.toString();
@@ -27928,7 +28733,7 @@ var validateKeyPath = (keyPath, parent) => {
 };
 var validateKeyPath_default = validateKeyPath;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBObjectStore.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBObjectStore.js
 var confirmActiveTransaction2 = (objectStore) => {
   if (objectStore._rawObjectStore.deleted) {
     throw new InvalidStateError;
@@ -28280,7 +29085,7 @@ class FDBObjectStore {
 }
 var FDBObjectStore_default = FDBObjectStore;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEvent.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEvent.js
 class Event2 {
   eventPath = [];
   NONE = 0;
@@ -28318,7 +29123,7 @@ class Event2 {
 }
 var FakeEvent_default = Event2;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/scheduling.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/scheduling.js
 function getSetImmediateFromJsdom() {
   if (typeof navigator !== "undefined" && /jsdom/.test(navigator.userAgent)) {
     const outerRealmFunctionConstructor = Node.constructor;
@@ -28334,7 +29139,7 @@ var queueTask = (fn) => {
   setImmediate2(fn);
 };
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBTransaction.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBTransaction.js
 var prioritizedListenerTypes = ["error", "abort", "complete"];
 
 class FDBTransaction extends FakeEventTarget_default {
@@ -28556,7 +29361,7 @@ class FDBTransaction extends FakeEventTarget_default {
 }
 var FDBTransaction_default = FDBTransaction;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/KeyGenerator.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/KeyGenerator.js
 var MAX_KEY = 9007199254740992;
 
 class KeyGenerator {
@@ -28577,7 +29382,7 @@ class KeyGenerator {
 }
 var KeyGenerator_default = KeyGenerator;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/ObjectStore.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/ObjectStore.js
 class ObjectStore {
   deleted = false;
   records = new RecordStore_default(true);
@@ -28779,7 +29584,7 @@ class ObjectStore {
 }
 var ObjectStore_default = ObjectStore;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/closeConnection.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/closeConnection.js
 var closeConnection = (connection, forced = false) => {
   connection._closePending = true;
   const transactionsComplete = connection._rawDatabase.transactions.every((transaction) => {
@@ -28806,7 +29611,7 @@ var closeConnection = (connection, forced = false) => {
 };
 var closeConnection_default = closeConnection;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBDatabase.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBDatabase.js
 var confirmActiveVersionchangeTransaction = (database) => {
   let transaction;
   if (database._runningVersionchangeTransaction) {
@@ -28945,7 +29750,7 @@ class FDBDatabase extends FakeEventTarget_default {
 }
 var FDBDatabase_default = FDBDatabase;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBOpenDBRequest.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBOpenDBRequest.js
 class FDBOpenDBRequest extends FDBRequest_default {
   onupgradeneeded = null;
   onblocked = null;
@@ -28955,7 +29760,7 @@ class FDBOpenDBRequest extends FDBRequest_default {
 }
 var FDBOpenDBRequest_default = FDBOpenDBRequest;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBVersionChangeEvent.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBVersionChangeEvent.js
 class FDBVersionChangeEvent extends FakeEvent_default {
   constructor(type, parameters = {}) {
     super(type);
@@ -28968,7 +29773,7 @@ class FDBVersionChangeEvent extends FakeEvent_default {
 }
 var FDBVersionChangeEvent_default = FDBVersionChangeEvent;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/intersection.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/intersection.js
 function intersection(set1, set2) {
   if ("intersection" in set1) {
     return set1.intersection(set2);
@@ -28976,7 +29781,7 @@ function intersection(set1, set2) {
   return new Set([...set1].filter((item) => set2.has(item)));
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Database.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Database.js
 class Database {
   transactions = [];
   rawObjectStores = new Map;
@@ -29008,14 +29813,14 @@ class Database {
 }
 var Database_default = Database;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateRequiredArguments.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateRequiredArguments.js
 function validateRequiredArguments(numArguments, expectedNumArguments, methodName) {
   if (numArguments < expectedNumArguments) {
     throw new TypeError(`${methodName}: At least ${expectedNumArguments} ${expectedNumArguments === 1 ? "argument" : "arguments"} ` + `required, but only ${arguments.length} passed`);
   }
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBFactory.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBFactory.js
 var runTaskInConnectionQueue = (connectionQueues, name, task) => {
   const queue = connectionQueues.get(name) ?? Promise.resolve();
   connectionQueues.set(name, queue.then(task));
@@ -29316,9 +30121,9 @@ class FDBFactory {
 }
 var FDBFactory_default = FDBFactory;
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js
 var fakeIndexedDB = new FDBFactory_default;
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/clone.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/clone.js
 var JSON_KIND = 0;
 var STRUCT_KIND = 1;
 var OTHER_KIND = 2;
@@ -29447,7 +30252,7 @@ function fastClone(value, stored = false) {
   return structuredClone(value);
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/encoding.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/encoding.js
 var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 var B64_LOOKUP = new Uint8Array(128);
 for (let i = 0;i < B64.length; i++)
@@ -29710,7 +30515,7 @@ function decodeKey(text) {
   return untagKey(JSON.parse(text.slice(1)));
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/scheduler.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/scheduler.js
 function rethrow(error) {
   setTimeout(() => {
     throw error;
@@ -29811,7 +30616,7 @@ function createTaskScheduler(options = {}) {
   };
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/index.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/index.js
 var QUEUE_TASK_HOOK = Symbol.for("fake-indexeddb.queueTask");
 var CLONE_HOOK = Symbol.for("fake-indexeddb.structuredClone");
 var WRITES = Symbol("react-native-indexeddb-sqlite.writes");
@@ -30478,7 +31283,7 @@ async function installPersistentIndexedDB(options) {
   };
 }
 
-// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/node.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/node.js
 function nodeSqlite(db) {
   return {
     exec: (sql) => db.exec(sql),
@@ -31562,7 +32367,8 @@ globals.DOMParser = class DOMParser {
 globals.Document = class {
   static [Symbol.hasInstance] = (v) => v?.nodeType === 9;
 };
-for (const name of ["FileList", "ShadowRoot"])
+globals.FileList ??= GPUiJSFileList;
+for (const name of ["ShadowRoot"])
   globals[name] ??= class {
   };
 for (const [name, tag] of [["HTMLInputElement", "input"], ["HTMLSelectElement", "select"], ["HTMLTextAreaElement", "textarea"], ["HTMLFormElement", "form"], ["HTMLIFrameElement", "iframe"]]) {

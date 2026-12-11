@@ -68,7 +68,7 @@ Scroll offsets reach JavaScript, but a virtualizer that measures rows or positio
 
 - Root-relative URLs (`/logo.png`) must exist under `public/`.
 - Remote images appear once downloaded. Check that the URL is reachable.
-- CSS `url()` loads local files only, not remote or `data:` URLs.
+- CSS `url()` supports local, `file:` and `data:` URLs; remote URLs appear after their download lands.
 - Check the format: PNG, JPEG, WebP, GIF, BMP, TIFF or SVG.
 
 ## Interaction

@@ -8,6 +8,7 @@ import path from "node:path";
 import type { ReactNode } from "react";
 import type { AppFrame, HostMessage, JsonObject, JsonValue, MenuItem as WireMenuItem, WindowOptions } from "../protocol/messages.ts";
 import type { ShellHost } from "./host.ts";
+import { allocateDialogRequest } from "../dialog-requests.ts";
 
 type ShellEvent = Extract<HostMessage, { t: "event" }>;
 
@@ -994,9 +995,8 @@ interface ShellReply {
 }
 
 const pending = new Map<number, (result: ShellReply) => void>();
-let nextReq = 1;
 function request(msg: WithoutReq<RequestCall>): Promise<ShellReply> {
-  const req = nextReq++;
+  const req = allocateDialogRequest();
   return new Promise((resolve) => {
     pending.set(req, resolve);
     host.send({ ...msg, req });
@@ -1015,11 +1015,14 @@ export function hostEvent(msg: ShellEvent) {
     case "dialog": {
       // The host stamps every event with its window; it is not part of these answers.
       const { t, id, type, req, window: _window, ...result } = msg;
-      if (typeof req === "number") {
+      if (typeof req === "number" && pending.has(req)) {
         pending.get(req)?.(result);
         pending.delete(req);
+        return true;
       }
-      return true;
+      // A file input in the page can open the same native chooser. Its reply is not a shell
+      // call's, so let it reach the window renderer that owns the input.
+      return false;
     }
     case "window":
       windowEvent(msg);

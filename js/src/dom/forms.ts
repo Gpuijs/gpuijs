@@ -1,9 +1,10 @@
-import { disabledForForm, inputTypeOf } from "./form-fields.ts";
+import { disabledForForm, inputTypeOf, numberBadInput, parseDateValue, temporalTypeOf, temporalValidationSpec } from "./form-fields.ts";
 import type { Props } from "./props.ts";
 import { subtree } from "./wire-props.ts";
 
 interface FormNode<Node> {
   tag?: string;
+  _value?: unknown;
   parent?: Node | null;
   kids?: readonly Node[];
   props?: Props;
@@ -84,6 +85,7 @@ export function createForms<Node extends FormNode<Node>>({
       if (groupRequired && !group.some((n) => n.checked)) flags.valueMissing = true;
     }
     if (required && !checkbox && empty) flags.valueMissing = true;
+    if (type === "number" && numberBadInput(inst._value ?? value)) flags.badInput = true;
     if (!empty) {
       if (type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) flags.typeMismatch = true;
       if (type === "url") {
@@ -103,14 +105,41 @@ export function createForms<Node extends FormNode<Node>>({
       if (Number.isFinite(minLength) && propOrAttr(inst, "minLength") != null && value.length < minLength) flags.tooShort = true;
       const maxLength = Number(propOrAttr(inst, "maxLength") ?? propOrAttr(inst, "maxlength"));
       if (Number.isFinite(maxLength) && maxLength >= 0 && propOrAttr(inst, "maxLength") != null && value.length > maxLength) flags.tooLong = true;
-      if (type === "number" || type === "range") {
-        const num = Number(value);
+      const temporalType = temporalTypeOf(inst);
+      if (temporalType) {
+        const spec = temporalValidationSpec(inst, temporalType);
+        const num = spec.parse(value) ?? NaN;
         if (Number.isNaN(num)) flags.badInput = true;
         else {
-          const min = Number(propOrAttr(inst, "min"));
-          const max = Number(propOrAttr(inst, "max"));
+          if (propOrAttr(inst, "min") != null && spec.min != null && num < spec.min) flags.rangeUnderflow = true;
+          if (propOrAttr(inst, "max") != null && spec.max != null && num > spec.max) flags.rangeOverflow = true;
+          if (!spec.any) {
+            const quotient = (num - spec.base) / spec.step;
+            if (Math.abs(quotient - Math.round(quotient)) > 1e-8) flags.stepMismatch = true;
+          }
+        }
+      }
+      if (type === "number" || type === "range" || type === "date") {
+        const date = type === "date";
+        const dayMs = 86_400_000;
+        const num = date ? (parseDateValue(value) ?? NaN) / dayMs : Number(value);
+        if (Number.isNaN(num)) flags.badInput = true;
+        else {
+          const parseLimit = (raw: unknown) => date ? (parseDateValue(raw) ?? NaN) / dayMs : Number(raw);
+          const min = parseLimit(propOrAttr(inst, "min"));
+          const max = parseLimit(propOrAttr(inst, "max"));
           if (propOrAttr(inst, "min") != null && Number.isFinite(min) && num < min) flags.rangeUnderflow = true;
           if (propOrAttr(inst, "max") != null && Number.isFinite(max) && num > max) flags.rangeOverflow = true;
+          const stepRaw = propOrAttr(inst, "step");
+          const stepNumber = Number(stepRaw);
+          const step = String(stepRaw ?? "").trim().toLowerCase() === "any" ? null : Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : 1;
+          if (step != null) {
+            // The step lattice starts at min when one parses and otherwise at zero (the useful
+            // part of the HTML step base for number-like fields). A missing or invalid step is 1.
+            const base = propOrAttr(inst, "min") != null && Number.isFinite(min) ? min : 0;
+            const quotient = (num - base) / step;
+            if (Math.abs(quotient - Math.round(quotient)) > 1e-8) flags.stepMismatch = true;
+          }
         }
       }
     }
@@ -129,6 +158,27 @@ export function createForms<Node extends FormNode<Node>>({
     if (v.tooShort) return "Please lengthen this text.";
     if (v.rangeUnderflow) return `Value must be greater than or equal to ${propOrAttr(inst, "min")}.`;
     if (v.rangeOverflow) return `Value must be less than or equal to ${propOrAttr(inst, "max")}.`;
+    if (v.stepMismatch) {
+      const num = Number(inst.value ?? "");
+      const stepRaw = propOrAttr(inst, "step");
+      const parsedStep = Number(stepRaw);
+      const step = stepRaw == null || !Number.isFinite(parsedStep) || parsedStep <= 0 ? 1 : parsedStep;
+      const parsedMin = Number(propOrAttr(inst, "min"));
+      const base = propOrAttr(inst, "min") != null && Number.isFinite(parsedMin) ? parsedMin : 0;
+      const lower = base + Math.floor((num - base) / step) * step;
+      const upper = lower + step;
+      const minAligned = Number.isFinite(parsedMin) ? base + Math.ceil((parsedMin - base) / step) * step : -Infinity;
+      const maxRaw = Number(propOrAttr(inst, "max"));
+      const maxAligned = propOrAttr(inst, "max") != null && Number.isFinite(maxRaw) ? base + Math.floor((maxRaw - base) / step) * step : Infinity;
+      const lowValid = lower >= minAligned - 1e-9 && lower <= maxAligned + 1e-9;
+      const highValid = upper >= minAligned - 1e-9 && upper <= maxAligned + 1e-9;
+      const format = (v: number) => String(Math.round(v * 1e10) / 1e10);
+      if (lowValid && highValid && Math.abs(upper - lower) > 1e-9) {
+        return `Please enter a valid value. The two nearest valid values are ${format(lower)} and ${format(upper)}.`;
+      }
+      if (lowValid) return `Please enter a valid value. The nearest valid value is ${format(lower)}.`;
+      if (highValid) return `Please enter a valid value. The nearest valid value is ${format(upper)}.`;
+    }
     if (v.badInput) return "Please enter a number.";
     return "";
   };
