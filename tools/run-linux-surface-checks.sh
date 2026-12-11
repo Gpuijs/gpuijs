@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Run real GPUI presentation assertions without opening a window in the active desktop.
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+if [[ "${1:-}" != "--private-session" ]]; then
+  exec dbus-run-session -- bash "$PWD/tools/run-linux-surface-checks.sh" --private-session "$@"
+fi
+shift
+directory=$(mktemp -d "${TMPDIR:-/tmp}/gpuijs-wayland.XXXXXX")
+export XDG_RUNTIME_DIR="$directory/wayland" XDG_CONFIG_HOME="$directory/config"
+export XDG_CACHE_HOME="$directory/cache" XDG_DATA_HOME="$directory/data"
+export XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=gpuijs-surface
+export GPUIJS_COMPAT_TIME_SCALE="${GPUIJS_COMPAT_TIME_SCALE:-3}"
+export GPUIJS_COMPAT_TIMEOUT_MS="${GPUIJS_COMPAT_TIMEOUT_MS:-90000}"
+unset DISPLAY WAYLAND_SOCKET
+mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
+compositor=
+cleanup() {
+  if [[ -n "$compositor" ]]; then
+    kill "$compositor" 2>/dev/null || true
+    wait "$compositor" 2>/dev/null || true
+  fi
+  rm -rf -- "$directory"
+}
+trap cleanup EXIT
+log="$directory/compositor.log"
+if [[ "${GPUIJS_TEST_COMPOSITOR:-auto}" == "kwin" ]] ||
+   { [[ "${GPUIJS_TEST_COMPOSITOR:-auto}" == "auto" ]] && command -v kwin_wayland >/dev/null; }; then
+  kwin_wayland --virtual --socket "$WAYLAND_DISPLAY" --width 1200 --height 900 \
+    --no-lockscreen --no-kactivities --no-global-shortcuts >"$log" 2>&1 &
+elif command -v weston >/dev/null; then
+  weston --no-config --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" \
+    --width=1200 --height=900 --idle-time=0 --log="$log" &
+else
+  echo "Install KWin or Weston to run native Wayland checks" >&2
+  exit 2
+fi
+compositor=$!
+for _ in {1..100}; do
+  [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] && break
+  kill -0 "$compositor" 2>/dev/null || break
+  sleep .05
+done
+if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+  cat "$log" >&2
+  exit 1
+fi
+if (( $# == 0 )); then set -- --match Surfaces; fi
+bun tools/run-compatibility.ts "$@"

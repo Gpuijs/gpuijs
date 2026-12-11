@@ -26415,11 +26415,11 @@ function createIframeFrames({ connected, live, flush, send, watch, event }) {
   const updates = new Set;
   const painted = new Set;
   const frames = new Map;
+  const clears = new Set;
   let updatePending = false;
   let framePending = false;
   const authorized = (node, state) => !closed && states.get(node) === state && !state.stopped && connected(node) && node.getAttribute(PROVIDER_ATTRIBUTE) === state.name && providers.get(state.name) === state.provider && sourceKey(rawSource(node)) === state.key;
-  function submit(node, pixels, state) {
-    frames.set(node, { pixels, state });
+  function scheduleFrames() {
     if (framePending)
       return;
     framePending = true;
@@ -26427,16 +26427,24 @@ function createIframeFrames({ connected, live, flush, send, watch, event }) {
       framePending = false;
       if (closed)
         return;
-      const batch = [...frames];
+      const batch = new Map(frames);
+      const pendingClears = new Set(clears);
+      const targets = new Set([...pendingClears, ...batch.keys()]);
       frames.clear();
+      clears.clear();
       flush();
-      for (const [target, { pixels, state }] of batch) {
-        if (!live(target) || state && !authorized(target, state))
+      for (const target of targets) {
+        if (!live(target))
           continue;
-        send({ t: "pixels", id: target.hid, ...pixels });
-        if (state && !painted.has(target)) {
-          painted.add(target);
-          event(target, "load");
+        const frame = batch.get(target);
+        if (frame && authorized(target, frame.state)) {
+          send({ t: "pixels", id: target.hid, ...frame.pixels });
+          if (!painted.has(target)) {
+            painted.add(target);
+            event(target, "load");
+          }
+        } else if (pendingClears.has(target)) {
+          send({ t: "pixels", id: target.hid, ...EMPTY_FRAME });
         }
       }
     });
@@ -26457,8 +26465,10 @@ function createIframeFrames({ connected, live, flush, send, watch, event }) {
     dispose(state.session);
     state.session = undefined;
     state.unwatch?.();
-    if (!closed && hadPixels && live(node))
-      submit(node, EMPTY_FRAME);
+    if (!closed && hadPixels && live(node)) {
+      clears.add(node);
+      scheduleFrames();
+    }
   }
   function start(node, state, source) {
     const provider = state.provider;
@@ -26494,7 +26504,8 @@ function createIframeFrames({ connected, live, flush, send, watch, event }) {
           const pixels = copyPixels(frame);
           if (!pixels)
             return false;
-          submit(node, pixels, state);
+          frames.set(node, { pixels, state });
+          scheduleFrames();
           return true;
         },
         fail
@@ -26596,6 +26607,7 @@ function createIframeFrames({ connected, live, flush, send, watch, event }) {
       roots.clear();
       updates.clear();
       frames.clear();
+      clears.clear();
       painted.clear();
     }
   };
@@ -32337,10 +32349,38 @@ var constructors = [
   ["CompositionEvent", /^composition/, { data: "" }],
   ["TouchEvent", /^touch/, { touches: [], targetTouches: [], changedTouches: [], altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }]
 ];
+
+class ProgressEvent extends Event {
+  #lengthComputable;
+  #loaded;
+  #total;
+  constructor(type, init) {
+    super(type, init ?? {});
+    this.#lengthComputable = Boolean(init?.lengthComputable);
+    const number = (value) => {
+      const result = value === undefined ? 0 : +value;
+      if (!Number.isFinite(result))
+        throw new TypeError("ProgressEvent counters must be finite");
+      return result;
+    };
+    this.#loaded = number(init?.loaded);
+    this.#total = number(init?.total);
+  }
+  get lengthComputable() {
+    return this.#lengthComputable;
+  }
+  get loaded() {
+    return this.#loaded;
+  }
+  get total() {
+    return this.#total;
+  }
+}
 function installEventConstructors(globals) {
   const shim = globals;
   for (const [name, types, defaults] of constructors)
     shim[name] ??= eventClass(types, defaults);
+  shim.ProgressEvent ??= ProgressEvent;
   globals.InputEvent.prototype.getTargetRanges ??= () => [];
 }
 

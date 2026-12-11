@@ -133,9 +133,33 @@ const constructors: readonly [name: string, types: RegExp, defaults: Defaults][]
   ["TouchEvent", /^touch/, { touches: [], targetTouches: [], changedTouches: [], altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }],
 ];
 
+// Loaders such as Three.js synthesize download progress while consuming a Fetch stream.
+class ProgressEvent extends Event {
+  #lengthComputable: boolean;
+  #loaded: number;
+  #total: number;
+
+  constructor(type: string, init?: ProgressEventInit | null) {
+    super(type, init ?? {});
+    this.#lengthComputable = Boolean(init?.lengthComputable);
+    // ProgressEventInit's counters are Web IDL double, not integral byte counts.
+    const number = (value: number | undefined) => {
+      const result = value === undefined ? 0 : +value;
+      if (!Number.isFinite(result)) throw new TypeError("ProgressEvent counters must be finite");
+      return result;
+    };
+    this.#loaded = number(init?.loaded);
+    this.#total = number(init?.total);
+  }
+  get lengthComputable() { return this.#lengthComputable; }
+  get loaded() { return this.#loaded; }
+  get total() { return this.#total; }
+}
+
 export function installEventConstructors(globals: typeof globalThis) {
   const shim = globals as Record<string, unknown>;
   for (const [name, types, defaults] of constructors) shim[name] ??= eventClass(types, defaults);
+  shim.ProgressEvent ??= ProgressEvent;
   // Lexical edits through beforeinput when this method is available.
   globals.InputEvent.prototype.getTargetRanges ??= () => [];
 }

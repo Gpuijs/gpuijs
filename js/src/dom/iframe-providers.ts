@@ -121,7 +121,8 @@ export function createIframeFrames({ connected, live, flush, send, watch, event 
   const mayContainFrames = (node: HostElement) => node.tag === "iframe" || frameAncestors.has(node);
   const updates = new Set<HostElement>();
   const painted = new Set<HostElement>();
-  const frames = new Map<HostElement, { pixels: IframePixels; state?: FrameState }>();
+  const frames = new Map<HostElement, { pixels: IframePixels; state: FrameState }>();
+  const clears = new Set<HostElement>();
   let updatePending = false;
   let framePending = false;
 
@@ -129,22 +130,29 @@ export function createIframeFrames({ connected, live, flush, send, watch, event 
     && !state.stopped && connected(node) && node.getAttribute(PROVIDER_ATTRIBUTE) === state.name
     && providers.get(state.name) === state.provider && sourceKey(rawSource(node)) === state.key;
 
-  function submit(node: HostElement, pixels: IframePixels, state?: FrameState) {
-    frames.set(node, { pixels, state });
+  function scheduleFrames() {
     if (framePending) return;
     framePending = true;
     queueMicrotask(() => {
       framePending = false;
       if (closed) return;
-      const batch = [...frames];
+      const batch = new Map(frames);
+      const pendingClears = new Set(clears);
+      const targets = new Set([...pendingClears, ...batch.keys()]);
       frames.clear();
+      clears.clear();
       flush();
-      for (const [target, { pixels, state }] of batch) {
-        if (!live(target) || (state && !authorized(target, state))) continue;
-        send({ t: "pixels", id: target.hid, ...pixels });
-        if (state && !painted.has(target)) {
-          painted.add(target);
-          event(target, "load");
+      for (const target of targets) {
+        if (!live(target)) continue;
+        const frame = batch.get(target);
+        if (frame && authorized(target, frame.state)) {
+          send({ t: "pixels", id: target.hid, ...frame.pixels });
+          if (!painted.has(target)) {
+            painted.add(target);
+            event(target, "load");
+          }
+        } else if (pendingClears.has(target)) {
+          send({ t: "pixels", id: target.hid, ...EMPTY_FRAME });
         }
       }
     });
@@ -163,7 +171,12 @@ export function createIframeFrames({ connected, live, flush, send, watch, event 
     dispose(state.session);
     state.session = undefined;
     state.unwatch?.();
-    if (!closed && hadPixels && live(node)) submit(node, EMPTY_FRAME);
+    // A submitted replacement can still fail before the flush. Keep the old
+    // surface's clear until an authorized new frame actually reaches the host.
+    if (!closed && hadPixels && live(node)) {
+      clears.add(node);
+      scheduleFrames();
+    }
   }
 
   function start(node: HostElement, state: FrameState, source: IframeSource) {
@@ -190,7 +203,8 @@ export function createIframeFrames({ connected, live, flush, send, watch, event 
           if (!authorized(node, state)) return false;
           const pixels = copyPixels(frame);
           if (!pixels) return false;
-          submit(node, pixels, state);
+          frames.set(node, { pixels, state });
+          scheduleFrames();
           return true;
         },
         fail,
@@ -278,6 +292,7 @@ export function createIframeFrames({ connected, live, flush, send, watch, event 
       roots.clear();
       updates.clear();
       frames.clear();
+      clears.clear();
       painted.clear();
     },
   };

@@ -8,6 +8,12 @@ const named = (name: string) => ({ "data-gpuijs-iframe-provider": name });
 const rgba = (red = 37) => ({ width: 1, height: 1, data: new Uint8Array([red, 2, 9, 255]) });
 const windowOf = (r: ReturnType<typeof setup>["r"]) => r.body;
 
+async function waitForIframe(description: string, complete: () => boolean) {
+  const deadline = performance.now() + 2000;
+  while (!complete() && performance.now() < deadline) await Bun.sleep(5);
+  if (!complete()) throw new Error(`Timed out waiting for ${description}`);
+}
+
 test("an ordinary iframe, even with a registered provider and src, never fetches or presents", async () => {
   let requests = 0;
   let opened = 0;
@@ -85,8 +91,13 @@ test("registered providers receive an approved source, resize, present copied pi
     expect(lastWireProps(opsOf(sent), hostId(node))?.attrs).not.toHaveProperty("srcdoc");
     expect(lastWireProps(opsOf(sent), hostId(node))).toMatchObject({ measure: true });
     expect(sent.filter(isFrame("pixels")).map((msg) => [...msg.data])).toEqual([[37, 2, 9, 255]]);
+    // The first native report confirms the initial viewport; do not resize the provider twice.
+    r.dispatch({ type: "resize", id: node.hid, rect: { x: 3, y: 5, width: 52, height: 49, border: [1, 1, 1, 1], scale: 1 } });
+    expect(log.at(-1)).toEqual(["load", true]);
     r.dispatch({ type: "resize", id: node.hid, rect: { x: 3, y: 5, width: 60, height: 40, border: [1, 1, 1, 1], scale: 2 } });
     expect(log.at(-1)).toEqual(["resize", { width: 58, height: 38, devicePixelRatio: 2 }]);
+    r.dispatch({ type: "resize", id: node.hid, rect: { x: 3, y: 5, width: 60, height: 40, border: [1, 1, 1, 1], scale: 3 } });
+    expect(log.at(-1)).toEqual(["resize", { width: 58, height: 38, devicePixelRatio: 3 }]);
     output.present(rgba(70));
     output.present(rgba(80));
     await tick();
@@ -218,5 +229,262 @@ test("URL policy, browser-only sandbox attributes, detached nodes and window clo
   } finally {
     r.close();
     unregister();
+  }
+});
+
+test("a replacement that fails before its first flush clears the last session's pixels", async () => {
+  let node!: HostElement;
+  const seen: string[] = [];
+  const sinks: IframeOutput[] = [];
+  const unregister = registerIframeProvider("clear-on-failure", {
+    allows: (source) => source.kind === "srcdoc",
+    open({ source }, sink) {
+      if (source.kind !== "srcdoc") throw new Error("Unexpected source");
+      sinks.push(sink);
+      sink.present(rgba(80));
+      if (source.html === "next") sink.fail();
+      return { dispose: () => seen.push("dispose:" + source.html) };
+    },
+  });
+  const { r, sent } = setup(h("iframe", {
+    ...named("clear-on-failure"), srcDoc: "first",
+    ref: (n) => { if (n) node = n; }, onLoad: () => seen.push("load"), onError: () => seen.push("error"),
+  }));
+  try {
+    await waitForIframe("first session paint", () => seen.includes("load"));
+    expect(seen).toEqual(["load"]);
+    (node as unknown as HTMLIFrameElement).srcdoc = "next";
+    await waitForIframe("failed session disposal and clear", () => seen.includes("dispose:next") && sent.filter(isFrame("pixels")).length >= 2);
+    expect(seen).toEqual(["load", "dispose:first", "error", "dispose:next"]);
+    expect(sinks.every((s) => s.signal.aborted)).toBe(true);
+    expect(sent.filter(isFrame("pixels")).map(({ data }) => [...data])).toEqual([[80, 2, 9, 255], [0, 0, 0, 0]]);
+  } finally {
+    r.close();
+    unregister();
+  }
+});
+
+test("window renderers and replaced registry entries cannot receive each other's pixels", async () => {
+  const sinks = { one: [] as IframeOutput[], two: [] as IframeOutput[] };
+  let disposed = 0;
+  const provider: IframeProvider = {
+    allows: (source) => source.kind === "srcdoc" && (source.html === "one" || source.html === "two"),
+    open({ source }, sink) {
+      if (source.kind !== "srcdoc" || (source.html !== "one" && source.html !== "two")) throw new Error("Unexpected source");
+      sinks[source.html].push(sink);
+      return { dispose: () => disposed++ };
+    },
+  };
+  const release = registerIframeProvider("multi-frame", provider);
+  const one = setup(h("iframe", { ...named("multi-frame"), srcDoc: "one" }));
+  const two = setup(h("iframe", { ...named("multi-frame"), srcDoc: "two" }));
+  const colors = ({ sent }: typeof one) => sent.filter(isFrame("pixels")).map(({ data }) => data[0]);
+  let releaseNew = () => {};
+  try {
+    await waitForIframe("both independent renderer sessions", () => sinks.one.length >= 1 && sinks.two.length >= 1);
+    expect([sinks.one.length, sinks.two.length]).toEqual([1, 1]);
+    expect(sinks.one[0].present(rgba(31))).toBe(true);
+    expect(sinks.two[0].present(rgba(32))).toBe(true);
+    await waitForIframe("a frame in each renderer", () => colors(one).length >= 1 && colors(two).length >= 1);
+    expect(colors(one)).toEqual([31]);
+    expect(colors(two)).toEqual([32]);
+
+    expect(sinks.one[0].present(rgba(90))).toBe(true);
+    one.r.close();
+    expect(sinks.one[0].signal.aborted).toBe(true);
+    expect(sinks.two[0].signal.aborted).toBe(false);
+    expect(sinks.one[0].present(rgba(99))).toBe(false);
+    await Promise.resolve(); // Drain the already queued frame flush for the closed window.
+    expect(colors(one)).toEqual([31]);
+
+    release();
+    releaseNew = registerIframeProvider("multi-frame", provider);
+    release(); // Obsolete release handles must never delete a replacement.
+    expect(sinks.two[0].present(rgba(91))).toBe(false);
+    await waitForIframe("replacement session and old-image clear", () => sinks.two.length >= 2 && colors(two).length >= 2);
+    expect([sinks.one.length, sinks.two.length]).toEqual([1, 2]);
+    expect(sinks.two[0].signal.aborted).toBe(true);
+    expect(sinks.two[1].present(rgba(33))).toBe(true);
+    await waitForIframe("replacement frame", () => colors(two).length >= 3);
+    expect(colors(two)).toEqual([32, 0, 33]);
+    expect(disposed).toBe(2);
+  } finally {
+    one.r.close();
+    two.r.close();
+    release();
+    releaseNew();
+  }
+});
+
+test("changing sandbox policy or removing srcdoc aborts without trying a denied remote source", async () => {
+  const allowed = "<p>local fixture</p>";
+  let requests = 0;
+  let approvals = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => {
+    requests++;
+    return new Response("<p>Do not load</p>");
+  } });
+  const sources: IframeOutput[] = [];
+  const release = registerIframeProvider("mutating-policy", {
+    allows(source) {
+      approvals++;
+      return source.kind === "srcdoc" && source.html === allowed;
+    },
+    open(_request, sink) {
+      sources.push(sink);
+      sink.present(rgba(95));
+      return { dispose() {} };
+    },
+  });
+  let frame!: HostElement;
+  const { r, sent } = setup(h("iframe", {
+    ...named("mutating-policy"), src: server.url.href, srcDoc: allowed,
+    ref: (n) => { if (n) frame = n; },
+  }));
+  try {
+    await tick();
+    expect(sources).toHaveLength(1);
+    frame.setAttribute("sandbox", "");
+    expect(sources[0].present(rgba())).toBe(false);
+    await tick();
+    expect(sources[0].signal.aborted).toBe(true);
+    expect(sent.filter(isFrame("pixels")).map(({ data }) => data[0])).toEqual([95, 0]);
+    expect(approvals).toBe(1);
+
+    frame.removeAttribute("sandbox");
+    await tick();
+    expect(sources).toHaveLength(2);
+    frame.removeAttribute("srcdoc"); // Provider rejects the otherwise valid loopback src.
+    expect(sources[1].present(rgba())).toBe(false);
+    await tick();
+    expect(sources[1].signal.aborted).toBe(true);
+    expect(approvals).toBe(3);
+    expect(requests).toBe(0);
+    expect(sent.filter(isFrame("pixels")).map(({ data }) => data[0])).toEqual([95, 0, 95, 0]);
+  } finally {
+    r.close();
+    release();
+    server.stop(true);
+  }
+});
+
+test("rejected async opens notify only the current iframe session", async () => {
+  const opens: { sink: IframeOutput; reject: (error: Error) => void }[] = [];
+  const release = registerIframeProvider("reject-async", {
+    allows: () => true,
+    open(_request, sink) {
+      return new Promise((_resolve, reject) => { opens.push({ sink, reject }); });
+    },
+  });
+  let frame!: HostElement;
+  let errors = 0;
+  let loads = 0;
+  const { r, sent } = setup(h("iframe", {
+    ...named("reject-async"), srcDoc: "one", ref: (n) => { if (n) frame = n; },
+    onError: () => errors++, onLoad: () => loads++,
+  }));
+  try {
+    await tick();
+    expect(opens).toHaveLength(1);
+    expect(opens[0].sink.present(rgba(50))).toBe(true);
+    frame.setAttribute("srcdoc", "two");
+    await tick();
+    opens[0].reject(new Error("obsolete navigation"));
+    await tick();
+    expect([errors, loads]).toEqual([0, 0]);
+    expect(opens).toHaveLength(2);
+    expect(opens[0].sink.signal.aborted).toBe(true);
+
+    opens[1].reject(new Error("current navigation"));
+    await tick();
+    expect([errors, loads]).toEqual([1, 0]);
+    expect(opens[1].sink.signal.aborted).toBe(true);
+    expect(opens[1].sink.present(rgba())).toBe(false);
+    opens[1].sink.fail();
+    expect(errors).toBe(1);
+    expect(sent.filter(isFrame("pixels"))).toEqual([]);
+  } finally {
+    r.close();
+    release();
+  }
+});
+
+test("a synchronous provider exception aborts its pending frame and allows a new navigation", async () => {
+  const sinks: IframeOutput[] = [];
+  const seen: string[] = [];
+  const release = registerIframeProvider("throw-sync", {
+    allows: (source) => source.kind === "srcdoc",
+    open({ source }, sink) {
+      sinks.push(sink);
+      if (source.kind === "srcdoc" && source.html === "broken") {
+        sink.present(rgba(50));
+        throw new Error("provider failed before returning a session");
+      }
+      sink.present(rgba(60));
+      return { dispose: () => seen.push("dispose") };
+    },
+  });
+  let frame!: HostElement;
+  const { r, sent } = setup(h("iframe", {
+    ...named("throw-sync"), srcDoc: "broken", ref: (n) => { if (n) frame = n; },
+    onError: () => seen.push("error"), onLoad: () => seen.push("load"),
+  }));
+  try {
+    await tick();
+    expect(sinks).toHaveLength(1);
+    expect(sinks[0].signal.aborted).toBe(true);
+    expect(sinks[0].present(rgba())).toBe(false);
+    expect(seen).toEqual(["error"]);
+    expect(sent.filter(isFrame("pixels"))).toEqual([]);
+
+    frame.setAttribute("srcdoc", "recovery");
+    await tick();
+    expect(sinks).toHaveLength(2);
+    expect(sinks[1].signal.aborted).toBe(false);
+    expect(seen).toEqual(["error", "load"]);
+    expect(sent.filter(isFrame("pixels")).map(({ data }) => [...data])).toEqual([[60, 2, 9, 255]]);
+    r.close();
+    expect(seen).toEqual(["error", "load", "dispose"]);
+  } finally {
+    r.close();
+    release();
+  }
+});
+
+test("pixel output enforces edge and byte bounds with no invalid presentation", async () => {
+  let output!: IframeOutput;
+  let loaded = 0;
+  const release = registerIframeProvider("bitmap-bounds", {
+    allows: () => true,
+    open(_request, sink) {
+      output = sink;
+      return { dispose() {} };
+    },
+  });
+  const { r, sent } = setup(h("iframe", {
+    ...named("bitmap-bounds"), srcDoc: "pixel checks", onLoad: () => loaded++,
+  }));
+  try {
+    await tick();
+    expect(output.present({ width: 4097, height: 1, data: new Uint8Array(4097 * 4) })).toBe(false);
+    expect(output.present({ width: 4, height: 1.5, data: new Uint8Array(24) })).toBe(false);
+    expect(output.present({ width: 16, height: 16, data: new Uint8Array(16 * 16 * 4 + 1) })).toBe(false);
+    const data = new Uint8ClampedArray(4096 * 1025 * 4);
+    expect(output.present({ width: 4096, height: 1025, data })).toBe(false);
+    await tick();
+    expect(loaded).toBe(0);
+    expect(sent.filter(isFrame("pixels"))).toHaveLength(0);
+
+    const limit = data.subarray(0, 4096 * 1024 * 4);
+    limit[0] = 70;
+    expect(output.present({ width: 4096, height: 1024, data: limit })).toBe(true);
+    limit[0] = 0;
+    await tick();
+    expect(loaded).toBe(1);
+    const [pixels] = sent.filter(isFrame("pixels"));
+    expect([pixels.width, pixels.height, pixels.data.byteLength, pixels.data[0]]).toEqual([4096, 1024, 16 * 1024 * 1024, 70]);
+  } finally {
+    r.close();
+    release();
   }
 });
