@@ -277,6 +277,17 @@ fn undefined_var_unsets_instead_of_falling_through() {
 }
 
 #[test]
+fn all_unset_cancels_prior_declarations_but_not_later_ones() {
+    let c = inner(
+        ".x { background: red; padding: 2px; all: unset; margin-left: 4px }",
+        "x",
+    );
+    assert!(c.base.background.is_none());
+    assert!(c.base.padding.top.is_none());
+    assert_eq!(c.base.margin.left, pxl(4.0));
+}
+
+#[test]
 fn nesting_and_shorthands() {
     let css = ".n { padding: 1px 2px; .outer & { margin: auto } }";
     let c = styles(css, "outer", "n", None, WIDE).remove(&3).unwrap();

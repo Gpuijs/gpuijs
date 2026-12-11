@@ -109,6 +109,13 @@ pub(super) fn resolve<'a>(
                 crate::css::warn_once(c.name.as_ref())
             }
             Property::Custom(_) => {}
+            // `all` resets every ordinary longhand declared so far in cascade order; declarations
+            // after it still apply. Inherited properties then naturally behave as `unset`/`inherit`
+            // because builders start from the inherited values. shortcut: `initial` keeps those
+            // inherited values too, and `revert(-layer)` does not roll back origins exactly.
+            Property::All(_) => {
+                resolved.clear();
+            }
             Property::Unparsed(u) => {
                 let Some(text) = substitute(&value_text(d), lookup, 0) else {
                     // Invalid at computed-value time (unresolvable `var()`): behaves as
