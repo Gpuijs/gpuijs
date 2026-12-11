@@ -119,7 +119,13 @@ export function createHostReconciler({
         }
         newProps = { ...newProps, ...kept };
       }
+      const previous = inst.props;
       inst.props = canonicalProps(newProps);
+      if (type === "canvas") {
+        for (const dim of ["width", "height"] as const) {
+          if (previous[dim] !== inst.props[dim]) inst.resetBitmap?.(dim);
+        }
+      }
       // A controlled input clicked through `toggle` shows its optimistic `_checked` until
       // this commit: the committed prop replaces it, whether React accepted it or not.
       if (inst._restoreChecked && inst.props.checked != null) {

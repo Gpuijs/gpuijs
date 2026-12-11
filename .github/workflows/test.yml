@@ -4,10 +4,21 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   macos:
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -15,6 +26,55 @@ jobs:
           bun-version: 1.4.3
       - run: bun install --frozen-lockfile
       - run: cargo test --locked
-      - run: bun run check
+      - run: bun run typecheck && bun test src --timeout 15000
         working-directory: js
       - run: bun docs/build.ts
+      - run: cargo build --locked --bin gpuijs
+      - name: Verify Three.js and PixiJS 3D framebuffer readback
+        run: bun examples/webgl-demo/pixi-3d-smoke/tools/run.ts --readback-only
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: "2"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - name: Install Wayland and Mesa libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libssl-dev libfontconfig1-dev libasound2-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libx11-dev libxcb1-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-randr0-dev \
+            libegl1 libopengl0 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers \
+            dbus-x11 weston
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck && bun test src --timeout 15000
+        working-directory: js
+      - name: Check complete iframe provider line coverage
+        working-directory: js
+        run: |
+          bun test src/dom/renderer-iframes.test.ts --coverage \
+            --coverage-reporter=lcov --coverage-dir="$RUNNER_TEMP/iframe-coverage" --timeout 15000
+          awk '
+            /^SF:/ { provider = /(^|\/)iframe-providers\.ts$/ }
+            provider && /^LF:/ { lines = substr($0, 4) + 0 }
+            provider && /^LH:/ { hit = substr($0, 4) + 0 }
+            END {
+              printf "%d of %d iframe-provider lines covered\n", hit, lines
+              exit !(lines > 0 && hit == lines)
+            }' "$RUNNER_TEMP/iframe-coverage/lcov.info"
+      - run: cargo test --locked
+      - run: cargo build --locked --bin gpuijs
+      - name: Check Canvas and iframe pixels in a Wayland window
+        env:
+          GPUIJS_TEST_COMPOSITOR: weston
+        run: tools/run-linux-surface-checks.sh
+      - name: Verify Three.js and PixiJS 3D glTF rendering
+        env:
+          GPUIJS_TEST_COMPOSITOR: weston
+        run: tools/run-linux-surface-checks.sh --3d

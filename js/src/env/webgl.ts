@@ -1,8 +1,7 @@
-// WebGL 1 and 2 for <canvas>, on macOS's OpenGL 4.1 core (Metal underneath) through bun:ffi.
+// WebGL 1 and 2 for <canvas>, on desktop OpenGL through Bun FFI (CGL on macOS, EGL on Linux).
 // Each context draws into its own offscreen framebuffer, which stands for WebGL's default one;
 // after a task that drew, the renderer reads it back and sends the host its pixels, as a 2D
-// canvas's (`sendPixels` in renderer.ts).
-// shortcut: a full readback per drawn frame over the pipe; share an IOSurface with the host if big canvases are slow.
+// canvas's (`sendPixels` in renderer-commits.ts). The full frame readback and pipe copy can be costly.
 import { readFileSync } from "node:fs";
 import { skia } from "./media.ts";
 import { WEBGL1 } from "./webgl-constants.ts";

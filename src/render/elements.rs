@@ -93,6 +93,9 @@ impl Root {
         if node.tag == "canvas" {
             return Some(self.canvas(id, c));
         }
+        if node.tag == "iframe" {
+            return Some(self.iframe(id, c));
+        }
         if matches!(node.tag.as_str(), "video" | "audio") {
             return Some(self.media_element(id, c));
         }

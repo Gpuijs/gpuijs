@@ -48,11 +48,44 @@ Pointer events inside an SVG are hit-tested by geometry in JavaScript. `onPointe
 
 `<canvas>` has a working 2D context: `getContext("2d")` draws with Skia ([@napi-rs/canvas](https://github.com/Brooooooklyn/canvas)) in the JS process, and the window shows the result after each task that drew. Text, gradients, `getImageData`, `toDataURL` and `toBlob` work, so Chart.js draws. `width` and `height` set its pixel size and, unless CSS sizes it, its size on screen. A canvas created only to `measureText` costs nothing to show.
 
-`getContext("webgl2")` and `getContext("webgl")` return WebGL 2 and WebGL 1 contexts, run on macOS's OpenGL 4.1, so Three.js and PixiJS draw. The usual WebGL 1 extensions (vertex array objects, instancing, float textures, depth textures, draw buffers, anisotropic filtering) are there, as is `EXT_color_buffer_float` on WebGL 2. Textures take typed arrays, `ImageData`, other canvases, and `<img>` and `new Image()` elements, which load from `public/` or a URL and fire `load` as in a browser. Only images created for drawing (not rendered in the page) have their pixels decoded: an `<img>` your components render reads just its file's header for `naturalWidth`, so it can't be used as a texture.
+`getContext("webgl2")` and `getContext("webgl")` return WebGL 2 and WebGL 1 contexts using desktop OpenGL 4.1 or later: CGL on macOS, or EGL 1.5 on Linux. On Linux, WebGL uses the system OpenGL and EGL libraries and can establish an offscreen context on Mesa even without an X11 or Wayland display. If the system driver or libraries are unavailable, these calls return `null`. Three.js and PixiJS have a working Linux example in `examples/webgl-demo`. The usual WebGL 1 extensions (vertex array objects, instancing, float textures, depth textures, draw buffers, anisotropic filtering) are there, as is `EXT_color_buffer_float` on WebGL 2. Textures take typed arrays, `ImageData`, other canvases, and loaded `<img>` or `new Image()` sources.
 
 Each frame the canvas drew is read back from the GPU and sent to the window, so a large canvas redrawn every frame costs more than in a browser. Shaders are translated from GLSL ES to desktop GLSL; compile errors name lines of the translated source.
 
-`drawImage` on a 2D context takes other canvases and @napi-rs/canvas images, but not `<img>` elements.
+`drawImage` and `createPattern` on a 2D context accept other canvases, Skia images, and loaded DOM images (including `new Image()`). An image still loading is not drawn. Use `image.decode()` when you need to draw without waiting for a `load` handler.
+
+Assigning the `width` or `height` property, changing the corresponding attribute, or changing a framework prop clears the bitmap immediately, even when the assigned attribute is already the same size. Canvas 2D state resets too. Encoding a blank canvas does not select a context type. A zero-area canvas exports `data:,` or a null blob.
+
+## Iframes with an optional provider
+
+An `<iframe>` is an empty layout box by default. GPUiJS bundles no web engine and does not fetch `src` or evaluate `srcdoc`. To display a preview, application code can register a trusted pixel provider and explicitly name it on the element:
+
+```tsx
+import { registerIframeProvider } from "@gpuijs/core";
+import { createExternalEngineSession } from "./my-provider";
+
+const unregister = registerIframeProvider("preview", {
+  allows: (source) => source.kind === "url" &&
+    new URL(source.url).origin === "https://preview.example",
+  open: ({ source, viewport }, output) =>
+    createExternalEngineSession({ source, viewport, ...output }),
+});
+
+// Within your app:
+<iframe
+  title="Preview"
+  src="https://preview.example/dashboard"
+  data-gpuijs-iframe-provider="preview"
+  width={640}
+  height={360}
+/>;
+```
+
+Implement `open` to return a session (or a promise) with a `dispose()` method and, optionally, a `resize({ width, height, devicePixelRatio })` method. Dimensions are in CSS pixels. The initial size comes from the attributes, then the host reports the laid-out size. Call `output.present({ width, height, data })` with straight-alpha RGBA bytes, top row first, up to 4096 pixels per edge and 16 MiB total. The first frame submitted to the host fires `load`. This is not an acknowledgment that the frame was painted. Use `output.fail()` to signal an engine failure. Stop work on `output.signal` abort, even if a session is still opening. GPUiJS disposes and clears old sessions when their source or provider changes, the element unmounts, the window closes, or `unregister()` is called.
+
+Only absolute HTTP(S) URLs without credentials or an explicit `srcdoc` are accepted, and the provider must approve each source. Browser-specific permission attributes like `sandbox` and `allow` are not emulated; frames that request them stay inactive. Run web content in an isolated engine and apply origin, redirect, subresource, and permission rules there. Do not run page scripts in Bun or expose app APIs to page content. The provider itself is trusted application code; this API is not a sandbox for plugins.
+
+This is a **display-only** surface, not a browser browsing context: no `contentWindow`, nested DOM, form/keyboard/pointer forwarding, or `postMessage` emulation. It is meant for previews, not interactive browsing or high-FPS streaming. See `examples/iframe-provider` for a local fixture with an optional external Chromium executable supplied by the app. No engine is installed as part of the demo.
 
 ## Video and audio
 
@@ -125,5 +158,4 @@ Components can render `<title>`, `<meta>` and `<link>` anywhere (React 19 encour
 
 These elements have no native behaviour. They render as empty boxes, or as plain containers for their children:
 
-- `<iframe>`
 - Dragging out to other apps. In-app HTML5 drag and drop (`draggable`, `onDrag*`) works, and dropping files in from the OS file manager fires the drop sequence with `dataTransfer.files` — see [Events: drag and drop](events.html#drag-and-drop). Pointer-event-based libraries like dnd-kit work too.

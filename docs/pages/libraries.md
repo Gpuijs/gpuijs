@@ -32,6 +32,8 @@ Import your framework's entry point (`@gpuijs/core/react`, `@gpuijs/core/vue` or
 | **MUI X Charts** | Works | See above |
 | **Three.js** | Works | WebGL 2, textures from `TextureLoader`. See [Elements: canvas](elements.html#canvas). |
 | **PixiJS** v8 | Works | WebGL renderer, `Graphics`, `Text`, `Ticker` |
+| **PixiJS 3D** (`@pixi/3d` 0.1.0, PixiJS 8.23) | Linux smoke tested | Lit rotating cube and 2D HUD via WebGL2; see `examples/webgl-demo/pixi-3d-smoke`. No native WebGPU. |
+| **Pixi3D** legacy (2.5, PixiJS 7.4) | Linux smoke tested | Lit cube with `pixi3d/pixi7`; create the GPUiJS window before importing PixiJS 7. |
 
 ## Positioning and overlays
 
@@ -89,7 +91,7 @@ Libraries that need these don't work yet:
 
 - **Exact `IntersectionObserver` edge cases**: the observer supports window and element roots with ancestor clipping, `rootMargin` and thresholds (see [Browser environment](environment.html#what-isn-t-there)); only unlaid-out clipping ancestors are approximated.
 - **Browser form internals**: native date/color picker popups and exact platform control behavior; `form.elements` and constraint validation themselves exist.
-- **iframes**.
+- **Interactive iframes and nested documents**. [Optional iframe providers](elements.html#iframes-with-an-optional-provider) can display previews.
 
 ## Making a library work
 

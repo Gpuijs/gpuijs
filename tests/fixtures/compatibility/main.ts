@@ -1,11 +1,14 @@
 import { equal, progressPrefix, reportPrefix, untilFrame, type Probe } from "./diagnostics.ts";
 import { mountLab } from "./page.ts";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { renderSurfaceProbes } from "./render-surfaces.ts";
 import { Bench } from "../../../tools/capture-frame.ts";
 
 const bundle = process.env.GPUIJS_COMPAT_RUNTIME || process.env.GPUIJS_EMBEDDED_BUNDLE;
 if (!bundle) throw new Error("Launch this entry with the GPUiJS host");
-const { Window, withWindow, app } = await import(bundle) as typeof import("../../../js/embedded-entry.ts");
+const runtime = await import(bundle) as typeof import("../../../js/embedded-entry.ts");
+const { Window, withWindow, app } = runtime;
 const startupSupports = {
   grid: CSS.supports("display", "grid"),
   invalid: CSS.supports("display", "unsupported-grid"),
@@ -84,8 +87,17 @@ await withWindow(window, async () => {
         bench.close();
       }
     } };
+    const surfaces: Probe[] = process.platform === "linux" && process.env.GPUIJS_BENCH_SOCKET
+      ? renderSurfaceProbes(runtime, {
+        cmd: async (message, timeoutMs) => {
+          const client = await Bench.connect(process.env.GPUIJS_BENCH_SOCKET!, window.id);
+          try { return await client.cmd(message, timeoutMs); }
+          finally { client.close(); }
+        },
+      }, join(dirname(process.env.GPUIJS_BENCH_SOCKET), "compatibility-surface.png"))
+      : [];
     const report = await lab.run({
-      extraProbes: [startup, resize, { name: "CSS · CSS.supports works before the first window", run() {
+      extraProbes: [...surfaces, startup, resize, { name: "CSS · CSS.supports works before the first window", run() {
         equal(startupSupports, { grid: true, invalid: false, windows: 0 });
       } }, { name: "DOM · DOMParser works before the first window", run() {
         equal(startupParsing, { text: "Ready", windows: 0 });

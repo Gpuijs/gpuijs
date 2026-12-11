@@ -27,6 +27,7 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
   // Nodes whose style changed outside a React commit, and canvases drawn in this task.
   const restyled = new Set<HostElement>();
   const painted = new Set<HostElement>();
+  const clearPixel = new Uint8Array(4);
   let flushQueued = false;
   let layoutSettledQueued = false;
   const offsets = new Map<number, OffsetBox>();
@@ -150,11 +151,15 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
     return rects;
   }
   function sendPixels() {
-    flush();
+    flushStyleWrites();
     for (const n of painted) {
       if (!live(n)) continue;
       const { width, height, data } = n.pixels?.() ?? {};
       if (width && height && data) send({ t: "pixels", id: n.hid, width, height, data });
+      else if (n.tag === "canvas" && (!n.width || !n.height)) {
+        // Replace the previously presented bitmap without passing a zero-sized image to GPUI.
+        send({ t: "pixels", id: n.hid, width: 1, height: 1, data: clearPixel });
+      }
     }
     painted.clear();
   }

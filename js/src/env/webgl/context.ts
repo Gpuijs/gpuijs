@@ -1,6 +1,7 @@
 import { CString, ptr, type Pointer } from "bun:ffi";
 import { translateShader } from "../shader.ts";
-import { createCGL, gl, use } from "../opengl.ts";
+import { createContext, gl, use } from "../opengl.ts";
+import type { NativeContext } from "../opengl/platform.ts";
 import { EXTENSIONS } from "../webgl-constants.ts";
 import { GL, RED, GREEN, BLUE, RG, PROGRAM_POINT_SIZE, TEXTURE_CUBE_MAP_SEAMLESS, TEXTURE_SWIZZLE, UNPACK_FLIP_Y, UNPACK_PREMULTIPLY_ALPHA, UNPACK_COLORSPACE_CONVERSION, BROWSER_DEFAULT, MAX_CLIENT_WAIT_TIMEOUT, UNMASKED_VENDOR, UNMASKED_RENDERER, MAX_ANISOTROPY, BACK, INFO_LOG_LENGTH, genOne, deleteOne, getInt, cstr, bytes, bufferPointer, isTypedArray, slice, one } from "./internals.ts";
 import type { Natives, TypedArray } from "./internals.ts";
@@ -70,7 +71,7 @@ const SHADER_BOOLEANS = new Set<number>([GL.DELETE_STATUS, GL.COMPILE_STATUS]);
 export class WebGLRenderingContextBase {
   declare readonly canvas: GLCanvas;
   declare readonly _version: Version;
-  declare readonly _cgl: Pointer;
+  declare readonly _native: NativeContext;
   declare readonly _attrs: Required<Omit<WebGLContextAttributes, "xrCompatible">> & Pick<WebGLContextAttributes, "xrCompatible">;
   declare readonly _unpack: { flipY: boolean; premultiply: boolean; colorspace: number | boolean };
   declare readonly _objects: Map<string, Map<number, WebGLObject>>;
@@ -89,7 +90,7 @@ export class WebGLRenderingContextBase {
     this.canvas = canvas;
     this._version = version;
     this._attrs = { alpha: true, depth: true, stencil: false, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: "default", failIfMajorPerformanceCaveat: false, desynchronized: false, ...attributes };
-    this._cgl = createCGL();
+    this._native = createContext(this);
     this._unpack = { flipY: false, premultiply: false, colorspace: BROWSER_DEFAULT };
     // GL name -> wrapper, per class, for getParameter's object answers.
     this._objects = new Map();
@@ -127,33 +128,69 @@ export class WebGLRenderingContextBase {
     return "srgb";
   }
 
-  /** (Re)allocates the default framebuffer at the canvas's size; bindings stay as they were. */
-  _resizeDrawingBuffer() {
+  /** Resizes or resets the default drawing buffer without disturbing user GL bindings. */
+  _resizeDrawingBuffer(reset = false) {
     use(this);
     const g = gl();
     const [w, h] = [this.drawingBufferWidth, this.drawingBufferHeight];
-    if (this._size?.[0] === w && this._size?.[1] === h) return;
+    const resized = this._size?.[0] !== w || this._size?.[1] !== h;
+    if (!reset && !resized) return;
     this._size = [w, h];
-    const fb = getInt(g.glGetIntegerv, GL.FRAMEBUFFER_BINDING);
-    const rb = getInt(g.glGetIntegerv, GL.RENDERBUFFER_BINDING);
-    const storage = (rb: number, format: number, samples: number) => {
+    const draw = getInt(g.glGetIntegerv, GL.DRAW_FRAMEBUFFER_BINDING);
+    if (resized) {
+      const rb = getInt(g.glGetIntegerv, GL.RENDERBUFFER_BINDING);
+      const storage = (id: number, format: number, samples: number) => {
+        g.glBindRenderbuffer(GL.RENDERBUFFER, id);
+        samples ? g.glRenderbufferStorageMultisample(GL.RENDERBUFFER, samples, format, w, h) : g.glRenderbufferStorage(GL.RENDERBUFFER, format, w, h);
+      };
+      // Without alpha, an RGB buffer reads back opaque.
+      const color = this._attrs.alpha ? GL.RGBA8 : GL.RGB8;
+      storage(this._color, color, this._samples);
+      g.glBindFramebuffer(GL.DRAW_FRAMEBUFFER, this._fbo);
+      g.glFramebufferRenderbuffer(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, this._color);
+      if (this._attrs.depth || this._attrs.stencil) {
+        storage(this._depth, GL.DEPTH24_STENCIL8, this._samples);
+        g.glFramebufferRenderbuffer(GL.DRAW_FRAMEBUFFER, GL.DEPTH_STENCIL_ATTACHMENT, GL.RENDERBUFFER, this._depth);
+      }
+      if (this._samples) {
+        storage(this._resolveColor!, color, 0);
+        g.glBindFramebuffer(GL.DRAW_FRAMEBUFFER, this._resolveFbo!);
+        g.glFramebufferRenderbuffer(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, this._resolveColor!);
+      }
       g.glBindRenderbuffer(GL.RENDERBUFFER, rb);
-      samples ? g.glRenderbufferStorageMultisample(GL.RENDERBUFFER, samples, format, w, h) : g.glRenderbufferStorage(GL.RENDERBUFFER, format, w, h);
-    };
-    // Without alpha, an RGB buffer reads back opaque.
-    const color = this._attrs.alpha ? GL.RGBA8 : GL.RGB8;
-    storage(this._color, color, this._samples);
-    storage(this._depth, GL.DEPTH24_STENCIL8, this._samples);
-    g.glBindFramebuffer(GL.FRAMEBUFFER, this._fbo);
-    g.glFramebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, this._color);
-    if (this._attrs.depth || this._attrs.stencil) g.glFramebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_STENCIL_ATTACHMENT, GL.RENDERBUFFER, this._depth);
-    if (this._samples) {
-      storage(this._resolveColor!, color, 0);
-      g.glBindFramebuffer(GL.FRAMEBUFFER, this._resolveFbo!);
-      g.glFramebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, this._resolveColor!);
     }
-    g.glBindRenderbuffer(GL.RENDERBUFFER, rb);
-    g.glBindFramebuffer(GL.FRAMEBUFFER, fb || this._fbo);
+    g.glBindFramebuffer(GL.DRAW_FRAMEBUFFER, this._fbo);
+    this._clearDrawingBuffer();
+    g.glBindFramebuffer(GL.DRAW_FRAMEBUFFER, draw || this._fbo);
+  }
+
+  /** Clear even when drawing to BACK is disabled or limited by scissor/write masks. */
+  _clearDrawingBuffer() {
+    const g = gl();
+    const colors = new Uint8Array(4);
+    const writeDepth = new Uint8Array(1);
+    g.glGetBooleanv(GL.COLOR_WRITEMASK, colors);
+    g.glGetBooleanv(GL.DEPTH_WRITEMASK, writeDepth);
+    const frontStencil = getInt(g.glGetIntegerv, GL.STENCIL_WRITEMASK);
+    const backStencil = getInt(g.glGetIntegerv, GL.STENCIL_BACK_WRITEMASK);
+    const drawBuffer = getInt(g.glGetIntegerv, GL.DRAW_BUFFER0);
+    const scissor = g.glIsEnabled(GL.SCISSOR_TEST);
+
+    if (scissor) g.glDisable(GL.SCISSOR_TEST);
+    if (drawBuffer !== GL.COLOR_ATTACHMENT0) g.glDrawBuffers(1, new Uint32Array([GL.COLOR_ATTACHMENT0]));
+    g.glColorMask(1, 1, 1, 1);
+    g.glClearBufferfv(GL.COLOR, 0, new Float32Array(4));
+    g.glColorMask(colors[0], colors[1], colors[2], colors[3]);
+    if (drawBuffer !== GL.COLOR_ATTACHMENT0) g.glDrawBuffers(1, new Uint32Array([drawBuffer]));
+    if (this._attrs.depth || this._attrs.stencil) {
+      g.glDepthMask(1);
+      g.glStencilMask(0xffff_ffff);
+      g.glClearBufferfi(GL.DEPTH_STENCIL, 0, 1, 0);
+      g.glDepthMask(writeDepth[0]);
+      g.glStencilMaskSeparate(GL.FRONT, frontStencil >>> 0);
+      g.glStencilMaskSeparate(GL.BACK, backStencil >>> 0);
+    }
+    if (scissor) g.glEnable(GL.SCISSOR_TEST);
   }
 
   // The default framebuffer, resolved if multisampled, bound for reading; returns what to restore.
@@ -472,7 +509,7 @@ export class WebGLRenderingContextBase {
     use(this);
     gl().glDepthRange(near, far);
   }
-  colorMask(r: number, g: number, b: number, a: number) {
+  colorMask(r: boolean, g: boolean, b: boolean, a: boolean) {
     use(this);
     gl().glColorMask(+!!r, +!!g, +!!b, +!!a);
   }

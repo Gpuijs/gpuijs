@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/home/ubuntu/repos/gpuijs/js/src/env";
+  var __dirname = "/Users/devin/repos/gpuijs-pr38/js/src/env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -17165,9 +17165,9 @@ function isDraggableNode(n) {
 }
 
 // src/dom/props.ts
-var ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", form: "form", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", accept: "accept", multiple: "multiple", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
-var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
-var PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor" };
+var ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", form: "form", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", accept: "accept", multiple: "multiple", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls", srcDoc: "srcdoc" };
+var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", srcdoc: "srcDoc", allowfullscreen: "allowFullScreen", referrerpolicy: "referrerPolicy" };
+var PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor", srcdoc: "srcDoc", allowfullscreen: "allowFullScreen", referrerpolicy: "referrerPolicy" };
 var PROP_SPELLINGS = {};
 for (const [alias, canonical] of Object.entries(PROP_ALIASES))
   (PROP_SPELLINGS[canonical] ??= []).push(alias);
@@ -17323,7 +17323,14 @@ function createHostReconciler({
         }
         newProps = { ...newProps, ...kept };
       }
+      const previous = inst.props;
       inst.props = canonicalProps(newProps);
+      if (type === "canvas") {
+        for (const dim of ["width", "height"]) {
+          if (previous[dim] !== inst.props[dim])
+            inst.resetBitmap?.(dim);
+        }
+      }
       if (inst._restoreChecked && inst.props.checked != null) {
         delete inst._checked;
         delete inst._restoreChecked;
@@ -19500,9 +19507,11 @@ var ImageNode = {
     this.setAttribute("height", v);
   },
   decoded() {
-    if (this._image === undefined)
+    if (this.loading?.src !== String(this.props.src ?? "") || this._image === undefined) {
       this.dom.decodeImage(this);
-    return this._image ?? null;
+      return null;
+    }
+    return this._image;
   },
   decode() {
     return this.dom.loadImage(this);
@@ -19604,7 +19613,7 @@ var EXTENSIONS = {
 };
 
 // src/env/webgl/context.ts
-import { CString, ptr } from "bun:ffi";
+import { CString as CString2, ptr } from "bun:ffi";
 
 // src/env/shader.ts
 function translateShader(source, vertex) {
@@ -19647,9 +19656,183 @@ ${vertex ? "" : `#define gpuijs_GL_FRAGMENT_PRECISION_HIGH 1
 }
 
 // src/env/opengl.ts
-import { FFIType, dlopen } from "bun:ffi";
+import { FFIType, dlopen as dlopen2 } from "bun:ffi";
+
+// src/env/opengl/platform.ts
+import { CString, dlopen } from "bun:ffi";
+var MAC_OPENGL = "/System/Library/Frameworks/OpenGL.framework/OpenGL";
+function openCGL() {
+  return dlopen(MAC_OPENGL, {
+    CGLChoosePixelFormat: { args: ["ptr", "ptr", "ptr"], returns: "i32" },
+    CGLCreateContext: { args: ["ptr", "ptr", "ptr"], returns: "i32" },
+    CGLSetCurrentContext: { args: ["ptr"], returns: "i32" },
+    CGLGetCurrentContext: { args: [], returns: "ptr" },
+    CGLDestroyContext: { args: ["ptr"], returns: "i32" },
+    CGLDestroyPixelFormat: { args: ["ptr"], returns: "i32" }
+  }).symbols;
+}
+var cgl;
+function createCGL() {
+  const api = cgl ??= openCGL();
+  let attrs = new Int32Array([99, 12800, 73, 96, 0]);
+  let format = new BigUint64Array(1);
+  const out = new BigUint64Array(1);
+  let chooseError = api.CGLChoosePixelFormat(attrs, format, new Int32Array(1));
+  if (chooseError || !format[0]) {
+    attrs = new Int32Array([99, 12800, 96, 0]);
+    format = new BigUint64Array(1);
+    chooseError = api.CGLChoosePixelFormat(attrs, format, new Int32Array(1));
+  }
+  if (chooseError || !format[0]) {
+    throw new Error("gpuijs: no OpenGL pixel format for WebGL");
+  }
+  const pixelFormat = Number(format[0]);
+  const createError = api.CGLCreateContext(pixelFormat, null, out);
+  api.CGLDestroyPixelFormat(pixelFormat);
+  if (createError || !out[0])
+    throw new Error(`gpuijs: OpenGL context for WebGL failed (CGL error ${createError})`);
+  const context = Number(out[0]);
+  return {
+    makeCurrent() {
+      const error = api.CGLSetCurrentContext(context);
+      if (error)
+        throw new Error(`gpuijs: making the WebGL context current failed (CGL error ${error})`);
+    },
+    destroy() {
+      if (api.CGLGetCurrentContext() === context)
+        api.CGLSetCurrentContext(null);
+      api.CGLDestroyContext(context);
+    }
+  };
+}
+var EGL = {
+  NONE: 12344,
+  EXTENSIONS: 12373,
+  SURFACE_TYPE: 12339,
+  RENDERABLE_TYPE: 12352,
+  PBUFFER_BIT: 1,
+  OPENGL_BIT: 8,
+  OPENGL_API: 12450,
+  CONTEXT_MAJOR_VERSION: 12440,
+  CONTEXT_MINOR_VERSION: 12539,
+  CONTEXT_OPENGL_PROFILE_MASK: 12541,
+  CONTEXT_OPENGL_CORE_PROFILE_BIT: 1,
+  PLATFORM_SURFACELESS_MESA: 12765,
+  WIDTH: 12375,
+  HEIGHT: 12374
+};
+function openEGL() {
+  try {
+    return dlopen("libEGL.so.1", {
+      eglGetDisplay: { args: ["ptr"], returns: "ptr" },
+      eglGetPlatformDisplay: { args: ["u32", "ptr", "ptr"], returns: "ptr" },
+      eglQueryString: { args: ["ptr", "i32"], returns: "ptr" },
+      eglInitialize: { args: ["ptr", "ptr", "ptr"], returns: "u32" },
+      eglTerminate: { args: ["ptr"], returns: "u32" },
+      eglBindAPI: { args: ["u32"], returns: "u32" },
+      eglChooseConfig: { args: ["ptr", "ptr", "ptr", "i32", "ptr"], returns: "u32" },
+      eglCreateContext: { args: ["ptr", "ptr", "ptr", "ptr"], returns: "ptr" },
+      eglDestroyContext: { args: ["ptr", "ptr"], returns: "u32" },
+      eglGetCurrentContext: { args: [], returns: "ptr" },
+      eglCreatePbufferSurface: { args: ["ptr", "ptr", "ptr"], returns: "ptr" },
+      eglDestroySurface: { args: ["ptr", "ptr"], returns: "u32" },
+      eglMakeCurrent: { args: ["ptr", "ptr", "ptr", "ptr"], returns: "u32" },
+      eglGetError: { args: [], returns: "u32" }
+    }).symbols;
+  } catch (cause) {
+    throw new Error("gpuijs: WebGL on Linux needs the system EGL 1.5 library (libEGL.so.1)", { cause });
+  }
+}
+function eglError(api, operation) {
+  return new Error(`gpuijs: ${operation} for WebGL failed (EGL error 0x${api.eglGetError().toString(16)})`);
+}
+function initializeEGL() {
+  const api = openEGL();
+  const ptr = api.eglQueryString(null, EGL.EXTENSIONS);
+  const extensions = new Set(ptr ? new CString(ptr).toString().split(" ") : []);
+  const displays = [extensions.has("EGL_MESA_platform_surfaceless") ? api.eglGetPlatformDisplay(EGL.PLATFORM_SURFACELESS_MESA, null, null) : null, api.eglGetDisplay(null)];
+  const reasons = [];
+  for (const display of new Set(displays)) {
+    if (!display)
+      continue;
+    const major = new Int32Array(1);
+    const minor = new Int32Array(1);
+    if (!api.eglInitialize(display, major, minor)) {
+      reasons.push(eglError(api, "initializing an EGL display"));
+      continue;
+    }
+    try {
+      if (major[0] < 1 || major[0] === 1 && minor[0] < 5)
+        throw new Error("EGL 1.5 is required");
+      if (!api.eglBindAPI(EGL.OPENGL_API))
+        throw eglError(api, "selecting desktop OpenGL");
+      const config = new BigUint64Array(1);
+      const count = new Int32Array(1);
+      const attrs = new Int32Array([EGL.SURFACE_TYPE, EGL.PBUFFER_BIT, EGL.RENDERABLE_TYPE, EGL.OPENGL_BIT, EGL.NONE]);
+      if (!api.eglChooseConfig(display, attrs, config, 1, count) || !count[0] || !config[0]) {
+        throw eglError(api, "choosing an offscreen desktop OpenGL config");
+      }
+      return { api, display, config: Number(config[0]) };
+    } catch (error) {
+      api.eglTerminate(display);
+      reasons.push(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+  const detail = reasons.map((error) => error.message).join("; ");
+  throw new Error(`gpuijs: no EGL offscreen desktop OpenGL display for WebGL${detail ? ` (${detail})` : ""}`);
+}
+var egl;
+function createEGL() {
+  const { api, display, config } = egl ??= initializeEGL();
+  if (!api.eglBindAPI(EGL.OPENGL_API))
+    throw eglError(api, "selecting desktop OpenGL");
+  const attrs = new Int32Array([
+    EGL.CONTEXT_MAJOR_VERSION,
+    4,
+    EGL.CONTEXT_MINOR_VERSION,
+    1,
+    EGL.CONTEXT_OPENGL_PROFILE_MASK,
+    EGL.CONTEXT_OPENGL_CORE_PROFILE_BIT,
+    EGL.NONE
+  ]);
+  const context = api.eglCreateContext(display, config, null, attrs);
+  if (!context)
+    throw eglError(api, "creating an OpenGL 4.1 core context");
+  let surface = null;
+  return {
+    makeCurrent() {
+      if (api.eglGetCurrentContext() === context)
+        return;
+      if (api.eglMakeCurrent(display, surface, surface, context))
+        return;
+      if (!surface) {
+        surface = api.eglCreatePbufferSurface(display, config, new Int32Array([EGL.WIDTH, 1, EGL.HEIGHT, 1, EGL.NONE]));
+        if (!surface)
+          throw eglError(api, "creating the fallback EGL pbuffer");
+        if (api.eglMakeCurrent(display, surface, surface, context))
+          return;
+      }
+      throw eglError(api, "making the EGL context current");
+    },
+    destroy() {
+      if (api.eglGetCurrentContext() === context)
+        api.eglMakeCurrent(display, null, null, null);
+      api.eglDestroyContext(display, context);
+      if (surface)
+        api.eglDestroySurface(display, surface);
+    }
+  };
+}
+function createNativeContext() {
+  if (process.platform === "darwin")
+    return createCGL();
+  if (process.platform === "linux")
+    return createEGL();
+  throw new Error(`gpuijs: WebGL is not available on ${process.platform}`);
+}
+
+// src/env/opengl.ts
 var SIGNATURES = `
-CGLChoosePixelFormat ppp:i|CGLCreateContext ppp:i|CGLSetCurrentContext p:i|CGLDestroyContext p:i|CGLDestroyPixelFormat p:i
 glActiveTexture u|glAttachShader uu|glBeginQuery uu|glBeginTransformFeedback u|glBindAttribLocation uup|glBindBuffer uu
 glBindBufferBase uuu|glBindBufferRange uuull|glBindFramebuffer uu|glBindRenderbuffer uu|glBindSampler uu|glBindTexture uu
 glBindTransformFeedback uu|glBindVertexArray u|glBlendColor ffff|glBlendEquation u|glBlendEquationSeparate uu|glBlendFunc uu
@@ -19698,35 +19881,51 @@ var lib;
 function gl() {
   if (lib)
     return lib;
+  if (process.platform !== "darwin" && process.platform !== "linux") {
+    throw new Error(`gpuijs: WebGL is not available on ${process.platform}`);
+  }
   const symbols = {};
   for (const entry of SIGNATURES.trim().split(/[|\n]/)) {
     const [name, sig = ""] = entry.trim().split(" ");
     const [args, ret] = sig.split(":");
     symbols[name] = { args: [...args ?? ""].map((c) => TYPES[c]), returns: ret ? TYPES[ret] : FFIType.void };
   }
-  lib = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", symbols).symbols;
-  return lib;
+  const libraries = process.platform === "darwin" ? [MAC_OPENGL] : ["libOpenGL.so.0", "libGL.so.1"];
+  const errors = [];
+  for (const library of libraries) {
+    try {
+      return lib = dlopen2(library, symbols).symbols;
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  throw new AggregateError(errors, `gpuijs: WebGL could not load desktop OpenGL (${libraries.join(" or ")})`);
 }
 var current = null;
-function use(ctx) {
-  if (current === ctx._cgl)
-    return;
-  gl().CGLSetCurrentContext(ctx._cgl);
-  current = ctx._cgl;
+var collected2 = new FinalizationRegistry(release);
+function release(context) {
+  if (current === context)
+    current = null;
+  context.destroy();
 }
-function createCGL() {
-  const g = gl();
-  const attrs = new Int32Array([99, 12800, 73, 96, 0]);
-  const format = new BigUint64Array(1);
-  const out = new BigUint64Array(1);
-  if (g.CGLChoosePixelFormat(attrs, format, new Int32Array(1)) || !format[0])
-    throw new Error("gpuijs: no OpenGL pixel format for WebGL");
-  const pixelFormat = Number(format[0]);
-  const err = g.CGLCreateContext(pixelFormat, null, out);
-  g.CGLDestroyPixelFormat(pixelFormat);
-  if (err || !out[0])
-    throw new Error(`gpuijs: OpenGL context for WebGL failed (CGL error ${err})`);
-  return Number(out[0]);
+function createContext2(owner) {
+  gl();
+  const context = createNativeContext();
+  try {
+    context.makeCurrent();
+  } catch (error) {
+    release(context);
+    throw error;
+  }
+  current = context;
+  collected2.register(owner, context);
+  return context;
+}
+function use(ctx) {
+  if (current === ctx._native)
+    return;
+  ctx._native.makeCurrent();
+  current = ctx._native;
 }
 
 // src/env/webgl/internals.ts
@@ -20006,7 +20205,7 @@ class WebGLRenderingContextBase {
     this.canvas = canvas;
     this._version = version;
     this._attrs = { alpha: true, depth: true, stencil: false, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: "default", failIfMajorPerformanceCaveat: false, desynchronized: false, ...attributes };
-    this._cgl = createCGL();
+    this._native = createContext2(this);
     this._unpack = { flipY: false, premultiply: false, colorspace: BROWSER_DEFAULT };
     this._objects = new Map;
     this._extensions = new Map;
@@ -20038,33 +20237,69 @@ class WebGLRenderingContextBase {
   get drawingBufferColorSpace() {
     return "srgb";
   }
-  _resizeDrawingBuffer() {
+  _resizeDrawingBuffer(reset = false) {
     use(this);
     const g = gl();
     const [w, h] = [this.drawingBufferWidth, this.drawingBufferHeight];
-    if (this._size?.[0] === w && this._size?.[1] === h)
+    const resized = this._size?.[0] !== w || this._size?.[1] !== h;
+    if (!reset && !resized)
       return;
     this._size = [w, h];
-    const fb = getInt(g.glGetIntegerv, GL.FRAMEBUFFER_BINDING);
-    const rb = getInt(g.glGetIntegerv, GL.RENDERBUFFER_BINDING);
-    const storage = (rb, format, samples) => {
+    const draw = getInt(g.glGetIntegerv, GL.DRAW_FRAMEBUFFER_BINDING);
+    if (resized) {
+      const rb = getInt(g.glGetIntegerv, GL.RENDERBUFFER_BINDING);
+      const storage = (id, format, samples) => {
+        g.glBindRenderbuffer(GL.RENDERBUFFER, id);
+        samples ? g.glRenderbufferStorageMultisample(GL.RENDERBUFFER, samples, format, w, h) : g.glRenderbufferStorage(GL.RENDERBUFFER, format, w, h);
+      };
+      const color = this._attrs.alpha ? GL.RGBA8 : GL.RGB8;
+      storage(this._color, color, this._samples);
+      g.glBindFramebuffer(GL.DRAW_FRAMEBUFFER, this._fbo);
+      g.glFramebufferRenderbuffer(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, this._color);
+      if (this._attrs.depth || this._attrs.stencil) {
+        storage(this._depth, GL.DEPTH24_STENCIL8, this._samples);
+        g.glFramebufferRenderbuffer(GL.DRAW_FRAMEBUFFER, GL.DEPTH_STENCIL_ATTACHMENT, GL.RENDERBUFFER, this._depth);
+      }
+      if (this._samples) {
+        storage(this._resolveColor, color, 0);
+        g.glBindFramebuffer(GL.DRAW_FRAMEBUFFER, this._resolveFbo);
+        g.glFramebufferRenderbuffer(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, this._resolveColor);
+      }
       g.glBindRenderbuffer(GL.RENDERBUFFER, rb);
-      samples ? g.glRenderbufferStorageMultisample(GL.RENDERBUFFER, samples, format, w, h) : g.glRenderbufferStorage(GL.RENDERBUFFER, format, w, h);
-    };
-    const color = this._attrs.alpha ? GL.RGBA8 : GL.RGB8;
-    storage(this._color, color, this._samples);
-    storage(this._depth, GL.DEPTH24_STENCIL8, this._samples);
-    g.glBindFramebuffer(GL.FRAMEBUFFER, this._fbo);
-    g.glFramebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, this._color);
-    if (this._attrs.depth || this._attrs.stencil)
-      g.glFramebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_STENCIL_ATTACHMENT, GL.RENDERBUFFER, this._depth);
-    if (this._samples) {
-      storage(this._resolveColor, color, 0);
-      g.glBindFramebuffer(GL.FRAMEBUFFER, this._resolveFbo);
-      g.glFramebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, this._resolveColor);
     }
-    g.glBindRenderbuffer(GL.RENDERBUFFER, rb);
-    g.glBindFramebuffer(GL.FRAMEBUFFER, fb || this._fbo);
+    g.glBindFramebuffer(GL.DRAW_FRAMEBUFFER, this._fbo);
+    this._clearDrawingBuffer();
+    g.glBindFramebuffer(GL.DRAW_FRAMEBUFFER, draw || this._fbo);
+  }
+  _clearDrawingBuffer() {
+    const g = gl();
+    const colors = new Uint8Array(4);
+    const writeDepth = new Uint8Array(1);
+    g.glGetBooleanv(GL.COLOR_WRITEMASK, colors);
+    g.glGetBooleanv(GL.DEPTH_WRITEMASK, writeDepth);
+    const frontStencil = getInt(g.glGetIntegerv, GL.STENCIL_WRITEMASK);
+    const backStencil = getInt(g.glGetIntegerv, GL.STENCIL_BACK_WRITEMASK);
+    const drawBuffer = getInt(g.glGetIntegerv, GL.DRAW_BUFFER0);
+    const scissor = g.glIsEnabled(GL.SCISSOR_TEST);
+    if (scissor)
+      g.glDisable(GL.SCISSOR_TEST);
+    if (drawBuffer !== GL.COLOR_ATTACHMENT0)
+      g.glDrawBuffers(1, new Uint32Array([GL.COLOR_ATTACHMENT0]));
+    g.glColorMask(1, 1, 1, 1);
+    g.glClearBufferfv(GL.COLOR, 0, new Float32Array(4));
+    g.glColorMask(colors[0], colors[1], colors[2], colors[3]);
+    if (drawBuffer !== GL.COLOR_ATTACHMENT0)
+      g.glDrawBuffers(1, new Uint32Array([drawBuffer]));
+    if (this._attrs.depth || this._attrs.stencil) {
+      g.glDepthMask(1);
+      g.glStencilMask(4294967295);
+      g.glClearBufferfi(GL.DEPTH_STENCIL, 0, 1, 0);
+      g.glDepthMask(writeDepth[0]);
+      g.glStencilMaskSeparate(GL.FRONT, frontStencil >>> 0);
+      g.glStencilMaskSeparate(GL.BACK, backStencil >>> 0);
+    }
+    if (scissor)
+      g.glEnable(GL.SCISSOR_TEST);
   }
   _readDefault() {
     const g = gl();
@@ -20221,9 +20456,9 @@ class WebGLRenderingContextBase {
       case GL.SHADING_LANGUAGE_VERSION:
         return this._version === 2 ? "WebGL GLSL ES 3.00 (gpuijs)" : "WebGL GLSL ES 1.0 (gpuijs)";
       case UNMASKED_VENDOR:
-        return new CString(g.glGetString(GL.VENDOR)).toString();
+        return new CString2(g.glGetString(GL.VENDOR)).toString();
       case UNMASKED_RENDERER:
-        return new CString(g.glGetString(GL.RENDERER)).toString();
+        return new CString2(g.glGetString(GL.RENDERER)).toString();
       case UNPACK_FLIP_Y:
         return this._unpack.flipY;
       case UNPACK_PREMULTIPLY_ALPHA:
@@ -21207,37 +21442,38 @@ function decodeImage(file) {
 // src/env/media.ts
 var READS = /^(get|is|measure|create)/;
 var dimension = (n, k, initial) => {
-  const v = n.dims?.[k] ?? Number.parseInt(String(n.props[k]));
-  return Number.isInteger(v) && v >= 0 ? v : initial;
+  const matched = /^[\t\n\f\r ]*\+?([0-9]+)/.exec(String(n.props[k]));
+  const v = Number(matched?.[1]);
+  return Number.isSafeInteger(v) && v <= 2147483647 ? v : initial;
 };
 var CanvasNode = {
   get width() {
     return dimension(this, "width", 300);
   },
   set width(v) {
-    this.resize("width", v);
+    this.setAttribute("width", Number(v) >>> 0);
   },
   get height() {
     return dimension(this, "height", 150);
   },
   set height(v) {
-    this.resize("height", v);
+    this.setAttribute("height", Number(v) >>> 0);
   },
-  resize(k, v) {
-    (this.dims ??= {})[k] = Math.max(0, Math.floor(Number(v)) || 0);
-    this.dom.touch(this);
+  resetBitmap(k) {
     if (this.backing) {
       this.backing[k] = this[k];
       this.dom.paint(this);
     }
     if (this.gl) {
-      this.gl._resizeDrawingBuffer();
+      this.gl._resizeDrawingBuffer(true);
       this.dom.paint(this);
     }
   },
   getContext(kind, attributes) {
     if (kind === "2d")
       return this.gl ? null : this.context ??= context2d(this);
+    if (kind !== "webgl2" && kind !== "webgl" && kind !== "experimental-webgl")
+      return null;
     if (this.backing)
       return null;
     try {
@@ -21249,6 +21485,8 @@ var CanvasNode = {
     return this.gl && kind === "webgl2" === (this.gl._version === 2) ? this.gl : null;
   },
   pixels() {
+    if (!this.width || !this.height)
+      return null;
     if (this.gl)
       return this.gl._snapshot();
     if (!this.backing)
@@ -21257,10 +21495,8 @@ var CanvasNode = {
     return { width, height, data: this.backing.getContext("2d").getImageData(0, 0, width, height).data };
   },
   encodable() {
-    if (!this.gl) {
-      this.context ??= context2d(this);
-      return this.backing;
-    }
+    if (!this.gl)
+      return this.backing ?? skia().createCanvas(this.width, this.height);
     const { width, height, data } = this.gl._snapshot();
     const canvas = skia().createCanvas(width, height);
     const ctx = canvas.getContext("2d");
@@ -21270,10 +21506,12 @@ var CanvasNode = {
     return canvas;
   },
   toDataURL(type, quality) {
+    if (!this.width || !this.height)
+      return "data:,";
     return this.encodable().toDataURL(type, quality);
   },
   toBlob(callback, type = "image/png", quality) {
-    const blob = new Blob([this.encodable().toBuffer(type, quality)], { type });
+    const blob = this.width && this.height ? new Blob([this.encodable().toBuffer(type, quality)], { type }) : null;
     setTimeout(() => callback(blob));
   }
 };
@@ -21288,7 +21526,6 @@ function context2d(node) {
   const { createCanvas } = skia();
   const backing = node.backing = createCanvas(node.width, node.height);
   const ctx = backing.getContext("2d");
-  const unwrap = (arg) => arg?.backing ?? arg;
   const methods = new Map;
   return new Proxy(ctx, {
     get(target, key) {
@@ -21301,14 +21538,16 @@ function context2d(node) {
       if (!method) {
         const draws = typeof key === "string" && !READS.test(key);
         method = (...args) => {
-          if (draws) {
-            if (backing.width !== node.width)
-              backing.width = node.width;
-            if (backing.height !== node.height)
-              backing.height = node.height;
-            node.dom.paint(node);
+          if (key === "drawImage" || key === "createPattern") {
+            const input = canvasImageSource(args[0]);
+            if (input == null)
+              return key === "createPattern" ? null : undefined;
+            args[0] = input;
           }
-          return v.apply(target, args.map(unwrap));
+          const result = v.apply(target, args);
+          if (draws)
+            node.dom.paint(node);
+          return result;
         };
         methods.set(key, method);
       }
@@ -21319,6 +21558,20 @@ function context2d(node) {
       return true;
     }
   });
+}
+function canvasImageSource(input) {
+  if (!input || typeof input !== "object" || !("dom" in input) || !("tag" in input))
+    return input;
+  if (input.tag === "img" && "decoded" in input && typeof input.decoded === "function") {
+    return input.decoded();
+  }
+  if (input.tag === "canvas") {
+    const canvas = input;
+    if (!canvas.width || !canvas.height)
+      throw new DOMException("The source canvas has no pixels", "InvalidStateError");
+    return canvas.encodable();
+  }
+  return input;
 }
 var PLAYABLE = /^(audio|video)\/(mp4|mpeg|mp3|aac|wav|x-wav|x-m4a|m4a|quicktime|x-aiff|aiff)\b/i;
 var MediaNode = {
@@ -21830,6 +22083,8 @@ function wireProps(inst, loadImage) {
     events.push("click");
   const svg = inst.svg || SVG_TAGS.has(inst.tag ?? "");
   for (const [k, v] of Object.entries(props)) {
+    if (inst.tag === "iframe" && (k === "srcdoc" || k === "srcDoc"))
+      continue;
     if (v == null || typeof v === "function" || typeof v === "object")
       continue;
     if (Object.hasOwn(ATTRS, k)) {
@@ -21866,11 +22121,12 @@ function wireProps(inst, loadImage) {
     attrs.indeterminate = "";
   if (inst.tag === "img" && inst.wiredSrc !== props.src) {
     inst.wiredSrc = props.src;
-    inst._image = inst._size = undefined;
-    if (props.src != null)
+    if (props.src)
       loadImage(inst).catch(noop);
+    else
+      inst._image = inst._size = inst.loading = undefined;
   }
-  if (props.src != null) {
+  if (props.src != null && inst.tag !== "iframe") {
     out.src = assetPath(String(props.src));
     if (isRemote(out.src) && !STREAMED.has(inst.tag ?? ""))
       fetchAsset(out.src).then((file) => file && inst.relisten?.());
@@ -22223,8 +22479,20 @@ function reflectLibraryAttributes(inst, type) {
       }
     });
   }
+  reflectIframeAttributes(inst, type, true);
+}
+function reflectIframeAttributes(inst, type, hasSrc = false) {
+  if (type !== "iframe")
+    return;
+  for (const property of hasSrc ? ["srcdoc", "width", "height"] : ["src", "srcdoc", "width", "height"])
+    Object.defineProperty(inst, property, {
+      get: () => inst.getAttribute(property) ?? "",
+      set: (value) => inst.setAttribute(property, value),
+      configurable: true
+    });
 }
 function reflectReactAttributes(inst, type) {
+  reflectIframeAttributes(inst, type);
   if (TYPED.has(type))
     Object.defineProperty(inst, "type", {
       get: () => inst.props.type ?? controlDefault(type),
@@ -24421,6 +24689,7 @@ function createRendererCommits({ offscreen, send, instances, wire, syncEditing, 
   let hostClosed = Boolean(offscreen);
   const restyled = new Set;
   const painted = new Set;
+  const clearPixel = new Uint8Array(4);
   let flushQueued = false;
   let layoutSettledQueued = false;
   const offsets = new Map;
@@ -24553,13 +24822,16 @@ ${stack}`);
     return rects;
   }
   function sendPixels() {
-    flush();
+    flushStyleWrites();
     for (const n of painted) {
       if (!live(n))
         continue;
       const { width, height, data } = n.pixels?.() ?? {};
       if (width && height && data)
         send({ t: "pixels", id: n.hid, width, height, data });
+      else if (n.tag === "canvas" && (!n.width || !n.height)) {
+        send({ t: "pixels", id: n.hid, width: 1, height: 1, data: clearPixel });
+      }
     }
     painted.clear();
   }
@@ -26079,6 +26351,283 @@ function createRendererFrames(send, dispatchSelectionChange = () => {
   };
 }
 
+// src/dom/iframe-providers.ts
+var PROVIDER_ATTRIBUTE = "data-gpuijs-iframe-provider";
+var MAX_EDGE = 4096;
+var MAX_FRAME_BYTES = 16 * 1024 * 1024;
+var BROWSER_POLICY_ATTRIBUTES = new Set([
+  "sandbox",
+  "allow",
+  "allowfullscreen",
+  "allowpaymentrequest",
+  "csp",
+  "credentialless",
+  "referrerpolicy",
+  "browsingtopics"
+]);
+var EMPTY_FRAME = { width: 1, height: 1, data: new Uint8Array(4) };
+var providers = new Map;
+var listeners = new Set;
+function registerIframeProvider(name, provider) {
+  if (!/^[a-z][a-z0-9_-]{0,63}$/.test(name))
+    throw new TypeError("Invalid iframe provider name");
+  if (typeof provider?.allows !== "function" || typeof provider?.open !== "function")
+    throw new TypeError("Invalid iframe provider");
+  if (providers.has(name))
+    throw new Error(`Iframe provider '${name}' is already registered`);
+  const entry = { allows: provider.allows.bind(provider), open: provider.open.bind(provider) };
+  providers.set(name, entry);
+  for (const notify of listeners)
+    notify(name);
+  return () => {
+    if (providers.get(name) !== entry)
+      return;
+    providers.delete(name);
+    for (const notify of listeners)
+      notify(name);
+  };
+}
+function rawSource(node) {
+  if (node.getAttributeNames().some((name) => BROWSER_POLICY_ATTRIBUTES.has(name.toLowerCase()) && node.hasAttribute(name)))
+    return null;
+  const html = node.getAttribute("srcdoc");
+  if (html !== null)
+    return { kind: "srcdoc", html };
+  const url = node.getAttribute("src");
+  return url ? { kind: "url", url } : null;
+}
+function sourceFor(raw) {
+  if (!raw || raw.kind === "srcdoc")
+    return raw && Object.freeze(raw);
+  try {
+    const url = new URL(raw.url);
+    if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password) {
+      return Object.freeze({ kind: "url", url: url.href });
+    }
+  } catch {}
+  return null;
+}
+var sourceKey = (source) => source?.kind === "url" ? `url:${source.url}` : source ? `srcdoc:${source.html}` : "";
+function size(value, fallback) {
+  return Number.isFinite(value) && value >= 0 ? Math.min(MAX_EDGE, value) : fallback;
+}
+function initialViewport(node) {
+  const attr = (name, fallback) => size(Number.parseInt(node.getAttribute(name) ?? "", 10), fallback);
+  return Object.freeze({ width: attr("width", 300), height: attr("height", 150), devicePixelRatio: 1 });
+}
+function copyPixels(frame) {
+  const { width, height, data } = frame ?? {};
+  if (!Number.isInteger(width) || width < 1 || width > MAX_EDGE || !Number.isInteger(height) || height < 1 || height > MAX_EDGE || !(data instanceof Uint8Array || data instanceof Uint8ClampedArray) || data.byteLength > MAX_FRAME_BYTES || data.byteLength !== width * height * 4)
+    return null;
+  return { width, height, data: new Uint8Array(data) };
+}
+function createIframeFrames({ connected, live, flush, send, watch, event }) {
+  let closed = false;
+  const states = new Map;
+  const roots = new Set;
+  const frameAncestors = new WeakSet;
+  const mayContainFrames = (node) => node.tag === "iframe" || frameAncestors.has(node);
+  const updates = new Set;
+  const painted = new Set;
+  const frames = new Map;
+  const clears = new Set;
+  let updatePending = false;
+  let framePending = false;
+  const authorized = (node, state) => !closed && states.get(node) === state && !state.stopped && connected(node) && node.getAttribute(PROVIDER_ATTRIBUTE) === state.name && providers.get(state.name) === state.provider && sourceKey(rawSource(node)) === state.key;
+  function scheduleFrames() {
+    if (framePending)
+      return;
+    framePending = true;
+    queueMicrotask(() => {
+      framePending = false;
+      if (closed)
+        return;
+      const batch = new Map(frames);
+      const pendingClears = new Set(clears);
+      const targets = new Set([...pendingClears, ...batch.keys()]);
+      frames.clear();
+      clears.clear();
+      flush();
+      for (const target of targets) {
+        if (!live(target))
+          continue;
+        const frame = batch.get(target);
+        if (frame && authorized(target, frame.state)) {
+          send({ t: "pixels", id: target.hid, ...frame.pixels });
+          if (!painted.has(target)) {
+            painted.add(target);
+            event(target, "load");
+          }
+        } else if (pendingClears.has(target)) {
+          send({ t: "pixels", id: target.hid, ...EMPTY_FRAME });
+        }
+      }
+    });
+  }
+  function dispose(session) {
+    try {
+      session?.dispose();
+    } catch {}
+  }
+  function stop(node, state) {
+    if (state.stopped)
+      return;
+    state.stopped = true;
+    const hadPixels = painted.delete(node);
+    if (frames.get(node)?.state === state)
+      frames.delete(node);
+    state.abort.abort();
+    dispose(state.session);
+    state.session = undefined;
+    state.unwatch?.();
+    if (!closed && hadPixels && live(node)) {
+      clears.add(node);
+      scheduleFrames();
+    }
+  }
+  function start(node, state, source) {
+    const provider = state.provider;
+    if (!provider)
+      return;
+    const fail = () => {
+      if (!authorized(node, state))
+        return;
+      stop(node, state);
+      event(node, "error");
+    };
+    try {
+      if (provider.allows(source) !== true || !authorized(node, state))
+        return;
+      state.unwatch = watch(node, (viewport) => {
+        if (!authorized(node, state))
+          return;
+        if (state.viewport.width === viewport.width && state.viewport.height === viewport.height && state.viewport.devicePixelRatio === viewport.devicePixelRatio)
+          return;
+        state.viewport = viewport;
+        try {
+          state.session?.resize?.(viewport);
+        } catch {
+          fail();
+        }
+      });
+      const viewport = state.viewport;
+      const result = provider.open(Object.freeze({ source, viewport }), {
+        signal: state.abort.signal,
+        present(frame) {
+          if (!authorized(node, state))
+            return false;
+          const pixels = copyPixels(frame);
+          if (!pixels)
+            return false;
+          frames.set(node, { pixels, state });
+          scheduleFrames();
+          return true;
+        },
+        fail
+      });
+      Promise.resolve(result).then((session) => {
+        if (!authorized(node, state)) {
+          dispose(session);
+          return;
+        }
+        if (!session || typeof session.dispose !== "function")
+          return fail();
+        state.session = session;
+        if (viewport !== state.viewport)
+          state.session.resize?.(state.viewport);
+      }).catch(fail);
+    } catch {
+      fail();
+    }
+  }
+  const registryChanged = (name) => {
+    for (const [node, state] of states)
+      if (state.name === name)
+        schedule(updates, node);
+  };
+  function sync(node) {
+    const previous = states.get(node);
+    const name = connected(node) && node.getAttribute(PROVIDER_ATTRIBUTE);
+    if (!name) {
+      if (previous) {
+        stop(node, previous);
+        states.delete(node);
+        if (states.size === 0)
+          listeners.delete(registryChanged);
+      }
+      if (!live(node))
+        painted.delete(node);
+      return;
+    }
+    const provider = providers.get(name);
+    const raw = provider ? rawSource(node) : null;
+    const key = sourceKey(raw);
+    if (previous && name === previous.name && provider === previous.provider && key === previous.key)
+      return;
+    if (previous)
+      stop(node, previous);
+    const state = { name, provider, key, abort: new AbortController, viewport: initialViewport(node) };
+    states.set(node, state);
+    listeners.add(registryChanged);
+    const source = sourceFor(raw);
+    if (source)
+      start(node, state, source);
+  }
+  function schedule(set, node) {
+    if (closed)
+      return;
+    set.add(node);
+    if (updatePending)
+      return;
+    updatePending = true;
+    queueMicrotask(() => {
+      updatePending = false;
+      if (closed)
+        return;
+      const visited = new Set;
+      function visit(node) {
+        if (!mayContainFrames(node) || visited.has(node))
+          return;
+        visited.add(node);
+        if (node.tag === "iframe")
+          updates.add(node);
+        node.kids?.forEach(visit);
+      }
+      const pendingRoots = [...roots];
+      roots.clear();
+      pendingRoots.forEach(visit);
+      const pendingUpdates = [...updates];
+      updates.clear();
+      pendingUpdates.forEach(sync);
+    });
+  }
+  return {
+    tree(node) {
+      if (!mayContainFrames(node))
+        return;
+      for (let parent = node.parent;parent && !frameAncestors.has(parent); parent = parent.parent)
+        frameAncestors.add(parent);
+      schedule(roots, node);
+    },
+    changed(node) {
+      if (node.tag === "iframe" && (states.has(node) || node.getAttribute(PROVIDER_ATTRIBUTE)))
+        schedule(updates, node);
+    },
+    close() {
+      closed = true;
+      listeners.delete(registryChanged);
+      for (const [node, state] of states)
+        stop(node, state);
+      states.clear();
+      roots.clear();
+      updates.clear();
+      frames.clear();
+      clears.clear();
+      painted.clear();
+    }
+  };
+}
+
 // src/dom/renderer.ts
 var noop4 = () => {};
 function sizeOf(bytes) {
@@ -26094,6 +26643,7 @@ function sizeOf(bytes) {
 }
 function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChange } = {}) {
   let nextId = 2;
+  let iframes = null;
   const instances = new Map;
   const state = { priority: import_constants3.NoEventPriority, focused: null, pointerFocus: false };
   let focusVersion = 0;
@@ -26172,14 +26722,8 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       return !react.defaultPrevented && !event.defaultPrevented;
     },
     decodeImage(n) {
-      const bytes = imageBytes(n.props.src);
-      if (!bytes)
-        return;
-      try {
-        n._image = decodeImage(bytes);
-      } catch {
-        n._image = null;
-      }
+      if (n.props.src)
+        dom.loadImage(n).catch(noop4);
     },
     probeImage(n) {
       const bytes = imageBytes(n.props.src);
@@ -26192,17 +26736,27 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
         return n.loading.done;
       const file = isRemote(src) ? fetchAsset(src) : Promise.resolve(assetPath(src));
       const bytes = src.startsWith("data:") ? Promise.resolve(dataBytes(src)) : file.then((f) => f ? readFile(f) : Promise.reject());
+      n._image = n._size = undefined;
       const done = bytes.then(async (b) => {
-        const size = b ? sizeOf(b) : null;
-        if (b && size && !n.parent)
-          n._image = await skia().loadImage(b);
-        return size;
-      }).then((size) => (n._size = size, size ? "load" : "error"), () => (n._size = null, "error")).then((type) => {
-        if (String(n.props.src ?? "") !== src)
+        if (n.loading?.done !== done || String(n.props.src ?? "") !== src)
+          return { image: null, size: null };
+        if (!b)
+          return { image: null, size: null };
+        let image = null;
+        try {
+          image = await skia().loadImage(b);
+        } catch {}
+        const size = image?.width && image.height ? { width: image.width, height: image.height } : sizeOf(b);
+        return { image, size };
+      }, () => ({ image: null, size: null })).then(({ image, size }) => {
+        if (n.loading?.done !== done || String(n.props.src ?? "") !== src)
           return;
+        n._size = size;
+        n._image = image;
+        const type = size ? "load" : "error";
         fire(n, type);
         propagate(new Event(type), n);
-        if (type === "error")
+        if (!size || !image)
           throw new DOMException(`The image at ${src} can't be decoded.`, "EncodingError");
       });
       n.loading = { src, done };
@@ -26240,6 +26794,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     remove(parent, child) {
       detach(child);
       child.parent = null;
+      iframes?.tree(child);
       events.releaseWithin(child);
       if (owned(parent) && live(parent) && live(child))
         queue({ detach: [parent.hid, child.hid] });
@@ -26309,7 +26864,11 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       events.releaseWithin(n);
       instances.delete(n.hid);
     },
-    attributeChanged
+    attributeChanged(n, name, old) {
+      if (n.tag === "canvas" && (name === "width" || name === "height"))
+        n.resetBitmap?.(name);
+      attributeChanged(n, name, old);
+    }
   };
   const editing = createEditing({
     insert: (parent, child, before) => {
@@ -26460,6 +27019,8 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
         if (k.hid)
           queue({ append: [n.hid, k.hid] });
       }
+      if (n.tag === "iframe")
+        iframes?.tree(n);
       if (n._content)
         migrate(n._content);
     };
@@ -26507,7 +27068,10 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean))
       body.classList.add(c);
   }
-  const wire = (inst) => wireProps(inst, dom.loadImage);
+  const wire = (inst) => {
+    iframes?.changed(inst);
+    return wireProps(inst, dom.loadImage);
+  };
   function syncStyle(inst) {
     if (inst.tag !== "style" || !sheets)
       return;
@@ -26546,6 +27110,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     child.parent = parent;
     editChildren(parent, "append", child);
     inserted(parent, child);
+    iframes?.tree(child);
     if (owned(parent) && live(parent) && live(child))
       queue({ append: [parent.hid, child.hid] });
   }
@@ -26556,6 +27121,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     child.parent = parent;
     editChildren(parent, "insert", child, before);
     inserted(parent, child);
+    iframes?.tree(child);
     if (!owned(parent) || !live(parent) || !live(child))
       return;
     if (live(before))
@@ -26567,6 +27133,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
   function remove(parent, child) {
     detach(child);
     child.parent = null;
+    iframes?.tree(child);
     events.releaseWithin(child);
     if (!owned(parent) || !live(parent) || !live(child))
       return;
@@ -26623,6 +27190,27 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
   const logError = (err) => console.error(err);
   const root = reconciler?.createContainer(body, import_constants3.ConcurrentRoot, null, false, null, "", logError, logError, logError, noop4, null);
   const ResizeObserver = makeResizeObserver({ emitProps: (target) => emitProps(target), flush, isLive: (id) => instances.has(id) });
+  iframes = offscreen ? null : createIframeFrames({
+    connected: (node) => node.dom === dom && live(node) && node.isConnected,
+    live: (node) => node.dom === dom && live(node),
+    flush,
+    send,
+    watch(node, resize) {
+      const observer = new ResizeObserver(([entry]) => {
+        const { width, height } = entry.contentRect;
+        const deviceWidth = entry.devicePixelContentBoxSize[0]?.inlineSize;
+        const scale = node.rect?.scale ?? (width > 0 && deviceWidth ? deviceWidth / width : 1);
+        resize(Object.freeze({ width, height, devicePixelRatio: scale }));
+      });
+      observer.observe(node, { box: "device-pixel-content-box" });
+      return () => observer.disconnect();
+    },
+    event(node, type) {
+      fire(node, type);
+      if (node.isConnected)
+        propagate(new Event(type), node);
+    }
+  });
   function setFocus(node) {
     if (node && (offscreen || !node.isConnected || disabledState(node)))
       return;
@@ -26690,6 +27278,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       return nodes.map((node) => domRect(viewportRect(node)));
     },
     close() {
+      iframes?.close();
       editing.close();
       commits.close();
       frames.close();
@@ -31781,16 +32370,44 @@ var constructors = [
   ["CompositionEvent", /^composition/, { data: "" }],
   ["TouchEvent", /^touch/, { touches: [], targetTouches: [], changedTouches: [], altKey: false, ctrlKey: false, metaKey: false, shiftKey: false }]
 ];
+
+class ProgressEvent extends Event {
+  #lengthComputable;
+  #loaded;
+  #total;
+  constructor(type, init) {
+    super(type, init ?? {});
+    this.#lengthComputable = Boolean(init?.lengthComputable);
+    const number = (value) => {
+      const result = value === undefined ? 0 : +value;
+      if (!Number.isFinite(result))
+        throw new TypeError("ProgressEvent counters must be finite");
+      return result;
+    };
+    this.#loaded = number(init?.loaded);
+    this.#total = number(init?.total);
+  }
+  get lengthComputable() {
+    return this.#lengthComputable;
+  }
+  get loaded() {
+    return this.#loaded;
+  }
+  get total() {
+    return this.#total;
+  }
+}
 function installEventConstructors(globals) {
   const shim = globals;
   for (const [name, types, defaults] of constructors)
     shim[name] ??= eventClass(types, defaults);
+  shim.ProgressEvent ??= ProgressEvent;
   globals.InputEvent.prototype.getTargetRanges ??= () => [];
 }
 
 // src/env/media-query.ts
 var viewports = new WeakMap;
-var collected2 = new FinalizationRegistry(({ listeners, reference }) => listeners.delete(reference));
+var collected3 = new FinalizationRegistry(({ listeners, reference }) => listeners.delete(reference));
 
 class QueryList extends EventTarget {
   read;
@@ -31826,7 +32443,7 @@ class QueryList extends EventTarget {
     this.#lastMatch = this.matches;
     const reference = new WeakRef(this);
     this.listeners.add(reference);
-    collected2.register(this, { listeners: this.listeners, reference });
+    collected3.register(this, { listeners: this.listeners, reference });
   }
   addListener(listener) {
     this.addEventListener("change", listener);
@@ -32886,6 +33503,7 @@ export {
   measureText,
   mediaEnvironment,
   prefersDark,
+  registerIframeProvider,
   requestAnimationFrame,
   setRootAttribute,
   setRootClass,

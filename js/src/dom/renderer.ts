@@ -30,6 +30,7 @@ import { createRendererDefaults } from "./renderer-defaults.ts";
 import { createRendererDomEvents, type RendererReport } from "./renderer-dom-events.ts";
 import { createRendererEvents, outermostSvg, type RendererEventState } from "./renderer-events.ts";
 import { createRendererFrames } from "./renderer-frames.ts";
+import { createIframeFrames } from "./iframe-providers.ts";
 
 export type { RendererReport } from "./renderer-dom-events.ts";
 export { trackStops } from "./event-dispatch.ts";
@@ -90,6 +91,7 @@ export function createRenderer(
   } = {},
 ) {
   let nextId = 2;
+  let iframes: ReturnType<typeof createIframeFrames> | null = null;
   const instances = new Map<number | null | undefined, HostElement>();
   const state: RendererEventState = { priority: NoEventPriority, focused: null, pointerFocus: false };
   let focusVersion = 0;
@@ -166,18 +168,9 @@ export function createRenderer(
       propagate(event, n);
       return !react.defaultPrevented && !event.defaultPrevented;
     },
-    // An <img>'s pixels now, from a local file or a data: URL; a remote one needs `loadImage`.
-    // An <img>'s pixels, for a texture or a canvas, when `load` didn't decode them.
-    // shortcut: Skia fills the pixels in a later task, so an image in the page drawn right away
-    // draws empty; decode on load for attached images too if an app textures one from the page.
+    // Start decoding a source touched before its first renderer commit; drawing while pending is a no-op.
     decodeImage(n) {
-      const bytes = imageBytes(n.props.src);
-      if (!bytes) return;
-      try {
-        n._image = decodeImage(bytes);
-      } catch {
-        n._image = null;
-      }
+      if (n.props.src) dom.loadImage(n).catch(noop);
     },
     // Its size, now, from the file's header.
     probeImage(n) {
@@ -185,29 +178,32 @@ export function createRenderer(
       if (bytes) n._size = sizeOf(bytes);
     },
     // An <img> loading as in a browser: `load` or `error` once its size is known, and a promise for
-    // `decode()`. A detached one (`new Image()`, Three's and Pixi's loaders) is made to be drawn,
-    // and Skia only decodes asynchronously: its pixels are decoded before `load` too. One in the
-    // page is drawn by the host, so only its header is read.
+    // `decode()`. Both attached and detached sources need decoded pixels by the time load fires;
+    // an application can draw either source in a load handler.
     loadImage(n) {
       const src = String(n.props.src ?? "");
       if (n.loading?.src === src) return n.loading.done;
       const file = isRemote(src) ? fetchAsset(src) : Promise.resolve(assetPath(src));
       const bytes = src.startsWith("data:") ? Promise.resolve(dataBytes(src)) : file.then((f) => (f ? readFile(f) : Promise.reject()));
+      n._image = n._size = undefined;
       const done = bytes
         .then(async (b) => {
-          const size = b ? sizeOf(b) : null;
-          if (b && size && !n.parent) n._image = await skia().loadImage(b);
-          return size;
-        })
-        .then(
-          (size) => ((n._size = size), size ? "load" : "error"),
-          () => ((n._size = null), "error"),
-        )
-        .then((type) => {
-          if (String(n.props.src ?? "") !== src) return;
+          if (n.loading?.done !== done || String(n.props.src ?? "") !== src) return { image: null, size: null };
+          if (!b) return { image: null, size: null };
+          let image: HostElement["_image"] = null;
+          try { image = await skia().loadImage(b); } catch { /* The native host may still support this source. */ }
+          // Native images still load when an app has no Skia addon or uses a header-only format.
+          const size = image?.width && image.height ? { width: image.width, height: image.height } : sizeOf(b);
+          return { image, size };
+        }, () => ({ image: null, size: null }))
+        .then(({ image, size }) => {
+          if (n.loading?.done !== done || String(n.props.src ?? "") !== src) return;
+          n._size = size;
+          n._image = image;
+          const type = size ? "load" : "error";
           fire(n, type);
           propagate(new Event(type), n);
-          if (type === "error") throw new DOMException(`The image at ${src} can't be decoded.`, "EncodingError");
+          if (!size || !image) throw new DOMException(`The image at ${src} can't be decoded.`, "EncodingError");
         });
       n.loading = { src, done };
       return done;
@@ -244,6 +240,7 @@ export function createRenderer(
       // shortcut: never freed in the host either; free them once something reports them garbage.
       detach(child);
       child.parent = null;
+      iframes?.tree(child);
       events.releaseWithin(child);
       if (owned(parent) && live(parent) && live(child)) queue({ detach: [parent.hid, child.hid] });
       later();
@@ -315,7 +312,10 @@ export function createRenderer(
       events.releaseWithin(n);
       instances.delete(n.hid);
     },
-    attributeChanged,
+    attributeChanged(n, name, old) {
+      if (n.tag === "canvas" && (name === "width" || name === "height")) n.resetBitmap?.(name);
+      attributeChanged(n, name, old);
+    },
   };
   const editing = createEditing({
     insert: (parent, child, before) => {
@@ -468,6 +468,7 @@ export function createRenderer(
         migrate(k);
         if (k.hid) queue({ append: [n.hid, k.hid] });
       }
+      if (n.tag === "iframe") iframes?.tree(n);
       if (n._content) migrate(n._content);
     };
     migrate(root);
@@ -498,7 +499,10 @@ export function createRenderer(
     for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean)) body.classList.add(c);
   }
 
-  const wire = (inst: HostElement) => wireProps(inst, dom.loadImage);
+  const wire = (inst: HostElement) => {
+    iframes?.changed(inst);
+    return wireProps(inst, dom.loadImage);
+  };
 
   // A React-rendered <style> (shadcn's ChartStyle) styles the window like one in document.head,
   // while it is mounted.
@@ -537,6 +541,7 @@ export function createRenderer(
     child.parent = parent;
     editChildren(parent, "append", child);
     inserted(parent, child);
+    iframes?.tree(child);
     if (owned(parent) && live(parent) && live(child)) queue({ append: [parent.hid, child.hid] });
   }
   function insert(parent: HostElement, child: HostElement, before: HostElement) {
@@ -545,6 +550,7 @@ export function createRenderer(
     child.parent = parent;
     editChildren(parent, "insert", child, before);
     inserted(parent, child);
+    iframes?.tree(child);
     if (!owned(parent) || !live(parent) || !live(child)) return;
     if (live(before)) return void queue({ insert: [parent.hid, child.hid, before.hid] });
     // Before a comment (the host doesn't have it): before the next node it has, else last.
@@ -555,6 +561,7 @@ export function createRenderer(
   function remove(parent: HostElement, child: HostElement) {
     detach(child);
     child.parent = null;
+    iframes?.tree(child);
     events.releaseWithin(child);
     if (!owned(parent) || !live(parent) || !live(child)) return;
     queue({ remove: [parent.hid, child.hid] });
@@ -610,6 +617,27 @@ export function createRenderer(
   const root = reconciler?.createContainer(body, ConcurrentRoot, null, false, null, "", logError, logError, logError, noop, null);
 
   const ResizeObserver = makeResizeObserver({ emitProps: (target) => emitProps(target as unknown as HostElement), flush, isLive: (id) => instances.has(id) });
+  iframes = offscreen ? null : createIframeFrames({
+    connected: (node) => node.dom === dom && live(node) && node.isConnected,
+    live: (node): node is LiveNode => node.dom === dom && live(node),
+    flush,
+    send,
+    watch(node, resize) {
+      const observer = new ResizeObserver(([entry]) => {
+        const { width, height } = entry.contentRect;
+        const deviceWidth = entry.devicePixelContentBoxSize[0]?.inlineSize;
+        const scale = node.rect?.scale ?? (width > 0 && deviceWidth ? deviceWidth / width : 1);
+        resize(Object.freeze({ width, height, devicePixelRatio: scale }));
+      });
+      // Device-pixel changes matter even when the CSS box did not change.
+      observer.observe(node as unknown as Element, { box: "device-pixel-content-box" });
+      return () => observer.disconnect();
+    },
+    event(node, type) {
+      fire(node, type);
+      if (node.isConnected) propagate(new Event(type), node);
+    },
+  });
 
   // Focus from JS (`el.focus()`): React handlers run now; the host focuses the native input or
   // shows `:focus` styles.
@@ -676,6 +704,7 @@ export function createRenderer(
     },
     /** Marks the native window closed: pending callbacks stop and forced layout becomes a no-op. */
     close() {
+      iframes?.close();
       editing.close();
       commits.close();
       frames.close();

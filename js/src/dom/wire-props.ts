@@ -21,6 +21,7 @@ interface WireNode {
   wiredSrc?: unknown;
   _image?: unknown;
   _size?: unknown;
+  loading?: unknown;
   seq?: number;
   isModal?: boolean;
   observers?: { size: number };
@@ -109,6 +110,7 @@ export function wireProps<Node extends WireNode>(inst: Node, loadImage: (node: N
   if ((checkable(inst) || inst.tag === "label") && !events.includes("click")) events.push("click");
   const svg = inst.svg || SVG_TAGS.has(inst.tag ?? "");
   for (const [k, v] of Object.entries(props)) {
+    if (inst.tag === "iframe" && (k === "srcdoc" || k === "srcDoc")) continue;
     if (v == null || typeof v === "function" || typeof v === "object") continue;
     // A false boolean attribute (`required={false}`) is absent, as react-dom leaves it.
     if (Object.hasOwn(ATTRS, k)) {
@@ -144,10 +146,11 @@ export function wireProps<Node extends WireNode>(inst: Node, loadImage: (node: N
   // follow the load, as in a browser (`new Image()` preloaders, Three's ImageLoader).
   if (inst.tag === "img" && inst.wiredSrc !== props.src) {
     inst.wiredSrc = props.src;
-    inst._image = inst._size = undefined;
-    if (props.src != null) loadImage(inst).catch(noop);
+    if (props.src) loadImage(inst).catch(noop);
+    else inst._image = inst._size = inst.loading = undefined;
   }
-  if (props.src != null) {
+  // Only an explicitly attached iframe provider may load frame content.
+  if (props.src != null && inst.tag !== "iframe") {
     out.src = assetPath(String(props.src));
     // Not downloaded yet: show it once it is. Media streams from the URL instead.
     if (isRemote(out.src) && !STREAMED.has(inst.tag ?? "")) fetchAsset(out.src).then((file) => file && inst.relisten?.());

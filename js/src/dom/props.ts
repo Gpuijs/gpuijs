@@ -3,11 +3,11 @@ import type { WireProps } from "../protocol/messages.ts";
 export type Props = Record<string, unknown>;
 
 // React prop -> attribute, for attributes selectors or the host read.
-export const ATTRS: Record<string, string> = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", form: "form", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", accept: "accept", multiple: "multiple", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+export const ATTRS: Record<string, string> = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", form: "form", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", accept: "accept", multiple: "multiple", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls", srcDoc: "srcdoc" };
 // Attribute name -> canonical prop key (the one get/set/removeAttribute use).
-export const ATTR_PROPS: Record<string, string> = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
+export const ATTR_PROPS: Record<string, string> = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", srcdoc: "srcDoc", allowfullscreen: "allowFullScreen", referrerpolicy: "referrerPolicy" };
 // Prop spellings frameworks disagree on (React `rowSpan`, Vue/Solid `rowspan`): the other input lands on the canonical prop.
-const PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor" };
+const PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor", srcdoc: "srcDoc", allowfullscreen: "allowFullScreen", referrerpolicy: "referrerPolicy" };
 // Canonical prop -> its other spellings, so reads/removals find a prop stored under either.
 export const PROP_SPELLINGS: Partial<Record<string, string[]>> = {};
 for (const [alias, canonical] of Object.entries(PROP_ALIASES)) (PROP_SPELLINGS[canonical] ??= []).push(alias);

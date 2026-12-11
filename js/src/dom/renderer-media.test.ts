@@ -133,13 +133,13 @@ test("an <img> without load listeners still completes its load", async () => {
     await tick();
     const sized = img as unknown as { complete: boolean; naturalWidth: number; naturalHeight: number };
     expect([sized.complete, sized.naturalWidth, sized.naturalHeight]).toEqual([true, 3, 2]);
-    expect(img._image).toBeUndefined();
+    expect(img._image?.complete).toBe(true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("an <img> learns its size from the file's header, and decodes pixels only when drawn", async () => {
+test("an <img> reports natural size and both attached and detached images decode before load", async () => {
   const { imageSize } = await import("./elements.ts");
   const canvas = skia().createCanvas(3, 2);
   canvas.getContext("2d").fillRect(0, 0, 3, 2);
@@ -155,14 +155,14 @@ test("an <img> learns its size from the file's header, and decodes pixels only w
   const file = join(dir, "a.png");
   writeFileSync(file, canvas.toBuffer("image/png"));
   try {
-    // One in the page: its size, no pixels.
+    // One in the page: the image can be drawn as soon as load fires.
     let img!: HostElement;
     const loaded: unknown[] = [];
     setup(h("img", { src: file, ref: (n) => (img = n), onLoad: () => loaded.push(img.naturalWidth) }));
     await tick();
     expect(loaded).toEqual([3]);
     expect([img.complete, img.width, img.height]).toEqual([true, 3, 2]);
-    expect(img._image).toBeUndefined();
+    expect(img._image?.complete).toBe(true);
     // A detached one, as a texture loader makes: drawable once loaded.
     const loader = img.dom.createElement("img");
     const pixels = new Promise((resolve) =>

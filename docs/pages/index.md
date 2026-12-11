@@ -60,7 +60,7 @@ gpuijs is early software.
 > [!WARNING]
 > gpuijs targets **macOS and Linux**. The GPU features (backdrop blur, CSS filters, group opacity, inset shadows, gradients) run in a patched copy of GPUI, Metal on macOS and Vulkan on Linux. Prebuilt hosts and `gpuijs build` packaging are macOS-first; on Linux, run the host from source (`cargo build`).
 
-It is not a browser. Your components run unchanged, but it renders to a native tree, not a DOM. Code that expects a full DOM API (`<iframe>`, shadow DOM, exact browser layout behavior) won't work. [Troubleshooting](troubleshooting.html) lists the known gaps.
+It is not a browser. Your components run unchanged, but it renders to a native tree, not a DOM. Code that expects a nested iframe document, shadow DOM, or exact browser layout behavior won't work. Apps can opt into a [display-only iframe provider](elements.html#iframes-with-an-optional-provider) for previews. [Troubleshooting](troubleshooting.html) lists the known gaps.
 
 ## Where to next
 
