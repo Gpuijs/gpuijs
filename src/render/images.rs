@@ -276,6 +276,9 @@ pub(super) fn decode_base64(text: &str) -> Option<Vec<u8>> {
 /// under the app's public/ dir (beside the packaged app's executable once built).
 // shortcut: remote and `data:` URLs aren't loaded; JS downloads only `<img src>`.
 pub(super) fn css_asset(url: &str) -> Option<PathBuf> {
+    if let Some(file) = file_url_path(url) {
+        return file.exists().then_some(file);
+    }
     if url.contains("://") {
         warn_once("url() that is remote");
         return None;
@@ -320,5 +323,14 @@ mod tests {
     fn file_urls_decode_to_local_paths() {
         assert_eq!(file_url_path("file:///tmp/a%20b.svg"), Some(std::path::PathBuf::from("/tmp/a b.svg")));
         assert_eq!(file_url_path("https://example.test/x.svg"), None);
+    }
+
+    #[test]
+    fn css_file_urls_resolve_as_local_assets() {
+        let file = std::env::temp_dir().join(format!("gpuijs-css-file-{}.png", std::process::id()));
+        std::fs::write(&file, b"png").unwrap();
+        let url = format!("file://{}", file.display());
+        assert_eq!(css_asset(&url), Some(file.clone()));
+        let _ = std::fs::remove_file(file);
     }
 }

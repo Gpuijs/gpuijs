@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { createHead } from "../dom/head.ts";
 import { createFontResolver } from "../env/fonts.ts";
+import { createCssAssetResolver } from "../env/assets.ts";
 import { Window, attachHost, hostEvent } from "../native/native.ts";
 import { createRenderer } from "../dom/renderer.ts";
 import { setMetrics } from "../dom/text.ts";
@@ -43,17 +44,20 @@ const appCss = () => {
   return appCssText;
 };
 
-// Fonts the host can't load itself — woff2 anywhere, http(s) srcs — are resolved here and
-// reach the host as data: URLs. Resolution is async; when one lands, every open window's
-// stylesheet and injected <style> sheets are re-sent with the rewritten srcs.
-const fonts = createFontResolver(() => {
+// Assets the host can't load itself — woff2 fonts and remote URLs — are resolved here.
+// Resolution is async; when one lands, every open window's stylesheet and injected
+// <style> sheets are re-sent with the rewritten srcs.
+const resendStyles = () => {
   if (!send) return;
   const css = appCss();
   for (const id of opened) {
-    if (css != null) send({ t: "css", text: fonts.rewrite(css), window: id });
+    if (css != null) send({ t: "css", text: rewriteCss(css), window: id });
     windows.get(id)?.styles.resend();
   }
-});
+};
+const fonts = createFontResolver(resendStyles);
+const assets = createCssAssetResolver(resendStyles);
+const rewriteCss = (css: string) => assets.rewrite(fonts.rewrite(css));
 
 function instance(id = 1) {
   let state = windows.get(id);
@@ -63,7 +67,7 @@ function instance(id = 1) {
       // belong to the native window that no longer exists; forwarding them must not reopen it.
       if (!closed.has(id) && windows.has(id)) toHost({ ...msg, window: id });
     };
-    const styles = createHead(forward, (css) => fonts.rewrite(css));
+    const styles = createHead(forward, rewriteCss);
     const renderer = createRenderer(forward, styles, {
       dispatchSelectionChange: () => withWindow({ id }, () => {
         globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
@@ -116,7 +120,7 @@ function open(windowOptions: WindowOptions = {}, id = 1) {
   opened.add(id);
   write({ t: "window", options: windowOptions, window: id });
   const css = appCss();
-  if (css != null) write({ t: "css", text: fonts.rewrite(css), window: id });
+  if (css != null) write({ t: "css", text: rewriteCss(css), window: id });
 }
 
 const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);

@@ -15710,10 +15710,119 @@ function createFontResolver(onchange) {
   return { rewrite };
 }
 
+// src/env/assets.ts
+import { createHash } from "crypto";
+import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import path2 from "path";
+var isRemote = (src) => /^https?:\/\//i.test(src);
+var remoteDir = process.env.GPUIJS_CACHE_DIR ?? path2.join(tmpdir(), "gpuijs-assets");
+var cached = (url) => path2.join(remoteDir, createHash("sha1").update(url).digest("hex"));
+var downloads = new Map;
+function fetchAsset(url) {
+  const file = cached(url);
+  if (existsSync2(file))
+    return Promise.resolve(file);
+  let download = downloads.get(url);
+  if (!download) {
+    download = fetch(url).then(async (res) => {
+      if (!res.ok)
+        return null;
+      mkdirSync(remoteDir, { recursive: true });
+      const part = `${file}.${process.pid}.part`;
+      writeFileSync(part, Buffer.from(await res.arrayBuffer()));
+      renameSync(part, file);
+      return file;
+    }).catch(() => null);
+    downloads.set(url, download);
+    download.then((f) => f ?? downloads.delete(url));
+  }
+  return download;
+}
+function assetPath(src) {
+  if (isRemote(src)) {
+    const file = cached(src);
+    return existsSync2(file) ? file : src;
+  }
+  if (!process.env.GPUIJS_PUBLIC)
+    return src;
+  const url = new URL(src, globalThis.location?.href ?? "http://localhost/");
+  const pathname = decodeURIComponent(url.pathname);
+  if ((url.protocol === "file:" || src.startsWith("/")) && existsSync2(pathname))
+    return src;
+  if (!url.protocol.startsWith("http") && url.protocol !== "file:")
+    return src;
+  const parts = pathname.split("/").filter(Boolean);
+  for (let i = 0;i < parts.length; i++) {
+    const pub = path2.join(process.env.GPUIJS_PUBLIC, ...parts.slice(i));
+    if (existsSync2(pub))
+      return pub;
+  }
+  return src;
+}
+function dataBytes(url) {
+  const m = url.match(/^data:([^,]*?)(;base64)?,(.*)$/s);
+  if (!m)
+    return null;
+  return m[2] ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]));
+}
+function imageBytes(source) {
+  const src = String(source ?? "");
+  if (src.startsWith("data:"))
+    return dataBytes(src);
+  const file = assetPath(src);
+  if (isRemote(file))
+    return null;
+  try {
+    return readFileSync2(file);
+  } catch {
+    return null;
+  }
+}
+function createCssAssetResolver(onchange) {
+  const cache = new Map;
+  const pending = new Set;
+  const fontFile = (src) => /\.(woff2?|ttf|otf)(?:[?#]|$)/i.test(src);
+  const skip = (src) => !src || src.startsWith("data:") || src.startsWith("#") || fontFile(src);
+  function resolve(src) {
+    if (skip(src))
+      return;
+    if (!isRemote(src)) {
+      const file = assetPath(src);
+      if (file !== src)
+        cache.set(src, file);
+      return;
+    }
+    pending.add(src);
+    fetchAsset(src).then((file) => {
+      pending.delete(src);
+      if (!file)
+        return;
+      cache.set(src, file);
+      onchange();
+    });
+  }
+  function rewrite(css) {
+    for (const m of css.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\)"'\s]+))\s*\)/g)) {
+      const src = m[1] ?? m[2] ?? m[3];
+      if (src && !cache.has(src) && !pending.has(src))
+        resolve(src);
+    }
+    if (!cache.size)
+      return css;
+    return css.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\)"'\s]+))\s*\)/g, (whole, quoted, squo, bare) => {
+      const src = quoted ?? squo ?? bare;
+      const hit = cache.get(src);
+      return hit ? `url("${hit}")` : whole;
+    });
+  }
+  return { rewrite };
+}
+
 // src/native/native.ts
 import { EventEmitter } from "events";
 import os from "os";
-import path2 from "path";
+import path3 from "path";
 
 // src/dialog-requests.ts
 var nextDialogRequest = 1;
@@ -16178,21 +16287,21 @@ var app = Object.assign(new EventEmitter, {
   focus: () => sendApp("focus"),
   getPath(name) {
     const home = os.homedir();
-    const library = path2.join(home, "Library");
+    const library = path3.join(home, "Library");
     const id = process.env.GPUIJS_BUNDLE_ID ?? "gpuijs";
     const paths = {
       home,
       temp: os.tmpdir(),
-      appData: path2.join(library, "Application Support"),
-      userData: process.env.GPUIJS_DATA_DIR ?? path2.join(library, "Application Support", id),
-      cache: process.env.GPUIJS_CACHE_DIR ?? path2.join(library, "Caches", id),
-      logs: path2.join(library, "Logs", appName()),
-      documents: path2.join(home, "Documents"),
-      downloads: path2.join(home, "Downloads"),
-      desktop: path2.join(home, "Desktop"),
-      music: path2.join(home, "Music"),
-      pictures: path2.join(home, "Pictures"),
-      videos: path2.join(home, "Videos")
+      appData: path3.join(library, "Application Support"),
+      userData: process.env.GPUIJS_DATA_DIR ?? path3.join(library, "Application Support", id),
+      cache: process.env.GPUIJS_CACHE_DIR ?? path3.join(library, "Caches", id),
+      logs: path3.join(library, "Logs", appName()),
+      documents: path3.join(home, "Documents"),
+      downloads: path3.join(home, "Downloads"),
+      desktop: path3.join(home, "Desktop"),
+      music: path3.join(home, "Music"),
+      pictures: path3.join(home, "Pictures"),
+      videos: path3.join(home, "Videos")
     };
     if (!paths[name])
       throw new Error(`gpuijs: unknown app path ${name}`);
@@ -16927,76 +17036,6 @@ function createHostReconciler({
     resolveEventTimeStamp: () => -1.1
   };
   return import_react_reconciler.default(config);
-}
-
-// src/env/assets.ts
-import { createHash } from "crypto";
-import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import path3 from "path";
-var isRemote = (src) => /^https?:\/\//i.test(src);
-var remoteDir = process.env.GPUIJS_CACHE_DIR ?? path3.join(tmpdir(), "gpuijs-assets");
-var cached = (url) => path3.join(remoteDir, createHash("sha1").update(url).digest("hex"));
-var downloads = new Map;
-function fetchAsset(url) {
-  const file = cached(url);
-  if (existsSync2(file))
-    return Promise.resolve(file);
-  let download = downloads.get(url);
-  if (!download) {
-    download = fetch(url).then(async (res) => {
-      if (!res.ok)
-        return null;
-      mkdirSync(remoteDir, { recursive: true });
-      const part = `${file}.${process.pid}.part`;
-      writeFileSync(part, Buffer.from(await res.arrayBuffer()));
-      renameSync(part, file);
-      return file;
-    }).catch(() => null);
-    downloads.set(url, download);
-    download.then((f) => f ?? downloads.delete(url));
-  }
-  return download;
-}
-function assetPath(src) {
-  if (isRemote(src)) {
-    const file = cached(src);
-    return existsSync2(file) ? file : src;
-  }
-  if (!process.env.GPUIJS_PUBLIC)
-    return src;
-  const url = new URL(src, globalThis.location?.href ?? "http://localhost/");
-  const pathname = decodeURIComponent(url.pathname);
-  if ((url.protocol === "file:" || src.startsWith("/")) && existsSync2(pathname))
-    return src;
-  if (!url.protocol.startsWith("http") && url.protocol !== "file:")
-    return src;
-  const parts = pathname.split("/").filter(Boolean);
-  for (let i = 0;i < parts.length; i++) {
-    const pub = path3.join(process.env.GPUIJS_PUBLIC, ...parts.slice(i));
-    if (existsSync2(pub))
-      return pub;
-  }
-  return src;
-}
-function dataBytes(url) {
-  const m = url.match(/^data:([^,]*?)(;base64)?,(.*)$/s);
-  if (!m)
-    return null;
-  return m[2] ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]));
-}
-function imageBytes(source) {
-  const src = String(source ?? "");
-  if (src.startsWith("data:"))
-    return dataBytes(src);
-  const file = assetPath(src);
-  if (isRemote(file))
-    return null;
-  try {
-    return readFileSync2(file);
-  } catch {
-    return null;
-  }
 }
 
 // src/dom/renderer.ts
@@ -26157,16 +26196,19 @@ var appCss = () => {
   }
   return appCssText;
 };
-var fonts = createFontResolver(() => {
+var resendStyles = () => {
   if (!send)
     return;
   const css = appCss();
   for (const id of opened) {
     if (css != null)
-      send({ t: "css", text: fonts.rewrite(css), window: id });
+      send({ t: "css", text: rewriteCss(css), window: id });
     windows2.get(id)?.styles.resend();
   }
-});
+};
+var fonts = createFontResolver(resendStyles);
+var assets = createCssAssetResolver(resendStyles);
+var rewriteCss = (css) => assets.rewrite(fonts.rewrite(css));
 function instance(id = 1) {
   let state = windows2.get(id);
   if (!state) {
@@ -26174,7 +26216,7 @@ function instance(id = 1) {
       if (!closed.has(id) && windows2.has(id))
         toHost({ ...msg, window: id });
     };
-    const styles = createHead(forward, (css) => fonts.rewrite(css));
+    const styles = createHead(forward, rewriteCss);
     const renderer = createRenderer(forward, styles, {
       dispatchSelectionChange: () => withWindow({ id }, () => {
         globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
@@ -26224,7 +26266,7 @@ function open(windowOptions = {}, id = 1) {
   write({ t: "window", options: windowOptions, window: id });
   const css = appCss();
   if (css != null)
-    write({ t: "css", text: fonts.rewrite(css), window: id });
+    write({ t: "css", text: rewriteCss(css), window: id });
 }
 var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);
 function toHost(msg) {
