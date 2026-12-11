@@ -90,6 +90,18 @@ export function createRendererDefaults({
     return true;
   }
 
+  function textareaResize(msg: { id?: unknown; dx?: unknown; dy?: unknown; resizeX?: unknown; resizeY?: unknown }) {
+    if (typeof msg.id !== "number") return false;
+    const target = instances.get(msg.id);
+    if (!target || target.tag !== "textarea" || disabledState(target)) return false;
+    const number = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : 0;
+    const rect = target.getBoundingClientRect();
+    if (msg.resizeX === true) target.style.width = `${Math.max(0, rect.width + number(msg.dx))}px`;
+    if (msg.resizeY === true) target.style.height = `${Math.max(0, rect.height + number(msg.dy))}px`;
+    flush();
+    return true;
+  }
+
   // A click's default actions for checkable inputs: one toggles itself, and a label clicks its
   // control (a radio hidden `sr-only` behind a styled dot) or focuses a text field.
   function activate(target: HostElement, preInput: HostElement | null = null) {
@@ -373,5 +385,5 @@ export function createRendererDefaults({
     dialog?.close?.(source.tag === "button" ? (source.getAttribute("value") ?? undefined) : undefined);
   }
 
-  return { activate, preFlip, suppressKey, keyDefault, filePickerAnswer, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
+  return { activate, preFlip, suppressKey, keyDefault, filePickerAnswer, textareaResize, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
 }

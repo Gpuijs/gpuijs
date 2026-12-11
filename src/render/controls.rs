@@ -48,6 +48,8 @@ pub(super) struct Input {
     pub(super) selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
     pub(super) caret_color: Rc<Cell<Option<gpui::Hsla>>>,
     pub(super) grows: Rc<Cell<bool>>,
+    /// `resize`, set likewise.
+    pub(super) resize: Rc<Cell<Option<lightningcss::properties::ui::Resize>>>,
     _subscription: Subscription,
 }
 
@@ -159,6 +161,7 @@ impl Root {
                     let selection_style = entity.read(cx).selection_style.clone();
                     let caret_color = entity.read(cx).caret_color.clone();
                     let grows = entity.read(cx).grows.clone();
+                    let resize = entity.read(cx).resize.clone();
                     let _subscription = observe_control_focus(id, &focus, window, cx);
                     self.inputs.insert(
                         id,
@@ -170,6 +173,7 @@ impl Root {
                             selection_style,
                             caret_color,
                             grows,
+                            resize,
                             _subscription,
                         },
                     );

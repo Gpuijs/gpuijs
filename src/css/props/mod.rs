@@ -261,6 +261,9 @@ pub struct Builder<'f> {
     decoration: (Option<Hsla>, gpui::DecorationLineStyle, bool, Option<f32>, Option<f32>),
     /// OpenType features from `font-variant-caps`, `font-variant-numeric` and `font-feature-settings`, in that order.
     features: [Option<Vec<(String, u32)>>; 3],
+    /// `resize`, where it won in the cascade. CSS's initial value is `none`; textareas get
+    /// their browser default only when the control uses this.
+    pub resize: Option<lightningcss::properties::ui::Resize>,
     /// `container-type: inline-size | size`: size containment keeps content from widening the box,
     /// and `@container` rules query it.
     pub contain_inline: bool,
@@ -611,6 +614,7 @@ impl<'f> Builder<'f> {
             outline_offset: 0.0,
             decoration: (None, gpui::DecorationLineStyle::Solid, false, None, None),
             features: [None, None, None],
+            resize: None,
             contain_inline: false,
             container_names: Vec::new(),
             position_static: false,

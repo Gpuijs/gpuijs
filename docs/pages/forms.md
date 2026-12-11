@@ -75,7 +75,7 @@ Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s 
 
 ### Limitations
 
-- **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. The resize-handle grip is missing.
+- **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. It has a browser-style resize grip; `resize: both` (the textarea default), `horizontal`/`inline`, `vertical`/`block` and `none` control which axes dragging writes to the inline size.
 - **Other input types are text fields.** `date` and `color` have no special behaviour yet (they edit as plain text). `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
 
 ## Checkboxes and radios

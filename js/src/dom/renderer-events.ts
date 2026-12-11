@@ -29,7 +29,7 @@ function pointerEventType(type: string, msg: EventFields) {
     ? msg.pointerEvent : type;
 }
 // Host events that aren't input; the rest get a `settled` once handled (`NOT_INPUT` in render/bridge.rs).
-const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
+const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection", "textarea-resize"]);
 
 // Host-drawn text fields, which report their own keys.
 const FIELDS = new Set(["input", "textarea", "select"]);
@@ -282,6 +282,7 @@ export function createRendererEvents({
       return;
     }
     if (msg.type === "dialog" && defaults.filePickerAnswer(msg)) return;
+    if (msg.type === "textarea-resize" && defaults.textareaResize(msg)) return;
     if (msg.type === "visibilitychange") return setHidden(Boolean(msg.hidden));
     if (msg.type === "frame") return runFrame();
     // The system's light/dark appearance: `window` hears it for `matchMedia("(prefers-color-scheme)")`.

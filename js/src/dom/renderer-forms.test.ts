@@ -329,6 +329,20 @@ test("file inputs expose fake-path values and File objects", async () => {
   }
 });
 
+test("host textarea resize gestures write the inline size", async () => {
+  let area!: HostElement;
+  const { r } = setup(h("textarea", { ref: (n) => (area = n) }));
+  await tick();
+  area.rect = { x: 0, y: 0, width: 100, height: 40 };
+  r.dispatch({ t: "event", id: area.hid, type: "textarea-resize", dx: 25, dy: 10, resizeX: true, resizeY: true });
+  expect(area.style.width).toBe("125px");
+  expect(area.style.height).toBe("50px");
+  area.rect = { x: 0, y: 0, width: 125, height: 50 };
+  r.dispatch({ t: "event", id: area.hid, type: "textarea-resize", dx: -15, dy: 30, resizeX: true, resizeY: false });
+  expect(area.style.width).toBe("110px");
+  expect(area.style.height).toBe("50px");
+});
+
 test("clicking a file input opens the native picker and selects its reply", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gpuijs-file-picker-"));
   try {

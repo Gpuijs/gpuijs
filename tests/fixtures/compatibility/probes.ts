@@ -2336,6 +2336,33 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         }
       } finally {
         slider.remove();
+      }
+
+      const area = document.createElement("textarea");
+      area.style.cssText = "position:fixed;left:26px;top:252px;width:100px;height:50px;z-index:30";
+      document.body.append(area);
+      try {
+        await frames();
+        const box = area.getBoundingClientRect();
+        const gripX = box.x + box.width - 7;
+        const gripY = box.y + box.height - 7;
+        for (const input of [
+          { kind: "mousedown", x: gripX, y: gripY },
+          { kind: "move", x: gripX + 30, y: gripY + 20, button: "left" },
+        ]) {
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 700);
+          equal(reply.injected, true);
+        }
+        await frames();
+        equal(area.style.width, "130px");
+        equal(area.style.height, "70px");
+        const resized = area.getBoundingClientRect();
+        equal(Math.round(resized.width), 130);
+        equal(Math.round(resized.height), 70);
+        const up = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "mouseup", x: gripX + 30, y: gripY + 20 } }, 700);
+        equal(up.injected, true);
+      } finally {
+        area.remove();
         bench.close();
       }
     } }] : []),

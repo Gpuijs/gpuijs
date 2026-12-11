@@ -24080,6 +24080,21 @@ function createRendererDefaults({
     flush();
     return true;
   }
+  function textareaResize(msg) {
+    if (typeof msg.id !== "number")
+      return false;
+    const target = instances.get(msg.id);
+    if (!target || target.tag !== "textarea" || disabledState(target))
+      return false;
+    const number = (v) => typeof v === "number" && Number.isFinite(v) ? v : 0;
+    const rect = target.getBoundingClientRect();
+    if (msg.resizeX === true)
+      target.style.width = `${Math.max(0, rect.width + number(msg.dx))}px`;
+    if (msg.resizeY === true)
+      target.style.height = `${Math.max(0, rect.height + number(msg.dy))}px`;
+    flush();
+    return true;
+  }
   function activate(target, preInput = null) {
     for (let n = target;n?.tag; n = n.parent) {
       if (checkable(n)) {
@@ -24343,7 +24358,7 @@ function createRendererDefaults({
       dialog = dialog.parent;
     dialog?.close?.(source.tag === "button" ? source.getAttribute("value") ?? undefined : undefined);
   }
-  return { activate, preFlip, suppressKey, keyDefault, filePickerAnswer, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
+  return { activate, preFlip, suppressKey, keyDefault, filePickerAnswer, textareaResize, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
 }
 
 // src/dom/renderer-dom-events.ts
@@ -24737,7 +24752,7 @@ var PRESSES = new Set(["mousedown", "mouseup", "click", "auxclick", "dblclick"])
 function pointerEventType(type, msg) {
   return (type === "pointerdown" || type === "pointerup") && msg.pointerEvent !== undefined ? msg.pointerEvent : type;
 }
-var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
+var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection", "textarea-resize"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
 var CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu", "dblclick"]);
@@ -24945,6 +24960,8 @@ function createRendererEvents({
       return;
     }
     if (msg.type === "dialog" && defaults.filePickerAnswer(msg))
+      return;
+    if (msg.type === "textarea-resize" && defaults.textareaResize(msg))
       return;
     if (msg.type === "visibilitychange")
       return setHidden(Boolean(msg.hidden));

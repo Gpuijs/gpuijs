@@ -945,6 +945,7 @@ impl Builder<'_> {
             P::BoxSizing(b, _) => {
                 self.s.content_box = Some(*b == lightningcss::properties::size::BoxSizing::ContentBox)
             }
+            P::Resize(r) => self.resize = Some(*r),
             // Old flexbox spellings Emotion writes beside the standard properties, which are applied.
             | P::BoxFlex(..)
             | P::BoxFlexGroup(..)
@@ -970,7 +971,6 @@ impl Builder<'_> {
             | P::TextRendering(..)
             | P::ListStyleImage(..)
             | P::UserSelect(..)
-            | P::Resize(..)
             // shortcut: where scrolling into view stops; elements scroll flush to the edge.
             | P::ScrollMarginTop(..)
             | P::ScrollMarginBottom(..)

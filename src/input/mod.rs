@@ -14,6 +14,7 @@ use gpui::{
     SharedString, TransformationMatrix, Window, actions, point, px, size,
 };
 use layout::Layout;
+use lightningcss::properties::ui::Resize;
 use serde_json::json;
 use unicode_segmentation::*;
 
@@ -85,6 +86,14 @@ struct EditSnapshot {
     selection_reversed: bool,
 }
 
+/// State of an active textarea resize drag. The pointer stays anchored where the gesture
+/// started; JS applies the resized inline style against the element's current border box.
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    pointer: Point<Pixels>,
+    mode: Resize,
+}
+
 pub struct TextInput {
     id: u64,
     bridge: Bridge,
@@ -114,6 +123,9 @@ pub struct TextInput {
     pub caret_color: Rc<Cell<Option<gpui::Hsla>>>,
     /// `field-sizing: content`, set likewise.
     pub grows: Rc<Cell<bool>>,
+    /// `resize`, set likewise; `None` means no author declaration, not `resize: none`.
+    pub resize: Rc<Cell<Option<Resize>>>,
+    resizing: Option<ResizeDrag>,
     /// Set when anything in the page listens for `copy`/`cut`/`paste` (see render): the
     /// clipboard actions then defer their default to JS's answer instead of running at once.
     /// Shared with the root and every other field.
@@ -167,6 +179,8 @@ impl TextInput {
             selection_style: Rc::default(),
             caret_color: Rc::default(),
             grows: Rc::default(),
+            resize: Rc::default(),
+            resizing: None,
             clipboard_listening: Rc::default(),
             clipboard_pending: std::collections::HashMap::new(),
             clipboard_seq: 0,
@@ -392,6 +406,42 @@ impl TextInput {
         self.replace_text_in_range(None, "", window, cx)
     }
 
+    /// The textarea resize mode: the CSS initial is none, but a textarea with no declaration
+    /// is resizable in both directions in a browser's UA sheet. Horizontal-writing `inline`/`block`
+    /// map to x/y here.
+    fn resize_mode(&self) -> Option<Resize> {
+        if !self.multiline || self.props.disabled {
+            return None;
+        }
+        let mode = self.resize.get().unwrap_or(Resize::Both);
+        (mode != Resize::None).then_some(mode)
+    }
+
+    fn start_resize(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(mode), Some(position)) = (
+            self.resize_mode(),
+            layout_position(event.position, self.last_transform),
+        ) else {
+            return;
+        };
+        window.focus(&self.focus_handle);
+        self.resizing = Some(ResizeDrag {
+            pointer: position,
+            mode,
+        });
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    fn resize_axes(mode: Resize) -> (bool, bool) {
+        match mode {
+            Resize::Both => (true, true),
+            Resize::Horizontal | Resize::Inline => (true, false),
+            Resize::Vertical | Resize::Block => (false, true),
+            Resize::None => (false, false),
+        }
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -416,11 +466,31 @@ impl TextInput {
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.is_selecting = false;
+        if self.resizing.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.resizing
+            && let Some(position) = layout_position(event.position, self.last_transform)
+        {
+            let (x, y) = Self::resize_axes(drag.mode);
+            self.bridge.event(
+                self.id,
+                "textarea-resize",
+                json!({
+                    "dx": f32::from(position.x - drag.pointer.x),
+                    "dy": f32::from(position.y - drag.pointer.y),
+                    "resizeX": x,
+                    "resizeY": y,
+                }),
+            );
+            cx.stop_propagation();
+            return;
+        }
         if self.is_selecting && let Some(index) = self.index_for_mouse_position(event.position) {
             self.select_to(index, cx);
         }
@@ -1040,6 +1110,16 @@ mod tests {
         assert_eq!(char_index_of_byte(content, 7), 3);
         assert_eq!(byte_offset_of_char(content, 2), 3);
         assert_eq!(byte_offset_of_char(content, 99), 7);
+    }
+
+    #[test]
+    fn textarea_resize_modes_map_to_axes() {
+        assert_eq!(TextInput::resize_axes(Resize::Both), (true, true));
+        assert_eq!(TextInput::resize_axes(Resize::Horizontal), (true, false));
+        assert_eq!(TextInput::resize_axes(Resize::Inline), (true, false));
+        assert_eq!(TextInput::resize_axes(Resize::Vertical), (false, true));
+        assert_eq!(TextInput::resize_axes(Resize::Block), (false, true));
+        assert_eq!(TextInput::resize_axes(Resize::None), (false, false));
     }
 
     #[test]

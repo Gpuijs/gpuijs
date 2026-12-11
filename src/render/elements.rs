@@ -67,6 +67,7 @@ impl Root {
             input.selection_style.set(c.selection);
             input.caret_color.set(c.caret_color);
             input.grows.set(c.field_grows);
+            input.resize.set(c.resize);
             let el = self.boxed(id, c).child(input.entity.clone());
             if c.no_pointer || self.tree.disabled_state(id) == Some(true) {
                 return Some(el.into_any_element());

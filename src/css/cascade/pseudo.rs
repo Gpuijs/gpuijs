@@ -38,6 +38,7 @@ pub(super) fn generated(c: Cascaded) -> Computed {
         fixed: c.fixed,
         sticky: c.sticky,
         field_grows: false,
+        resize: c.resize,
         native_appearance: c.native_appearance,
         app_region: c.app_region,
         z_index: c.z_index,

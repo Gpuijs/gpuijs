@@ -303,6 +303,21 @@ impl Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let resizing = self.input.read(cx).resizing.is_some();
+        if resizing {
+            let input = self.input.clone();
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    input.update(cx, |input, cx| input.on_mouse_move(event, window, cx));
+                }
+            });
+            let input = self.input.clone();
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Capture {
+                    input.update(cx, |input, cx| input.on_mouse_up(event, window, cx));
+                }
+            });
+        }
         let focus_handle = self.input.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,
@@ -397,11 +412,52 @@ fn file_chrome() -> impl IntoElement {
         .child("Choose File")
 }
 
+/// The textarea resize grip. Its diagonal lines are host chrome; pressing it drives the
+/// resize gesture rather than placing a text caret.
+fn resize_grip(input: &TextInput, cx: &mut Context<TextInput>) -> Option<impl IntoElement> {
+    let mode = input.resize_mode()?;
+    let cursor = match mode {
+        lightningcss::properties::ui::Resize::Horizontal | lightningcss::properties::ui::Resize::Inline => CursorStyle::ResizeLeftRight,
+        lightningcss::properties::ui::Resize::Vertical | lightningcss::properties::ui::Resize::Block => CursorStyle::ResizeUpDown,
+        _ => CursorStyle::ResizeUpRightDownLeft,
+    };
+    let lines = gpui::canvas(
+        |_, _, _, _| {},
+        |bounds, _, window, _| {
+            for offset in [3.0, 6.0, 9.0] {
+                let mut path = gpui::PathBuilder::stroke(px(1.0));
+                path.move_to(point(bounds.right() - px(1.5), bounds.bottom() - px(offset)));
+                path.line_to(point(bounds.right() - px(offset), bounds.bottom() - px(1.5)));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, gpui::rgba(0x00000059));
+                }
+            }
+        },
+    );
+    Some(
+        div()
+            .id(("textarea-resize", input.id))
+            .absolute()
+            .bottom(px(1.0))
+            .right(px(1.0))
+            .size(px(12.0))
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event, window, cx| this.start_resize(event, window, cx)))
+            .on_mouse_move(cx.listener(|this, event, window, cx| this.on_mouse_move(event, window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event, window, cx| this.on_mouse_up(event, window, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event, window, cx| this.on_mouse_up(event, window, cx)))
+            .child(lines.absolute().size_full()),
+    )
+}
+
 /// Adds the text element and any control-internal chrome. The number trailing padding keeps
 /// the value from painting underneath the spinner buttons.
 fn finish_text_input<E: ParentElement>(el: E, input: &TextInput, spinner_visible: bool, cx: &mut Context<TextInput>) -> E {
     let el = if is_file(&input.props) { el.child(file_chrome()) } else { el };
     let el = el.child(TextElement { input: cx.entity() });
+    if let Some(grip) = resize_grip(input, cx) {
+        return el.child(grip);
+    }
     if spinner_visible {
         return el.child(number_spinner(input.id, cx));
     }

@@ -161,7 +161,7 @@ impl Walk<'_> {
         // (a `background-color` written after `background-image` still composites under it).
         let bg_layers = b.bg_layers().into();
         let (bg_origin, bg_clip) = (b.bg_origin, b.bg_clip);
-        let (bg, gradient_mid, fit, float, clip_polygon, fixed, sticky, app_region) = (
+        let (bg, gradient_mid, fit, float, clip_polygon, fixed, sticky, app_region, resize) = (
             b.bg,
             b.gradient_mid,
             b.fit_width,
@@ -170,6 +170,7 @@ impl Walk<'_> {
             b.fixed,
             b.sticky,
             b.app_region,
+            b.resize,
         );
         let container = b.contain_inline.then(|| b.container_names.clone());
         let (z_index, fill, stroke) = (b.z_index, b.fill.take(), b.stroke.take());
@@ -269,6 +270,7 @@ impl Walk<'_> {
             fixed,
             sticky,
             field_grows,
+            resize,
             native_appearance,
             app_region,
             z_index,

@@ -122,6 +122,8 @@ pub struct Computed {
     pub sticky: bool,
     /// `field-sizing: content`: a text field grows with its text.
     pub field_grows: bool,
+    /// `resize`; CSS's initial `none` stays `None`, and textarea applies its UA default.
+    pub resize: Option<lightningcss::properties::ui::Resize>,
     /// Whether a control keeps its native chrome (`appearance` isn't `none`).
     pub native_appearance: bool,
     /// Paint order among overlapping positioned boxes.
@@ -213,6 +215,7 @@ struct Cascaded {
     fixed: bool,
     sticky: bool,
     field_grows: bool,
+    resize: Option<lightningcss::properties::ui::Resize>,
     native_appearance: bool,
     app_region: Option<AppRegion>,
     z_index: Option<i32>,
@@ -862,6 +865,7 @@ impl Walk<'_> {
             fixed,
             sticky,
             field_grows,
+            resize,
             native_appearance,
             app_region,
             z_index,
@@ -1011,6 +1015,7 @@ impl Walk<'_> {
             fixed,
             sticky,
             field_grows,
+            resize,
             native_appearance,
             app_region,
             z_index,
