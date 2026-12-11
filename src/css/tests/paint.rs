@@ -749,3 +749,15 @@ fn text_clipped_to_a_linear_gradient_tints_per_glyph() {
     assert!(c.base.text.as_ref().and_then(|t| t.text_gradient.clone()).is_none());
     assert_eq!(text_color(&c), rgb(0.0, 0.5019608, 0.0));
 }
+
+#[test]
+fn the_ua_rule_gives_hr_a_visible_line() {
+    let mut tree = crate::tree::Tree::default();
+    tree.apply(crate::protocol::Op::El(2, "hr".into(), crate::protocol::Props::default()));
+    tree.apply(crate::protocol::Op::Append(crate::tree::BODY, 2));
+    let sheet = Stylesheet::parse("").unwrap();
+    let s = compute(&tree, &sheet, &WIDE, &|_| Some(0.5));
+    let c = &s[&2];
+    assert_eq!(c.base.size.height, pxl(1.0));
+    assert_eq!(c.base.background, Some(gpui::black().into()));
+}
