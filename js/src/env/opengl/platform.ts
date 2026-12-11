@@ -24,16 +24,23 @@ let cgl: ReturnType<typeof openCGL> | undefined;
 function createCGL(): NativeContext {
   const api = (cgl ??= openCGL());
   // macOS returns a 4.1 context for the 3.2+ desktop core profile.
-  const attrs = new Int32Array([99 /* OpenGLProfile */, 0x3200, 73 /* Accelerated */, 96 /* AllowOfflineRenderers */, 0]);
-  const format = new BigUint64Array(1);
+  let attrs = new Int32Array([99 /* OpenGLProfile */, 0x3200, 73 /* Accelerated */, 96 /* AllowOfflineRenderers */, 0]);
+  let format = new BigUint64Array(1);
   const out = new BigUint64Array(1);
-  if (api.CGLChoosePixelFormat(attrs, format, new Int32Array(1)) || !format[0]) {
+  let chooseError = api.CGLChoosePixelFormat(attrs, format, new Int32Array(1));
+  if (chooseError || !format[0]) {
+    // Headless Macs can have no hardware OpenGL renderer; keep the software fallback.
+    attrs = new Int32Array([99 /* OpenGLProfile */, 0x3200, 96 /* AllowOfflineRenderers */, 0]);
+    format = new BigUint64Array(1);
+    chooseError = api.CGLChoosePixelFormat(attrs, format, new Int32Array(1));
+  }
+  if (chooseError || !format[0]) {
     throw new Error("gpuijs: no OpenGL pixel format for WebGL");
   }
   const pixelFormat = Number(format[0]) as Pointer;
-  const error = api.CGLCreateContext(pixelFormat, null, out);
+  const createError = api.CGLCreateContext(pixelFormat, null, out);
   api.CGLDestroyPixelFormat(pixelFormat);
-  if (error || !out[0]) throw new Error(`gpuijs: OpenGL context for WebGL failed (CGL error ${error})`);
+  if (createError || !out[0]) throw new Error(`gpuijs: OpenGL context for WebGL failed (CGL error ${createError})`);
   const context = Number(out[0]) as Pointer;
   return {
     makeCurrent() {

@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/tmp/gpuijs-canvas-iframe.SPWz34/repo/js/src/env";
+  var __dirname = "/Users/devin/repos/gpuijs-pr38/js/src/env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -2890,7 +2890,7 @@ var require_woff2_glue = __commonJS(function(exports, module) {
     exports["Module"] = Module;
 });
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react@19.3.1/node_modules/react/cjs/react.development.js
+// ../node_modules/.bun/react@19.3.1/node_modules/react/cjs/react.development.js
 var require_react_development = __commonJS(function(exports, module) {
   (function() {
     function defineDeprecationWarning(methodName, info) {
@@ -3736,7 +3736,7 @@ See https://react.dev/link/invalid-hook-call for tips about how to debug and fix
   })();
 });
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react@19.3.1/node_modules/react/index.js
+// ../node_modules/.bun/react@19.3.1/node_modules/react/index.js
 var require_react = __commonJS(function(exports, module) {
   var react_development = __toESM(require_react_development());
   if (false) {} else {
@@ -3744,7 +3744,7 @@ var require_react = __commonJS(function(exports, module) {
   }
 });
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/cjs/scheduler.development.js
+// ../node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/cjs/scheduler.development.js
 var require_scheduler_development = __commonJS(function(exports) {
   (function() {
     function performWorkUntilDeadline() {
@@ -3999,7 +3999,7 @@ var require_scheduler_development = __commonJS(function(exports) {
   })();
 });
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/index.js
+// ../node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/index.js
 var require_scheduler = __commonJS(function(exports, module) {
   var scheduler_development = __toESM(require_scheduler_development());
   if (false) {} else {
@@ -4007,7 +4007,7 @@ var require_scheduler = __commonJS(function(exports, module) {
   }
 });
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler.development.js
+// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler.development.js
 var require_react_reconciler_development = __commonJS(function(exports, module) {
   var React = __toESM(require_react());
   var Scheduler = __toESM(require_scheduler());
@@ -15216,19 +15216,19 @@ No matching component was found for:
   }, module.exports.default = module.exports, Object.defineProperty(module.exports, "__esModule", { value: true });
 });
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/index.js
+// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/index.js
 var require_react_reconciler = __commonJS(function(exports, module) {
   if (false) {} else {
     module.exports = require_react_reconciler_development();
   }
 });
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler-constants.development.js
+// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler-constants.development.js
 var require_react_reconciler_constants_development = __commonJS(function(exports) {
   exports.ConcurrentRoot = 1, exports.ContinuousEventPriority = 8, exports.DefaultEventPriority = 32, exports.DiscreteEventPriority = 2, exports.IdleEventPriority = 268435456, exports.LegacyRoot = 0, exports.NoEventPriority = 0;
 });
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/constants.js
+// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/constants.js
 var require_constants = __commonJS(function(exports, module) {
   if (false) {} else {
     module.exports = require_react_reconciler_constants_development();
@@ -19674,17 +19674,23 @@ function openCGL() {
 var cgl;
 function createCGL() {
   const api = cgl ??= openCGL();
-  const attrs = new Int32Array([99, 12800, 73, 96, 0]);
-  const format = new BigUint64Array(1);
+  let attrs = new Int32Array([99, 12800, 73, 96, 0]);
+  let format = new BigUint64Array(1);
   const out = new BigUint64Array(1);
-  if (api.CGLChoosePixelFormat(attrs, format, new Int32Array(1)) || !format[0]) {
+  let chooseError = api.CGLChoosePixelFormat(attrs, format, new Int32Array(1));
+  if (chooseError || !format[0]) {
+    attrs = new Int32Array([99, 12800, 96, 0]);
+    format = new BigUint64Array(1);
+    chooseError = api.CGLChoosePixelFormat(attrs, format, new Int32Array(1));
+  }
+  if (chooseError || !format[0]) {
     throw new Error("gpuijs: no OpenGL pixel format for WebGL");
   }
   const pixelFormat = Number(format[0]);
-  const error = api.CGLCreateContext(pixelFormat, null, out);
+  const createError = api.CGLCreateContext(pixelFormat, null, out);
   api.CGLDestroyPixelFormat(pixelFormat);
-  if (error || !out[0])
-    throw new Error(`gpuijs: OpenGL context for WebGL failed (CGL error ${error})`);
+  if (createError || !out[0])
+    throw new Error(`gpuijs: OpenGL context for WebGL failed (CGL error ${createError})`);
   const context = Number(out[0]);
   return {
     makeCurrent() {
@@ -27612,7 +27618,7 @@ function createStorage(file) {
   };
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/errors.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/errors.js
 var messages = {
   AbortError: "A request was aborted, for example through a call to IDBTransaction.abort.",
   ConstraintError: "A mutation operation in the transaction failed because a constraint was not satisfied. For example, an object such as an object store or index already exists and a request attempted to create a new one.",
@@ -27698,12 +27704,12 @@ class VersionError extends DOMException {
   }
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isSharedArrayBuffer.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isSharedArrayBuffer.js
 function isSharedArrayBuffer(input) {
   return typeof SharedArrayBuffer !== "undefined" && input instanceof SharedArrayBuffer;
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyWithoutThrowing.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyWithoutThrowing.js
 var INVALID_TYPE = Symbol("INVALID_TYPE");
 var INVALID_VALUE = Symbol("INVALID_VALUE");
 var valueToKeyWithoutThrowing = (input, seen) => {
@@ -27773,7 +27779,7 @@ var valueToKeyWithoutThrowing = (input, seen) => {
 };
 var valueToKeyWithoutThrowing_default = valueToKeyWithoutThrowing;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKey.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKey.js
 var valueToKey = (input, seen) => {
   const result = valueToKeyWithoutThrowing_default(input, seen);
   if (result === INVALID_VALUE || result === INVALID_TYPE) {
@@ -27783,7 +27789,7 @@ var valueToKey = (input, seen) => {
 };
 var valueToKey_default = valueToKey;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cmp.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cmp.js
 var getType = (x) => {
   if (typeof x === "number") {
     return "Number";
@@ -27877,7 +27883,7 @@ var cmp = (first, second) => {
 };
 var cmp_default = cmp;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js
 class FDBKeyRange {
   static only(value) {
     if (arguments.length === 0) {
@@ -27943,7 +27949,7 @@ class FDBKeyRange {
 }
 var FDBKeyRange_default = FDBKeyRange;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractKey.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractKey.js
 var extractKey = (keyPath, value) => {
   if (Array.isArray(keyPath)) {
     const result = [];
@@ -27992,7 +27998,7 @@ var extractKey = (keyPath, value) => {
 };
 var extractKey_default = extractKey;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cloneValueForInsertion.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cloneValueForInsertion.js
 function cloneValueForInsertion(value, transaction) {
   if (transaction._state !== "active") {
     throw new Error("Assert: transaction state is active");
@@ -28005,7 +28011,7 @@ function cloneValueForInsertion(value, transaction) {
   }
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursor.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursor.js
 var getEffectiveObjectStore = (cursor) => {
   if (cursor.source instanceof FDBObjectStore_default) {
     return cursor.source;
@@ -28426,7 +28432,7 @@ class FDBCursor {
 }
 var FDBCursor_default = FDBCursor;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursorWithValue.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursorWithValue.js
 class FDBCursorWithValue extends FDBCursor_default {
   value = undefined;
   constructor(source, range, direction, request) {
@@ -28438,7 +28444,7 @@ class FDBCursorWithValue extends FDBCursor_default {
 }
 var FDBCursorWithValue_default = FDBCursorWithValue;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEventTarget.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEventTarget.js
 var stopped = (event, listener) => {
   return event.immediatePropagationStopped || event.eventPhase === event.CAPTURING_PHASE && listener.capture === false || event.eventPhase === event.BUBBLING_PHASE && listener.capture === true;
 };
@@ -28543,7 +28549,7 @@ class FakeEventTarget {
 }
 var FakeEventTarget_default = FakeEventTarget;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRequest.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRequest.js
 class FDBRequest extends FakeEventTarget_default {
   _result = null;
   _error = null;
@@ -28576,7 +28582,7 @@ class FDBRequest extends FakeEventTarget_default {
 }
 var FDBRequest_default = FDBRequest;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeDOMStringList.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeDOMStringList.js
 class FakeDOMStringList {
   constructor(...values) {
     this._values = values;
@@ -28615,7 +28621,7 @@ class FakeDOMStringList {
 }
 var FakeDOMStringList_default = FakeDOMStringList;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyRange.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyRange.js
 var valueToKeyRange = (value, nullDisallowedFlag = false) => {
   if (value instanceof FDBKeyRange_default) {
     return value;
@@ -28631,13 +28637,13 @@ var valueToKeyRange = (value, nullDisallowedFlag = false) => {
 };
 var valueToKeyRange_default = valueToKeyRange;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/getKeyPath.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/getKeyPath.js
 var convertKey = (key) => typeof key === "object" && key ? key + "" : key;
 function getKeyPath(keyPath) {
   return Array.isArray(keyPath) ? keyPath.map(convertKey) : convertKey(keyPath);
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isPotentiallyValidKeyRange.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isPotentiallyValidKeyRange.js
 var isPotentiallyValidKeyRange = (value) => {
   if (value instanceof FDBKeyRange_default) {
     return true;
@@ -28647,7 +28653,7 @@ var isPotentiallyValidKeyRange = (value) => {
 };
 var isPotentiallyValidKeyRange_default = isPotentiallyValidKeyRange;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/enforceRange.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/enforceRange.js
 var enforceRange = (num, type) => {
   const min = 0;
   const max = type === "unsigned long" ? 4294967295 : 9007199254740991;
@@ -28660,7 +28666,7 @@ var enforceRange = (num, type) => {
 };
 var enforceRange_default = enforceRange;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractGetAllOptions.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractGetAllOptions.js
 var extractGetAllOptions = (queryOrOptions, count, numArguments) => {
   let query;
   let direction;
@@ -28689,7 +28695,7 @@ var extractGetAllOptions = (queryOrOptions, count, numArguments) => {
 };
 var extractGetAllOptions_default = extractGetAllOptions;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBIndex.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBIndex.js
 var confirmActiveTransaction = (index) => {
   if (index._rawIndex.deleted || index.objectStore._rawObjectStore.deleted) {
     throw new InvalidStateError;
@@ -28870,7 +28876,7 @@ class FDBIndex {
 }
 var FDBIndex_default = FDBIndex;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/canInjectKey.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/canInjectKey.js
 var canInjectKey = (keyPath, value) => {
   if (Array.isArray(keyPath)) {
     throw new Error("The key paths used in this section are always strings and never sequences, since it is not possible to create a object store which has a key generator and also has a key path that is a sequence.");
@@ -28894,7 +28900,7 @@ var canInjectKey = (keyPath, value) => {
 };
 var canInjectKey_default = canInjectKey;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRecord.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRecord.js
 class FDBRecord {
   constructor(key, primaryKey, value) {
     this._key = key;
@@ -28919,7 +28925,7 @@ class FDBRecord {
 }
 var FDBRecord_default = FDBRecord;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/binarySearchTree.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/binarySearchTree.js
 var MAX_TOMBSTONE_FACTOR = 2 / 3;
 var EVERYTHING_KEY_RANGE = new FDBKeyRange_default(undefined, undefined, false, false);
 
@@ -29159,7 +29165,7 @@ class BinarySearchTree {
   }
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/RecordStore.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/RecordStore.js
 class RecordStore {
   constructor(keysAreUnique) {
     this.keysAreUnique = keysAreUnique;
@@ -29243,7 +29249,7 @@ class RecordStore {
 }
 var RecordStore_default = RecordStore;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Index.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Index.js
 class Index {
   deleted = false;
   initialized = false;
@@ -29404,7 +29410,7 @@ class Index {
 }
 var Index_default = Index;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateKeyPath.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateKeyPath.js
 var validateKeyPath = (keyPath, parent) => {
   if (keyPath !== undefined && keyPath !== null && typeof keyPath !== "string" && keyPath.toString && (parent === "array" || !Array.isArray(keyPath))) {
     keyPath = keyPath.toString();
@@ -29444,7 +29450,7 @@ var validateKeyPath = (keyPath, parent) => {
 };
 var validateKeyPath_default = validateKeyPath;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBObjectStore.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBObjectStore.js
 var confirmActiveTransaction2 = (objectStore) => {
   if (objectStore._rawObjectStore.deleted) {
     throw new InvalidStateError;
@@ -29796,7 +29802,7 @@ class FDBObjectStore {
 }
 var FDBObjectStore_default = FDBObjectStore;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEvent.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEvent.js
 class Event2 {
   eventPath = [];
   NONE = 0;
@@ -29834,7 +29840,7 @@ class Event2 {
 }
 var FakeEvent_default = Event2;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/scheduling.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/scheduling.js
 function getSetImmediateFromJsdom() {
   if (typeof navigator !== "undefined" && /jsdom/.test(navigator.userAgent)) {
     const outerRealmFunctionConstructor = Node.constructor;
@@ -29850,7 +29856,7 @@ var queueTask = (fn) => {
   setImmediate2(fn);
 };
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBTransaction.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBTransaction.js
 var prioritizedListenerTypes = ["error", "abort", "complete"];
 
 class FDBTransaction extends FakeEventTarget_default {
@@ -30072,7 +30078,7 @@ class FDBTransaction extends FakeEventTarget_default {
 }
 var FDBTransaction_default = FDBTransaction;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/KeyGenerator.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/KeyGenerator.js
 var MAX_KEY = 9007199254740992;
 
 class KeyGenerator {
@@ -30093,7 +30099,7 @@ class KeyGenerator {
 }
 var KeyGenerator_default = KeyGenerator;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/ObjectStore.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/ObjectStore.js
 class ObjectStore {
   deleted = false;
   records = new RecordStore_default(true);
@@ -30295,7 +30301,7 @@ class ObjectStore {
 }
 var ObjectStore_default = ObjectStore;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/closeConnection.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/closeConnection.js
 var closeConnection = (connection, forced = false) => {
   connection._closePending = true;
   const transactionsComplete = connection._rawDatabase.transactions.every((transaction) => {
@@ -30322,7 +30328,7 @@ var closeConnection = (connection, forced = false) => {
 };
 var closeConnection_default = closeConnection;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBDatabase.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBDatabase.js
 var confirmActiveVersionchangeTransaction = (database) => {
   let transaction;
   if (database._runningVersionchangeTransaction) {
@@ -30461,7 +30467,7 @@ class FDBDatabase extends FakeEventTarget_default {
 }
 var FDBDatabase_default = FDBDatabase;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBOpenDBRequest.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBOpenDBRequest.js
 class FDBOpenDBRequest extends FDBRequest_default {
   onupgradeneeded = null;
   onblocked = null;
@@ -30471,7 +30477,7 @@ class FDBOpenDBRequest extends FDBRequest_default {
 }
 var FDBOpenDBRequest_default = FDBOpenDBRequest;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBVersionChangeEvent.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBVersionChangeEvent.js
 class FDBVersionChangeEvent extends FakeEvent_default {
   constructor(type, parameters = {}) {
     super(type);
@@ -30484,7 +30490,7 @@ class FDBVersionChangeEvent extends FakeEvent_default {
 }
 var FDBVersionChangeEvent_default = FDBVersionChangeEvent;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/intersection.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/intersection.js
 function intersection(set1, set2) {
   if ("intersection" in set1) {
     return set1.intersection(set2);
@@ -30492,7 +30498,7 @@ function intersection(set1, set2) {
   return new Set([...set1].filter((item) => set2.has(item)));
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Database.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Database.js
 class Database {
   transactions = [];
   rawObjectStores = new Map;
@@ -30524,14 +30530,14 @@ class Database {
 }
 var Database_default = Database;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateRequiredArguments.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateRequiredArguments.js
 function validateRequiredArguments(numArguments, expectedNumArguments, methodName) {
   if (numArguments < expectedNumArguments) {
     throw new TypeError(`${methodName}: At least ${expectedNumArguments} ${expectedNumArguments === 1 ? "argument" : "arguments"} ` + `required, but only ${arguments.length} passed`);
   }
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBFactory.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBFactory.js
 var runTaskInConnectionQueue = (connectionQueues, name, task) => {
   const queue = connectionQueues.get(name) ?? Promise.resolve();
   connectionQueues.set(name, queue.then(task));
@@ -30832,9 +30838,9 @@ class FDBFactory {
 }
 var FDBFactory_default = FDBFactory;
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js
+// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js
 var fakeIndexedDB = new FDBFactory_default;
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/clone.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/clone.js
 var JSON_KIND = 0;
 var STRUCT_KIND = 1;
 var OTHER_KIND = 2;
@@ -30963,7 +30969,7 @@ function fastClone(value, stored = false) {
   return structuredClone(value);
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/encoding.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/encoding.js
 var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 var B64_LOOKUP = new Uint8Array(128);
 for (let i = 0;i < B64.length; i++)
@@ -31226,7 +31232,7 @@ function decodeKey(text) {
   return untagKey(JSON.parse(text.slice(1)));
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/scheduler.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/scheduler.js
 function rethrow(error) {
   setTimeout(() => {
     throw error;
@@ -31327,7 +31333,7 @@ function createTaskScheduler(options = {}) {
   };
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/index.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/index.js
 var QUEUE_TASK_HOOK = Symbol.for("fake-indexeddb.queueTask");
 var CLONE_HOOK = Symbol.for("fake-indexeddb.structuredClone");
 var WRITES = Symbol("react-native-indexeddb-sqlite.writes");
@@ -31994,7 +32000,7 @@ async function installPersistentIndexedDB(options) {
   };
 }
 
-// ../../../../home/meme/Documentos/GitHub/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/node.js
+// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/node.js
 function nodeSqlite(db) {
   return {
     exec: (sql) => db.exec(sql),
