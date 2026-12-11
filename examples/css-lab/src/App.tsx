@@ -514,6 +514,8 @@ const pages: Record<string, ReactNode> = {
       <Cell name="checkbox / radio"><input type="checkbox" defaultChecked /> <input type="checkbox" /> <input type="radio" name="r" defaultChecked /> <input type="radio" name="r" /></Cell>
       <Cell name="range / stepped range"><input type="range" defaultValue={30} style={{ width: 110 }} /> <input className="range-probe" type="range" min={10} max={90} step={5} defaultValue={30} style={{ width: 110 }} /></Cell>
       <Cell name="password (masked)"><input className="password-probe" type="password" defaultValue="secret" placeholder="password" style={{ width: 110 }} /></Cell>
+      <Cell name="number spinner"><input type="number" min={1} max={8} step={2} defaultValue={5} style={{ width: 110 }} /></Cell>
+      <Cell name="file picker"><input type="file" style={{ width: 190 }} /></Cell>
       <Cell name="progress / meter"><progress value={40} max={100} /> <meter value={0.6} /></Cell>
       <Cell name="styled input"><input defaultValue="rounded" style={{ width: 110, border: '2px solid #2563eb', borderRadius: 8, padding: '4px 8px', background: '#eff6ff' }} /></Cell>
       <Cell name="styled button"><button style={{ background: '#111827', color: '#fff', border: 0, borderRadius: 6, padding: '6px 12px', fontWeight: 600 }}>Styled</button></Cell>

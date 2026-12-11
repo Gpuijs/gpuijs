@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::editing::clamp_range_to_text;
 
-use super::{CONTEXT, TextInput, display_offset_for_content, is_number, masked_text};
+use super::{CONTEXT, TextInput, display_offset_for_content, is_file, is_number, masked_text};
 
 /// The shaped text: one wrapped line per `\n`-separated line, with its byte offset and top.
 #[derive(Clone)]
@@ -150,7 +150,10 @@ impl Element for TextElement {
         // (the value keeps the real text; only this display is masked, and offsets into it are
         // mapped by `display_offset_for_content`), else the value itself.
         let masked = input.is_masked();
-        let (display_text, text_color, shown) = if content.is_empty() {
+        let (display_text, text_color, shown) = if content.is_empty() && is_file(&input.props) {
+            // A file input has no editable placeholder: its empty label is control text.
+            (SharedString::from("No file chosen"), style.color, style.clone())
+        } else if content.is_empty() {
             let placeholder = input.props.placeholder.clone().unwrap_or_default();
             let mut shown = style.clone();
             let mut color = style.color.opacity(0.5);
@@ -256,7 +259,9 @@ impl Element for TextElement {
         let layout = Layout { lines, line_height };
 
         let at = |ix: usize| bounds.origin + layout.position(ix);
-        let (selection, cursor) = if selected_range.is_empty() {
+        let (selection, cursor) = if is_file(&input.props) {
+            (Vec::new(), None)
+        } else if selected_range.is_empty() {
             let caret = Bounds::new(at(in_display(&(cursor..cursor)).start), size(px(1.), line_height));
             let caret_color = input.caret_color.get().unwrap_or(style.color);
             (Vec::new(), Some(fill(caret, caret_color)))
@@ -375,23 +380,43 @@ fn number_spinner(id: u64, cx: &mut Context<TextInput>) -> impl IntoElement {
         .child(button(("number-spin-down", id), "▼").on_mouse_down(MouseButton::Left, down))
 }
 
-/// Adds the text element, then the control-internal spinner over its trailing edge. The
-/// trailing padding keeps the value from painting underneath the buttons.
-fn finish_text_input<E: ParentElement>(el: E, input: &TextInput, cx: &mut Context<TextInput>) -> E {
+/// The file input's control chrome. It is visual only: activation still goes through the
+/// input's ordinary click path, so scripts see the same single click target as in a browser.
+fn file_chrome() -> impl IntoElement {
+    div()
+        .flex_none()
+        .mr(px(6.0))
+        .px(px(7.0))
+        .py(px(1.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(gpui::rgba(0x0000003a))
+        .bg(gpui::rgb(0xf0f0f0))
+        .text_size(px(11.0))
+        .text_color(gpui::rgb(0x111111))
+        .child("Choose File")
+}
+
+/// Adds the text element and any control-internal chrome. The number trailing padding keeps
+/// the value from painting underneath the spinner buttons.
+fn finish_text_input<E: ParentElement>(el: E, input: &TextInput, spinner_visible: bool, cx: &mut Context<TextInput>) -> E {
+    let el = if is_file(&input.props) { el.child(file_chrome()) } else { el };
     let el = el.child(TextElement { input: cx.entity() });
-    if !input.multiline && is_number(&input.props) {
+    if spinner_visible {
         return el.child(number_spinner(input.id, cx));
     }
     el
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let el = div().size_full().flex().relative().key_context(CONTEXT);
         let el = if self.multiline { el.items_start() } else { el.items_center() };
-        let el = if !self.multiline && is_number(&self.props) { el.pr(px(15.0)) } else { el };
+        let number = !self.multiline && is_number(&self.props);
+        let el = if number { el.pr(px(15.0)) } else { el };
+        let spinner_visible = number && self.focus_handle.is_focused(window);
         if self.props.disabled {
-            return finish_text_input(el, self, cx);
+            return finish_text_input(el, self, spinner_visible, cx);
         }
         let el = el
             .track_focus(&self.focus_handle(cx))
@@ -413,13 +438,13 @@ impl Render for TextInput {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up));
         if self.inert.get() {
-            return finish_text_input(el, self, cx);
+            return finish_text_input(el, self, spinner_visible, cx);
         }
-        let el = el.cursor(CursorStyle::IBeam)
+        let el = el.cursor(if is_file(&self.props) { CursorStyle::Arrow } else { CursorStyle::IBeam })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move));
-        finish_text_input(el, self, cx)
+        finish_text_input(el, self, spinner_visible, cx)
     }
 }

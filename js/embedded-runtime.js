@@ -22553,6 +22553,7 @@ function serialize(n) {
   return out + kids.map(serialize).join("") + `</${n.tag}>`;
 }
 var selectionError = (message, name = "InvalidStateError") => new DOMException(message, name);
+var fileLabel = (files) => files.length === 0 ? "" : files.length === 1 ? files[0].name : `${files.length} files`;
 var HostNode = {
   nodeType: 1,
   get tagName() {
@@ -22621,7 +22622,8 @@ var HostNode = {
         throw selectionError("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
       }
       this._files = fileList();
-      this._value = this.written = "";
+      this._value = "";
+      this.written = "";
       this.dom.touch(this);
       return;
     }
@@ -22641,14 +22643,16 @@ var HostNode = {
       throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
     }
     this._files = v == null ? fileList() : fileList(Array.from(v));
-    this._value = this.written = this.value;
+    this._value = this.value;
+    this.written = fileLabel(this._files);
     this.dom.touch(this);
   },
   _setFilePaths(paths) {
     if (!isFileInput(this))
       return;
     this._files = fileList(paths.map((path) => osFileFromPath(path)));
-    this._value = this.written = this.value;
+    this._value = this.value;
+    this.written = fileLabel(this._files);
     this.dom.touch(this);
   },
   showPicker() {

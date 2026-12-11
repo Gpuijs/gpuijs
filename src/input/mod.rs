@@ -402,6 +402,11 @@ impl TextInput {
             return;
         }
         window.focus(&self.focus_handle);
+        // A file input's label is not editable text: clicking activates the chooser through
+        // the page click path, but must not leave a caret or start a selection.
+        if is_file(&self.props) {
+            return;
+        }
         self.is_selecting = true;
         let index = self.index_for_mouse_position(event.position).unwrap_or_else(|| self.cursor_offset());
         if event.modifiers.shift {
@@ -862,6 +867,15 @@ fn stepped_number_value(content: &str, min: Option<f64>, max: Option<f64>, step:
 /// `readonly="false"` is readonly because the attribute is present.
 pub(super) fn is_readonly(props: &Props) -> bool {
     props.attrs.contains_key("readonly")
+}
+
+/// Whether these props are a file field. Its native text is only the chosen-file label;
+/// the browser-style button is control chrome drawn by layout.
+pub(super) fn is_file(props: &Props) -> bool {
+    props
+        .attrs
+        .get("type")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("file"))
 }
 
 /// Whether these props are a number field: a single-line `<input type=number>`.

@@ -362,8 +362,13 @@ test("clicking a file input opens the native picker and selects its reply", asyn
     r.dispatch({ t: "event", id: 0, type: "dialog", req, canceled: false, filePaths: [path] });
     expect(input.files).toHaveLength(1);
     expect(input.value).toBe("C:\\fakepath\\photo.png");
+    expect(input.written).toBe("photo.png");
     expect(seen).toEqual(["react-change", "input", "change"]);
     expect(input.files?.[0] instanceof File).toBe(true);
+
+    input._setFilePaths?.([path, path]);
+    expect(input.value).toBe("C:\\fakepath\\photo.png");
+    expect(input.written).toBe("2 files");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

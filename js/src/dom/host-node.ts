@@ -320,6 +320,9 @@ function serialize(n: HostElement): string {
 
 const selectionError = (message: string, name = "InvalidStateError") => new DOMException(message, name);
 
+// What the control shows for chosen files: one filename, or the count as browser file inputs do.
+const fileLabel = (files: readonly File[]) => files.length === 0 ? "" : files.length === 1 ? files[0].name : `${files.length} files`;
+
 // What a ref to a host element exposes. Libraries like Radix call DOM methods on refs in effects;
 // gpuijs has no DOM, so these answer from the tree where they can and do nothing otherwise.
 export const HostNode = {
@@ -393,7 +396,8 @@ export const HostNode = {
         throw selectionError("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
       }
       this._files = fileList();
-      this._value = this.written = "";
+      this._value = "";
+      this.written = "";
       this.dom.touch(this);
       return;
     }
@@ -411,7 +415,8 @@ export const HostNode = {
       throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
     }
     this._files = v == null ? fileList() : fileList(Array.from(v as ArrayLike<File>));
-    this._value = this.written = this.value;
+    this._value = this.value;
+    this.written = fileLabel(this._files);
     this.dom.touch(this);
   },
   /** Chosen native paths, reported by the host file chooser. Reads stay lazy through the same
@@ -419,7 +424,8 @@ export const HostNode = {
   _setFilePaths(paths: readonly string[]) {
     if (!isFileInput(this)) return;
     this._files = fileList(paths.map((path) => osFileFromPath(path)));
-    this._value = this.written = this.value;
+    this._value = this.value;
+    this.written = fileLabel(this._files);
     this.dom.touch(this);
   },
   showPicker() {
