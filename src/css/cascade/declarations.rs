@@ -9,7 +9,7 @@ use static_self::IntoOwned;
 
 use crate::css::value_text;
 
-use super::OKLAB_GRADIENT;
+use super::{OKLAB_GRADIENT, OKLCH_GRADIENT};
 use super::substitute;
 
 pub(super) fn parse_inline(text: &str) -> DeclarationBlock<'static> {
@@ -200,13 +200,13 @@ pub(super) fn resolve<'a>(
                 };
                 if let Some(p) = parse(&text) {
                     expand(p, &mut resolved);
-                } else if let Some((text, oklab)) = without_interpolation(&text)
+                } else if let Some((text, space)) = without_interpolation(&text)
                     && let Some(p) = parse(&text)
                 {
                     // Read by the gradient that follows it (see `Builder::background_image`).
-                    if oklab {
+                    if let Some(space) = space {
                         resolved.push(Property::Custom(CustomProperty {
-                            name: CustomPropertyName::from(CowArcStr::from(OKLAB_GRADIENT)),
+                            name: CustomPropertyName::from(CowArcStr::from(space)),
                             value: TokenList(Vec::new()),
                         }));
                     }
@@ -225,10 +225,10 @@ pub(super) fn resolve<'a>(
 
 /// `text` with gradients' interpolation color spaces removed (`linear-gradient(to top in oklab, …)`
 /// becomes `linear-gradient(to top, …)`): lightningcss can't parse them, and Tailwind v4 writes one
-/// into every gradient. `None` when there are none; else whether one was Oklab (or Oklch).
-// shortcut: Oklch interpolates as Oklab, and other spaces as sRGB; only a slightly different midpoint.
-fn without_interpolation(text: &str) -> Option<(String, bool)> {
-    let mut oklab = false;
+/// into every gradient. `None` when there are none; else the interpolation space's marker property.
+// shortcut: mixed spaces in one declaration use the last one seen, and other spaces count as sRGB.
+fn without_interpolation(text: &str) -> Option<(String, Option<&'static str>)> {
+    let mut space = None;
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find("gradient(") {
@@ -243,7 +243,11 @@ fn without_interpolation(text: &str) -> Option<(String, bool)> {
             .or(line.starts_with("in ").then_some(0))
         {
             Some(j) => {
-                oklab |= line[j..].contains("oklab") || line[j..].contains("oklch");
+                if line[j..].contains("oklch") {
+                    space = Some(OKLCH_GRADIENT);
+                } else if line[j..].contains("oklab") {
+                    space = Some(OKLAB_GRADIENT);
+                }
                 line[..j].trim_end()
             }
             None => line,
@@ -256,7 +260,7 @@ fn without_interpolation(text: &str) -> Option<(String, bool)> {
         }
     }
     out.push_str(rest);
-    (out != text).then_some((out, oklab))
+    (out != text).then_some((out, space))
 }
 
 /// Shorthands become longhands so the mapping only handles one spelling of each property.

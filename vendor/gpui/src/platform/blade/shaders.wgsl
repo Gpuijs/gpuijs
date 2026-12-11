@@ -288,6 +288,49 @@ fn oklab_to_linear_srgb(color: vec4<f32>) -> vec4<f32> {
 	);
 }
 
+/// Convert a linear sRGB color to Oklch (L, C, h in turns).
+fn linear_srgb_to_oklch(color: vec4<f32>) -> vec4<f32> {
+    let lab = linear_srgb_to_oklab(color);
+    let chroma = max(sqrt(lab.g * lab.g + lab.b * lab.b), 0.0);
+    var hue = 0.0;
+    if (chroma > 1e-6) {
+        hue = atan2(lab.b, lab.g) / (2.0 * M_PI_F);
+        if (hue < 0.0) {
+            hue += 1.0;
+        }
+    }
+    return vec4<f32>(lab.r, chroma, hue, color.a);
+}
+
+/// Convert an Oklch color (L, C, h in turns) to linear sRGB.
+fn oklch_to_linear_srgb(color: vec4<f32>) -> vec4<f32> {
+    let theta = color.b * 2.0 * M_PI_F;
+    let lab = vec4<f32>(color.r, cos(theta) * color.g, sin(theta) * color.g, color.a);
+    return oklab_to_linear_srgb(lab);
+}
+
+/// CSS Oklch interpolation: shorter-path hue, and a powerless (zero-chroma) end
+/// does not drag the other's hue through the gray axis.
+fn mix_oklch(color_a: vec4<f32>, color_b: vec4<f32>, s: f32) -> vec4<f32> {
+    var ah = color_a.b;
+    var bh = color_b.b;
+    if (color_a.g <= 1e-6) {
+        ah = bh;
+    }
+    if (color_b.g <= 1e-6) {
+        bh = ah;
+    }
+    var dh = bh - ah;
+    dh -= floor(dh + 0.5);
+    let hue = fract(ah + dh * s + 1.0);
+    return vec4<f32>(
+        mix(color_a.r, color_b.r, s),
+        mix(color_a.g, color_b.g, s),
+        hue,
+        mix(color_a.a, color_b.a, s)
+    );
+}
+
 fn over(below: vec4<f32>, above: vec4<f32>) -> vec4<f32> {
     let alpha = above.a + below.a * (1.0 - above.a);
     let color = (above.rgb * above.a + below.rgb * below.a * (1.0 - above.a)) / alpha;
@@ -442,7 +485,21 @@ fn gradient_color_at(background: Background, t0: f32) -> vec4<f32> {
     let color_a = hsla_to_rgba(a.color);
     let color_b = hsla_to_rgba(b.color);
     if (background.color_space == 1u) {
-        return oklab_to_linear_srgb(mix(linear_srgb_to_oklab(color_a), linear_srgb_to_oklab(color_b), s));
+        // hsla_to_rgba is gamma sRGB; Oklab/Oklch interpolation is defined over linear sRGB.
+        let mixed = mix(
+            linear_srgb_to_oklab(srgba_to_linear(color_a)),
+            linear_srgb_to_oklab(srgba_to_linear(color_b)),
+            s
+        );
+        return linear_to_srgba(oklab_to_linear_srgb(mixed));
+    }
+    if (background.color_space == 2u) {
+        let mixed = mix_oklch(
+            linear_srgb_to_oklch(srgba_to_linear(color_a)),
+            linear_srgb_to_oklch(srgba_to_linear(color_b)),
+            s
+        );
+        return linear_to_srgba(oklch_to_linear_srgb(mixed));
     }
     // Mixed in gamma sRGB, as CSS interpolates, and returned unconverted: solid fills reach the
     // blend the same way, and converting only gradients painted them darker.

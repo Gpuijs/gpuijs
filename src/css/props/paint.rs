@@ -762,10 +762,7 @@ impl Builder<'_> {
     pub(super) fn background_image(&mut self, images: &[Image]) {
         self.bg_url = None;
         self.bg_layers.clear();
-        let space = match std::mem::take(&mut self.bg_oklab) {
-            true => gpui::ColorSpace::Oklab,
-            false => gpui::ColorSpace::Srgb,
-        };
+        let space = std::mem::replace(&mut self.bg_space, gpui::ColorSpace::Srgb);
         for image in images {
             let layer = match image {
                 Image::Gradient(g) => self.gradient_layer(g).map(|l| BgLayer { space, ..l }),

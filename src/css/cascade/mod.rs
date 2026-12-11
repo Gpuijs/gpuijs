@@ -667,8 +667,9 @@ pub(super) fn over(top: Hsla, bottom: Hsla) -> Hsla {
     .into()
 }
 
-/// The marker property put before a background whose gradients interpolate in Oklab.
+/// Marker properties put before a background whose gradients interpolate in Oklab/Oklch.
 pub(super) const OKLAB_GRADIENT: &str = "-gpuijs-oklab-gradient";
+pub(super) const OKLCH_GRADIENT: &str = "-gpuijs-oklch-gradient";
 
 impl Walk<'_> {
     /// A node styled in this pass whose style this one can take as is (style sharing, as browsers

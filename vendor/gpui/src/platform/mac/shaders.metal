@@ -8,6 +8,42 @@ float3 srgb_to_linear(float3 color);
 float3 linear_to_srgb(float3 color);
 float4 srgb_to_oklab(float4 color);
 float4 oklab_to_srgb(float4 color);
+// Converts a gamma sRGB color to Oklch (L, C, h in turns).
+float4 srgb_to_oklch(float4 color) {
+  float4 lab = srgb_to_oklab(color);
+  float chroma = max(sqrt(lab.g * lab.g + lab.b * lab.b), 0.0f);
+  float hue = 0.0;
+  if (chroma > 1e-6) {
+    hue = atan2(lab.b, lab.g) / (2.0 * M_PI_F);
+    if (hue < 0.0) hue += 1.0;
+  }
+  return float4(lab.r, chroma, hue, color.a);
+}
+
+// Converts an Oklch color (L, C, h in turns) to gamma sRGB.
+float4 oklch_to_srgb(float4 color) {
+  float theta = color.b * 2.0 * M_PI_F;
+  float4 lab = float4(color.r, cos(theta) * color.g, sin(theta) * color.g, color.a);
+  return oklab_to_srgb(lab);
+}
+
+// CSS Oklch interpolation: shorter-path hue, with powerless hues carried from the other end.
+float4 mix_oklch(float4 color_a, float4 color_b, float s) {
+  float ah = color_a.b;
+  float bh = color_b.b;
+  if (color_a.g <= 1e-6) ah = bh;
+  if (color_b.g <= 1e-6) bh = ah;
+  float dh = bh - ah;
+  dh -= floor(dh + 0.5);
+  float hue = fract(ah + dh * s + 1.0);
+  return float4(
+    mix(color_a.r, color_b.r, s),
+    mix(color_a.g, color_b.g, s),
+    hue,
+    mix(color_a.a, color_b.a, s)
+  );
+}
+
 float4 to_device_position(float2 unit_vertex, Bounds_ScaledPixels bounds,
                           constant Size_DevicePixels *viewport_size);
 float4 to_device_position_transformed(float2 unit_vertex, Bounds_ScaledPixels bounds,
@@ -1477,6 +1513,9 @@ float4 gradient_color_at(Background background, float t) {
   float4 to = hsla_to_rgba(b.color);
   if (background.color_space == 1) {
     return oklab_to_srgb(mix(srgb_to_oklab(from), srgb_to_oklab(to), s));
+  }
+  if (background.color_space == 2) {
+    return oklch_to_srgb(mix_oklch(srgb_to_oklch(from), srgb_to_oklch(to), s));
   }
   return mix(from, to, s);
 }

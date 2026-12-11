@@ -679,6 +679,8 @@ pub enum ColorSpace {
     Srgb = 0,
     /// The Oklab color space.
     Oklab = 1,
+    /// The Oklch color space, with shorter-path hue interpolation.
+    Oklch = 2,
 }
 
 impl Display for ColorSpace {
@@ -686,6 +688,7 @@ impl Display for ColorSpace {
         match self {
             ColorSpace::Srgb => write!(f, "sRGB"),
             ColorSpace::Oklab => write!(f, "Oklab"),
+            ColorSpace::Oklch => write!(f, "Oklch"),
         }
     }
 }

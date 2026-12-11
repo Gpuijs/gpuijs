@@ -765,7 +765,8 @@ impl Builder<'_> {
                     }
                 }
             }
-            P::Custom(c) if c.name.as_ref() == crate::css::cascade::OKLAB_GRADIENT => self.bg_oklab = true,
+            P::Custom(c) if c.name.as_ref() == crate::css::cascade::OKLAB_GRADIENT => self.bg_space = gpui::ColorSpace::Oklab,
+            P::Custom(c) if c.name.as_ref() == crate::css::cascade::OKLCH_GRADIENT => self.bg_space = gpui::ColorSpace::Oklch,
             // A control without its native look keeps none of the UA sheet's drawing of it (the
             // checkbox tick); author images set after this still apply.
             // shortcut: an author image from a rule cascading before `appearance: none` goes too.

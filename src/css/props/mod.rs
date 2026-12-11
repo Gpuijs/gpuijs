@@ -311,8 +311,8 @@ pub struct Builder<'f> {
     /// Each `background-image` layer's gradient (`None` for `url()` and `none`), then the
     /// `background-size`, `-position` and `-repeat` lists they take their values from, cycling.
     bg_layers: Vec<Option<BgLayer>>,
-    /// The next `background-image`'s gradients interpolate in Oklab.
-    bg_oklab: bool,
+    /// The next `background-image`'s gradients' interpolation space.
+    bg_space: gpui::ColorSpace,
     bg_sizes: Vec<[Option<Lp>; 2]>,
     bg_at: [Vec<Lp>; 2],
     pub bg_repeats: Vec<[bool; 2]>,
@@ -640,7 +640,7 @@ impl<'f> Builder<'f> {
             // `auto` draws the image at its natural size; `background-repeat` defaults to tiling.
             bg_place: Placement { fit: ObjectFit::None, at: (0.0, 0.0), repeat: [true, true], size: [None, None] },
             bg_layers: Vec::new(),
-            bg_oklab: false,
+            bg_space: gpui::ColorSpace::Srgb,
             bg_sizes: Vec::new(),
             bg_at: [Vec::new(), Vec::new()],
             bg_repeats: Vec::new(),

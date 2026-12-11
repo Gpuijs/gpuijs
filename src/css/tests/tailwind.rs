@@ -233,6 +233,10 @@ fn tailwind_gradients_survive_their_interpolation_color_space() {
     assert!(bg.contains("l: 0.953") && bg.contains("a: 1.0"), "{bg}");
     let radial = inner(".g { background-image: radial-gradient(in oklab, red, blue) }", "g");
     assert!(format!("{:?}", radial.base.background).contains("RadialGradient"));
+    let oklch = inner(".g { background-image: linear-gradient(90deg in oklch, red, blue) }", "g");
+    assert!(format!("{:?}", oklch.base.background).contains("Oklch"), "{:?}", oklch.base.background);
+    let inline = styles("", "", "", Some("background: linear-gradient(90deg in oklch, red, blue)"), WIDE).remove(&3).unwrap();
+    assert!(format!("{:?}", inline.base.background).contains("Oklch"), "inline: {:?}", inline.base.background);
 }
 
 #[test]
