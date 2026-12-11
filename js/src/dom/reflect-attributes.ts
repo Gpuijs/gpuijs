@@ -56,9 +56,20 @@ export function reflectLibraryAttributes(inst: AttributeNode, type: string) {
       },
     });
   }
+  reflectIframeAttributes(inst, type, true);
+}
+
+function reflectIframeAttributes(inst: AttributeNode, type: string, hasSrc = false) {
+  if (type !== "iframe") return;
+  for (const property of hasSrc ? ["srcdoc"] : ["src", "srcdoc"]) Object.defineProperty(inst, property, {
+    get: () => inst.getAttribute(property) ?? "",
+    set: (value: unknown) => inst.setAttribute(property, value),
+    configurable: true,
+  });
 }
 
 export function reflectReactAttributes(inst: AttributeNode, type: string) {
+  reflectIframeAttributes(inst, type);
   // Only elements with a DOM `type` get the read-only accessor; it slows every other node.
   if (TYPED.has(type)) Object.defineProperty(inst, "type", {
     get: () => inst.props.type ?? controlDefault(type),

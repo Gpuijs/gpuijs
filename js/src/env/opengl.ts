@@ -1,8 +1,8 @@
-import { FFIType, dlopen, type FFIFunction, type FFITypeToArgsType, type FFITypeToReturnsType, type Pointer } from "bun:ffi";
+import { FFIType, dlopen, type FFIFunction, type FFITypeToArgsType, type FFITypeToReturnsType } from "bun:ffi";
+import { createNativeContext, MAC_OPENGL, type NativeContext } from "./opengl/platform.ts";
 
 // Arguments and result: u u32, i i32, f f32, d f64, b u8 (GLboolean), p pointer, l i64, q u64.
 const SIGNATURES = `
-CGLChoosePixelFormat ppp:i|CGLCreateContext ppp:i|CGLSetCurrentContext p:i|CGLDestroyContext p:i|CGLDestroyPixelFormat p:i
 glActiveTexture u|glAttachShader uu|glBeginQuery uu|glBeginTransformFeedback u|glBindAttribLocation uup|glBindBuffer uu
 glBindBufferBase uuu|glBindBufferRange uuull|glBindFramebuffer uu|glBindRenderbuffer uu|glBindSampler uu|glBindTexture uu
 glBindTransformFeedback uu|glBindVertexArray u|glBlendColor ffff|glBlendEquation u|glBlendEquationSeparate uu|glBlendFunc uu
@@ -67,6 +67,9 @@ type OpenGL = {
 let lib: OpenGL | undefined;
 export function gl(): OpenGL {
   if (lib) return lib;
+  if (process.platform !== "darwin" && process.platform !== "linux") {
+    throw new Error(`gpuijs: WebGL is not available on ${process.platform}`);
+  }
   const symbols: Record<string, FFIFunction> = {};
   for (const entry of SIGNATURES.trim().split(/[|\n]/)) {
     const [name, sig = ""] = entry.trim().split(" ");
@@ -74,27 +77,43 @@ export function gl(): OpenGL {
     symbols[name] = { args: [...(args ?? "")].map((c) => TYPES[c as Letter]), returns: ret ? TYPES[ret as Letter] : FFIType.void };
   }
   // The callable types and the dlopen descriptors both come from SIGNATURES.
-  lib = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", symbols).symbols as unknown as OpenGL;
-  return lib;
+  const libraries = process.platform === "darwin" ? [MAC_OPENGL] : ["libOpenGL.so.0", "libGL.so.1"];
+  const errors = [];
+  for (const library of libraries) {
+    try {
+      return (lib = dlopen(library, symbols).symbols as unknown as OpenGL);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  throw new AggregateError(errors, `gpuijs: WebGL could not load desktop OpenGL (${libraries.join(" or ")})`);
 }
 
-let current: Pointer | null = null;
-export function use(ctx: { _cgl: Pointer }) {
-  if (current === ctx._cgl) return;
-  gl().CGLSetCurrentContext(ctx._cgl);
-  current = ctx._cgl;
+let current: NativeContext | null = null;
+const collected = new FinalizationRegistry(release);
+
+function release(context: NativeContext) {
+  if (current === context) current = null;
+  context.destroy();
 }
 
-// A 3.2+ core profile context: macOS gives 4.1.
-export function createCGL(): Pointer {
-  const g = gl();
-  const attrs = new Int32Array([99 /* OpenGLProfile */, 0x3200, 73 /* Accelerated */, 96 /* AllowOfflineRenderers */, 0]);
-  const format = new BigUint64Array(1);
-  const out = new BigUint64Array(1);
-  if (g.CGLChoosePixelFormat(attrs, format, new Int32Array(1)) || !format[0]) throw new Error("gpuijs: no OpenGL pixel format for WebGL");
-  const pixelFormat = Number(format[0]) as Pointer;
-  const err = g.CGLCreateContext(pixelFormat, null, out);
-  g.CGLDestroyPixelFormat(pixelFormat);
-  if (err || !out[0]) throw new Error(`gpuijs: OpenGL context for WebGL failed (CGL error ${err})`);
-  return Number(out[0]) as Pointer;
+export function createContext(owner: object): NativeContext {
+  // Resolve the GL entry points before allocating a native context.
+  gl();
+  const context = createNativeContext();
+  try {
+    context.makeCurrent();
+  } catch (error) {
+    release(context);
+    throw error;
+  }
+  current = context;
+  collected.register(owner, context);
+  return context;
+}
+
+export function use(ctx: { _native: NativeContext }) {
+  if (current === ctx._native) return;
+  ctx._native.makeCurrent();
+  current = ctx._native;
 }

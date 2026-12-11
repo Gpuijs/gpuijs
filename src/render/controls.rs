@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::{
     AbsoluteLength, AnyElement, AppContext, Context, DefiniteLength, Div, Entity, FocusHandle,
-    Focusable, ImageSource, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
+    Focusable, ImageSource, InteractiveElement, IntoElement, Length, MouseButton, ObjectFit, ParentElement,
     Rgba, StatefulInteractiveElement, Styled, StyledImage, StyledText, Subscription,
     Window, div, img, point, px,
 };
@@ -295,6 +295,35 @@ impl Root {
             }
             None => el.into_any_element(),
         }
+    }
+
+    /// A frame provider supplies pixels; the host never navigates or parses this element.
+    pub(super) fn iframe(&self, id: u64, c: &Computed) -> AnyElement {
+        let attrs = &self.tree.get(id).props.attrs;
+        let attr = |key: &str, fallback: f32| {
+            attrs
+                .get(key)
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .map_or(fallback, |size| size as f32)
+        };
+        let mut el = self.boxed(id, c);
+        let size = &mut el.style().size;
+        for (dimension, fallback_size) in [
+            (&mut size.width, attr("width", 300.0)),
+            (&mut size.height, attr("height", 150.0)),
+        ] {
+            if matches!(dimension, None | Some(Length::Auto)) {
+                *dimension = Some(px(fallback_size).into());
+            }
+        }
+        if let Some(image) = self.canvases.get(&id) {
+            el = el.child(
+                img(ImageSource::Render(image.clone()))
+                    .object_fit(ObjectFit::Fill)
+                    .size_full(),
+            );
+        }
+        el.into_any_element()
     }
 
     /// An `<input type=range>`: its slider entity (see `RangeInput`) in the styled box, which

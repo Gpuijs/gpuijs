@@ -14,7 +14,7 @@ Everything the app sends goes through the `GPUIJS_IN` pipe as frames:
 └─────────┴──────────────────┴──────────────────┴───────────────────────┘
 kind 0: body is a JSON message
 kind 1: body is a binary commit
-kind 2: body is canvas pixels
+kind 2: body is canvas or iframe surface pixels
 ```
 
 The window id routes the frame to one native window. Id `0` on application-level shell calls means the first window still open; rendering frames always use their own id.

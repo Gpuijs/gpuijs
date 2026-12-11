@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 
-// The software WebGL context is a macOS OpenGL/CGL bridge for now.
-const glTest = process.platform === "darwin" ? test : test.skip;
+// Native tests need the platform OpenGL implementation (CGL or system EGL).
+// Missing libraries on a supported platform are a failure unless explicitly opted out.
+const glTest = (process.platform === "darwin" || process.platform === "linux")
+  && process.env.GPUIJS_SKIP_NATIVE_WEBGL !== "1" ? test : test.skip;
 import { createWebGLContext, translateShader, type GLCanvas, type WebGLProgram, type WebGLRenderingContext, type WebGL2RenderingContext } from "./webgl.ts";
 
 // A stand-in <canvas>: what a context reads of its element.
@@ -108,6 +110,45 @@ glTest("WebGL1: ESSL 1.00, a vertex array object from its extension, and a flipp
   el.width = 3;
   gl._resizeDrawingBuffer();
   expect([gl.drawingBufferWidth, gl._snapshot().width]).toEqual([3, 3]);
+});
+
+glTest("switching contexts isolates frames and resetting a canvas preserves GL state", () => {
+  const a = createWebGLContext(canvas(2, 2), "webgl2", { antialias: false, stencil: true });
+  const b = createWebGLContext(canvas(2, 2), "webgl2", { antialias: true });
+  a.clearColor(1, 0, 0, 1);
+  a.clear(a.COLOR_BUFFER_BIT);
+  b.clearColor(0, 1, 0, 1);
+  b.clear(b.COLOR_BUFFER_BIT);
+  expect(pixel(a._snapshot(), 1, 1)).toEqual([255, 0, 0, 255]);
+  expect(pixel(b._snapshot(), 1, 1)).toEqual([0, 255, 0, 255]);
+
+  a.drawBuffers([a.NONE]);
+  a.enable(a.SCISSOR_TEST);
+  a.scissor(0, 0, 1, 1);
+  a.colorMask(true, false, true, false);
+  a.depthMask(false);
+  a.stencilMaskSeparate(a.FRONT, 3);
+  a.stencilMaskSeparate(a.BACK, 5);
+  const read = a.createFramebuffer();
+  const draw = a.createFramebuffer();
+  a.bindFramebuffer(a.READ_FRAMEBUFFER, read);
+  a.bindFramebuffer(a.DRAW_FRAMEBUFFER, draw);
+
+  a._resizeDrawingBuffer(true); // Same-size width/height assignment.
+  expect(a.getParameter(a.READ_FRAMEBUFFER_BINDING)).toBe(read);
+  expect(a.getParameter(a.DRAW_FRAMEBUFFER_BINDING)).toBe(draw);
+  expect(a.getParameter(a.COLOR_WRITEMASK)).toEqual([true, false, true, false]);
+  expect(a.getParameter(a.DEPTH_WRITEMASK)).toBe(false);
+  expect(a.getParameter(a.STENCIL_WRITEMASK)).toBe(3);
+  expect(a.getParameter(a.STENCIL_BACK_WRITEMASK)).toBe(5);
+  expect(a.isEnabled(a.SCISSOR_TEST)).toBe(true);
+
+  expect([...a._snapshot().data]).toEqual(Array(16).fill(0));
+  expect(pixel(b._snapshot(), 1, 1)).toEqual([0, 255, 0, 255]);
+  b._resizeDrawingBuffer(true);
+  expect([...b._snapshot().data]).toEqual(Array(16).fill(0));
+  expect(a.getError()).toBe(a.NO_ERROR);
+  expect(b.getError()).toBe(b.NO_ERROR);
 });
 
 test("ESSL 1.00 becomes GLSL 4.10 core", () => {

@@ -104,6 +104,7 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   wiredSrc?: unknown;
   seq?: number;
   suspended?: boolean;
+  resetBitmap?(dimension: "width" | "height"): void;
   width?: number;
   height?: number;
   pixels?(): { width: number; height: number; data: Uint8Array | Uint8ClampedArray } | null;

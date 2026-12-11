@@ -89,7 +89,7 @@ Libraries that need these don't work yet:
 
 - **Exact `IntersectionObserver` edge cases**: the observer supports window and element roots with ancestor clipping, `rootMargin` and thresholds (see [Browser environment](environment.html#what-isn-t-there)); only unlaid-out clipping ancestors are approximated.
 - **Browser form internals**: native date/color picker popups and exact platform control behavior; `form.elements` and constraint validation themselves exist.
-- **iframes**.
+- **Interactive iframes and nested documents**. [Optional iframe providers](elements.html#iframes-with-an-optional-provider) can display previews.
 
 ## Making a library work
 

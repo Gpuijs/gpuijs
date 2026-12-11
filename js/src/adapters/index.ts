@@ -12,6 +12,10 @@ export { ClipboardItem, Menu, MenuItem, Notification, Window, app, clipboard, di
 export { assetPath, fetchAsset } from "../env/assets.ts";
 export { trackStops } from "../dom/renderer.ts";
 export { measureText } from "../dom/text.ts";
+export {
+  registerIframeProvider,
+  type IframeOutput, type IframePixels, type IframeProvider, type IframeSession, type IframeSource, type IframeViewport,
+} from "../dom/iframe-providers.ts";
 import { connect } from "../protocol/transport.ts";
 import type { AppFrame, InspectedMedia, InspectedStyle, WindowOptions } from "../protocol/messages.ts";
 import type { ShellHost, WindowRef } from "../native/host.ts";

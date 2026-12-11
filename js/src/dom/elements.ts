@@ -41,6 +41,7 @@ interface ImageHost extends AttributeHost {
   laidOut(): Partial<LayoutRect>;
   _size?: ImageSize | null;
   _image?: DecodedImage | null;
+  loading?: { src: string };
   size(): ImageSize | null;
   naturalWidth: number;
   naturalHeight: number;
@@ -120,10 +121,8 @@ function imageDimension(image: ImageHost, axis: "width" | "height"): number {
   return horizontal ? image.naturalWidth : image.naturalHeight;
 }
 
-// `<img>` and `new Image()`. The host draws an image from its file on its own; JS decodes it only
-// when something asks: load listeners, `naturalWidth`, `decode()`, a WebGL texture.
-// An <img> learns its size from the file's header. Its pixels are decoded only for one that is
-// to be drawn (a WebGL texture, a canvas): the host shows the images in the page itself.
+// `<img>` and `new Image()` share the same decoded pixels for Canvas 2D and WebGL.
+// The native host still places and draws the original image by URL or file.
 export const ImageNode = {
   get complete() {
     return !this.props.src || this._size !== undefined;
@@ -154,8 +153,11 @@ export const ImageNode = {
   },
   /** The decoded Skia image, now; null if it can't be (a remote one not downloaded yet). */
   decoded() {
-    if (this._image === undefined) this.dom.decodeImage(this);
-    return this._image ?? null;
+    if (this.loading?.src !== String(this.props.src ?? "") || this._image === undefined) {
+      this.dom.decodeImage(this);
+      return null;
+    }
+    return this._image;
   },
   decode() {
     return this.dom.loadImage(this);

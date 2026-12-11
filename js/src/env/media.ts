@@ -21,22 +21,29 @@ interface CanvasPixels {
 
 interface CanvasGL {
   _version: number;
-  _resizeDrawingBuffer(): void;
+  _resizeDrawingBuffer(force?: boolean): void;
   _snapshot(): CanvasPixels;
 }
 
-type Canvas2D = Omit<SKRSContext2D, "canvas"> & { canvas: CanvasHost };
+type CanvasSource = Parameters<SKRSContext2D["drawImage"]>[0] | CanvasHost | HTMLImageElement;
+type Canvas2D = Omit<SKRSContext2D, "canvas" | "drawImage" | "createPattern"> & {
+  canvas: CanvasHost;
+  drawImage(source: CanvasSource, dx: number, dy: number): void;
+  drawImage(source: CanvasSource, dx: number, dy: number, dw: number, dh: number): void;
+  drawImage(source: CanvasSource, sx: number, sy: number, sw: number, sh: number, dx: number, dy: number, dw: number, dh: number): void;
+  createPattern(source: CanvasSource | ImageData, repetition: string | null): ReturnType<SKRSContext2D["createPattern"]> | null;
+};
 
 interface CanvasHost {
   props: Partial<Record<Dimension, string | number>>;
-  dims?: Partial<Record<Dimension, number>>;
   backing?: CanvasBacking;
   context?: Canvas2D;
   gl?: CanvasGL | null;
-  dom: { touch(node: CanvasHost): void; paint(node: CanvasHost): void };
+  dom: { paint(node: CanvasHost): void };
+  setAttribute(name: string, value: number): void;
   width: number;
   height: number;
-  resize(key: Dimension, value: number): void;
+  resetBitmap(dimension: Dimension): void;
   getContext(kind: string, attributes?: WebGLContextAttributes): CanvasGL | Canvas2D | null;
   encodable(): CanvasBacking;
 }
@@ -44,8 +51,9 @@ interface CanvasHost {
 // Context methods that don't draw; the rest send the canvas's pixels after the task.
 const READS = /^(get|is|measure|create)/;
 const dimension = (n: CanvasHost, k: Dimension, initial: number) => {
-  const v = n.dims?.[k] ?? Number.parseInt(String(n.props[k]));
-  return Number.isInteger(v) && v >= 0 ? v : initial;
+  const matched = /^[\t\n\f\r ]*\+?([0-9]+)/.exec(String(n.props[k]));
+  const v = Number(matched?.[1]);
+  return Number.isSafeInteger(v) && v <= 0x7fff_ffff ? v : initial;
 };
 
 export const CanvasNode = {
@@ -53,31 +61,29 @@ export const CanvasNode = {
     return dimension(this, "width", 300);
   },
   set width(v: number) {
-    this.resize("width", v);
+    this.setAttribute("width", Number(v) >>> 0);
   },
   get height() {
     return dimension(this, "height", 150);
   },
   set height(v: number) {
-    this.resize("height", v);
+    this.setAttribute("height", Number(v) >>> 0);
   },
   // Setting either clears the canvas, as in the DOM.
-  resize(k: Dimension, v: number) {
-    (this.dims ??= {})[k] = Math.max(0, Math.floor(Number(v)) || 0);
-    // The new size goes to the host before the cleared pixels do.
-    this.dom.touch(this);
+  resetBitmap(k: Dimension) {
     if (this.backing) {
       this.backing[k] = this[k];
       this.dom.paint(this);
     }
     if (this.gl) {
-      this.gl._resizeDrawingBuffer();
+      this.gl._resizeDrawingBuffer(true);
       this.dom.paint(this);
     }
   },
   // A canvas keeps the kind of context it got first; asked for another, it answers null, as in the DOM.
   getContext(kind: string, attributes?: WebGLContextAttributes) {
     if (kind === "2d") return this.gl ? null : (this.context ??= context2d(this));
+    if (kind !== "webgl2" && kind !== "webgl" && kind !== "experimental-webgl") return null;
     if (this.backing) return null;
     try {
       this.gl ??= createWebGLContext(this, kind, attributes);
@@ -89,6 +95,7 @@ export const CanvasNode = {
   },
   /** What the host shows: straight-alpha RGBA rows, top first; null before any context. */
   pixels(): CanvasPixels | null {
+    if (!this.width || !this.height) return null;
     if (this.gl) return this.gl._snapshot();
     if (!this.backing) return null;
     const { width, height } = this.backing;
@@ -96,10 +103,7 @@ export const CanvasNode = {
   },
   // A Skia canvas holding what it shows, to encode.
   encodable(): CanvasBacking {
-    if (!this.gl) {
-      this.context ??= context2d(this);
-      return this.backing!;
-    }
+    if (!this.gl) return this.backing ?? (skia().createCanvas(this.width, this.height) as CanvasBacking);
     const { width, height, data } = this.gl._snapshot();
     const canvas = skia().createCanvas(width, height) as CanvasBacking;
     const ctx = canvas.getContext("2d");
@@ -109,10 +113,11 @@ export const CanvasNode = {
     return canvas;
   },
   toDataURL(type?: string, quality?: number) {
+    if (!this.width || !this.height) return "data:,";
     return this.encodable().toDataURL(type, quality);
   },
-  toBlob(callback: (blob: Blob) => void, type = "image/png", quality?: number) {
-    const blob = new Blob([this.encodable().toBuffer(type, quality)], { type });
+  toBlob(callback: (blob: Blob | null) => void, type = "image/png", quality?: number) {
+    const blob = this.width && this.height ? new Blob([this.encodable().toBuffer(type, quality)], { type }) : null;
     setTimeout(() => callback(blob));
   },
 } satisfies ThisType<CanvasHost>;
@@ -129,9 +134,6 @@ function context2d(node: CanvasHost): Canvas2D {
   const { createCanvas } = skia();
   const backing = (node.backing = createCanvas(node.width, node.height) as CanvasBacking);
   const ctx = backing.getContext("2d");
-  // `drawImage(canvas)` and `createPattern(canvas)` take another canvas element's pixels.
-  // shortcut: canvases and @napi-rs/canvas images only, not <img> elements; load those when a library draws one.
-  const unwrap = (arg: unknown) => (arg as { backing?: CanvasBacking } | null | undefined)?.backing ?? arg;
   const methods = new Map<PropertyKey, (...args: unknown[]) => unknown>();
   return new Proxy(ctx, {
     get(target, key) {
@@ -142,13 +144,14 @@ function context2d(node: CanvasHost): Canvas2D {
       if (!method) {
         const draws = typeof key === "string" && !READS.test(key);
         method = (...args: unknown[]) => {
-          if (draws) {
-            // React re-rendered it at a new `width`/`height`: drawing starts on a canvas that size.
-            if (backing.width !== node.width) backing.width = node.width;
-            if (backing.height !== node.height) backing.height = node.height;
-            node.dom.paint(node);
+          if (key === "drawImage" || key === "createPattern") {
+            const input = canvasImageSource(args[0]);
+            if (input == null) return key === "createPattern" ? null : undefined;
+            args[0] = input;
           }
-          return v.apply(target, args.map(unwrap));
+          const result = v.apply(target, args);
+          if (draws) node.dom.paint(node);
+          return result;
         };
         methods.set(key, method);
       }
@@ -159,6 +162,20 @@ function context2d(node: CanvasHost): Canvas2D {
       return true;
     },
   }) as unknown as Canvas2D;
+}
+
+/** Convert GPUiJS DOM image sources without changing the native Skia argument types. */
+function canvasImageSource(input: unknown) {
+  if (!input || typeof input !== "object" || !("dom" in input) || !("tag" in input)) return input;
+  if (input.tag === "img" && "decoded" in input && typeof input.decoded === "function") {
+    return input.decoded() as import("@napi-rs/canvas").Image | null;
+  }
+  if (input.tag === "canvas") {
+    const canvas = input as unknown as CanvasHost;
+    if (!canvas.width || !canvas.height) throw new DOMException("The source canvas has no pixels", "InvalidStateError");
+    return canvas.encodable();
+  }
+  return input;
 }
 
 // Formats AVFoundation plays.
