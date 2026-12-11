@@ -480,10 +480,13 @@ export function createRendererEvents({
     }
     if (msg.type === "change") {
       target.seq = msg.seq;
-      // The host already shows what was typed; only library-built inputs keep it as an attribute,
-      // and a range, which the host draws from the value it is sent.
-      if (target.imperative || isRangeInput(target)) target.value = msg.value;
-      else target._value = msg.value;
+      // The host already shows what was typed. Keep an imperative control's raw text as its
+      // written value too, so a later commit doesn't reset it; don't use the value setter here,
+      // since scripted number-input sanitation would erase intermediate typed states (`1.`).
+      if (target.imperative || isRangeInput(target)) {
+        target._value = target.written = msg.value;
+        target.dom.touch(target);
+      } else target._value = msg.value;
       if (msg.selStart != null) {
         target._selectionStart = msg.selStart;
         target._selectionEnd = msg.selEnd;

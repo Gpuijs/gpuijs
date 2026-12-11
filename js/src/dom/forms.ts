@@ -1,9 +1,10 @@
-import { disabledForForm, inputTypeOf } from "./form-fields.ts";
+import { disabledForForm, inputTypeOf, numberBadInput } from "./form-fields.ts";
 import type { Props } from "./props.ts";
 import { subtree } from "./wire-props.ts";
 
 interface FormNode<Node> {
   tag?: string;
+  _value?: unknown;
   parent?: Node | null;
   kids?: readonly Node[];
   props?: Props;
@@ -84,6 +85,7 @@ export function createForms<Node extends FormNode<Node>>({
       if (groupRequired && !group.some((n) => n.checked)) flags.valueMissing = true;
     }
     if (required && !checkbox && empty) flags.valueMissing = true;
+    if (type === "number" && numberBadInput(inst._value ?? value)) flags.badInput = true;
     if (!empty) {
       if (type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) flags.typeMismatch = true;
       if (type === "url") {

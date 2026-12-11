@@ -105,6 +105,32 @@ export function rangeSpecOf(n: Control) {
   const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
   return { min, max, step };
 }
+// HTML's floating-point number syntax as Chrome applies it to `input type=number` values:
+// no leading plus or whitespace; `4.` is invalid, though `4.e2` is accepted.
+const NUMBER_VALUE = /^-?(?:(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?|\d+\.[eE][+-]?\d+)$/;
+/** A scripted number-input value write: invalid input becomes the empty string, while valid
+ * input keeps its exact spelling (`04`, `4.0` and `1e2` don't canonicalize). */
+export function sanitizeNumberValue(raw: unknown) {
+  const text = String(raw);
+  return NUMBER_VALUE.test(text) ? text : "";
+}
+
+/** The value a number input reads while text is visible in it. Unlike a scripted write, a
+ * trailing decimal point reads as the integer before it (`1.` reads `1`); incomplete signs or
+ * exponents read empty. */
+export function numberValueForReading(raw: unknown) {
+  const text = String(raw);
+  if (NUMBER_VALUE.test(text)) return text;
+  if (/^-?\d+\.$/.test(text)) return text.slice(0, -1);
+  return "";
+}
+
+/** Whether visible number text can't be converted to a number at all (`1e` or `1e-`). */
+export function numberBadInput(raw: unknown) {
+  const text = String(raw);
+  return text !== "" && numberValueForReading(text) === "";
+}
+
 export function stepSpecOf(n: Control) {
   const range = isRangeInput(n);
   const num = (k: string, d: number) => {
@@ -180,6 +206,14 @@ export function sanitizeRange(n: Control, raw: unknown) {
   const r = Math.round(v * 1e10) / 1e10;
   return String(Object.is(r, -0) ? 0 : r);
 }
+/** A value written by script or a framework into a control: number and range inputs sanitize
+ * it, other controls take its string as-is. */
+export function controlWriteValue(n: Control, raw: unknown) {
+  if (isRangeInput(n)) return sanitizeRange(n, raw);
+  if (n.tag === "input" && inputTypeOf(n) === "number") return sanitizeNumberValue(raw);
+  return String(raw);
+}
+
 export function clampSelectionIndex(v: unknown, len: number) {
   const n = Number(v);
   if (Number.isNaN(n)) return 0;

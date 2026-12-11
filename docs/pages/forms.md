@@ -58,7 +58,7 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 ### Number fields
 
-`type="number"` is still a text field rather than a spinner control, but typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. The visible spinner buttons aren't drawn yet, and `value` does not yet reproduce every browser intermediate-value sanitization detail while an incomplete exponent or sign is visible.
+`type="number"` is still a text field rather than a spinner control, but typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. Scripted writes keep valid number spelling exactly and become empty when invalid; while typing, a trailing decimal point reads as its integer and an incomplete exponent reads empty with `validity.badInput`, as in a browser. The visible spinner buttons aren't drawn yet.
 
 ### Selection
 

@@ -6,7 +6,7 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, clampSelectionIndex, inputTypeOf, isDraggableNode, isRangeInput, on, optionDisabled, sanitizeRange, selectionSupported, steppedInputValue } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, inputTypeOf, isDraggableNode, isRangeInput, controlWriteValue, numberValueForReading, on, optionDisabled, sanitizeNumberValue, sanitizeRange, selectionSupported, steppedInputValue } from "./form-fields.ts";
 import type { createHead } from "./head.ts";
 import { isRawTextElement, parseMarkup, type MarkupNode } from "./markup.ts";
 import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
@@ -358,6 +358,13 @@ export const HostNode = {
     // A range's value is always sanitized (clamped, snapped, the midpoint when unset), as in
     // a browser: `el.value` never reads back what was set out of range.
     if (isRangeInput(this)) return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
+    // A number preserves valid spelling but reads invalid input as empty; typed trailing
+    // decimal points read as the integer before them (`1.` reads `1`).
+    if (this.tag === "input" && inputTypeOf(this) === "number") {
+      if (this._value != null) return numberValueForReading(this._value);
+      const configuredNumber = this.props.value ?? this.props.defaultValue;
+      if (configuredNumber != null) return sanitizeNumberValue(configuredNumber);
+    }
     const configured = this.props.value ?? this.props.defaultValue;
     if (this._value != null || configured != null) return String(this._value ?? configured);
     if (this.tag === "textarea") return this.textContent;
@@ -369,7 +376,7 @@ export const HostNode = {
       this.setAttribute("value", v);
       return;
     }
-    this._value = this.written = isRangeInput(this) ? sanitizeRange(this, v) : String(v);
+    this._value = this.written = controlWriteValue(this, v);
     this.dom.touch(this);
   },
   // The native selection: reads are what the host last reported (typed, clicked or set here),

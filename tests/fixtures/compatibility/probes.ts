@@ -2208,11 +2208,14 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       const bench = await Bench.connect(socket);
       const number = document.createElement("input");
       number.setAttribute("type", "number");
+      number.id = "compat-number";
       number.style.cssText = "position:fixed;left:26px;top:150px;width:90px;height:26px;z-index:30";
       document.body.append(number);
+      let lastNativeInput: unknown;
       const key = async (text: string) => {
-        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "key", text } }, 700);
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, diagnostics: true, input: { kind: "key", text } }, 700);
         equal(reply.injected, true);
+        lastNativeInput = (reply.diagnostics as { after?: { nativeInput?: unknown } } | undefined)?.after?.nativeInput;
       };
       const frames = async () => {
         await untilFrame(signal);
@@ -2225,11 +2228,22 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         await key("a");
         await frames();
         equal(number.value, "");
-        for (const text of ["1", ".", ".", "5", "e", "x", "-", "2"]) {
+        for (const [text, expected, badInput, hostExpected] of [
+          ["1", "1", false, "1"],
+          [".", "1", false, "1."],
+          [".", "1", false, "1."],
+          ["5", "1.5", false, "1.5"],
+          ["e", "", true, "1.5e"],
+          ["x", "", true, "1.5e"],
+          ["-", "", true, "1.5e-"],
+          ["2", "1.5e-2", false, "1.5e-2"],
+        ] as const) {
           await key(text);
           await frames();
+          equal((lastNativeInput as { value?: unknown } | undefined)?.value, hostExpected, "native visible text");
+          equal(number.value, expected);
+          equal(number.validity?.badInput, badInput);
         }
-        equal(number.value, "1.5e-2");
       } finally {
         number.remove();
       }
@@ -2292,6 +2306,10 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal(number.validationMessage, "Please enter a valid value. The nearest valid value is 7.");
         number.value = "5";
         equal(number.validity?.valid, true);
+        number.value = "+5";
+        equal(number.value, "", "a scripted invalid number write becomes empty");
+        number.value = "05";
+        equal(number.value, "05", "valid number spelling is preserved");
       } finally {
         number.remove();
       }

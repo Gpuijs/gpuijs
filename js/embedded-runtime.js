@@ -16479,6 +16479,224 @@ var import_react = __toESM(require_react(), 1);
 var import_react_reconciler = __toESM(require_react_reconciler(), 1);
 var import_constants = __toESM(require_constants(), 1);
 
+// src/dom/form-fields.ts
+function disabledForForm(control) {
+  if (control.getAttribute("disabled") !== null)
+    return true;
+  let branch = control;
+  for (let parent = control.parent;parent; parent = parent.parent) {
+    if (parent.tag === "fieldset" && parent.getAttribute("disabled") !== null) {
+      const legend = parent.kids?.find((child) => child.tag === "legend");
+      if (branch !== legend)
+        return true;
+    }
+    branch = parent;
+  }
+  return false;
+}
+function optionDisabled(option) {
+  if (option.getAttribute("disabled") !== null)
+    return true;
+  for (let parent = option.parent;parent; parent = parent.parent) {
+    switch (parent.tag) {
+      case "select":
+      case "datalist":
+      case "hr":
+      case "option":
+        return false;
+      case "optgroup":
+        return parent.getAttribute("disabled") !== null;
+    }
+  }
+  return false;
+}
+function nearestSelect(node) {
+  let inGroup = false;
+  for (let parent = node.parent;parent; parent = parent.parent) {
+    switch (parent.tag) {
+      case "select":
+        return parent;
+      case "datalist":
+      case "hr":
+      case "option":
+      case "selectedcontent":
+        return;
+      case "optgroup":
+        if (inGroup)
+          return;
+        inGroup = true;
+        break;
+    }
+  }
+}
+function disabledState(node) {
+  if (node.svg)
+    return;
+  switch (node.tag) {
+    case "button":
+    case "input":
+    case "select":
+    case "textarea":
+    case "fieldset":
+      return disabledForForm(node);
+    case "optgroup":
+    case "option": {
+      const disabled = node.tag === "option" ? optionDisabled(node) : node.getAttribute("disabled") !== null;
+      const select = nearestSelect(node);
+      return disabled || select !== undefined && disabledForForm(select);
+    }
+  }
+}
+function disabledClickTarget(node) {
+  for (let element = node;element; element = element.parent) {
+    switch (element.tag) {
+      case "button":
+      case "input":
+      case "select":
+      case "textarea":
+      case "option":
+        return disabledState(element) === true;
+    }
+  }
+  return false;
+}
+function inputTypeOf(n) {
+  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
+}
+var SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
+function selectionSupported(n) {
+  return n.tag === "textarea" || n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n));
+}
+var isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
+function rangeSpecOf(n) {
+  const num = (k, d) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    if (raw == null || raw === "")
+      return d;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : d;
+  };
+  const min = num("min", 0);
+  let max = num("max", 100);
+  if (max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
+  return { min, max, step };
+}
+var NUMBER_VALUE = /^-?(?:(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?|\d+\.[eE][+-]?\d+)$/;
+function sanitizeNumberValue(raw) {
+  const text = String(raw);
+  return NUMBER_VALUE.test(text) ? text : "";
+}
+function numberValueForReading(raw) {
+  const text = String(raw);
+  if (NUMBER_VALUE.test(text))
+    return text;
+  if (/^-?\d+\.$/.test(text))
+    return text.slice(0, -1);
+  return "";
+}
+function numberBadInput(raw) {
+  const text = String(raw);
+  return text !== "" && numberValueForReading(text) === "";
+}
+function stepSpecOf(n) {
+  const range = isRangeInput(n);
+  const num = (k, d) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    if (raw == null || raw === "")
+      return d;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : d;
+  };
+  const min = num("min", range ? 0 : -Infinity);
+  let max = num("max", range ? 100 : Infinity);
+  if (max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
+  return { min, max, step };
+}
+var stepIndex = (v, round) => {
+  const near = Math.round(v);
+  return Math.abs(v - near) < 0.000000001 ? near : round(v);
+};
+function steppedInputValue(n, raw, count) {
+  const { min, max, step } = stepSpecOf(n);
+  const text = raw == null ? "" : String(raw).trim();
+  const parsed = text === "" ? NaN : Number(text);
+  const current = Number.isFinite(parsed) ? parsed : 0;
+  if (count === 0)
+    return text;
+  if (step == null) {
+    const v = Math.min(max, Math.max(min, current + count));
+    const r = Math.round(v * 10000000000) / 10000000000;
+    return String(Object.is(r, -0) ? 0 : r);
+  }
+  const base = Number.isFinite(min) ? min : 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 0.000000001) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (Number.isFinite(max) && v > max)
+    v = base + Math.floor((max - base) / step) * step;
+  if (Number.isFinite(min) && v < min)
+    v = base + Math.ceil((min - base) / step) * step;
+  if (Number.isFinite(parsed) && (remaining < 0 && current < v || remaining > 0 && current > v))
+    return text;
+  v = Math.min(max, Math.max(min, v));
+  const r = Math.round(v * 10000000000) / 10000000000;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+function sanitizeRange(n, raw) {
+  const { min, max, step } = rangeSpecOf(n);
+  const text = raw == null ? "" : String(raw).trim();
+  let v = text === "" ? NaN : Number(text);
+  if (!Number.isFinite(v))
+    v = (min + max) / 2;
+  v = Math.min(max, Math.max(min, v));
+  if (step != null) {
+    v = min + Math.round((v - min) / step) * step;
+    if (v > max)
+      v = min + Math.floor((max - min) / step) * step;
+    if (v < min)
+      v = min;
+  }
+  const r = Math.round(v * 10000000000) / 10000000000;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+function controlWriteValue(n, raw) {
+  if (isRangeInput(n))
+    return sanitizeRange(n, raw);
+  if (n.tag === "input" && inputTypeOf(n) === "number")
+    return sanitizeNumberValue(raw);
+  return String(raw);
+}
+function clampSelectionIndex(v, len) {
+  const n = Number(v);
+  if (Number.isNaN(n))
+    return 0;
+  const t = Math.trunc(n);
+  return t < 0 || t > len ? len : t;
+}
+var checkable = (n) => n.tag === "input" && (inputTypeOf(n) === "checkbox" || inputTypeOf(n) === "radio");
+var on = (v) => v === "" || Boolean(v);
+function isDraggableNode(n) {
+  const v = n?.props?.draggable ?? n?.getAttribute?.("draggable");
+  return v === true || v === "" || String(v).toLowerCase() === "true";
+}
+
 // src/dom/props.ts
 var ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
 var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
@@ -16600,7 +16818,10 @@ function createHostReconciler({
     resetAfterCommit: flush,
     preparePortalMount() {},
     createInstance(type, props, _root, _context, fiber) {
-      const inst = createElement({ hid: allocateId(), tag: type, props: canonicalProps(props), fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
+      const canonical = canonicalProps(props);
+      const initial = props.value ?? props.defaultValue;
+      const control = { tag: type, props: canonical };
+      const inst = createElement({ hid: allocateId(), tag: type, props: canonical, fiber, parent: null, seq: 0, _value: initial == null ? initial : controlWriteValue(control, initial) });
       register(inst);
       inst.wired = wire(inst);
       queue({ el: [inst.hid, type, inst.wired] });
@@ -16621,7 +16842,7 @@ function createHostReconciler({
       if (oldProps.value !== newProps.value) {
         inst.written = undefined;
         if (newProps.value != null)
-          inst._value = String(newProps.value);
+          inst._value = controlWriteValue({ tag: inst.tag, props: canonicalProps(newProps) }, newProps.value);
       }
       if (inst.attrWrites) {
         const kept = {};
@@ -21077,200 +21298,6 @@ for (const type of ["toggle", "cancel", "close", "load"]) {
 HANDLERS.focus = ["onFocus"];
 HANDLERS.blur = ["onBlur"];
 
-// src/dom/form-fields.ts
-function disabledForForm(control) {
-  if (control.getAttribute("disabled") !== null)
-    return true;
-  let branch = control;
-  for (let parent = control.parent;parent; parent = parent.parent) {
-    if (parent.tag === "fieldset" && parent.getAttribute("disabled") !== null) {
-      const legend = parent.kids?.find((child) => child.tag === "legend");
-      if (branch !== legend)
-        return true;
-    }
-    branch = parent;
-  }
-  return false;
-}
-function optionDisabled(option) {
-  if (option.getAttribute("disabled") !== null)
-    return true;
-  for (let parent = option.parent;parent; parent = parent.parent) {
-    switch (parent.tag) {
-      case "select":
-      case "datalist":
-      case "hr":
-      case "option":
-        return false;
-      case "optgroup":
-        return parent.getAttribute("disabled") !== null;
-    }
-  }
-  return false;
-}
-function nearestSelect(node) {
-  let inGroup = false;
-  for (let parent = node.parent;parent; parent = parent.parent) {
-    switch (parent.tag) {
-      case "select":
-        return parent;
-      case "datalist":
-      case "hr":
-      case "option":
-      case "selectedcontent":
-        return;
-      case "optgroup":
-        if (inGroup)
-          return;
-        inGroup = true;
-        break;
-    }
-  }
-}
-function disabledState(node) {
-  if (node.svg)
-    return;
-  switch (node.tag) {
-    case "button":
-    case "input":
-    case "select":
-    case "textarea":
-    case "fieldset":
-      return disabledForForm(node);
-    case "optgroup":
-    case "option": {
-      const disabled = node.tag === "option" ? optionDisabled(node) : node.getAttribute("disabled") !== null;
-      const select = nearestSelect(node);
-      return disabled || select !== undefined && disabledForForm(select);
-    }
-  }
-}
-function disabledClickTarget(node) {
-  for (let element = node;element; element = element.parent) {
-    switch (element.tag) {
-      case "button":
-      case "input":
-      case "select":
-      case "textarea":
-      case "option":
-        return disabledState(element) === true;
-    }
-  }
-  return false;
-}
-function inputTypeOf(n) {
-  return String(n.props?.type ?? n.getAttribute?.("type") ?? "text").trim().toLowerCase();
-}
-var SELECTION_TYPES = new Set(["text", "search", "url", "tel", "password"]);
-function selectionSupported(n) {
-  return n.tag === "textarea" || n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n));
-}
-var isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
-function rangeSpecOf(n) {
-  const num = (k, d) => {
-    const raw = n.props?.[k] ?? n.getAttribute?.(k);
-    if (raw == null || raw === "")
-      return d;
-    const v = Number(raw);
-    return Number.isFinite(v) ? v : d;
-  };
-  const min = num("min", 0);
-  let max = num("max", 100);
-  if (max < min)
-    max = min;
-  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
-  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
-  return { min, max, step };
-}
-function stepSpecOf(n) {
-  const range = isRangeInput(n);
-  const num = (k, d) => {
-    const raw = n.props?.[k] ?? n.getAttribute?.(k);
-    if (raw == null || raw === "")
-      return d;
-    const v = Number(raw);
-    return Number.isFinite(v) ? v : d;
-  };
-  const min = num("min", range ? 0 : -Infinity);
-  let max = num("max", range ? 100 : Infinity);
-  if (max < min)
-    max = min;
-  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
-  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
-  return { min, max, step };
-}
-var stepIndex = (v, round) => {
-  const near = Math.round(v);
-  return Math.abs(v - near) < 0.000000001 ? near : round(v);
-};
-function steppedInputValue(n, raw, count) {
-  const { min, max, step } = stepSpecOf(n);
-  const text = raw == null ? "" : String(raw).trim();
-  const parsed = text === "" ? NaN : Number(text);
-  const current = Number.isFinite(parsed) ? parsed : 0;
-  if (count === 0)
-    return text;
-  if (step == null) {
-    const v = Math.min(max, Math.max(min, current + count));
-    const r = Math.round(v * 10000000000) / 10000000000;
-    return String(Object.is(r, -0) ? 0 : r);
-  }
-  const base = Number.isFinite(min) ? min : 0;
-  const q = (current - base) / step;
-  const integral = stepIndex(q, Math.round);
-  let v = current;
-  let remaining = count;
-  if (Math.abs(q - integral) >= 0.000000001) {
-    if (remaining < 0) {
-      v = base + stepIndex(q, Math.floor) * step;
-      remaining += 1;
-    } else {
-      v = base + stepIndex(q, Math.ceil) * step;
-      remaining -= 1;
-    }
-  }
-  v += step * remaining;
-  if (Number.isFinite(max) && v > max)
-    v = base + Math.floor((max - base) / step) * step;
-  if (Number.isFinite(min) && v < min)
-    v = base + Math.ceil((min - base) / step) * step;
-  if (Number.isFinite(parsed) && (remaining < 0 && current < v || remaining > 0 && current > v))
-    return text;
-  v = Math.min(max, Math.max(min, v));
-  const r = Math.round(v * 10000000000) / 10000000000;
-  return String(Object.is(r, -0) ? 0 : r);
-}
-function sanitizeRange(n, raw) {
-  const { min, max, step } = rangeSpecOf(n);
-  const text = raw == null ? "" : String(raw).trim();
-  let v = text === "" ? NaN : Number(text);
-  if (!Number.isFinite(v))
-    v = (min + max) / 2;
-  v = Math.min(max, Math.max(min, v));
-  if (step != null) {
-    v = min + Math.round((v - min) / step) * step;
-    if (v > max)
-      v = min + Math.floor((max - min) / step) * step;
-    if (v < min)
-      v = min;
-  }
-  const r = Math.round(v * 10000000000) / 10000000000;
-  return String(Object.is(r, -0) ? 0 : r);
-}
-function clampSelectionIndex(v, len) {
-  const n = Number(v);
-  if (Number.isNaN(n))
-    return 0;
-  const t = Math.trunc(n);
-  return t < 0 || t > len ? len : t;
-}
-var checkable = (n) => n.tag === "input" && (inputTypeOf(n) === "checkbox" || inputTypeOf(n) === "radio");
-var on = (v) => v === "" || Boolean(v);
-function isDraggableNode(n) {
-  const v = n?.props?.draggable ?? n?.getAttribute?.("draggable");
-  return v === true || v === "" || String(v).toLowerCase() === "true";
-}
-
 // src/dom/wire-props.ts
 var HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
 var noop = () => {};
@@ -21353,7 +21380,9 @@ function wireProps(inst, loadImage) {
     else if (svg && !SVG_SKIP.has(k))
       attrs[svgAttr(k)] = String(v);
   }
-  const value = inst.written ?? props.value ?? props.defaultValue;
+  const configured = props.value ?? props.defaultValue;
+  const control = { tag: inst.tag, props, getAttribute: (name) => attrs[name] ?? null };
+  const value = inst.written ?? (configured == null ? undefined : controlWriteValue(control, configured));
   if (value != null)
     out.value = String(value);
   if (props.placeholder != null)
@@ -21463,6 +21492,8 @@ function createForms({
     }
     if (required && !checkbox && empty)
       flags.valueMissing = true;
+    if (type === "number" && numberBadInput(inst._value ?? value))
+      flags.badInput = true;
     if (!empty) {
       if (type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
         flags.typeMismatch = true;
@@ -22537,6 +22568,13 @@ var HostNode = {
     }
     if (isRangeInput(this))
       return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
+    if (this.tag === "input" && inputTypeOf(this) === "number") {
+      if (this._value != null)
+        return numberValueForReading(this._value);
+      const configuredNumber = this.props.value ?? this.props.defaultValue;
+      if (configuredNumber != null)
+        return sanitizeNumberValue(configuredNumber);
+    }
     const configured = this.props.value ?? this.props.defaultValue;
     if (this._value != null || configured != null)
       return String(this._value ?? configured);
@@ -22551,7 +22589,7 @@ var HostNode = {
       this.setAttribute("value", v);
       return;
     }
-    this._value = this.written = isRangeInput(this) ? sanitizeRange(this, v) : String(v);
+    this._value = this.written = controlWriteValue(this, v);
     this.dom.touch(this);
   },
   get selectionStart() {
@@ -24969,9 +25007,10 @@ function createRendererEvents({
     }
     if (msg.type === "change") {
       target.seq = msg.seq;
-      if (target.imperative || isRangeInput(target))
-        target.value = msg.value;
-      else
+      if (target.imperative || isRangeInput(target)) {
+        target._value = target.written = msg.value;
+        target.dom.touch(target);
+      } else
         target._value = msg.value;
       if (msg.selStart != null) {
         target._selectionStart = msg.selStart;

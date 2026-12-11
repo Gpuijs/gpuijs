@@ -135,6 +135,15 @@ enum PendingClipboard {
 }
 
 impl TextInput {
+    /// Native text state for bench diagnostics (the JS-visible value intentionally differs for
+    /// a number input's intermediate typed states).
+    pub(crate) fn bench_state(&self) -> serde_json::Value {
+        json!({
+            "value": self.content.as_ref(),
+            "selection": [self.selected_range.start, self.selected_range.end],
+        })
+    }
+
     pub fn new(id: u64, props: Props, multiline: bool, bridge: Bridge, cx: &mut Context<Self>) -> Self {
         TextInput {
             id,

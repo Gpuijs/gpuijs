@@ -156,6 +156,7 @@ impl Root {
         &self,
         position: Option<gpui::Point<gpui::Pixels>>,
         window: &Window,
+        cx: &App,
     ) -> serde_json::Value {
         let describe = |id: u64| {
             let node = self.tree.nodes.get(&id);
@@ -169,6 +170,7 @@ impl Root {
         let native_focus = self.inputs.iter().map(|(&id, input)| (id, &input.focus))
             .chain(self.ranges.iter().map(|(&id, range)| (id, &range.focus)))
             .find_map(|(id, focus)| focus.is_focused(window).then_some(id));
+        let native_input = native_focus.and_then(|id| self.inputs.get(&id).map(|input| input.entity.read(cx).bench_state()));
         let pointer = window.mouse_position();
         json!({
             "frame": self.frame.get(),
@@ -180,6 +182,7 @@ impl Root {
             "cssHover": self.css_hover.iter().copied().map(describe).collect::<Vec<_>>(),
             "downTarget": self.reported.down_target.get().map(describe),
             "nativeFocus": native_focus.map(describe),
+            "nativeInput": native_input,
             "jsFocus": self.js_focused.map(describe),
             "pendingFocus": self.pending_focus.map(|id| json!({ "target": id.map(describe) })),
             "layoutPending": self.dirty || window.needs_draw(),
@@ -243,7 +246,7 @@ impl Root {
                     None => json!({ "error": "frame capture is not supported on this platform" }),
                 };
                 if diagnostics {
-                    output["diagnostics"] = root.read(cx).bench_input_state(Some(window.mouse_position()), window);
+                    output["diagnostics"] = root.read(cx).bench_input_state(Some(window.mouse_position()), window, cx);
                 }
                 reply.send(output);
             }
@@ -261,7 +264,7 @@ impl Root {
                     window.draw_settled(cx).clear();
                 }
                 let before = (acknowledge && diagnostics)
-                    .then(|| root.read(cx).bench_input_state(position, window));
+                    .then(|| root.read(cx).bench_input_state(position, window, cx));
                 let focused = root
                     .read(cx)
                     .inputs
@@ -284,7 +287,7 @@ impl Root {
                     if let Some(before) = before {
                         result["diagnostics"] = json!({
                             "before": before,
-                            "after": root.read(cx).bench_input_state(position, window),
+                            "after": root.read(cx).bench_input_state(position, window, cx),
                         });
                     }
                     reply.send(result);

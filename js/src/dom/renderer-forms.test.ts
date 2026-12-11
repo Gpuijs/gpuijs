@@ -296,6 +296,38 @@ test("forms validate their controls before submitting", async () => {
   expect(r.activeElement()).toBe(input);
 });
 
+test("number values sanitize script writes and typed intermediate input", async () => {
+  let input!: HostElement;
+  const { r } = setup(h("input", { type: "number", defaultValue: "04", ref: (n) => (input = n) }));
+  await tick();
+  expect(input.value, "valid spelling is preserved").toBe("04");
+  input.value = "4.50";
+  expect(input.value).toBe("4.50");
+  input.value = "4.e2";
+  expect(input.value).toBe("4.e2");
+  for (const invalid of ["+4", " 4", "4 ", "abc", "1e", "1e+", "-", ".", "4.", "NaN", "Infinity", "0x10"]) {
+    input.value = invalid;
+    expect(input.value, invalid).toBe("");
+  }
+
+  r.dispatch({ t: "event", id: input.hid, type: "change", value: "1.", seq: 1 });
+  expect(input.value, "a typed trailing decimal point reads as its integer").toBe("1");
+  expect(input.validity!.badInput).toBe(false);
+  r.dispatch({ t: "event", id: input.hid, type: "change", value: "1e", seq: 2 });
+  expect(input.value, "an incomplete exponent has no numeric value").toBe("");
+  expect(input.validity!.badInput).toBe(true);
+  expect(input.validationMessage).toBe("Please enter a number.");
+});
+
+test("controlled number values sanitize before reading and reaching the host", async () => {
+  let input!: HostElement;
+  const { sent } = setup(h("input", { type: "number", value: "+4", ref: (n) => (input = n) }));
+  await tick();
+  expect(input.value).toBe("");
+  const [, , props] = elementOp(opsOf(sent), "input");
+  expect(props.value, "the host shows the sanitized value").toBe("");
+});
+
 test("number validation checks min, max and the step lattice", async () => {
   let input!: HostElement;
   setup(h("input", { type: "number", min: "1", max: "8", step: "2", ref: (n) => (input = n) }));
