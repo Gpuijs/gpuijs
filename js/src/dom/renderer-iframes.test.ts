@@ -342,21 +342,21 @@ test("changing sandbox policy or removing srcdoc aborts without trying a denied 
     ref: (n) => { if (n) frame = n; },
   }));
   try {
-    await tick();
+    await waitForIframe("initial sandbox fixture paint", () => sent.filter(isFrame("pixels")).length >= 1);
     expect(sources).toHaveLength(1);
     frame.setAttribute("sandbox", "");
     expect(sources[0].present(rgba())).toBe(false);
-    await tick();
+    await waitForIframe("sandbox clear", () => sent.filter(isFrame("pixels")).length >= 2);
     expect(sources[0].signal.aborted).toBe(true);
     expect(sent.filter(isFrame("pixels")).map(({ data }) => data[0])).toEqual([95, 0]);
     expect(approvals).toBe(1);
 
     frame.removeAttribute("sandbox");
-    await tick();
+    await waitForIframe("paint after removing sandbox attribute", () => sent.filter(isFrame("pixels")).length >= 3);
     expect(sources).toHaveLength(2);
     frame.removeAttribute("srcdoc"); // Provider rejects the otherwise valid loopback src.
     expect(sources[1].present(rgba())).toBe(false);
-    await tick();
+    await waitForIframe("denied fallback clear", () => sent.filter(isFrame("pixels")).length >= 4);
     expect(sources[1].signal.aborted).toBe(true);
     expect(approvals).toBe(3);
     expect(requests).toBe(0);
@@ -384,19 +384,19 @@ test("rejected async opens notify only the current iframe session", async () => 
     onError: () => errors++, onLoad: () => loads++,
   }));
   try {
-    await tick();
+    await waitForIframe("initial async open", () => opens.length >= 1);
     expect(opens).toHaveLength(1);
     expect(opens[0].sink.present(rgba(50))).toBe(true);
     frame.setAttribute("srcdoc", "two");
-    await tick();
+    await waitForIframe("new async open", () => opens.length >= 2);
     opens[0].reject(new Error("obsolete navigation"));
-    await tick();
+    await Bun.sleep(0); // Run the obsolete rejection handlers before reading event counts.
     expect([errors, loads]).toEqual([0, 0]);
     expect(opens).toHaveLength(2);
     expect(opens[0].sink.signal.aborted).toBe(true);
 
     opens[1].reject(new Error("current navigation"));
-    await tick();
+    await waitForIframe("current open rejection", () => errors >= 1);
     expect([errors, loads]).toEqual([1, 0]);
     expect(opens[1].sink.signal.aborted).toBe(true);
     expect(opens[1].sink.present(rgba())).toBe(false);
@@ -430,7 +430,7 @@ test("a synchronous provider exception aborts its pending frame and allows a new
     onError: () => seen.push("error"), onLoad: () => seen.push("load"),
   }));
   try {
-    await tick();
+    await waitForIframe("synchronous open error", () => seen.includes("error"));
     expect(sinks).toHaveLength(1);
     expect(sinks[0].signal.aborted).toBe(true);
     expect(sinks[0].present(rgba())).toBe(false);
@@ -438,7 +438,7 @@ test("a synchronous provider exception aborts its pending frame and allows a new
     expect(sent.filter(isFrame("pixels"))).toEqual([]);
 
     frame.setAttribute("srcdoc", "recovery");
-    await tick();
+    await waitForIframe("first successful paint after failure", () => seen.includes("load"));
     expect(sinks).toHaveLength(2);
     expect(sinks[1].signal.aborted).toBe(false);
     expect(seen).toEqual(["error", "load"]);
@@ -465,13 +465,13 @@ test("pixel output enforces edge and byte bounds with no invalid presentation", 
     ...named("bitmap-bounds"), srcDoc: "pixel checks", onLoad: () => loaded++,
   }));
   try {
-    await tick();
+    await waitForIframe("bitmap provider open", () => Boolean(output));
     expect(output.present({ width: 4097, height: 1, data: new Uint8Array(4097 * 4) })).toBe(false);
     expect(output.present({ width: 4, height: 1.5, data: new Uint8Array(24) })).toBe(false);
     expect(output.present({ width: 16, height: 16, data: new Uint8Array(16 * 16 * 4 + 1) })).toBe(false);
     const data = new Uint8ClampedArray(4096 * 1025 * 4);
     expect(output.present({ width: 4096, height: 1025, data })).toBe(false);
-    await tick();
+    await Promise.resolve(); // If an invalid frame was accidentally queued, it would flush now.
     expect(loaded).toBe(0);
     expect(sent.filter(isFrame("pixels"))).toHaveLength(0);
 
@@ -479,7 +479,7 @@ test("pixel output enforces edge and byte bounds with no invalid presentation", 
     limit[0] = 70;
     expect(output.present({ width: 4096, height: 1024, data: limit })).toBe(true);
     limit[0] = 0;
-    await tick();
+    await waitForIframe("accepted bitmap paint", () => loaded >= 1);
     expect(loaded).toBe(1);
     const [pixels] = sent.filter(isFrame("pixels"));
     expect([pixels.width, pixels.height, pixels.data.byteLength, pixels.data[0]]).toEqual([4096, 1024, 16 * 1024 * 1024, 70]);
