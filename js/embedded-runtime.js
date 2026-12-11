@@ -16962,8 +16962,9 @@ function parseTimeValue(raw) {
 }
 function formatTimeValue(ms) {
   ms = roundHalfAway(ms);
-  if (!Number.isFinite(ms) || ms < 0 || ms > DAY_END_MS)
+  if (!Number.isFinite(ms))
     return "";
+  ms = (ms % DAY_MS + DAY_MS) % DAY_MS;
   const hour = Math.floor(ms / 3600000);
   const minute = Math.floor(ms / 60000) % 60;
   const second = Math.floor(ms / 1000) % 60;

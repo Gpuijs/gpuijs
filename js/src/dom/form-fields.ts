@@ -377,7 +377,9 @@ function parseTimeValue(raw: unknown) {
 }
 function formatTimeValue(ms: number) {
   ms = roundHalfAway(ms);
-  if (!Number.isFinite(ms) || ms < 0 || ms > DAY_END_MS) return "";
+  if (!Number.isFinite(ms)) return "";
+  // A time input's numeric conversion wraps around the day (`-1` is 23:59:59.999).
+  ms = ((ms % DAY_MS) + DAY_MS) % DAY_MS;
   const hour = Math.floor(ms / 3_600_000);
   const minute = Math.floor(ms / 60_000) % 60;
   const second = Math.floor(ms / 1000) % 60;

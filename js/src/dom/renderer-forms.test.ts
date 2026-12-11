@@ -933,6 +933,8 @@ test("month, week, time and datetime-local inputs sanitize and step their values
   time.value = "12:00";
   time.stepUp!();
   expect(time.value).toBe("12:00:01");
+  time.valueAsNumber = -1;
+  expect(time.value, "time-of-day conversion wraps around midnight").toBe("23:59:59.999");
   time.setAttribute("step", "any");
   expect(() => time.stepUp!()).toThrow(/allowed value step/);
 
