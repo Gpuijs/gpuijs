@@ -56,6 +56,10 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 `type="password"` shows a bullet (`•`) per character while the value keeps the real text, so caret and selection positions are the value's own. Toggling `type` between `password` and `text` masks and unmasks the same field. Copy and cut are suppressed entirely in a password field: nothing (real text or bullets) reaches the clipboard, and cut deletes nothing.
 
+### Number fields
+
+`type="number"` is still a text field rather than a spinner control, but typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). ArrowUp/ArrowDown step the value by `step` (default 1) on the `min` lattice and clamp it to `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. The visible spinner buttons aren't drawn yet, and `value` does not yet reproduce every browser intermediate-value sanitization detail while an incomplete exponent or sign is visible.
+
 ### Selection
 
 Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s expose the browser's selection API. Reads reflect the native caret and selection — what was typed, clicked, or set from script — in JS string (UTF-16) offsets, with `selectionDirection` reporting `"forward"`, `"backward"` or `"none"` (a collapsed caret). `setSelectionRange(start, end, direction)` and `select()` move the native caret and selection at once; the selection is clamped to the value, and an explicit `"backward"` puts the caret at the start. `setRangeText(replacement, start?, end?, selectMode?)` replaces a range (defaulting to the current selection) the way `el.value` assignment does — no `input` event — honouring `maxLength` and the `preserve`/`select`/`start`/`end` modes, and throwing on a readonly or disabled field. Types with no text selection (`range`, `number`, …) read `null` and throw on write, as in a browser. Changing the selection fires `selectionchange` on `document`, once per task.
@@ -67,7 +71,7 @@ Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s 
 ### Limitations
 
 - **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. The resize-handle grip is missing.
-- **Other input types are text fields.** `number`, `date`, `file` and `color` have no special behaviour yet (they edit as plain text). `password` and `range` do, below.
+- **Other input types are text fields.** `date`, `file` and `color` have no special behaviour yet (they edit as plain text). `number` has numeric typing and arrow-key stepping without spinner buttons; `password` and `range` have native behaviour, below.
 
 ## Checkboxes and radios
 

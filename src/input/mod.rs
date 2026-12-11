@@ -254,6 +254,18 @@ impl TextInput {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if !self.multiline
+            && is_number(&self.props)
+            && !k.modifiers.platform
+            && !k.modifiers.control
+            && !k.modifiers.alt
+            && matches!(k.key.as_str(), "up" | "down")
+        {
+            // Native number fields step with the vertical arrows. The keydown is still
+            // reported below; shortcut: unlike a browser, JS can't cancel this default
+            // asynchronously after the host has applied it.
+            self.step_number(if k.key == "up" { 1.0 } else { -1.0 }, cx);
+        }
         if self.multiline && !k.modifiers.platform && !k.modifiers.control {
             match k.key.as_str() {
                 "enter" => self.replace_text_in_range(None, "\n", window, cx),
@@ -465,9 +477,19 @@ impl TextInput {
                 .unwrap_or(self.selected_range.clone()),
         );
 
+        let new_text = if !self.multiline && is_number(&self.props) && !new_text.is_empty() {
+            let filtered = filter_number_insert(&self.content[..range.start], new_text, &self.content[range.end..]);
+            if filtered.is_empty() {
+                return;
+            }
+            filtered
+        } else {
+            new_text.to_owned()
+        };
+
         self.push_undo();
         self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+            (self.content[0..range.start].to_owned() + &new_text + &self.content[range.end..])
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.marked_range.take();
@@ -656,6 +678,26 @@ impl TextInput {
         }
     }
 
+    /// Steps a number input by `direction` steps, clamped to its min/max. Browsers base the
+    /// stepping lattice on `min` when one is present and otherwise on zero.
+    fn step_number(&mut self, direction: f64, cx: &mut Context<Self>) {
+        if self.props.disabled {
+            return;
+        }
+        let attr = |name: &str| self.props.attrs.get(name).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+        let value = stepped_number_value(&self.content, attr("min"), attr("max"), attr("step"), direction);
+        if self.content.trim().parse::<f64>().ok() == Some(value) {
+            return;
+        }
+        self.push_undo();
+        self.content = format!("{value}").into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.edited();
+        cx.notify();
+    }
+
     /// Reports the selection to JS, in JS string (UTF-16) offsets into the real value, so
     /// `selectionStart`/`selectionEnd`/`selectionDirection` read what the field shows.
     fn report_selection(&self) {
@@ -750,6 +792,75 @@ fn is_password(props: &Props, multiline: bool) -> bool {
             .attrs
             .get("type")
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
+}
+
+/// The value an arrow step moves to: the nearest lattice point one step up/down from the
+/// current number (or the base when empty/invalid), clamped to min/max.
+fn stepped_number_value(content: &str, min: Option<f64>, max: Option<f64>, step: Option<f64>, direction: f64) -> f64 {
+    let step = step.filter(|v| *v > 0.0 && v.is_finite()).unwrap_or(1.0);
+    let base = min.unwrap_or(0.0);
+    // An empty or invalid value starts at zero without first snapping it onto the lattice;
+    // clamping then lands on a minimum/maximum, which browsers always allow even when off it.
+    let parsed = content.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    let mut value = match parsed {
+        None if min.is_some_and(|min| min > 0.0) => min.unwrap(),
+        None if max.is_some_and(|max| max < 0.0) => max.unwrap(),
+        None => direction * step,
+        Some(current) => base + ((current - base) / step + direction).round() * step,
+    };
+    if let Some(min) = min {
+        value = value.max(min);
+    }
+    if let Some(max) = max {
+        value = value.min(max);
+    }
+    value
+}
+
+/// Whether these props are a number field: a single-line `<input type=number>`.
+fn is_number(props: &Props) -> bool {
+    props
+        .attrs
+        .get("type")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("number"))
+}
+
+/// The characters of an insertion a number field accepts in their position. This keeps the
+/// partial states typing passes through (`1.`, `1e`, `1e-`), while rejecting other letters,
+/// extra signs/decimals/exponents and misplaced signs.
+fn filter_number_insert(before: &str, text: &str, after: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        let prefix = String::new() + before + &out;
+        let joined = String::new() + &prefix + after;
+        let exponent = joined.find(['e', 'E']);
+        let before_exponent = exponent.is_none_or(|at| prefix.len() <= at);
+        let allow = match ch {
+            '0'..='9' => true,
+            '.' => !joined.contains('.') && before_exponent,
+            'e' | 'E' => {
+                exponent.is_none()
+                    && prefix.chars().any(|c| c.is_ascii_digit())
+                    && !after.starts_with(['e', 'E'])
+            }
+            '+' | '-' => {
+                let position = prefix.len();
+                let after_sign = position == 0
+                    || prefix.ends_with('e')
+                    || prefix.ends_with('E');
+                let duplicate_at_start = position == 0 && after.starts_with(['+', '-']);
+                let duplicate_after_e = position > 0
+                    && (prefix.ends_with('e') || prefix.ends_with('E'))
+                    && after.starts_with(['+', '-']);
+                after_sign && !duplicate_at_start && !duplicate_after_e
+            }
+            _ => false,
+        };
+        if allow {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// A password's display text: one bullet per character, so the character count (and with it
@@ -868,6 +979,34 @@ mod tests {
         assert_eq!(char_index_of_byte(content, 7), 3);
         assert_eq!(byte_offset_of_char(content, 2), 3);
         assert_eq!(byte_offset_of_char(content, 99), 7);
+    }
+
+    #[test]
+    fn number_insertions_keep_only_numeric_characters_in_valid_positions() {
+        let filter = |before, text, after| filter_number_insert(before, text, after);
+        assert_eq!(filter("", "abc", ""), "");
+        assert_eq!(filter("", "12.5", ""), "12.5");
+        assert_eq!(filter("1", "e", ""), "e");
+        assert_eq!(filter("1e", "-", ""), "-");
+        assert_eq!(filter("", "e", ""), "");
+        assert_eq!(filter("1", "e", "e2"), "");
+        assert_eq!(filter("1.", ".", ""), "");
+        assert_eq!(filter("1e", "e", ""), "");
+        assert_eq!(filter("", "-", ""), "-");
+        assert_eq!(filter("1", "-", ""), "");
+        assert_eq!(filter("", "-", "-1"), "");
+        assert_eq!(filter("12", "x3y", ""), "3");
+    }
+
+    #[test]
+    fn number_arrows_step_on_the_min_lattice_and_clamp_to_max() {
+        assert_eq!(stepped_number_value("2", Some(0.0), Some(3.0), Some(0.5), 1.0), 2.5);
+        assert_eq!(stepped_number_value("2.5", Some(0.0), Some(3.0), Some(0.5), 1.0), 3.0);
+        assert_eq!(stepped_number_value("3", Some(0.0), Some(3.0), Some(0.5), 1.0), 3.0);
+        assert_eq!(stepped_number_value("3", Some(0.0), Some(3.0), Some(0.5), -1.0), 2.5);
+        assert_eq!(stepped_number_value("", Some(1.0), None, Some(2.0), 1.0), 1.0);
+        assert_eq!(stepped_number_value("", Some(1.0), None, Some(2.0), -1.0), 1.0);
+        assert_eq!(stepped_number_value("invalid", None, None, None, -1.0), -1.0);
     }
 
     #[test]

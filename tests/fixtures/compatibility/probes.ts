@@ -2204,6 +2204,58 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         filter.value = previous;
       }
     } },
+    ...(socket ? [{ name: "Forms · Native number input filters typing and steps with arrows", timeoutMs: 8000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const number = document.createElement("input");
+      number.setAttribute("type", "number");
+      number.style.cssText = "position:fixed;left:26px;top:150px;width:90px;height:26px;z-index:30";
+      document.body.append(number);
+      const key = async (text: string) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "key", text } }, 700);
+        equal(reply.injected, true);
+      };
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      try {
+        number.focus();
+        equal(document.activeElement === number, true);
+        await frames();
+        await key("a");
+        await frames();
+        equal(number.value, "");
+        for (const text of ["1", ".", ".", "5", "e", "x", "-", "2"]) {
+          await key(text);
+          await frames();
+        }
+        equal(number.value, "1.5e-2");
+      } finally {
+        number.remove();
+      }
+
+      const stepping = document.createElement("input");
+      stepping.setAttribute("type", "number");
+      stepping.setAttribute("min", "0");
+      stepping.setAttribute("max", "3");
+      stepping.setAttribute("step", "0.5");
+      stepping.value = "2";
+      stepping.style.cssText = "position:fixed;left:26px;top:184px;width:90px;height:26px;z-index:30";
+      document.body.append(stepping);
+      try {
+        stepping.focus();
+        equal(document.activeElement === stepping, true);
+        await frames();
+        for (const expected of ["2.5", "3", "3", "2.5"]) {
+          await key(expected === "2.5" && stepping.value === "3" ? "down" : "up");
+          await frames();
+          equal(stepping.value, expected);
+        }
+      } finally {
+        stepping.remove();
+        bench.close();
+      }
+    } }] : []),
     { name: "Forms · FormData uses associated controls in document order", run() {
       const sample = document.createElement("section");
       sample.innerHTML = `
