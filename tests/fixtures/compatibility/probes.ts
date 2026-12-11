@@ -2204,7 +2204,38 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         filter.value = previous;
       }
     } },
-    ...(socket ? [{ name: "Forms · Native number input filters typing and steps with arrows", timeoutMs: 8000, async run(signal: AbortSignal) {
+    ...(socket ? [{ name: "Forms · Native readonly inputs focus and select but reject edits", timeoutMs: 5000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const input = document.createElement("input");
+      input.value = "abc";
+      input.setAttribute("readonly", "false");
+      input.style.cssText = "position:fixed;left:26px;top:118px;width:90px;height:26px;z-index:30";
+      document.body.append(input);
+      const key = async (text: string) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "key", text } }, 700);
+        equal(reply.injected, true);
+      };
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      try {
+        input.focus();
+        equal(document.activeElement === input, true);
+        await frames();
+        await key("z");
+        await frames();
+        equal(input.value, "abc", "readonly text does not change even when the attribute value is false");
+        input.removeAttribute("readonly");
+        input.setSelectionRange(3, 3);
+        await frames();
+        await key("z");
+        await frames();
+        equal(input.value, "abcz");
+      } finally {
+        input.remove();
+      }
+    } }, { name: "Forms · Native number input filters typing and steps with arrows", timeoutMs: 8000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const number = document.createElement("input");
       number.setAttribute("type", "number");

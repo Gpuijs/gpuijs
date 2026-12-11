@@ -213,7 +213,8 @@ impl RangeInput {
     }
 
     fn readonly(&self) -> bool {
-        self.props.attrs.get("readonly").is_some_and(|v| !v.trim().eq_ignore_ascii_case("false"))
+        // Boolean HTML attribute: presence alone makes the control readonly.
+        self.props.attrs.contains_key("readonly")
     }
 
     /// Whether a press or key may change the value: not disabled (unfocusable), not readonly

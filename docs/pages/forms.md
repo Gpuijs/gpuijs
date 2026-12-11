@@ -50,6 +50,7 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 | `type="password"` | Masked with bullets, as in a browser (see below) |
 | `selectionStart`, `selectionEnd`, `selectionDirection`, `setSelectionRange()`, `setRangeText()`, `select()` | Yes, on text-like inputs and textareas (see below) |
 | `disabled` | Yes, and `:disabled` matches |
+| `readonly` | Focus and selection still work; typing, deletion, paste/cut mutation, undo/redo and number stepping are rejected. As a boolean attribute, even `readonly="false"` is readonly. |
 | `:placeholder-shown`, `:focus`, `:focus-visible` | Yes |
 
 ### Password fields

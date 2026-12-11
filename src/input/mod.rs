@@ -223,6 +223,9 @@ impl TextInput {
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if is_readonly(&self.props) {
+            return;
+        }
         let current = self.snapshot();
         if let Some(previous) = self.undo_stack.pop() {
             self.redo_stack.push(current);
@@ -231,6 +234,9 @@ impl TextInput {
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if is_readonly(&self.props) {
+            return;
+        }
         let current = self.snapshot();
         if let Some(next) = self.redo_stack.pop() {
             self.undo_stack.push(current);
@@ -367,6 +373,9 @@ impl TextInput {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if is_readonly(&self.props) {
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.previous_boundary(self.cursor_offset()), cx)
         }
@@ -374,6 +383,9 @@ impl TextInput {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if is_readonly(&self.props) {
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.next_boundary(self.cursor_offset()), cx)
         }
@@ -474,7 +486,7 @@ impl TextInput {
     /// the deferred clipboard default runs it from the root's message handling, where there is
     /// no window.
     fn replace_content(&mut self, range_utf16: Option<Range<usize>>, new_text: &str, cx: &mut Context<Self>) {
-        if self.props.disabled {
+        if self.props.disabled || is_readonly(&self.props) {
             return;
         }
         let range = clamp_range_to_text(
@@ -690,7 +702,7 @@ impl TextInput {
     /// Steps a number input by `direction` steps, clamped to its min/max. Browsers base the
     /// stepping lattice on `min` when one is present and otherwise on zero.
     fn step_number(&mut self, direction: f64, cx: &mut Context<Self>) {
-        if self.props.disabled {
+        if self.props.disabled || is_readonly(&self.props) {
             return;
         }
         let attr = |name: &str| self.props.attrs.get(name).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
@@ -844,6 +856,12 @@ fn stepped_number_value(content: &str, min: Option<f64>, max: Option<f64>, step:
         value = value.min(max);
     }
     value
+}
+
+/// Whether a text field rejects user edits. `readonly` is a boolean HTML attribute: even
+/// `readonly="false"` is readonly because the attribute is present.
+pub(super) fn is_readonly(props: &Props) -> bool {
+    props.attrs.contains_key("readonly")
 }
 
 /// Whether these props are a number field: a single-line `<input type=number>`.
@@ -1045,6 +1063,17 @@ mod tests {
         assert_eq!(stepped_number_value("9", Some(1.0), Some(8.0), Some(2.0), 1.0), 9.0, "an aligned value past max does not step backwards");
         assert_eq!(stepped_number_value("10", Some(1.0), Some(8.0), Some(2.0), 1.0), 7.0, "a mismatched value consumes the step snapping first");
         assert_eq!(stepped_number_value("-3", Some(1.0), Some(8.0), Some(2.0), -1.0), -3.0);
+    }
+
+    #[test]
+    fn readonly_is_a_boolean_attribute() {
+        let with_readonly = |v: &str| Props {
+            attrs: [("readonly".to_string(), v.to_string())].into(),
+            ..Default::default()
+        };
+        assert!(is_readonly(&with_readonly("")));
+        assert!(is_readonly(&with_readonly("false")), "a present boolean attribute is true");
+        assert!(!is_readonly(&Props::default()));
     }
 
     #[test]
