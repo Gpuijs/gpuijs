@@ -1,4 +1,4 @@
-use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
+use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, WordBreak, point, px};
 use collections::FxHashMap;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use smallvec::SmallVec;
@@ -130,7 +130,7 @@ impl LineLayout {
         text: &str,
         wrap_width: Pixels,
         max_lines: Option<usize>,
-        break_words: bool,
+        word_break: WordBreak,
         first_line_indent: Pixels,
     ) -> SmallVec<[WrapBoundary; 1]> {
         let mut boundaries = SmallVec::new();
@@ -191,11 +191,11 @@ impl LineLayout {
 
             // gpuijs patch: like CSS `overflow-wrap: normal`, a word longer than the line overflows
             // instead of breaking mid-word; the line breaks at the next opportunity. With
-            // `break_words` (`overflow-wrap: break-word`) it breaks where it must.
+            // `BreakWord`/`Anywhere` it breaks where it must.
             if width > wrap_width
                 && boundary > last_boundary
                 && last_candidate_ix.is_none()
-                && !break_words
+                && word_break == WordBreak::Normal
             {
                 prev_ch = ch;
                 continue;
@@ -208,7 +208,13 @@ impl LineLayout {
                     break;
                 }
 
-                if let Some(last_candidate_ix) = last_candidate_ix.take() {
+                if word_break == WordBreak::Anywhere {
+                    // `overflow-wrap: anywhere` (and `word-break: break-all`) use the last
+                    // character that fits, not an earlier word/separator opportunity.
+                    last_candidate_ix = None;
+                    last_boundary = boundary;
+                    last_boundary_x = x;
+                } else if let Some(last_candidate_ix) = last_candidate_ix.take() {
                     last_boundary = last_candidate_ix;
                     last_boundary_x = last_candidate_x;
                 } else {
@@ -558,13 +564,17 @@ impl LineLayoutCache {
             let text = SharedString::from(text);
             let unwrapped_layout = self.layout_line::<&SharedString>(&text, font_size, runs, None);
             // shortcut: one run allowing breaks inside words allows them in the whole line.
-            let break_words = runs.iter().any(|r| r.break_words);
+            let word_break = runs.iter().fold(WordBreak::Normal, |acc, r| match (acc, r.word_break) {
+                (WordBreak::Anywhere, _) | (_, WordBreak::Anywhere) => WordBreak::Anywhere,
+                (WordBreak::BreakWord, _) | (_, WordBreak::BreakWord) => WordBreak::BreakWord,
+                _ => WordBreak::Normal,
+            });
             let wrap_boundaries = if let Some(wrap_width) = wrap_width {
                 unwrapped_layout.compute_wrap_boundaries(
                     text.as_ref(),
                     wrap_width,
                     max_lines,
-                    break_words,
+                    word_break,
                     first_line_indent,
                 )
             } else {
@@ -632,6 +642,7 @@ impl LineLayoutCache {
                 .platform_text_system
                 .layout_line(&text, font_size, runs);
             letter_space(&mut layout, runs);
+            word_space(&mut layout, &text, runs);
 
             if let Some(force_width) = force_width {
                 let mut glyph_pos = 0;
@@ -666,9 +677,11 @@ impl LineLayoutCache {
 pub struct FontRun {
     pub(crate) len: usize,
     pub(crate) font_id: FontId,
-    /// gpuijs patch: see `TextRun::letter_spacing` and `TextRun::break_words`.
+    /// gpuijs patch: see `TextRun::letter_spacing`, `TextRun::word_spacing` and
+    /// `TextRun::word_break`.
     pub(crate) letter_spacing: Pixels,
-    pub(crate) break_words: bool,
+    pub(crate) word_spacing: Pixels,
+    pub(crate) word_break: WordBreak,
 }
 
 trait AsCacheKeyRef {
@@ -772,4 +785,32 @@ fn letter_space(layout: &mut LineLayout, runs: &[FontRun]) {
     }
     layout.width += shift;
 }
+
+/// gpuijs patch: CSS `word-spacing`: each word-separator space moves following glyphs by the
+/// spacing of its run, and the line widens by all of it.
+fn word_space(layout: &mut LineLayout, text: &str, runs: &[FontRun]) {
+    if runs.iter().all(|r| r.word_spacing == Pixels::ZERO) {
+        return;
+    }
+    let mut ends = Vec::with_capacity(runs.len());
+    let mut end = 0;
+    for r in runs {
+        end += r.len;
+        ends.push((end, r.word_spacing));
+    }
+    let spacing = |index: usize| {
+        ends.iter()
+            .find(|(end, _)| index < *end)
+            .map_or(Pixels::ZERO, |(_, s)| *s)
+    };
+    let mut shift = Pixels::ZERO;
+    for g in layout.runs.iter_mut().flat_map(|r| r.glyphs.iter_mut()) {
+        g.position.x += shift;
+        if text[g.index..].chars().next() == Some(' ') {
+            shift += spacing(g.index);
+        }
+    }
+    layout.width += shift;
+}
+
 

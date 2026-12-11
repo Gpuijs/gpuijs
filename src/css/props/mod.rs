@@ -87,6 +87,8 @@ pub struct Ctx {
     pub parent_color: Hsla,
     /// Inherited `accent-color`; `None` is `auto`.
     pub accent: Option<Hsla>,
+    /// Inherited `caret-color`; `None` is `auto` (the text color).
+    pub caret_color: Option<Hsla>,
     /// Inherited `scrollbar-width`.
     pub scrollbar_width: ScrollbarWidth,
     /// Inherited `scrollbar-color` as (thumb, track); `None` is `auto`.
@@ -257,8 +259,8 @@ pub struct Builder<'f> {
     outline_offset: f32,
     /// `text-decoration-color`, wavy `-style`, `-thickness` in px, and `text-underline-offset`.
     decoration: (Option<Hsla>, bool, Option<f32>, Option<f32>),
-    /// OpenType features from `font-variant-numeric` and `font-feature-settings`, in that order.
-    features: [Option<Vec<(String, u32)>>; 2],
+    /// OpenType features from `font-variant-caps`, `font-variant-numeric` and `font-feature-settings`, in that order.
+    features: [Option<Vec<(String, u32)>>; 3],
     /// `container-type: inline-size | size`: size containment keeps content from widening the box,
     /// and `@container` rules query it.
     pub contain_inline: bool,
@@ -587,7 +589,7 @@ impl<'f> Builder<'f> {
             outline: (3.0, true, None),
             outline_offset: 0.0,
             decoration: (None, false, None, None),
-            features: [None, None],
+            features: [None, None, None],
             contain_inline: false,
             container_names: Vec::new(),
             position_static: false,
@@ -703,10 +705,11 @@ impl<'f> Builder<'f> {
                 s.thickness = thickness.map_or(s.thickness, px);
             }
         }
-        if let [numeric, settings] = &self.features
-            && (numeric.is_some() || settings.is_some())
+        if let [caps, numeric, settings] = &self.features
+            && (caps.is_some() || numeric.is_some() || settings.is_some())
         {
-            let mut all = numeric.clone().unwrap_or_default();
+            let mut all = caps.clone().unwrap_or_default();
+            all.extend(numeric.iter().flatten().cloned());
             for (tag, v) in settings.iter().flatten() {
                 all.retain(|(t, _)| t != tag);
                 all.push((tag.clone(), *v));

@@ -75,6 +75,8 @@ pub struct Computed {
     pub color: Hsla,
     /// Inherited `accent-color`; `None` is `auto`.
     pub accent: Option<Hsla>,
+    /// Inherited `caret-color`; `None` is `auto` (the text color).
+    pub caret_color: Option<Hsla>,
     /// Inherited `scrollbar-width`.
     pub scrollbar_width: ScrollbarWidth,
     /// Inherited `scrollbar-color` as (thumb, track); `None` is `auto`.
@@ -245,6 +247,7 @@ struct Inherited {
     containers: Rc<Vec<(u64, Vec<String>)>>,
     color: Hsla,
     accent: Option<Hsla>,
+    caret_color: Option<Hsla>,
     scrollbar_width: ScrollbarWidth,
     scrollbar_color: Option<(Hsla, Hsla)>,
     /// The parent's used `scroll-behavior` for an explicit `inherit`.
@@ -313,6 +316,7 @@ impl Inherited {
             && self.containers == other.containers
             && self.color == other.color
             && self.accent == other.accent
+            && self.caret_color == other.caret_color
             && self.scrollbar_width == other.scrollbar_width
             && self.scrollbar_color == other.scrollbar_color
             && self.smooth_scroll == other.smooth_scroll
@@ -342,6 +346,7 @@ struct MemoKey {
     vars: usize,
     color: [u32; 4],
     accent: Option<[u32; 4]>,
+    caret_color: Option<[u32; 4]>,
     scrollbar_width: ScrollbarWidth,
     scrollbar_color: Option<([u32; 4], [u32; 4])>,
     smooth_scroll: bool,
@@ -483,6 +488,7 @@ pub fn restyle_in_place(
         containers: Rc::default(),
         color: black(),
         accent: None,
+        caret_color: None,
         scrollbar_width: ScrollbarWidth::Auto,
         scrollbar_color: None,
         smooth_scroll: false,
@@ -961,6 +967,7 @@ impl Walk<'_> {
             zoom: inherited.zoom,
             color: inherited.color,
             accent: inherited.accent,
+            caret_color: inherited.caret_color,
             scrollbar_width: inherited.scrollbar_width,
             scrollbar_color: inherited.scrollbar_color,
             smooth_scroll: inherited.smooth_scroll,
@@ -1078,6 +1085,7 @@ impl Walk<'_> {
             vars: Rc::as_ptr(&parent.vars) as usize,
             color: hsla_bits(parent.color),
             accent: parent.accent.map(hsla_bits),
+            caret_color: parent.caret_color.map(hsla_bits),
             scrollbar_width: parent.scrollbar_width,
             scrollbar_color: parent.scrollbar_color.map(|(t, b)| (hsla_bits(t), hsla_bits(b))),
             smooth_scroll: parent.smooth_scroll,

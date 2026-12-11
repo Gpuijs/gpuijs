@@ -7,9 +7,17 @@ type Row = { id: number; label: string }
 let nextId = 0
 const rows = (n: number) => Array.from({ length: n }, () => ({ id: nextId, label: `row ${nextId++}` }))
 // `BENCH_AUTO=1 bun run dev` (or `?auto` in a browser) clicks every button in turn, then exits.
-const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env
-const inBrowser = typeof location !== "undefined"
+const processLike = (globalThis as { process?: { env: Record<string, string | undefined> } }).process
+const env = processLike?.env
+const inBrowser = processLike === undefined && typeof location !== "undefined"
 const auto = inBrowser ? location.search.includes("auto") : !!env?.BENCH_AUTO
+const intEnv = (name: string, fallback: number) => {
+  const value = Number(env?.[name])
+  return Number.isInteger(value) && value > 0 ? value : fallback
+}
+const benchRows = intEnv("BENCH_ROWS", 10_000)
+const benchRounds = intEnv("BENCH_ROUNDS", 10)
+const mountName = benchRows === 10_000 ? "mount 10k" : `mount ${benchRows}`
 
 export function App() {
   const [list, setList] = useState<Row[]>([])
@@ -33,12 +41,12 @@ export function App() {
     setList(next)
   }
 
-  const mount = act("mount 10k", () => rows(10_000))
+  const mount = act(mountName, () => rows(benchRows))
   const updateAll = act("update all", (l) => l.map((r) => ({ ...r, label: r.label + "!" })))
   const updateTenth = act("update every 10th", (l) => l.map((r, i) => (i % 10 ? r : { ...r, label: r.label + "!" })))
   const swap = act("swap 2", (l) => (l.length > 998 ? [l[0], l[998], ...l.slice(2, 998), l[1], ...l.slice(999)] : l))
   const clear = act("clear", () => [])
-  const script = useRef(Array(10).fill(0).flatMap(() => [updateAll, updateTenth, swap, clear, mount])).current
+  const script = useRef(Array(benchRounds).fill(0).flatMap(() => [updateAll, updateTenth, swap, clear, mount])).current
   useLayoutEffect(() => {
     if (auto) setTimeout(mount, 500)
   }, [])

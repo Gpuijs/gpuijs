@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Bounds, DevicePixels, Hsla, Pixels, PlatformTextSystem, Point, Result, SharedString, Size,
-    StrikethroughStyle, UnderlineStyle, px,
+    StrikethroughStyle, UnderlineStyle, WordBreak, px,
 };
 use anyhow::{Context as _, anyhow};
 use collections::FxHashMap;
@@ -478,7 +478,8 @@ impl WindowTextSystem {
                 if let Some(font_run) = font_runs.last_mut()
                     && font_id == font_run.font_id
                     && font_run.letter_spacing == run.letter_spacing
-                    && font_run.break_words == run.break_words
+                    && font_run.word_spacing == run.word_spacing
+                    && font_run.word_break == run.word_break
                     && !decoration_changed
                 {
                     font_run.len += run_len_within_line;
@@ -487,7 +488,8 @@ impl WindowTextSystem {
                         len: run_len_within_line,
                         font_id,
                         letter_spacing: run.letter_spacing,
-                        break_words: run.break_words,
+                        word_spacing: run.word_spacing,
+                        word_break: run.word_break,
                     });
                 }
 
@@ -586,6 +588,7 @@ impl WindowTextSystem {
             if let Some(font_run) = font_runs.last_mut()
                 && Some(font_run.font_id) == last_font
                 && font_run.letter_spacing == run.letter_spacing
+                && font_run.word_spacing == run.word_spacing
                 && !decoration_changed
             {
                 font_run.len += run.len;
@@ -596,7 +599,8 @@ impl WindowTextSystem {
                     len: run.len,
                     font_id,
                     letter_spacing: run.letter_spacing,
-                    break_words: run.break_words,
+                    word_spacing: run.word_spacing,
+                    word_break: run.word_break,
                 });
             }
         }
@@ -773,8 +777,10 @@ pub struct TextRun {
     pub strikethrough: Option<StrikethroughStyle>,
     /// gpuijs patch: CSS `letter-spacing`.
     pub letter_spacing: Pixels,
-    /// gpuijs patch: a word too long for its line may break inside (see `TextStyle::word_break`).
-    pub break_words: bool,
+    /// gpuijs patch: CSS `word-spacing`.
+    pub word_spacing: Pixels,
+    /// gpuijs patch: where a word too long for its line may break (see `TextStyle::word_break`).
+    pub word_break: WordBreak,
 }
 
 #[cfg(all(target_os = "macos", test))]

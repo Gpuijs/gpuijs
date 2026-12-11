@@ -94,6 +94,8 @@ A controlled input (`checked={...}`) shows what React renders next, as react-dom
 <input type="range" min={0} max={100} step={5} value={volume} onChange={(e) => setVolume(e.target.value)} />
 ```
 
+The text caret follows `caret-color` (inherited as in CSS); `auto` uses the field's text color. This applies to text inputs, textareas and editable content.
+
 `type="range"` is a native slider: a track filled to a thumb, in the accent color (`accent-color`, else the link blue). Pressing or dragging along it sets the value, and `onInput`/`onChange` fire with the new value in `e.target.value` (Vue's `v-model` and Solid's `onInput` hear the DOM `input` event, as with text fields). The arrow keys step when it has focus (Left/Right and Up/Down), Home and End jump to the limits, and PageUp/PageDown step by ten.
 
 `min`, `max` and `step` work as in a browser (defaults 0, 100 and 1; `step="any"` disables snapping, and the arrows then move by 1). The value is always sanitized — clamped to `[min, max]` and snapped to the step grid — so `el.value` reads back the snapped value, a value of the maximum reads back the maximum, and with no value at all it reads the (snapped) midpoint. A `disabled` range is unfocusable and painted grey; a `readOnly` one takes focus but ignores presses and keys. CSS sizes and styles the box as usual; vertical sliders (`orient`, writing modes) aren't supported.

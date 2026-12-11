@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use gpui::prelude::*;
 use gpui::{
+    WordBreak,
     App, Bounds, Context, CursorStyle, ElementId, ElementInputHandler, Entity, Focusable,
     GlobalElementId, LayoutId, MouseButton, PaintQuad, Pixels, Point, Refineable, SharedString,
     Style, TextAlign, TextRun, TransformationMatrix, UnderlineStyle, Window, WrappedLine, div, fill, point, px, relative,
@@ -184,7 +185,8 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
             letter_spacing: shown.letter_spacing,
-            break_words: false,
+            word_spacing: shown.word_spacing,
+            word_break: WordBreak::Normal,
         };
         // Runs break at the marked (composing) and selected ranges: marked text is underlined,
         // selected text takes its `::selection` color when CSS sets one.
@@ -254,7 +256,8 @@ impl Element for TextElement {
         let at = |ix: usize| bounds.origin + layout.position(ix);
         let (selection, cursor) = if selected_range.is_empty() {
             let caret = Bounds::new(at(in_display(&(cursor..cursor)).start), size(px(1.), line_height));
-            (Vec::new(), Some(fill(caret, style.color)))
+            let caret_color = input.caret_color.get().unwrap_or(style.color);
+            (Vec::new(), Some(fill(caret, caret_color)))
         } else {
             let (a, b) = (at(dselected.start), at(dselected.end));
             let highlight: gpui::Hsla = sel_bg.unwrap_or_else(|| gpui::rgba(0x3b82f640).into());

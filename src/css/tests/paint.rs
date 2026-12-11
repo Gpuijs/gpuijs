@@ -21,6 +21,16 @@ fn accent_color_inherits_and_resolves_current_color() {
 }
 
 #[test]
+fn caret_color_inherits_and_resolves_current_color() {
+    let css = ".outer { caret-color: #f00 } .c { color: #00f; caret-color: currentColor }";
+    let s = styles(css, "outer", "c", None, WIDE);
+    assert_eq!(s[&2].caret_color, rgb(1.0, 0.0, 0.0));
+    assert_eq!(s[&3].caret_color, rgb(0.0, 0.0, 1.0));
+    assert_eq!(inner(".c { caret-color: auto }", "c").caret_color, None);
+    assert_eq!(inner(".c { caret: red }", "c").caret_color, rgb(1.0, 0.0, 0.0));
+}
+
+#[test]
 fn scrollbar_width_and_color_inherit() {
     let css = ".outer { scrollbar-width: thin; scrollbar-color: #f00 rgb(0 0 255 / 50%) } \
                .c { color: #00f; scrollbar-width: none; scrollbar-color: currentColor #0f0 }";

@@ -110,6 +110,8 @@ pub struct TextInput {
     pub placeholder_style: Rc<RefCell<Option<PlaceholderStyle>>>,
     /// The `::selection` (text color, background), set likewise.
     pub selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
+    /// `caret-color`, set likewise; `None` is `auto` (the text color).
+    pub caret_color: Rc<Cell<Option<gpui::Hsla>>>,
     /// `field-sizing: content`, set likewise.
     pub grows: Rc<Cell<bool>>,
     /// Set when anything in the page listens for `copy`/`cut`/`paste` (see render): the
@@ -154,6 +156,7 @@ impl TextInput {
             inert: Rc::default(),
             placeholder_style: Rc::default(),
             selection_style: Rc::default(),
+            caret_color: Rc::default(),
             grows: Rc::default(),
             clipboard_listening: Rc::default(),
             clipboard_pending: std::collections::HashMap::new(),

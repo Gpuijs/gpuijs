@@ -55,7 +55,7 @@ use super::lengths::length_parts;
 use super::motion::{easing, seconds};
 use super::paint::{color_matrix, top_level_words};
 use super::transform::origin_axis;
-use super::typography::{feature_settings, numeric_features};
+use super::typography::{caps_features, feature_settings, numeric_features};
 use super::{
     AppRegion, Builder, ColorScheme, Float, Marker, ScrollBehavior, ScrollbarWidth, TextCase, VAlign, Ws,
     content_text, number,
@@ -120,6 +120,12 @@ impl Builder<'_> {
             P::ColorScheme(scheme) => self.apply_color_scheme(*scheme),
             P::AccentColor(value) => {
                 self.ctx.accent = match value {
+                    ColorOrAuto::Auto => None,
+                    ColorOrAuto::Color(color) => self.color(color),
+                };
+            }
+            P::CaretColor(value) => {
+                self.ctx.caret_color = match value {
                     ColorOrAuto::Auto => None,
                     ColorOrAuto::Color(color) => self.color(color),
                 };
@@ -431,11 +437,12 @@ impl Builder<'_> {
                     _ => None,
                 }
             }
+            P::FontVariantCaps(caps) => self.features[0] = Some(caps_features(caps)),
             P::Custom(c) if c.name.as_ref() == "font-variant-numeric" => {
-                self.features[0] = Some(numeric_features(&crate::css::value_text(p)))
+                self.features[1] = Some(numeric_features(&crate::css::value_text(p)))
             }
             P::Custom(c) if c.name.as_ref() == "font-feature-settings" => {
-                self.features[1] = Some(feature_settings(&crate::css::value_text(p)))
+                self.features[2] = Some(feature_settings(&crate::css::value_text(p)))
             }
             P::TextOverflow(o, _) => {
                 self.text().text_overflow = match o {
@@ -626,6 +633,12 @@ impl Builder<'_> {
             P::LetterSpacing(Spacing::Length(l)) => {
                 if let Some(v) = self.length(l) {
                     self.text().letter_spacing = Some(px(v));
+                }
+            }
+            P::WordSpacing(Spacing::Normal) => self.text().word_spacing = Some(px(0.0)),
+            P::WordSpacing(Spacing::Length(l)) => {
+                if let Some(v) = self.length(l) {
+                    self.text().word_spacing = Some(px(v));
                 }
             }
             // Only meaningful with `display: -webkit-box`, which is the line-clamp idiom.
@@ -850,10 +863,7 @@ impl Builder<'_> {
                 }
             }
             // What `font: inherit` expands to; other values have no gpui equivalent.
-            P::FontStretch(..) | P::FontVariantCaps(..)
-                if matches!(crate::css::value_text(p).as_str(), "normal" | "100%") => {}
-            // shortcut: text is laid out without extra word spacing, which is right for 0.
-            P::WordSpacing(..) if matches!(crate::css::value_text(p).as_str(), "0" | "0px" | "normal") => {}
+            P::FontStretch(..) if matches!(crate::css::value_text(p).as_str(), "normal" | "100%") => {}
             P::BorderSpacing(s) => {
                 self.table.spacing = Some((self.length(&s.0).unwrap_or(0.0), self.length(&s.1).unwrap_or(0.0)))
             }

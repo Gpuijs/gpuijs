@@ -420,7 +420,7 @@ impl TextLayout {
                     true => {
                         whole_words = runs
                             .iter()
-                            .map(|r| TextRun { break_words: false, ..r.clone() })
+                            .map(|r| TextRun { word_break: WordBreak::Normal, ..r.clone() })
                             .collect::<Vec<_>>();
                         &whole_words
                     }

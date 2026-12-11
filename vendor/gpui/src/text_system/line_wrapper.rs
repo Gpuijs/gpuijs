@@ -1,4 +1,4 @@
-use crate::{FontId, FontRun, Pixels, PlatformTextSystem, SharedString, TextRun, px};
+use crate::{FontId, FontRun, Pixels, PlatformTextSystem, SharedString, TextRun, WordBreak, px};
 use collections::HashMap;
 use std::{iter, sync::Arc};
 
@@ -282,8 +282,8 @@ impl LineWrapper {
                 &[FontRun {
                     len: buffer.len(),
                     font_id: self.font_id,
-                    letter_spacing: px(0.),
-                    break_words: false,
+                    letter_spacing: px(0.), word_spacing: px(0.),
+                    word_break: WordBreak::Normal,
                 }],
             )
             .width
@@ -410,8 +410,8 @@ mod tests {
                 background_color: None,
                 underline: None,
                 strikethrough: None,
-                letter_spacing: px(0.),
-                break_words: false,
+                letter_spacing: px(0.), word_spacing: px(0.),
+                word_break: WordBreak::Normal,
             })
             .collect()
     }
@@ -762,8 +762,8 @@ mod tests {
                 underline: Default::default(),
                 strikethrough: None,
                 background_color: None,
-                letter_spacing: px(0.),
-                break_words: false,
+                letter_spacing: px(0.), word_spacing: px(0.),
+                word_break: WordBreak::Normal,
             };
             let bold = TextRun {
                 len: 0,
@@ -772,8 +772,8 @@ mod tests {
                 underline: Default::default(),
                 strikethrough: None,
                 background_color: None,
-                letter_spacing: px(0.),
-                break_words: false,
+                letter_spacing: px(0.), word_spacing: px(0.),
+                word_break: WordBreak::Normal,
             };
 
             let text = "aa bbb cccc ddddd eeee".into();

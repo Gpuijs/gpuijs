@@ -33,14 +33,16 @@ const warnOnce = (message: string) => {
 // The decoder is Google woff2's emscripten build. fonteditor-core's own init resolves the
 // .wasm as a file next to the package, which a bundled runtime doesn't have — the wasm is
 // embedded (brotli+base64) in woff2-wasm.js and the module is instantiated directly.
-let wasm: Promise<Woff2Module | null> | undefined;
+let wasm: Promise<{ mod: Woff2Module } | null> | undefined;
 const decoder = () =>
-  (wasm ??= new Promise<Woff2Module | null>((resolve) => {
+  (wasm ??= new Promise<{ mod: Woff2Module } | null>((resolve) => {
     try {
       const bytes = brotliDecompressSync(Buffer.from(embeddedWasm, "base64"));
       const mod = woff2ModuleLoader({ wasmBinary: bytes }) as Woff2Module;
       mod.onRuntimeInitialized = () => {
-        resolve(mod);
+        // Emscripten's module is itself thenable; resolving a promise with it is
+        // re-entrant thenable assimilation and starves this runtime's event loop.
+        resolve({ mod });
       };
     } catch {
       resolve(null);
@@ -53,15 +55,15 @@ const isWoff2 = (bytes: Buffer) =>
 /** sfnt bytes for font file bytes: a WOFF2 container decoded to TTF/OTF, anything else as-is. */
 async function sfntBytes(bytes: Buffer, src: string) {
   if (!isWoff2(bytes)) return bytes;
-  const wasmMod = await decoder();
-  if (!wasmMod) {
+  const wasmResult = await decoder();
+  if (!wasmResult) {
     warnOnce("@font-face woff2 decoder failed to initialize");
     return null;
   }
   try {
     // woff2Dec reconstructs the sfnt exactly per spec, glyf/loca transforms included.
     const u8 = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const vec = wasmMod.woff2Dec(u8, u8.byteLength);
+    const vec = wasmResult.mod.woff2Dec(u8, u8.byteLength);
     const out = new Uint8Array(vec.size());
     for (let i = 0; i < out.length; i++) out[i] = vec.get(i);
     vec.delete?.();

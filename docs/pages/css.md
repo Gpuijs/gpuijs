@@ -10,7 +10,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `!important` | Yes, including against inline styles |
 | Inline styles (`style` prop, `el.style`) | Yes |
 | Cascade layers (`@layer`, statements and blocks, nested) | Yes. Unlayered rules beat every layer, and the UA stylesheet sits in the lowest. |
-| Inheritance | Yes: `color`, `color-scheme`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events`, custom properties and `::selection`'s colors inherit |
+| Inheritance | Yes: `color`, `color-scheme`, `accent-color`, `caret-color`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events`, custom properties and `::selection`'s colors inherit |
 | `inherit`, `initial`, `unset`, `revert` | Yes |
 | Custom properties and `var()` with fallbacks | Yes, including nested fallbacks. Cycles resolve to the fallback. |
 | `@property` | Yes: `inherits` and `initial-value` are honoured |
@@ -124,7 +124,8 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | `text-overflow` | `ellipsis` and `clip` |
 | `white-space` | `normal`, `nowrap`, `pre`, `pre-wrap`, `pre-line`, `break-spaces` |
 | `overflow-wrap`, `word-wrap`, `word-break` | `overflow-wrap: break-word` and `anywhere`, `word-break: break-all` and `break-word` |
-| `letter-spacing` | Yes |
+| `letter-spacing`, `word-spacing` | Yes |
+| `font-variant-caps` | OpenType small/petite/unicase/titling caps features; unlike a browser, lowercase is not scaled into synthetic small caps when the font lacks the feature |
 | `-webkit-line-clamp`, `line-clamp` | Yes, with `display: -webkit-box` and `-webkit-box-orient: vertical` |
 | `font-variant-numeric` | `tabular-nums`, `proportional-nums`, `lining-nums`, `oldstyle-nums`, `diagonal-fractions`, `stacked-fractions`, `ordinal`, `slashed-zero`, as OpenType features |
 | `font-feature-settings` | Yes |
@@ -184,6 +185,7 @@ A list composes as translate, rotate, scale, then any translate that came after 
 | --- | --- |
 | `cursor` | `auto`, `default`, `none`, `pointer`, `text`, `vertical-text`, `crosshair`, `copy`, `alias`, `context-menu`, `no-drop`, `not-allowed`, `grab`, `grabbing`, `col-resize`, `row-resize`, and the `n`/`e`/`s`/`w`/`ne`/`nw`/`se`/`sw`/`ew`/`ns`/`nesw`/`nwse-resize` cursors |
 | `pointer-events` | `none` (inherited) lets presses and hover pass through. `auto` restores them. |
+| `caret-color` | Colors the caret in text fields and editable content, including inheritance and `currentColor`; `auto` uses the text color without a browser's contrast adjustment |
 | `app-region`, `-webkit-app-region` | `drag` and `no-drag`, for [custom title bars](title-bar.html) |
 
 ### Images
@@ -201,7 +203,7 @@ A list composes as translate, rotate, scale, then any translate that came after 
 
 These parse without a warning but change nothing. Most have no effect in gpuijs, or are always effectively on:
 
-`box-sizing`, `appearance`, `user-select`, `resize`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `print-color-adjust`, `background-origin`, `background-attachment`, `word-spacing: 0`, `border-spacing: 0`, `font-stretch: normal`, `font-variant-caps: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
+`box-sizing`, `appearance`, `user-select`, `resize`, `text-align-last`, `text-size-adjust`, `text-rendering`, `tab-size`, `list-style-*`, `print-color-adjust`, `background-origin`, `background-attachment`, `border-spacing: 0`, `font-stretch: normal`, and the old `-webkit-box-*` and `-ms-flex-*` spellings that Emotion writes next to standard flexbox.
 
 ## Known gaps
 
