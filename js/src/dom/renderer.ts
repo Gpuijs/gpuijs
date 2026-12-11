@@ -472,7 +472,7 @@ export function createRenderer(
   const domEvents = createRendererDomEvents(body);
   const { fire, domEvent } = domEvents;
   const defaults = createRendererDefaults({
-    instances, body, state, domEvents, forms, editKeydown: editing.keydown, emitProps, flush,
+    send, instances, body, state, domEvents, forms, editKeydown: editing.keydown, emitProps, flush,
   });
   const { delegatedSubmit } = defaults;
   const events = createRendererEvents({

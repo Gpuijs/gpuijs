@@ -15714,6 +15714,14 @@ function createFontResolver(onchange) {
 import { EventEmitter } from "events";
 import os from "os";
 import path2 from "path";
+
+// src/dialog-requests.ts
+var nextDialogRequest = 1;
+function allocateDialogRequest() {
+  return nextDialogRequest++;
+}
+
+// src/native/native.ts
 var host;
 function attachHost(h) {
   host = h;
@@ -16420,9 +16428,8 @@ var clipboard = {
   }
 };
 var pending = new Map;
-var nextReq = 1;
 function request(msg) {
-  const req = nextReq++;
+  const req = allocateDialogRequest();
   return new Promise((resolve) => {
     pending.set(req, resolve);
     host.send({ ...msg, req });
@@ -16439,11 +16446,12 @@ function hostEvent(msg) {
     case "protocol":
     case "dialog": {
       const { t, id, type, req, window: _window, ...result } = msg;
-      if (typeof req === "number") {
+      if (typeof req === "number" && pending.has(req)) {
         pending.get(req)?.(result);
         pending.delete(req);
+        return true;
       }
-      return true;
+      return false;
     }
     case "window":
       windowEvent(msg);
@@ -16568,6 +16576,7 @@ function selectionSupported(n) {
   return n.tag === "textarea" || n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n));
 }
 var isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
+var isFileInput = (n) => n.tag === "input" && inputTypeOf(n) === "file";
 function rangeSpecOf(n) {
   const num = (k, d) => {
     const raw = n.props?.[k] ?? n.getAttribute?.(k);
@@ -16698,7 +16707,7 @@ function isDraggableNode(n) {
 }
 
 // src/dom/props.ts
-var ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+var ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", accept: "accept", multiple: "multiple", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
 var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
 var PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor" };
 var PROP_SPELLINGS = {};
@@ -17143,6 +17152,18 @@ function writableStyle(n, later) {
 
 // src/dom/data-transfer.ts
 import { statSync } from "fs";
+
+// src/dom/file-list.ts
+class GPUiJSFileList extends Array {
+  item(index) {
+    return this[index] ?? null;
+  }
+}
+function fileList(files = []) {
+  return new GPUiJSFileList(...files);
+}
+
+// src/dom/data-transfer.ts
 var dtFormat = (type) => {
   const t = String(type).toLowerCase();
   return t === "text" ? "text/plain" : t === "url" ? "text/uri-list" : t;
@@ -17214,7 +17235,7 @@ class DataTransfer {
   #dropEffect = "none";
   #effectAllowed = "all";
   #dropEffectTouched = false;
-  files = [];
+  files = fileList();
   constructor() {
     Object.defineProperty(this.#items, "_transfer", { value: this });
   }
@@ -17278,7 +17299,7 @@ class DataTransfer {
       if (at >= 0)
         this.#items.splice(at, 1);
       if (format === "files") {
-        this.files = [];
+        this.files = fileList();
         for (let i = this.#items.length - 1;i >= 0; i--)
           if (this.#items[i].kind === "file")
             this.#items.splice(i, 1);
@@ -17286,11 +17307,11 @@ class DataTransfer {
     } else {
       this.#data.clear();
       this.#items.length = 0;
-      this.files = [];
+      this.files = fileList();
     }
   }
   _setFiles(files) {
-    this.files = files;
+    this.files = fileList(files);
     for (let i = this.#items.length - 1;i >= 0; i--)
       if (this.#items[i].kind === "file")
         this.#items.splice(i, 1);
@@ -21380,6 +21401,8 @@ function wireProps(inst, loadImage) {
     else if (svg && !SVG_SKIP.has(k))
       attrs[svgAttr(k)] = String(v);
   }
+  if (isFileInput({ tag: inst.tag, props, getAttribute: (name) => attrs[name] ?? null }))
+    attrs.readonly ??= "";
   const configured = props.value ?? props.defaultValue;
   const control = { tag: inst.tag, props, getAttribute: (name) => attrs[name] ?? null };
   const value = inst.written ?? (configured == null ? undefined : controlWriteValue(control, configured));
@@ -22566,6 +22589,10 @@ var HostNode = {
       const current = String(value);
       return options.some((o) => o.value === current) ? current : "";
     }
+    if (isFileInput(this)) {
+      const file = this._files?.[0];
+      return file ? `C:\\fakepath\\${file.name}` : "";
+    }
     if (isRangeInput(this))
       return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
     if (this.tag === "input" && inputTypeOf(this) === "number") {
@@ -22589,8 +22616,46 @@ var HostNode = {
       this.setAttribute("value", v);
       return;
     }
+    if (isFileInput(this)) {
+      if (String(v) !== "") {
+        throw selectionError("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
+      }
+      this._files = fileList();
+      this._value = this.written = "";
+      this.dom.touch(this);
+      return;
+    }
     this._value = this.written = controlWriteValue(this, v);
     this.dom.touch(this);
+  },
+  get files() {
+    if (!isFileInput(this))
+      return null;
+    return this._files ??= fileList();
+  },
+  set files(v) {
+    if (!isFileInput(this))
+      return;
+    const List = globalThis.FileList ?? GPUiJSFileList;
+    if (v !== null && !(v instanceof List)) {
+      throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
+    }
+    this._files = v == null ? fileList() : fileList(Array.from(v));
+    this._value = this.written = this.value;
+    this.dom.touch(this);
+  },
+  _setFilePaths(paths) {
+    if (!isFileInput(this))
+      return;
+    this._files = fileList(paths.map((path) => osFileFromPath(path)));
+    this._value = this.written = this.value;
+    this.dom.touch(this);
+  },
+  showPicker() {
+    if (!isFileInput(this)) {
+      throw selectionError("Failed to execute 'showPicker' on 'HTMLInputElement': This input element does not support the picker.");
+    }
+    this.click();
   },
   get selectionStart() {
     if (this.tag !== "input" && this.tag !== "textarea")
@@ -23934,6 +23999,7 @@ ${stack}`);
 
 // src/dom/renderer-defaults.ts
 function createRendererDefaults({
+  send,
   instances,
   body,
   state,
@@ -23945,12 +24011,81 @@ function createRendererDefaults({
 }) {
   const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
   const { formControls, ownerForm, validateForm } = forms;
+  const filePickers = new Map;
+  const WILDCARD_EXTENSIONS = {
+    image: ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "ico"],
+    audio: ["mp3", "wav", "ogg", "m4a", "flac", "aac"],
+    video: ["mp4", "webm", "mov", "mkv", "avi"]
+  };
+  const MIME_EXTENSIONS = {
+    "application/pdf": ["pdf"],
+    "text/plain": ["txt", "text", "md"],
+    "text/csv": ["csv"],
+    "application/json": ["json"],
+    "image/png": ["png"],
+    "image/jpeg": ["jpg", "jpeg"],
+    "image/gif": ["gif"],
+    "image/webp": ["webp"],
+    "image/svg+xml": ["svg"]
+  };
+  function acceptExtensions(input) {
+    const accept = String(input.props.accept ?? input.getAttribute?.("accept") ?? "").trim();
+    if (!accept)
+      return [];
+    const extensions = [];
+    for (const part of accept.split(",")) {
+      const token = part.trim().toLowerCase();
+      const found = token.startsWith(".") ? [token.slice(1)] : token.endsWith("/*") ? WILDCARD_EXTENSIONS[token.slice(0, -2)] ?? [] : MIME_EXTENSIONS[token] ?? [];
+      for (const extension of found)
+        if (extension && !extensions.includes(extension))
+          extensions.push(extension);
+    }
+    return extensions;
+  }
+  function openFilePicker(input) {
+    if (disabledState(input))
+      return;
+    const req = allocateDialogRequest();
+    filePickers.set(req, input);
+    const multiple = on(input.props.multiple ?? input.getAttribute?.("multiple"));
+    const extensions = acceptExtensions(input);
+    send({
+      t: "dialog",
+      req,
+      kind: "open",
+      options: {
+        properties: ["openFile", ...multiple ? ["multiSelections"] : []],
+        ...extensions.length ? { filters: [{ name: "Accepted files", extensions }] } : {}
+      }
+    });
+  }
+  function filePickerAnswer(msg) {
+    if (typeof msg.req !== "number")
+      return false;
+    const input = filePickers.get(msg.req);
+    if (!input)
+      return false;
+    filePickers.delete(msg.req);
+    if (!input.isConnected || !isFileInput(input) || msg.error != null || msg.canceled !== false)
+      return true;
+    const paths = Array.isArray(msg.filePaths) ? msg.filePaths.filter((p) => typeof p === "string") : typeof msg.filePath === "string" ? [msg.filePath] : [];
+    input._setFilePaths?.(paths);
+    fire(input, "change");
+    for (const type of ["input", "change"])
+      domEvent(type, input, {}, true);
+    flush();
+    return true;
+  }
   function activate(target, preInput = null) {
     for (let n = target;n?.tag; n = n.parent) {
       if (checkable(n)) {
         if (n === preInput)
           return postToggle(n);
         return toggle(n);
+      }
+      if (isFileInput(n)) {
+        openFilePicker(n);
+        return;
       }
       if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n) {
         n.parent.open = !n.parent.open;
@@ -23969,6 +24104,8 @@ function createRendererDefaults({
             else
               postToggle(control);
           }
+        } else if (control && isFileInput(control) && !disabledState(control)) {
+          control.click();
         } else
           control?.focus();
         return;
@@ -24058,7 +24195,7 @@ function createRendererDefaults({
     }
     if ((msg.key === "Enter" || msg.key === " ") && state.focused && instances.has(state.focused.hid)) {
       const pressed = state.focused;
-      const activatable = pressed.tag === "summary" || pressed.tag === "button" || msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href"));
+      const activatable = pressed.tag === "summary" || pressed.tag === "button" || isFileInput(pressed) || msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href"));
       if (activatable && !disabledState(pressed)) {
         const dom = DOM_EVENTS.click.map(([type, bubbles]) => newDomEvent(type, pressed, msg, bubbles));
         for (const e of dom)
@@ -24202,7 +24339,7 @@ function createRendererDefaults({
       dialog = dialog.parent;
     dialog?.close?.(source.tag === "button" ? source.getAttribute("value") ?? undefined : undefined);
   }
-  return { activate, preFlip, suppressKey, keyDefault, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
+  return { activate, preFlip, suppressKey, keyDefault, filePickerAnswer, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
 }
 
 // src/dom/renderer-dom-events.ts
@@ -24803,6 +24940,8 @@ function createRendererEvents({
       state.pointerFocus = msg.pointerFocus;
       return;
     }
+    if (msg.type === "dialog" && defaults.filePickerAnswer(msg))
+      return;
     if (msg.type === "visibilitychange")
       return setHidden(Boolean(msg.hidden));
     if (msg.type === "frame")
@@ -25693,6 +25832,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
   const domEvents = createRendererDomEvents(body);
   const { fire, domEvent } = domEvents;
   const defaults = createRendererDefaults({
+    send,
     instances,
     body,
     state,
@@ -31727,7 +31867,8 @@ globals.DOMParser = class DOMParser {
 globals.Document = class {
   static [Symbol.hasInstance] = (v) => v?.nodeType === 9;
 };
-for (const name of ["FileList", "ShadowRoot"])
+globals.FileList ??= GPUiJSFileList;
+for (const name of ["ShadowRoot"])
   globals[name] ??= class {
   };
 for (const [name, tag] of [["HTMLInputElement", "input"], ["HTMLSelectElement", "select"], ["HTMLTextAreaElement", "textarea"], ["HTMLFormElement", "form"], ["HTMLIFrameElement", "iframe"]]) {

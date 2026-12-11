@@ -2345,6 +2345,30 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         number.remove();
       }
     } },
+    { name: "Forms · File inputs expose FileList and filename value rules", run() {
+      const input = document.createElement("input");
+      input.setAttribute("type", "file");
+      document.body.append(input);
+      try {
+        equal(input.value, "");
+        equal(input.getAttribute("type"), "file");
+        if (input.files == null) throw new Error("file input exposes no FileList");
+        equal(input.files?.length, 0);
+        equal(input.files instanceof FileList, true);
+        equal(input.files?.item(0), null);
+        equal(input.selectionStart, null);
+        let message = "";
+        try { input.value = "secret.txt"; } catch (error) { message = (error as Error).name; }
+        equal(message, "InvalidStateError");
+        equal(input.value, "");
+        input.files = new DataTransfer().files;
+        equal(input.files?.length, 0);
+        try { input.files = [] as unknown as FileList; equal(true, false, "a plain array is not a FileList"); }
+        catch (error) { equal((error as Error).name, "TypeError"); }
+      } finally {
+        input.remove();
+      }
+    } },
     { name: "Forms · Number and range inputs expose browser stepper methods", run() {
       const number = document.createElement("input");
       number.setAttribute("type", "number");

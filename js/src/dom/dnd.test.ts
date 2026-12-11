@@ -38,7 +38,7 @@ test("DataTransfer carries data, types and items, with the drag modes", () => {
   expect(dt.getData("text/html")).toBe("<b>hi</b>");
   expect(dt.getData("text/uri-list")).toBe("https://example.test/");
   expect(dt.types).toEqual(["text/plain", "text/html", "text/uri-list"]);
-  expect(dt.files).toEqual([]);
+  expect(Array.from(dt.files)).toEqual([]);
   expect(dt.items).toHaveLength(3);
   expect(dt.items[0]).toMatchObject({ kind: "string", type: "text/plain" });
   let asString: string | null = null;

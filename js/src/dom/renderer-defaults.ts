@@ -1,8 +1,10 @@
+import type { AppFrame } from "../protocol/messages.ts";
+import { allocateDialogRequest } from "../dialog-requests.ts";
 import type { StyleDecl } from "./style.ts";
 import type { createEditing } from "./editing-controller.ts";
 import { captureOutside, setEventPhase, STOPPED, type TrackedEvent } from "./event-dispatch.ts";
 import { DOM_EVENTS } from "./event-mapping.ts";
-import { checkable, disabledState, inputTypeOf, on } from "./form-fields.ts";
+import { checkable, disabledState, inputTypeOf, isFileInput, on } from "./form-fields.ts";
 import { controlType, createForms } from "./forms.ts";
 import { INTERACTIVE, type HostElement } from "./host-node.ts";
 import { subtree } from "./wire-props.ts";
@@ -10,6 +12,7 @@ import type { RendererEventState } from "./renderer-events.ts";
 import type { createRendererDomEvents, RendererReport } from "./renderer-dom-events.ts";
 
 interface DefaultActionsOptions {
+  send(frame: AppFrame): void;
   instances: ReadonlyMap<number | null | undefined, HostElement>;
   body: HostElement;
   state: RendererEventState;
@@ -21,10 +24,71 @@ interface DefaultActionsOptions {
 }
 
 export function createRendererDefaults({
-  instances, body, state, domEvents, forms, editKeydown, emitProps, flush,
+  send, instances, body, state, domEvents, forms, editKeydown, emitProps, flush,
 }: DefaultActionsOptions) {
   const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
   const { formControls, ownerForm, validateForm } = forms;
+
+  const filePickers = new Map<number, HostElement>();
+  const WILDCARD_EXTENSIONS: Record<string, string[]> = {
+    image: ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "ico"],
+    audio: ["mp3", "wav", "ogg", "m4a", "flac", "aac"],
+    video: ["mp4", "webm", "mov", "mkv", "avi"],
+  };
+  const MIME_EXTENSIONS: Record<string, string[]> = {
+    "application/pdf": ["pdf"],
+    "text/plain": ["txt", "text", "md"],
+    "text/csv": ["csv"],
+    "application/json": ["json"],
+    "image/png": ["png"],
+    "image/jpeg": ["jpg", "jpeg"],
+    "image/gif": ["gif"],
+    "image/webp": ["webp"],
+    "image/svg+xml": ["svg"],
+  };
+  function acceptExtensions(input: HostElement) {
+    const accept = String(input.props.accept ?? input.getAttribute?.("accept") ?? "").trim();
+    if (!accept) return [];
+    const extensions: string[] = [];
+    for (const part of accept.split(",")) {
+      const token = part.trim().toLowerCase();
+      const found = token.startsWith(".") ? [token.slice(1)]
+        : token.endsWith("/*") ? WILDCARD_EXTENSIONS[token.slice(0, -2)] ?? []
+        : MIME_EXTENSIONS[token] ?? [];
+      for (const extension of found) if (extension && !extensions.includes(extension)) extensions.push(extension);
+    }
+    return extensions;
+  }
+  function openFilePicker(input: HostElement) {
+    if (disabledState(input)) return;
+    const req = allocateDialogRequest();
+    filePickers.set(req, input);
+    const multiple = on(input.props.multiple ?? input.getAttribute?.("multiple"));
+    const extensions = acceptExtensions(input);
+    send({
+      t: "dialog", req, kind: "open",
+      options: {
+        properties: ["openFile", ...(multiple ? ["multiSelections"] : [])],
+        ...(extensions.length ? { filters: [{ name: "Accepted files", extensions }] } : {}),
+      },
+    });
+  }
+  function filePickerAnswer(msg: { req?: unknown; canceled?: unknown; error?: unknown; filePath?: unknown; filePaths?: unknown }) {
+    if (typeof msg.req !== "number") return false;
+    const input = filePickers.get(msg.req);
+    if (!input) return false;
+    filePickers.delete(msg.req);
+    if (!input.isConnected || !isFileInput(input) || msg.error != null || msg.canceled !== false) return true;
+    const paths = Array.isArray(msg.filePaths) ? msg.filePaths.filter((p): p is string => typeof p === "string")
+      : typeof msg.filePath === "string" ? [msg.filePath]
+      : [];
+    input._setFilePaths?.(paths);
+    // Picking files is user input: React's change handler and DOM input/change listeners all run.
+    fire(input, "change");
+    for (const type of ["input", "change"]) domEvent(type, input, {}, true);
+    flush();
+    return true;
+  }
 
   // A click's default actions for checkable inputs: one toggles itself, and a label clicks its
   // control (a radio hidden `sr-only` behind a styled dot) or focuses a text field.
@@ -35,6 +99,10 @@ export function createRendererDefaults({
         // input/change tail remains. Otherwise this is a label-forwarded toggle.
         if (n === preInput) return postToggle(n);
         return toggle(n);
+      }
+      if (isFileInput(n)) {
+        openFilePicker(n);
+        return;
       }
       // A details' summary opens and closes it.
       if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n) {
@@ -51,6 +119,9 @@ export function createRendererDefaults({
             if (ev.defaultPrevented) pre.undo();
             else postToggle(control);
           }
+        } else if (control && isFileInput(control) && !disabledState(control)) {
+          // Label activation forwards a click to the control; its ordinary activation opens the chooser.
+          control.click();
         } else control?.focus();
         return;
       }
@@ -152,6 +223,7 @@ export function createRendererDefaults({
       const activatable =
         pressed.tag === "summary" ||
         pressed.tag === "button" ||
+        isFileInput(pressed) ||
         (msg.key === "Enter" && pressed.tag === "a" && (pressed.props.href || pressed.hasAttribute?.("href")));
       if (activatable && !disabledState(pressed)) {
         // The same pipeline as a host click: DOM listeners (Vue's, Solid's) hear it too.
@@ -301,5 +373,5 @@ export function createRendererDefaults({
     dialog?.close?.(source.tag === "button" ? (source.getAttribute("value") ?? undefined) : undefined);
   }
 
-  return { activate, preFlip, suppressKey, keyDefault, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
+  return { activate, preFlip, suppressKey, keyDefault, filePickerAnswer, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
 }

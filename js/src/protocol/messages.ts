@@ -143,6 +143,10 @@ export interface HostEventPayload extends InputFields {
   target?: number | null;
   events?: readonly string[];
   req?: number;
+  canceled?: boolean;
+  error?: string;
+  filePath?: string;
+  filePaths?: string[];
   selector?: string;
   index?: number;
   phase?: "entered" | "pending" | "submit" | "exited";

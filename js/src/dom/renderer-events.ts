@@ -281,6 +281,7 @@ export function createRendererEvents({
       state.pointerFocus = msg.pointerFocus;
       return;
     }
+    if (msg.type === "dialog" && defaults.filePickerAnswer(msg)) return;
     if (msg.type === "visibilitychange") return setHidden(Boolean(msg.hidden));
     if (msg.type === "frame") return runFrame();
     // The system's light/dark appearance: `window` hears it for `matchMedia("(prefers-color-scheme)")`.

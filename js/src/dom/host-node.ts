@@ -6,7 +6,9 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, clampSelectionIndex, inputTypeOf, isDraggableNode, isRangeInput, controlWriteValue, numberValueForReading, on, optionDisabled, sanitizeNumberValue, sanitizeRange, selectionSupported, steppedInputValue } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, inputTypeOf, isDraggableNode, isFileInput, isRangeInput, controlWriteValue, numberValueForReading, on, optionDisabled, sanitizeNumberValue, sanitizeRange, selectionSupported, steppedInputValue } from "./form-fields.ts";
+import { osFileFromPath } from "./data-transfer.ts";
+import { fileList, GPUiJSFileList } from "./file-list.ts";
 import type { createHead } from "./head.ts";
 import { isRawTextElement, parseMarkup, type MarkupNode } from "./markup.ts";
 import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
@@ -79,8 +81,12 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   requestClose?(): void;
   close?(returnValue?: string): void;
   focus(options?: FocusOptions): void;
+  click(): void;
+  files?: GPUiJSFileList | null;
   stepUp?(count?: number): void;
   stepDown?(count?: number): void;
+  showPicker?(): void;
+  _setFilePaths?(paths: readonly string[]): void;
   tabIndex: number;
   contains(other: HostElement | null): boolean;
   querySelector(selector: string): HostElement | null;
@@ -183,6 +189,7 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   _checked?: boolean;
   _value?: unknown;
   written?: unknown;
+  _files?: GPUiJSFileList;
   _selectionStart?: number;
   _selectionEnd?: number;
   _selectionDirection?: SelectionDirection;
@@ -355,6 +362,11 @@ export const HostNode = {
       const current = String(value);
       return options.some((o) => o.value === current) ? current : "";
     }
+    // A file input's value is only the fake path of its first chosen file.
+    if (isFileInput(this)) {
+      const file = this._files?.[0];
+      return file ? `C:\\fakepath\\${file.name}` : "";
+    }
     // A range's value is always sanitized (clamped, snapped, the midpoint when unset), as in
     // a browser: `el.value` never reads back what was set out of range.
     if (isRangeInput(this)) return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
@@ -376,8 +388,45 @@ export const HostNode = {
       this.setAttribute("value", v);
       return;
     }
+    if (isFileInput(this)) {
+      if (String(v) !== "") {
+        throw selectionError("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.");
+      }
+      this._files = fileList();
+      this._value = this.written = "";
+      this.dom.touch(this);
+      return;
+    }
     this._value = this.written = controlWriteValue(this, v);
     this.dom.touch(this);
+  },
+  get files() {
+    if (!isFileInput(this)) return null;
+    return (this._files ??= fileList());
+  },
+  set files(v: unknown) {
+    if (!isFileInput(this)) return;
+    const List = (globalThis.FileList ?? GPUiJSFileList) as unknown as typeof Object;
+    if (v !== null && !(v instanceof List)) {
+      throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
+    }
+    this._files = v == null ? fileList() : fileList(Array.from(v as ArrayLike<File>));
+    this._value = this.written = this.value;
+    this.dom.touch(this);
+  },
+  /** Chosen native paths, reported by the host file chooser. Reads stay lazy through the same
+   * File wrapper an OS drop uses. */
+  _setFilePaths(paths: readonly string[]) {
+    if (!isFileInput(this)) return;
+    this._files = fileList(paths.map((path) => osFileFromPath(path)));
+    this._value = this.written = this.value;
+    this.dom.touch(this);
+  },
+  showPicker() {
+    if (!isFileInput(this)) {
+      throw selectionError("Failed to execute 'showPicker' on 'HTMLInputElement': This input element does not support the picker.");
+    }
+    this.click();
   },
   // The native selection: reads are what the host last reported (typed, clicked or set here),
   // writes drive the host's caret at once. Types with no selection (range, number, …) read

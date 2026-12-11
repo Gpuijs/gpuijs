@@ -3,6 +3,9 @@ import { waitForRender as tick, captureRender as setup, testListener, testGlobal
 import type { HostElement } from "./host-node.ts";
 import { expect, test } from "bun:test";
 import { useState } from "react";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 test("change events update target.value and the input seq", async () => {
   let seen: unknown;
@@ -294,6 +297,76 @@ test("forms validate their controls before submitting", async () => {
   input.value = "";
   expect(form.reportValidity!()).toBe(false);
   expect(r.activeElement()).toBe(input);
+});
+
+test("file inputs expose fake-path values and File objects", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpuijs-file-input-"));
+  try {
+    const path = join(dir, "chosen.txt");
+    await writeFile(path, "chosen");
+    let input!: HostElement;
+    setup(h("input", { type: "file", ref: (n) => (input = n) }));
+    await tick();
+    expect(input.value).toBe("");
+    expect(input.files).toHaveLength(0);
+    expect(input.files).toBe(input.files);
+    expect(input.files?.item(0)).toBeNull();
+    expect(input.selectionStart).toBeNull();
+    expect(() => (input.value = "chosen.txt")).toThrow("only be programmatically set to the empty string");
+
+    input._setFilePaths?.([path]);
+    expect(input.value).toBe("C:\\fakepath\\chosen.txt");
+    expect(input.files).toHaveLength(1);
+    expect(input.files?.[0].name).toBe("chosen.txt");
+    expect(input.files?.item(0)).toBe(input.files?.[0]);
+    expect(await input.files?.[0].text()).toBe("chosen");
+
+    input.value = "";
+    expect(input.value).toBe("");
+    expect(input.files).toHaveLength(0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("clicking a file input opens the native picker and selects its reply", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gpuijs-file-picker-"));
+  try {
+    const path = join(dir, "photo.png");
+    await writeFile(path, "png");
+    const seen: string[] = [];
+    let input!: HostElement;
+    const { r, sent } = setup(h("input", {
+      type: "file", accept: ".png,image/jpeg", multiple: true,
+      ref: (n) => (input = n),
+      onChange: () => seen.push("react-change"),
+    }));
+    await tick();
+    input.addEventListener("input", () => seen.push("input"));
+    input.addEventListener("change", () => seen.push("change"));
+
+    r.dispatch({ t: "event", id: input.hid, type: "click" });
+    const request = sent.find((frame) => frame.t === "dialog") as Extract<(typeof sent)[number], { t: "dialog" }> | undefined;
+    const req = request?.req;
+    expect(typeof req).toBe("number");
+    expect(request).toMatchObject({
+      kind: "open",
+      options: {
+        properties: ["openFile", "multiSelections"],
+        filters: [{ name: "Accepted files", extensions: ["png", "jpg", "jpeg"] }],
+      },
+    });
+    const [, , wired] = elementOp(opsOf(sent), "input");
+    expect(wired.attrs).toMatchObject({ type: "file", accept: ".png,image/jpeg", multiple: "true", readonly: "" });
+
+    r.dispatch({ t: "event", id: 0, type: "dialog", req, canceled: false, filePaths: [path] });
+    expect(input.files).toHaveLength(1);
+    expect(input.value).toBe("C:\\fakepath\\photo.png");
+    expect(seen).toEqual(["react-change", "input", "change"]);
+    expect(input.files?.[0] instanceof File).toBe(true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("number values sanitize script writes and typed intermediate input", async () => {

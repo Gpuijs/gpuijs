@@ -91,6 +91,7 @@ export function selectionSupported(n: Control) {
   return n.tag === "textarea" || (n.tag === "input" && SELECTION_TYPES.has(inputTypeOf(n)));
 }
 export const isRangeInput = (n: Control) => n.tag === "input" && inputTypeOf(n) === "range";
+export const isFileInput = (n: Control) => n.tag === "input" && inputTypeOf(n) === "file";
 export function rangeSpecOf(n: Control) {
   const num = (k: string, d: number) => {
     const raw = n.props?.[k] ?? n.getAttribute?.(k);

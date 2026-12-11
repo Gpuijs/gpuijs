@@ -61,6 +61,10 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 `type="number"` is still a text field rather than a spinner control, but typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. Scripted writes keep valid number spelling exactly and become empty when invalid; while typing, a trailing decimal point reads as its integer and an incomplete exponent reads empty with `validity.badInput`, as in a browser. The visible spinner buttons aren't drawn yet.
 
+### File fields
+
+`type="file"` opens the native file chooser when clicked, label-clicked, activated from the keyboard, or sent `showPicker()`/`click()`. `multiple` forwards multi-selection and common `accept` extensions/MIME wildcards filter the chooser. Chosen paths become `File` objects in `input.files` (a `FileList`); their bytes read lazily from disk, like files dropped from the OS, and `FormData` serializes them. `input.value` is the browser's fake path (`C:\fakepath\name`) for the first file, assigning anything except `""` throws `InvalidStateError`, and assigning `""` clears the selection. The control remains visually text-like for now rather than drawing the browser's separate button plus filename.
+
 ### Selection
 
 Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s expose the browser's selection API. Reads reflect the native caret and selection — what was typed, clicked, or set from script — in JS string (UTF-16) offsets, with `selectionDirection` reporting `"forward"`, `"backward"` or `"none"` (a collapsed caret). `setSelectionRange(start, end, direction)` and `select()` move the native caret and selection at once; the selection is clamped to the value, and an explicit `"backward"` puts the caret at the start. `setRangeText(replacement, start?, end?, selectMode?)` replaces a range (defaulting to the current selection) the way `el.value` assignment does — no `input` event — honouring `maxLength` and the `preserve`/`select`/`start`/`end` modes, and throwing on a readonly or disabled field. Types with no text selection (`range`, `number`, …) read `null` and throw on write, as in a browser. Changing the selection fires `selectionchange` on `document`, once per task.
@@ -72,7 +76,7 @@ Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s 
 ### Limitations
 
 - **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. The resize-handle grip is missing.
-- **Other input types are text fields.** `date`, `file` and `color` have no special behaviour yet (they edit as plain text). `number` has numeric typing and arrow-key stepping without spinner buttons; `password` and `range` have native behaviour, below.
+- **Other input types are text fields.** `date` and `color` have no special behaviour yet (they edit as plain text). `file` opens the native chooser but remains visually text-like; `number` has numeric typing and arrow-key stepping without spinner buttons; `password` and `range` have native behaviour, below.
 
 ## Checkboxes and radios
 
