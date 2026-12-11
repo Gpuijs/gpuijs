@@ -210,5 +210,6 @@ These parse without a warning but change nothing. Most have no effect in gpuijs,
 The main things missing, in rough order of how often apps hit them:
 
 1. Real 3D transforms and singular `matrix()` transforms.
-2. `mask` beyond a linear-gradient `mask-image` (mask images, multiple layers and the shorthand), and `clip-path: url()` shapes.
-3. `::-webkit-scrollbar-button`/`-track-piece`/`-corner` styling (the bar, thumb and track pseudos do style the host-painted overlay scrollbars).
+2. Vertical `writing-mode` and multi-column layout (`columns`, `column-width`, `column-count`); both need layout-engine support beyond the current block/flex/grid model.
+3. `mask` beyond a linear-gradient `mask-image` (mask images, multiple layers and the shorthand), and `clip-path: url()` shapes.
+4. `::-webkit-scrollbar-button`/`-track-piece`/`-corner` styling (the bar, thumb and track pseudos do style the host-painted overlay scrollbars).
