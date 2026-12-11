@@ -612,7 +612,12 @@ impl TextLayout {
         t.at = target;
         let mut runs = t.runs.clone();
         // gpuijs patch: `line-clamp` with wrapping cuts its last row, where the lines break.
-        let last_row = match (t.line_clamp, element_state.wrap_width) {
+        // Auto-width block text can be measured before its final width is known; at prepaint the
+        // bounds are that width, so use them rather than leaving the clamped row uncut.
+        let row_wrap = element_state.wrap_width.or_else(|| {
+            (window.text_style().white_space == WhiteSpace::Normal).then_some(bounds.size.width)
+        });
+        let last_row = match (t.line_clamp, row_wrap) {
             (Some(n), Some(wrap)) if target.is_some() => window
                 .text_system()
                 .shape_text(t.text.clone(), t.font_size, &t.runs, Some(wrap), None)
@@ -645,7 +650,7 @@ impl TextLayout {
             cut.clone(),
             t.font_size,
             &runs,
-            element_state.wrap_width,
+            row_wrap,
             t.line_clamp,
         );
         if let Some(lines) = lines.log_err() {
