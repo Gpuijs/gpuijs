@@ -17,6 +17,7 @@ interface WireNode {
   drawing?: WireNode | boolean | null;
   written?: unknown;
   checked?: boolean;
+  indeterminate?: boolean;
   wiredSrc?: unknown;
   _image?: unknown;
   _size?: unknown;
@@ -135,14 +136,16 @@ export function wireProps<Node extends WireNode>(inst: Node, loadImage: (node: N
   // `false` too, which makes a node inside editable content uneditable.
   const editable = props.contentEditable ?? props.contenteditable;
   if (editable != null) attrs.contenteditable = String(editable);
-  // The host matches `:checked` on it (`.radio:checked ~ .box`).
+  // The host matches these state pseudos on the serialized attrs (`.radio:checked ~ .box`).
+  // They are internal state, not reflected content attributes.
   if (inst.tag === "input" && inst.checked) attrs.checked = "";
-  // An <img> with a new source loads it for its listeners (`new Image()` preloaders, Three's ImageLoader).
+  if (inst.tag === "input" && inst.indeterminate) attrs.indeterminate = "";
+  // An <img> with a new source loads it whether or not anyone listens: `complete` and the events
+  // follow the load, as in a browser (`new Image()` preloaders, Three's ImageLoader).
   if (inst.tag === "img" && inst.wiredSrc !== props.src) {
     inst.wiredSrc = props.src;
     inst._image = inst._size = undefined;
-    const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
-    if (props.src != null && heard) loadImage(inst).catch(noop);
+    if (props.src != null) loadImage(inst).catch(noop);
   }
   if (props.src != null) {
     out.src = assetPath(String(props.src));

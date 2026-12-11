@@ -1376,6 +1376,23 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
       equal(document.elementFromPoint(1, innerHeight) === null, true);
     } },
+    { name: "Layout · EXIF orientation transposes a JPEG's natural size", async run(signal) {
+      const image = document.createElement("img");
+      image.src = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAABAAIDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD2b4Mf8ke+FH/ZNfAv/qL6VX/MRxz/AMltxh/2VPEH/q2xZ/zI/tRf+VmX7RP/ALTq+lx/6/8A8QT/2Q==";
+      image.style.cssText = "position:fixed;left:26px;top:84px;width:20px;height:auto;z-index:30";
+      document.body.append(image);
+      try {
+        for (let i = 0; i < 10 && !image.complete; i++) await untilFrame(signal);
+        equal(image.complete, true);
+        equal([image.naturalWidth, image.naturalHeight], [1, 2]);
+        await untilFrame(signal);
+        await untilFrame(signal);
+        const rect = image.getBoundingClientRect();
+        equal([Math.round(rect.width), Math.round(rect.height)], [20, 40]);
+      } finally {
+        image.remove();
+      }
+    } },
     { name: "Layout · Images report native border boxes and content sizes", async run(signal) {
       const image = document.createElement("img");
       image.src = transparentImage;
@@ -2204,7 +2221,89 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         filter.value = previous;
       }
     } },
-    ...(socket ? [{ name: "Forms · Native readonly inputs focus and select but reject edits", timeoutMs: 5000, async run(signal: AbortSignal) {
+    ...(socket ? [{ name: "Forms · Native indeterminate states paint and update", timeoutMs: 6000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const style = document.createElement("style");
+      style.textContent = ".compat-indeterminate-radio:indeterminate { background-color: rgb(255, 0, 0); }";
+      document.head.append(style);
+      const checkbox = document.createElement("input");
+      checkbox.setAttribute("type", "checkbox");
+      checkbox.style.cssText = "position:fixed;left:26px;top:252px;z-index:30";
+      const radios = [0, 1].map((i) => {
+        const input = document.createElement("input");
+        input.setAttribute("type", "radio");
+        input.setAttribute("name", "compat-indeterminate-group");
+        input.className = "compat-indeterminate-radio";
+        input.style.cssText = `position:fixed;left:${60 + i * 24}px;top:252px;z-index:30`;
+        document.body.append(input);
+        return input;
+      });
+      document.body.append(checkbox);
+      const path = "/tmp/gpuijs-indeterminate-compat.png";
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      try {
+        checkbox.indeterminate = true;
+        equal(checkbox.matches(":indeterminate"), true);
+        equal(radios.map((radio) => radio.matches(":indeterminate")), [true, true]);
+        await frames();
+        const center = (input: HTMLInputElement) => {
+          const rect = input.getBoundingClientRect();
+          return [rect.x + rect.width / 2, rect.y + rect.height / 2] as const;
+        };
+        await expectPixel(bench, path, ...center(checkbox), [255, 255, 255, 255]);
+        await expectPixel(bench, path, ...center(radios[0]), [255, 0, 0, 255]);
+        radios[0].click();
+        equal(radios.map((radio) => radio.matches(":indeterminate")), [false, false]);
+        await frames();
+        await expectPixel(bench, path, ...center(radios[1]), [255, 255, 255, 255]);
+        radios[0].checked = false;
+        equal(radios.map((radio) => radio.matches(":indeterminate")), [true, true]);
+        await frames();
+        await expectPixel(bench, path, ...center(radios[1]), [255, 0, 0, 255]);
+      } finally {
+        checkbox.remove();
+        radios.forEach((radio) => radio.remove());
+        style.remove();
+      }
+    } }, { name: "Editing · Native vertical caret movement keeps its horizontal goal", timeoutMs: 5000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const host = document.createElement("div");
+      host.contentEditable = "true";
+      host.style.cssText = "position:fixed;left:24px;top:300px;width:240px;font:16px monospace;line-height:20px;z-index:30;background:white";
+      document.body.append(host);
+      const texts = ["abcdefghijklmnopqrst", "abc", "abcdefghijklmnopqrst"].map((line) => {
+        const row = document.createElement("div");
+        const text = document.createTextNode(line);
+        row.append(text);
+        host.append(row);
+        return text;
+      });
+      const key = async (text: string) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "key", text } }, 700);
+        equal(reply.injected, true);
+      };
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      try {
+        host.focus();
+        const selection = window.getSelection();
+        selection.collapse(texts[0], 16);
+        await frames();
+        await key("down");
+        await frames();
+        equal([selection.focusNode === texts[1], selection.focusOffset], [true, 3], "the short line clamps the caret");
+        await key("down");
+        await frames();
+        equal([selection.focusNode === texts[2], selection.focusOffset], [true, 16], "the next long line returns to the first x");
+      } finally {
+        host.remove();
+      }
+    } }, { name: "Forms · Native readonly inputs focus and select but reject edits", timeoutMs: 5000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const input = document.createElement("input");
       input.value = "abc";

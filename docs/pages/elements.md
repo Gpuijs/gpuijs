@@ -36,7 +36,7 @@ Text children are drawn by GPUI's text system, with system fonts.
 <img src="/avatar.png" alt="" className="size-10 rounded-full object-cover" />
 ```
 
-`<img>` draws PNG, JPEG, WebP, GIF, BMP, TIFF and SVG files. `src` can be a path under `public/`, an absolute file path or an `http(s)` URL (downloaded once and cached). `object-fit` and `object-position` are supported, and rounded corners clip the image. See [Images, SVG and assets](assets.html).
+`<img>` draws PNG, JPEG, WebP, GIF, BMP, TIFF and SVG files. `src` can be a path under `public/`, an absolute file path or an `http(s)` URL (downloaded once and cached). EXIF orientation in JPEG, WebP and TIFF images is applied as browsers do by default, including in `naturalWidth`/`naturalHeight` and intrinsic sizing. `object-fit` and `object-position` are supported, and rounded corners clip the image. See [Images, SVG and assets](assets.html).
 
 ## SVG
 
@@ -93,7 +93,7 @@ Modal dialogs stack in document order, not in the order they were opened. Tab mo
 
 An element with `contentEditable` (or `contenteditable="true"`/`"plaintext-only"`) is edited as in a browser, so rich text editors work: Lexical, TipTap/ProseMirror, and a plain editable `div`. A press places the caret and focuses the element. A drag or Shift+press selects; a double press selects a word and a triple press the block.
 
-Typing, Backspace, Delete (with Option for a word, ⌘ for the line), Enter (a new block; Shift+Enter a `<br>`), the arrow keys, Home/End, ⌘A, and copy, cut and paste each fire a `beforeinput` with the browser's `inputType`. If no listener cancels it, the edit is made, then `input` fires (React's `onInput`). ⌘Z, ⌘B, ⌘I and ⌘U only fire `beforeinput` (`historyUndo`, `formatBold`...), as editors handle those themselves. Input methods (Japanese, Chinese, accents) fire composition events.
+Typing, Backspace, Delete (with Option for a word, ⌘ for the line), Enter (a new block; Shift+Enter a `<br>`), the arrow keys, Home/End, ⌘A, and copy, cut and paste each fire a `beforeinput` with the browser's `inputType`. Up and Down keep the caret's original horizontal goal across short lines until another movement or edit resets it. If no listener cancels it, the edit is made, then `input` fires (React's `onInput`). ⌘Z, ⌘B, ⌘I and ⌘U only fire `beforeinput` (`historyUndo`, `formatBold`...), as editors handle those themselves. Input methods (Japanese, Chinese, accents) fire composition events.
 
 The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are real, and work for nodes a library made as well as React's. The window draws the caret and the selected text, in the colors `::selection` sets.
 
