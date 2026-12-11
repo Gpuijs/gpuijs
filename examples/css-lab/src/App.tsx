@@ -381,7 +381,7 @@ const pages: Record<string, ReactNode> = {
       <Cell name="filter drop-shadow (shape)"><svg width="80" height="56" style={{ filter: 'drop-shadow(2px 4px 2px rgba(0,0,0,.5))' }}><polygon points="40,4 76,52 4,52" fill="#f59e0b" /></svg></Cell>
       <Cell name="cursor pointer (n/a)" s={{ cursor: 'pointer' }} />
       <Cell name="accent-color"><input type="checkbox" defaultChecked style={{ accentColor: '#dc2626' }} /> <input type="radio" defaultChecked style={{ accentColor: '#16a34a' }} /></Cell>
-      <Cell name="caret-color"><input defaultValue="type" style={{ caretColor: '#dc2626', width: 110 }} /></Cell>
+      <Cell name="caret-color"><input className="caret-probe" defaultValue="type" style={{ caretColor: '#dc2626', width: 110 }} /></Cell>
     </>
   ),
   sizing: (

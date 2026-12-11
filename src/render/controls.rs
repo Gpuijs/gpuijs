@@ -46,6 +46,7 @@ pub(super) struct Input {
     pub(super) inert: Rc<Cell<bool>>,
     pub(super) placeholder_style: Rc<RefCell<Option<crate::css::cascade::PlaceholderStyle>>>,
     pub(super) selection_style: Rc<Cell<Option<(Option<gpui::Hsla>, Option<gpui::Hsla>)>>>,
+    pub(super) caret_color: Rc<Cell<Option<gpui::Hsla>>>,
     pub(super) grows: Rc<Cell<bool>>,
     _subscription: Subscription,
 }
@@ -156,6 +157,7 @@ impl Root {
                     let (focus, inert) = (entity.read(cx).focus_handle(cx), entity.read(cx).inert.clone());
                     let placeholder_style = entity.read(cx).placeholder_style.clone();
                     let selection_style = entity.read(cx).selection_style.clone();
+                    let caret_color = entity.read(cx).caret_color.clone();
                     let grows = entity.read(cx).grows.clone();
                     let _subscription = observe_control_focus(id, &focus, window, cx);
                     self.inputs.insert(
@@ -166,6 +168,7 @@ impl Root {
                             inert,
                             placeholder_style,
                             selection_style,
+                            caret_color,
                             grows,
                             _subscription,
                         },

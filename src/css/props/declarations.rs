@@ -124,6 +124,12 @@ impl Builder<'_> {
                     ColorOrAuto::Color(color) => self.color(color),
                 };
             }
+            P::CaretColor(value) => {
+                self.ctx.caret_color = match value {
+                    ColorOrAuto::Auto => None,
+                    ColorOrAuto::Color(color) => self.color(color),
+                };
+            }
             P::Visibility(v) => {
                 self.s.visibility = Some(match v {
                     CssVisibility::Visible => Visibility::Visible,

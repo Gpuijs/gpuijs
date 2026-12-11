@@ -256,7 +256,8 @@ impl Element for TextElement {
         let at = |ix: usize| bounds.origin + layout.position(ix);
         let (selection, cursor) = if selected_range.is_empty() {
             let caret = Bounds::new(at(in_display(&(cursor..cursor)).start), size(px(1.), line_height));
-            (Vec::new(), Some(fill(caret, style.color)))
+            let caret_color = input.caret_color.get().unwrap_or(style.color);
+            (Vec::new(), Some(fill(caret, caret_color)))
         } else {
             let (a, b) = (at(dselected.start), at(dselected.end));
             let highlight: gpui::Hsla = sel_bg.unwrap_or_else(|| gpui::rgba(0x3b82f640).into());

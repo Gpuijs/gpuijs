@@ -136,7 +136,10 @@ impl Root {
     ) -> AnyElement {
         let mut marks = self.edit.marks(host, &segments);
         marks.caret_color = std::iter::successors(Some(first), |&n| self.tree.get(n).parent)
-            .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.color);
+            .find_map(|n| {
+                let style = self.styles.get(&n)?;
+                style.caret_color.or_else(|| style.base.text.as_ref()?.color)
+            });
         marks.selection = self.styles.get(&host).and_then(|c| c.selection);
         self.editables.borrow_mut().push(editing::Para { host, layout: layout.clone(), segments });
         let marks = canvas(|_, _, _, _| {}, move |_, _, window, _| editing::paint(&layout, &marks, window))

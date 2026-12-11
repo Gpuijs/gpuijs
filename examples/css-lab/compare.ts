@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { decodePng, encodePng, resizeNearest, type PngImage } from '../../tools/png.ts';
 
-type Step = { click: string; index?: number } | { wheel: number };
+type Step = { click: string; index?: number; settle?: number } | { wheel: number };
 type Scenario = { name: string; route: string; steps?: Step[] };
 type Rect = { x: number; y: number; width: number; height: number };
 type Target = {
@@ -51,7 +51,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const dark = process.platform === 'darwin' && Bun.spawnSync(['defaults', 'read', '-g', 'AppleInterfaceStyle']).stdout.toString().trim() === 'Dark';
 
 const pages = ['probe', 'box', 'text', 'flex', 'grid', 'position', 'backgrounds', 'effects', 'sizing', 'interaction', 'tables', 'cascade', 'selectors'];
-const scenarios: Scenario[] = pages.map((p) => ({ name: p, route: `/${p}` }));
+const scenarios: Scenario[] = pages.map((p) => ({
+  name: p,
+  route: `/${p}`,
+  steps: p === 'effects' ? [{ click: '.caret-probe', settle: 300 }] : undefined,
+}));
 
 // ---- gpuijs: the host's bench socket ----
 
@@ -249,7 +253,7 @@ async function capture(target: Target, scenario: Scenario, file: string, width: 
         if (!r) throw new Error(`nothing matches ${step.click} [${step.index ?? 0}]`);
         await target.send({ kind: 'click', x: r.x + r.width / 2, y: r.y + r.height / 2 });
       }
-      await sleep(800);
+      await sleep('settle' in step ? step.settle ?? 800 : 800);
     }
     await target.screenshot(file);
     const errors = target.errors();

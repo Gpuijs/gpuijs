@@ -10,7 +10,7 @@ The host parses CSS with [lightningcss](https://lightningcss.dev), matches selec
 | `!important` | Yes, including against inline styles |
 | Inline styles (`style` prop, `el.style`) | Yes |
 | Cascade layers (`@layer`, statements and blocks, nested) | Yes. Unlayered rules beat every layer, and the UA stylesheet sits in the lowest. |
-| Inheritance | Yes: `color`, `color-scheme`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events`, custom properties and `::selection`'s colors inherit |
+| Inheritance | Yes: `color`, `color-scheme`, `accent-color`, `caret-color`, the font properties, `line-height`, `letter-spacing`, `text-align`, `white-space`, `text-transform`, `pointer-events`, custom properties and `::selection`'s colors inherit |
 | `inherit`, `initial`, `unset`, `revert` | Yes |
 | Custom properties and `var()` with fallbacks | Yes, including nested fallbacks. Cycles resolve to the fallback. |
 | `@property` | Yes: `inherits` and `initial-value` are honoured |
@@ -185,6 +185,7 @@ A list composes as translate, rotate, scale, then any translate that came after 
 | --- | --- |
 | `cursor` | `auto`, `default`, `none`, `pointer`, `text`, `vertical-text`, `crosshair`, `copy`, `alias`, `context-menu`, `no-drop`, `not-allowed`, `grab`, `grabbing`, `col-resize`, `row-resize`, and the `n`/`e`/`s`/`w`/`ne`/`nw`/`se`/`sw`/`ew`/`ns`/`nesw`/`nwse-resize` cursors |
 | `pointer-events` | `none` (inherited) lets presses and hover pass through. `auto` restores them. |
+| `caret-color` | Colors the caret in text fields and editable content, including inheritance and `currentColor`; `auto` uses the text color without a browser's contrast adjustment |
 | `app-region`, `-webkit-app-region` | `drag` and `no-drag`, for [custom title bars](title-bar.html) |
 
 ### Images

@@ -11,6 +11,7 @@ pub(super) fn generated(c: Cascaded) -> Computed {
         zoom: c.inherited.zoom,
         color: c.inherited.color,
         accent: c.inherited.accent,
+        caret_color: c.inherited.caret_color,
         scrollbar_width: c.inherited.scrollbar_width,
         scrollbar_color: c.inherited.scrollbar_color,
         color_scheme: c.inherited.color_scheme,

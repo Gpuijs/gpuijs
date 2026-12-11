@@ -87,6 +87,8 @@ pub struct Ctx {
     pub parent_color: Hsla,
     /// Inherited `accent-color`; `None` is `auto`.
     pub accent: Option<Hsla>,
+    /// Inherited `caret-color`; `None` is `auto` (the text color).
+    pub caret_color: Option<Hsla>,
     /// Inherited `scrollbar-width`.
     pub scrollbar_width: ScrollbarWidth,
     /// Inherited `scrollbar-color` as (thumb, track); `None` is `auto`.
