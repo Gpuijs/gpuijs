@@ -65,6 +65,8 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 `type="date"` uses the browser's value semantics: scripted/default values must be valid `yyyy-mm-dd` calendar dates, invalid writes read empty, `valueAsNumber` is the UTC-midnight timestamp and `valueAsDate` round-trips a `Date`. `stepUp()`/`stepDown()` step in days on the `min` lattice (or the epoch), clamped to `min`/`max`; `step="any"` makes them throw `InvalidStateError`, and constraint validation reports `rangeUnderflow`, `rangeOverflow` and `stepMismatch`. Editing is still plain text and there is no calendar popup yet.
 
+`month`, `week`, `time` and `datetime-local` have the same scripted-value treatment: strict formats validate calendar dates, ISO week numbers and clock times; invalid writes read empty; `datetime-local` accepts a space separator and normalizes it to `T`; `valueAsNumber` uses each type's browser unit (months, milliseconds or milliseconds since the epoch); `valueAsDate` is exposed where browsers expose one. Their default steps are one month, one week and one minute, and fractional/declared steps use the same lattice and validation rules. Editing is still plain text and there are no picker popups yet.
+
 ### File fields
 
 `type="file"` opens the native file chooser when clicked, label-clicked, activated from the keyboard, or sent `showPicker()`/`click()`. `multiple` forwards multi-selection and common `accept` extensions/MIME wildcards filter the chooser. Chosen paths become `File` objects in `input.files` (a `FileList`); their bytes read lazily from disk, like files dropped from the OS, and `FormData` serializes them. `input.value` is the browser's fake path (`C:\fakepath\name`) for the first file, assigning anything except `""` throws `InvalidStateError`, and assigning `""` clears the selection. The control draws a browser-style “Choose File” button plus the chosen filename (or “No file chosen”/“N files”).
@@ -88,7 +90,7 @@ Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s 
 ### Limitations
 
 - **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. It has a browser-style resize grip; `resize: both` (the textarea default), `horizontal`/`inline`, `vertical`/`block` and `none` control which axes dragging writes to the inline size.
-- **Other input types are text fields.** `date` has browser value/step/validation semantics but edits as plain text and has no calendar popup yet. `color` has value normalization and a color well but no picker popup yet. `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
+- **Other input types are text fields.** `date` and the other temporal types have browser value/step/validation semantics but edit as plain text and have no picker popups yet. `color` has value normalization and a color well but no picker popup yet. `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
 
 ## Checkboxes and radios
 

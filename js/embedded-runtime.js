@@ -16882,6 +16882,223 @@ function steppedDateValue(n, raw, count) {
 function dateStepIsAny(n) {
   return dateSpecOf(n).any;
 }
+function temporalTypeOf(n) {
+  if (n.tag !== "input")
+    return null;
+  const type = inputTypeOf(n);
+  return type === "month" || type === "week" || type === "time" || type === "datetime-local" ? type : null;
+}
+var roundHalfAway = (v) => Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+var MONTH_VALUE = /^(\d{4,})-(\d{2})$/;
+var WEEK_VALUE = /^(\d{4,})-W(\d{2})$/;
+var TIME_VALUE = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+var WEEK_MS = 7 * DAY_MS;
+var DAY_END_MS = DAY_MS - 1;
+var EPOCH_WEEK_MONDAY = -3 * DAY_MS;
+function parseMonthValue(raw) {
+  const match = MONTH_VALUE.exec(String(raw));
+  if (!match)
+    return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (year < 1 || month < 1 || month > 12)
+    return null;
+  if (utcDateMs(year, month, 1) > 8640000000000000)
+    return null;
+  return (year - 1970) * 12 + month - 1;
+}
+function formatMonthValue(months) {
+  months = roundHalfAway(months);
+  const year = 1970 + Math.floor(months / 12);
+  const month = (months % 12 + 12) % 12 + 1;
+  if (year < 1 || utcDateMs(year, month, 1) > 8640000000000000)
+    return "";
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
+}
+var leap = (year) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+var mondayIndex = (ms) => (new Date(ms).getUTCDay() + 6) % 7;
+var weeksInYear = (year) => {
+  const jan1 = utcDateMs(year, 1, 1);
+  const day = mondayIndex(jan1);
+  return day === 3 || day === 2 && leap(year) ? 53 : 52;
+};
+function weekOneMonday(year) {
+  const jan4 = utcDateMs(year, 1, 4);
+  return jan4 - mondayIndex(jan4) * DAY_MS;
+}
+function parseWeekValue(raw) {
+  const match = WEEK_VALUE.exec(String(raw));
+  if (!match)
+    return null;
+  const year = Number(match[1]);
+  const week = Number(match[2]);
+  if (year < 1 || week < 1 || week > weeksInYear(year))
+    return null;
+  const ms = weekOneMonday(year) + (week - 1) * WEEK_MS;
+  return Number.isFinite(ms) && Math.abs(ms) <= 8640000000000000 ? ms : null;
+}
+function formatWeekValue(ms) {
+  ms = Math.floor(ms / DAY_MS) * DAY_MS;
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8640000000000000)
+    return "";
+  const thursday = ms + (3 - mondayIndex(ms)) * DAY_MS;
+  const year = new Date(thursday).getUTCFullYear();
+  const week = Math.floor((thursday - weekOneMonday(year)) / WEEK_MS) + 1;
+  if (year < 1)
+    return "";
+  return `${String(year).padStart(4, "0")}-W${String(week).padStart(2, "0")}`;
+}
+function parseTimeValue(raw) {
+  const match = TIME_VALUE.exec(String(raw));
+  if (!match)
+    return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = match[3] == null ? 0 : Number(match[3]);
+  if (hour > 23 || minute > 59 || second > 59)
+    return null;
+  const fraction = match[4] == null ? 0 : Number(match[4].padEnd(3, "0"));
+  return ((hour * 60 + minute) * 60 + second) * 1000 + fraction;
+}
+function formatTimeValue(ms) {
+  ms = roundHalfAway(ms);
+  if (!Number.isFinite(ms) || ms < 0 || ms > DAY_END_MS)
+    return "";
+  const hour = Math.floor(ms / 3600000);
+  const minute = Math.floor(ms / 60000) % 60;
+  const second = Math.floor(ms / 1000) % 60;
+  const fraction = ms % 1000;
+  const head = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  if (!second && !fraction)
+    return head;
+  const tail = String(second).padStart(2, "0");
+  if (!fraction)
+    return `${head}:${tail}`;
+  return `${head}:${tail}.${String(fraction).padStart(3, "0").replace(/0+$/, "")}`;
+}
+function parseDateTimeValue(raw) {
+  const match = /^([^T\s]+)[T\s](.+)$/.exec(String(raw));
+  if (!match)
+    return null;
+  const date = parseDateValue(match[1]);
+  const time = parseTimeValue(match[2]);
+  return date == null || time == null ? null : date + time;
+}
+function formatDateTimeValue(ms) {
+  ms = roundHalfAway(ms);
+  const date = formatDateValue(ms);
+  if (!date)
+    return "";
+  const dayStart = Math.floor(ms / DAY_MS) * DAY_MS;
+  return `${date}T${formatTimeValue(ms - dayStart)}`;
+}
+function parseTemporalValue(type, raw) {
+  switch (type) {
+    case "month":
+      return parseMonthValue(raw);
+    case "week":
+      return parseWeekValue(raw);
+    case "time":
+      return parseTimeValue(raw);
+    case "datetime-local":
+      return parseDateTimeValue(raw);
+  }
+}
+function formatTemporalValue(type, value) {
+  switch (type) {
+    case "month":
+      return formatMonthValue(value);
+    case "week":
+      return formatWeekValue(value);
+    case "time":
+      return formatTimeValue(value);
+    case "datetime-local":
+      return formatDateTimeValue(value);
+  }
+}
+function sanitizeTemporalValue(type, raw) {
+  const parsed = parseTemporalValue(type, raw);
+  return parsed == null ? "" : formatTemporalValue(type, parsed);
+}
+function temporalValueAsDateMs(type, value) {
+  if (type === "datetime-local")
+    return null;
+  if (type === "month") {
+    const year = 1970 + Math.floor(value / 12);
+    const month = (value % 12 + 12) % 12 + 1;
+    return utcDateMs(year, month, 1);
+  }
+  return value;
+}
+function temporalSpecOf(n, type) {
+  const parse = (raw) => parseTemporalValue(type, raw);
+  const attr = (k) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    return raw == null ? null : parse(raw);
+  };
+  let min = attr("min");
+  let max = attr("max");
+  if (type === "time") {
+    min ??= 0;
+    max ??= DAY_END_MS;
+  }
+  if (min != null && max != null && max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const any = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any";
+  const stepNumber = Number(stepRaw);
+  const fallback = type === "time" || type === "datetime-local" ? 60 : 1;
+  const steps = !any && Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : fallback;
+  const unit = type === "month" ? 1 : type === "week" ? WEEK_MS : 1000;
+  const defaultBase = type === "week" ? EPOCH_WEEK_MONDAY : 0;
+  return { min, max, step: steps * unit, any, base: min ?? defaultBase };
+}
+function steppedTemporalValue(n, type, raw, count) {
+  const { min, max, step, base } = temporalSpecOf(n, type);
+  const text = raw == null ? "" : String(raw);
+  if (count === 0)
+    return text;
+  const parsed = parseTemporalValue(type, text);
+  const current = parsed ?? 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 0.000000001) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (max != null && v > max)
+    v = base + Math.floor((max - base) / step) * step;
+  if (min != null && v < min)
+    v = base + Math.ceil((min - base) / step) * step;
+  if (parsed != null && (remaining < 0 && current < v || remaining > 0 && current > v))
+    return text;
+  if (max != null)
+    v = Math.min(max, v);
+  if (min != null)
+    v = Math.max(min, v);
+  if (type === "month")
+    v = roundHalfAway(v);
+  else if (type === "week")
+    v = roundHalfAway(v / WEEK_MS) * WEEK_MS;
+  else
+    v = roundHalfAway(v);
+  return formatTemporalValue(type, v);
+}
+function temporalStepIsAny(n, type) {
+  return temporalSpecOf(n, type).any;
+}
+function temporalValidationSpec(n, type) {
+  const spec = temporalSpecOf(n, type);
+  return { ...spec, parse: (raw) => parseTemporalValue(type, raw) };
+}
 function sanitizeColorValue(raw) {
   const text = String(raw);
   return /^#[0-9a-fA-F]{6}$/.test(text) ? text.toLowerCase() : "#000000";
@@ -16896,6 +17113,9 @@ function controlWriteValue(n, raw) {
     return sanitizeColorValue(raw);
   if (isDateInput(n))
     return sanitizeDateValue(raw);
+  const temporal = temporalTypeOf(n);
+  if (temporal)
+    return sanitizeTemporalValue(temporal, raw);
   return String(raw);
 }
 function clampSelectionIndex(v, len) {
@@ -21676,6 +21896,24 @@ function createForms({
       const maxLength = Number(propOrAttr(inst, "maxLength") ?? propOrAttr(inst, "maxlength"));
       if (Number.isFinite(maxLength) && maxLength >= 0 && propOrAttr(inst, "maxLength") != null && value.length > maxLength)
         flags.tooLong = true;
+      const temporalType = temporalTypeOf(inst);
+      if (temporalType) {
+        const spec = temporalValidationSpec(inst, temporalType);
+        const num = spec.parse(value) ?? NaN;
+        if (Number.isNaN(num))
+          flags.badInput = true;
+        else {
+          if (propOrAttr(inst, "min") != null && spec.min != null && num < spec.min)
+            flags.rangeUnderflow = true;
+          if (propOrAttr(inst, "max") != null && spec.max != null && num > spec.max)
+            flags.rangeOverflow = true;
+          if (!spec.any) {
+            const quotient = (num - spec.base) / spec.step;
+            if (Math.abs(quotient - Math.round(quotient)) > 0.00000001)
+              flags.stepMismatch = true;
+          }
+        }
+      }
       if (type === "number" || type === "range" || type === "date") {
         const date = type === "date";
         const dayMs = 86400000;
@@ -22739,6 +22977,10 @@ var HostNode = {
     if (isDateInput(this)) {
       return sanitizeDateValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "");
     }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      return sanitizeTemporalValue(temporal, this._value ?? this.props?.value ?? this.props?.defaultValue ?? "");
+    }
     if (isRangeInput(this))
       return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
     if (this.tag === "input" && inputTypeOf(this) === "number") {
@@ -22931,6 +23173,9 @@ var HostNode = {
       return;
     if (isDateInput(this))
       return parseDateValue(this.value) ?? NaN;
+    const temporal = temporalTypeOf(this);
+    if (temporal)
+      return parseTemporalValue(temporal, this.value) ?? NaN;
     if (["number", "range"].includes(inputTypeOf(this))) {
       const text = String(this.value ?? "");
       return text === "" ? NaN : Number(text);
@@ -22940,28 +23185,53 @@ var HostNode = {
   set valueAsNumber(v) {
     if (this.tag !== "input")
       return;
-    const ms = Number(v);
+    const num = Number(v);
     if (isDateInput(this)) {
-      this.value = Number.isFinite(ms) ? formatDateValue(ms) : "";
+      this.value = Number.isFinite(num) ? formatDateValue(num) : "";
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      this.value = Number.isFinite(num) ? formatTemporalValue(temporal, num) : "";
       return;
     }
     if (["number", "range"].includes(inputTypeOf(this)))
-      this.value = Number.isFinite(ms) ? String(ms) : "";
+      this.value = Number.isFinite(num) ? String(num) : "";
   },
   get valueAsDate() {
-    if (!isDateInput(this))
+    if (isDateInput(this)) {
+      const ms = parseDateValue(this.value);
+      return ms == null ? null : new Date(ms);
+    }
+    const temporal = temporalTypeOf(this);
+    if (!temporal)
       return null;
-    const ms = parseDateValue(this.value);
+    const value = parseTemporalValue(temporal, this.value);
+    const ms = value == null ? null : temporalValueAsDateMs(temporal, value);
     return ms == null ? null : new Date(ms);
   },
   set valueAsDate(v) {
-    if (!isDateInput(this))
-      return;
     const time = v instanceof Date ? v.getTime() : NaN;
-    this.value = Number.isFinite(time) ? formatDateValue(time) : "";
+    if (isDateInput(this)) {
+      this.value = Number.isFinite(time) ? formatDateValue(time) : "";
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (!temporal || temporal === "datetime-local")
+      return;
+    if (!Number.isFinite(time)) {
+      this.value = "";
+      return;
+    }
+    if (temporal === "month") {
+      const date = new Date(time);
+      this.value = formatTemporalValue("month", (date.getUTCFullYear() - 1970) * 12 + date.getUTCMonth());
+    } else {
+      this.value = formatTemporalValue(temporal, time);
+    }
   },
   stepUp(count = 1) {
-    if (this.tag !== "input" || !["number", "range", "date"].includes(inputTypeOf(this))) {
+    if (this.tag !== "input" || !["number", "range", "date", "month", "week", "time", "datetime-local"].includes(inputTypeOf(this))) {
       throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This input element does not support stepping.");
     }
     if (isDateInput(this)) {
@@ -22970,16 +23240,30 @@ var HostNode = {
       this.value = steppedDateValue(this, this.value, Math.trunc(Number(count) || 0));
       return;
     }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      if (temporalStepIsAny(this, temporal))
+        throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedTemporalValue(this, temporal, this.value, Math.trunc(Number(count) || 0));
+      return;
+    }
     this.value = steppedInputValue(this, this.value, Math.trunc(Number(count) || 0));
   },
   stepDown(count = 1) {
-    if (this.tag !== "input" || !["number", "range", "date"].includes(inputTypeOf(this))) {
+    if (this.tag !== "input" || !["number", "range", "date", "month", "week", "time", "datetime-local"].includes(inputTypeOf(this))) {
       throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This input element does not support stepping.");
     }
     if (isDateInput(this)) {
       if (dateStepIsAny(this))
         throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.");
       this.value = steppedDateValue(this, this.value, -Math.trunc(Number(count) || 0));
+      return;
+    }
+    const temporal = temporalTypeOf(this);
+    if (temporal) {
+      if (temporalStepIsAny(this, temporal))
+        throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedTemporalValue(this, temporal, this.value, -Math.trunc(Number(count) || 0));
       return;
     }
     this.value = steppedInputValue(this, this.value, -Math.trunc(Number(count) || 0));

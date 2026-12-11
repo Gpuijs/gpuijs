@@ -1,4 +1,4 @@
-import { disabledForForm, inputTypeOf, numberBadInput, parseDateValue } from "./form-fields.ts";
+import { disabledForForm, inputTypeOf, numberBadInput, parseDateValue, temporalTypeOf, temporalValidationSpec } from "./form-fields.ts";
 import type { Props } from "./props.ts";
 import { subtree } from "./wire-props.ts";
 
@@ -105,6 +105,20 @@ export function createForms<Node extends FormNode<Node>>({
       if (Number.isFinite(minLength) && propOrAttr(inst, "minLength") != null && value.length < minLength) flags.tooShort = true;
       const maxLength = Number(propOrAttr(inst, "maxLength") ?? propOrAttr(inst, "maxlength"));
       if (Number.isFinite(maxLength) && maxLength >= 0 && propOrAttr(inst, "maxLength") != null && value.length > maxLength) flags.tooLong = true;
+      const temporalType = temporalTypeOf(inst);
+      if (temporalType) {
+        const spec = temporalValidationSpec(inst, temporalType);
+        const num = spec.parse(value) ?? NaN;
+        if (Number.isNaN(num)) flags.badInput = true;
+        else {
+          if (propOrAttr(inst, "min") != null && spec.min != null && num < spec.min) flags.rangeUnderflow = true;
+          if (propOrAttr(inst, "max") != null && spec.max != null && num > spec.max) flags.rangeOverflow = true;
+          if (!spec.any) {
+            const quotient = (num - spec.base) / spec.step;
+            if (Math.abs(quotient - Math.round(quotient)) > 1e-8) flags.stepMismatch = true;
+          }
+        }
+      }
       if (type === "number" || type === "range" || type === "date") {
         const date = type === "date";
         const dayMs = 86_400_000;

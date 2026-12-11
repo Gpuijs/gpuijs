@@ -300,6 +300,211 @@ export function dateStepIsAny(n: Control) {
   return dateSpecOf(n).any;
 }
 
+export type TemporalType = "month" | "week" | "time" | "datetime-local";
+export function temporalTypeOf(n: Control): TemporalType | null {
+  if (n.tag !== "input") return null;
+  const type = inputTypeOf(n);
+  return type === "month" || type === "week" || type === "time" || type === "datetime-local" ? type : null;
+}
+export const isTemporalInput = (n: Control) => temporalTypeOf(n) !== null;
+
+const roundHalfAway = (v: number) => Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+const MONTH_VALUE = /^(\d{4,})-(\d{2})$/;
+const WEEK_VALUE = /^(\d{4,})-W(\d{2})$/;
+const TIME_VALUE = /^(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+const WEEK_MS = 7 * DAY_MS;
+const DAY_END_MS = DAY_MS - 1;
+const EPOCH_WEEK_MONDAY = -3 * DAY_MS; // 1970-01-01 was the Thursday of 1970-W01.
+
+function parseMonthValue(raw: unknown) {
+  const match = MONTH_VALUE.exec(String(raw));
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (year < 1 || month < 1 || month > 12) return null;
+  // A month is valid while part of it is inside the JS Date range (Chrome accepts 275760-09).
+  if (utcDateMs(year, month, 1) > 8_640_000_000_000_000) return null;
+  return (year - 1970) * 12 + month - 1;
+}
+
+function formatMonthValue(months: number) {
+  months = roundHalfAway(months);
+  const year = 1970 + Math.floor(months / 12);
+  const month = ((months % 12) + 12) % 12 + 1;
+  if (year < 1 || utcDateMs(year, month, 1) > 8_640_000_000_000_000) return "";
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`;
+}
+
+const leap = (year: number) => year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+const mondayIndex = (ms: number) => (new Date(ms).getUTCDay() + 6) % 7;
+const weeksInYear = (year: number) => {
+  const jan1 = utcDateMs(year, 1, 1);
+  const day = mondayIndex(jan1);
+  return day === 3 || (day === 2 && leap(year)) ? 53 : 52; // Thursday, or Wednesday in a leap year.
+};
+function weekOneMonday(year: number) {
+  const jan4 = utcDateMs(year, 1, 4);
+  return jan4 - mondayIndex(jan4) * DAY_MS;
+}
+function parseWeekValue(raw: unknown) {
+  const match = WEEK_VALUE.exec(String(raw));
+  if (!match) return null;
+  const year = Number(match[1]);
+  const week = Number(match[2]);
+  if (year < 1 || week < 1 || week > weeksInYear(year)) return null;
+  const ms = weekOneMonday(year) + (week - 1) * WEEK_MS;
+  return Number.isFinite(ms) && Math.abs(ms) <= 8_640_000_000_000_000 ? ms : null;
+}
+function formatWeekValue(ms: number) {
+  ms = Math.floor(ms / DAY_MS) * DAY_MS;
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8_640_000_000_000_000) return "";
+  const thursday = ms + (3 - mondayIndex(ms)) * DAY_MS;
+  const year = new Date(thursday).getUTCFullYear();
+  const week = Math.floor((thursday - weekOneMonday(year)) / WEEK_MS) + 1;
+  if (year < 1) return "";
+  return `${String(year).padStart(4, "0")}-W${String(week).padStart(2, "0")}`;
+}
+
+function parseTimeValue(raw: unknown) {
+  const match = TIME_VALUE.exec(String(raw));
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = match[3] == null ? 0 : Number(match[3]);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  const fraction = match[4] == null ? 0 : Number(match[4].padEnd(3, "0"));
+  return ((hour * 60 + minute) * 60 + second) * 1000 + fraction;
+}
+function formatTimeValue(ms: number) {
+  ms = roundHalfAway(ms);
+  if (!Number.isFinite(ms) || ms < 0 || ms > DAY_END_MS) return "";
+  const hour = Math.floor(ms / 3_600_000);
+  const minute = Math.floor(ms / 60_000) % 60;
+  const second = Math.floor(ms / 1000) % 60;
+  const fraction = ms % 1000;
+  const head = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+  if (!second && !fraction) return head;
+  const tail = String(second).padStart(2, "0");
+  if (!fraction) return `${head}:${tail}`;
+  return `${head}:${tail}.${String(fraction).padStart(3, "0").replace(/0+$/, "")}`;
+}
+
+function parseDateTimeValue(raw: unknown) {
+  const match = /^([^T\s]+)[T\s](.+)$/.exec(String(raw));
+  if (!match) return null;
+  const date = parseDateValue(match[1]);
+  const time = parseTimeValue(match[2]);
+  return date == null || time == null ? null : date + time;
+}
+function formatDateTimeValue(ms: number) {
+  ms = roundHalfAway(ms);
+  const date = formatDateValue(ms);
+  if (!date) return "";
+  const dayStart = Math.floor(ms / DAY_MS) * DAY_MS;
+  return `${date}T${formatTimeValue(ms - dayStart)}`;
+}
+
+/** Parse a month/week/time/datetime-local value in its exposed numeric unit. */
+export function parseTemporalValue(type: TemporalType, raw: unknown) {
+  switch (type) {
+    case "month": return parseMonthValue(raw);
+    case "week": return parseWeekValue(raw);
+    case "time": return parseTimeValue(raw);
+    case "datetime-local": return parseDateTimeValue(raw);
+  }
+}
+/** Format a month/week/time/datetime-local numeric unit back to its value string. */
+export function formatTemporalValue(type: TemporalType, value: number) {
+  switch (type) {
+    case "month": return formatMonthValue(value);
+    case "week": return formatWeekValue(value);
+    case "time": return formatTimeValue(value);
+    case "datetime-local": return formatDateTimeValue(value);
+  }
+}
+export function sanitizeTemporalValue(type: TemporalType, raw: unknown) {
+  const parsed = parseTemporalValue(type, raw);
+  return parsed == null ? "" : formatTemporalValue(type, parsed);
+}
+
+/** The UTC instant `valueAsDate` exposes for temporal types that have one. */
+export function temporalValueAsDateMs(type: TemporalType, value: number) {
+  if (type === "datetime-local") return null;
+  if (type === "month") {
+    const year = 1970 + Math.floor(value / 12);
+    const month = ((value % 12) + 12) % 12 + 1;
+    return utcDateMs(year, month, 1);
+  }
+  return value;
+}
+
+function temporalSpecOf(n: Control, type: TemporalType) {
+  const parse = (raw: unknown) => parseTemporalValue(type, raw);
+  const attr = (k: string) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    return raw == null ? null : parse(raw);
+  };
+  let min = attr("min");
+  let max = attr("max");
+  if (type === "time") {
+    min ??= 0;
+    max ??= DAY_END_MS;
+  }
+  if (min != null && max != null && max < min) max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const any = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any";
+  const stepNumber = Number(stepRaw);
+  const fallback = type === "time" || type === "datetime-local" ? 60 : 1;
+  const steps = !any && Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : fallback;
+  const unit = type === "month" ? 1 : type === "week" ? WEEK_MS : 1000;
+  const defaultBase = type === "week" ? EPOCH_WEEK_MONDAY : 0;
+  return { min, max, step: steps * unit, any, base: min ?? defaultBase };
+}
+
+/** `stepUp`/`stepDown` for month, week, time and datetime-local inputs. */
+export function steppedTemporalValue(n: Control, type: TemporalType, raw: unknown, count: number) {
+  const { min, max, step, base } = temporalSpecOf(n, type);
+  const text = raw == null ? "" : String(raw);
+  if (count === 0) return text;
+  const parsed = parseTemporalValue(type, text);
+  const current = parsed ?? 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 1e-9) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (max != null && v > max) v = base + Math.floor((max - base) / step) * step;
+  if (min != null && v < min) v = base + Math.ceil((min - base) / step) * step;
+  if (parsed != null && ((remaining < 0 && current < v) || (remaining > 0 && current > v))) return text;
+  if (max != null) v = Math.min(max, v);
+  if (min != null) v = Math.max(min, v);
+  // Fields with integral values round fractional steps half away from zero, as date stepping does.
+  if (type === "month") v = roundHalfAway(v);
+  else if (type === "week") v = roundHalfAway(v / WEEK_MS) * WEEK_MS;
+  else v = roundHalfAway(v);
+  return formatTemporalValue(type, v);
+}
+
+/** Whether a temporal input's `step` is `any`, which makes stepping methods throw. */
+export function temporalStepIsAny(n: Control, type: TemporalType) {
+  return temporalSpecOf(n, type).any;
+}
+
+/** Constraint-validation inputs for a temporal type, in its exposed numeric unit. */
+export function temporalValidationSpec(n: Control, type: TemporalType) {
+  const spec = temporalSpecOf(n, type);
+  return { ...spec, parse: (raw: unknown) => parseTemporalValue(type, raw) };
+}
+
 /** A color input's scripted/default value: exactly `#rrggbb`, lowercase; anything else is black. */
 export function sanitizeColorValue(raw: unknown) {
   const text = String(raw);
@@ -314,6 +519,8 @@ export function controlWriteValue(n: Control, raw: unknown) {
   if (n.tag === "input" && inputTypeOf(n) === "number") return sanitizeNumberValue(raw);
   if (isColorInput(n)) return sanitizeColorValue(raw);
   if (isDateInput(n)) return sanitizeDateValue(raw);
+  const temporal = temporalTypeOf(n);
+  if (temporal) return sanitizeTemporalValue(temporal, raw);
   return String(raw);
 }
 

@@ -885,6 +885,82 @@ test("date inputs sanitize values, expose date accessors and step on the date la
   expect(() => input.stepUp!()).toThrow(/allowed value step/);
 });
 
+test("month, week, time and datetime-local inputs sanitize and step their values", async () => {
+  let month!: HostElement, week!: HostElement, time!: HostElement, local!: HostElement;
+  setup(
+    h(
+      "div",
+      null,
+      h("input", { type: "month", ref: (n) => (month = n) }),
+      h("input", { type: "week", ref: (n) => (week = n) }),
+      h("input", { type: "time", ref: (n) => (time = n) }),
+      h("input", { type: "datetime-local", ref: (n) => (local = n) }),
+    ),
+  );
+  await tick();
+
+  month.value = "2024-02";
+  expect(month.value).toBe("2024-02");
+  expect(month.valueAsNumber).toBe(649);
+  expect(month.valueAsDate?.toISOString()).toBe("2024-02-01T00:00:00.000Z");
+  month.value = "2024-2";
+  expect(month.value).toBe("");
+  month.stepUp!();
+  expect(month.value, "an empty month steps from the epoch").toBe("1970-02");
+
+  week.value = "2020-W53";
+  expect(week.value).toBe("2020-W53");
+  expect(week.valueAsNumber).toBe(Date.UTC(2020, 11, 28));
+  week.value = "2021-W53";
+  expect(week.value, "2021 has no week 53").toBe("");
+  week.stepUp!();
+  expect(week.value, "an empty week steps to the week after the epoch week").toBe("1970-W02");
+  week.value = "";
+  week.stepDown!();
+  expect(week.value).toBe("1970-W01");
+  week.value = "2024-W01";
+  week.stepUp!();
+  expect(week.value).toBe("2024-W02");
+
+  time.value = "23:59:59.999";
+  expect(time.value).toBe("23:59:59.999");
+  expect(time.valueAsNumber).toBe(86_399_999);
+  time.value = "24:00";
+  expect(time.value).toBe("");
+  time.stepUp!();
+  expect(time.value, "time defaults to a one-minute step").toBe("00:01");
+  time.setAttribute("step", "1");
+  time.value = "12:00";
+  time.stepUp!();
+  expect(time.value).toBe("12:00:01");
+  time.setAttribute("step", "any");
+  expect(() => time.stepUp!()).toThrow(/allowed value step/);
+
+  local.value = "2024-01-01 12:30";
+  expect(local.value, "a space separator normalizes to T").toBe("2024-01-01T12:30");
+  expect(local.valueAsNumber).toBe(Date.UTC(2024, 0, 1, 12, 30));
+  expect(local.valueAsDate).toBe(null);
+  local.value = "2023-02-29T12:00";
+  expect(local.value).toBe("");
+  local.value = "2024-01-01T12:30";
+  local.stepUp!();
+  expect(local.value).toBe("2024-01-01T12:31");
+  local.stepDown!(2);
+  expect(local.value).toBe("2024-01-01T12:29");
+
+  month.setAttribute("min", "2024-02");
+  month.setAttribute("max", "2024-10");
+  month.setAttribute("step", "2");
+  month.value = "2024-03";
+  expect(month.validity!.stepMismatch, "months step on the min lattice").toBe(true);
+  month.value = "2024-01";
+  expect(month.validity!.rangeUnderflow).toBe(true);
+  month.value = "2024-11";
+  expect(month.validity!.rangeOverflow).toBe(true);
+  month.value = "2024-04";
+  expect(month.validity!.valid).toBe(true);
+});
+
 test("a range's value sanitizes (clamp, snap, midpoint) and host steps fire onInput and onChange", async () => {
   let input!: HostElement;
   const seen: unknown[] = [];

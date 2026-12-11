@@ -2416,6 +2416,29 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         date.remove();
       }
 
+      const temporals = Object.fromEntries(["month", "week", "time", "datetime-local"].map((type) => {
+        const input = document.createElement("input");
+        input.setAttribute("type", type);
+        document.body.append(input);
+        return [type, input];
+      })) as Record<string, HTMLInputElement>;
+      try {
+        temporals.month.value = "2024-02";
+        equal(temporals.month.valueAsNumber, 649);
+        temporals.week.value = "2020-W53";
+        equal(temporals.week.value, "2020-W53");
+        temporals.week.value = "2021-W53";
+        equal(temporals.week.value, "");
+        temporals.time.value = "23:59:59.999";
+        equal(temporals.time.valueAsNumber, 86399999);
+        temporals["datetime-local"].value = "2024-01-01 12:30";
+        equal(temporals["datetime-local"].value, "2024-01-01T12:30");
+        temporals["datetime-local"].stepUp();
+        equal(temporals["datetime-local"].value, "2024-01-01T12:31");
+      } finally {
+        Object.values(temporals).forEach((input) => input.remove());
+      }
+
       const intrinsic = ["text", "number", "file"].map((type, i) => {
         const input = document.createElement("input");
         input.setAttribute("type", type);
