@@ -942,7 +942,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       label.removeAttribute("for");
       equal(label.control === nested, true);
     } },
-    ...(socket ? [{ name: "DOM · Native mouse buttons and click counts", async run(signal: AbortSignal) {
+    ...(socket ? [{ name: "DOM · Native mouse buttons and click counts", timeoutMs: 5000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const label = document.createElement("label");
       const checkbox = document.createElement("input");
@@ -1001,7 +1001,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         checkbox.remove();
       }
     } }] : []),
-    ...(socket ? [{ name: "DOM · Native mouse releases and overlapping presses", async run(signal: AbortSignal) {
+    ...(socket ? [{ name: "DOM · Native mouse releases and overlapping presses", timeoutMs: 5000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const target = document.createElement("button");
       target.type = "button";
@@ -1069,6 +1069,254 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       } finally {
         bench.close();
         target.remove();
+      }
+    } }] : []),
+    ...(socket ? [{ name: "DOM · Native pointer capture lifecycle", timeoutMs: 5000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const target = document.createElement("button");
+      target.type = "button";
+      target.style.cssText = "position:fixed;left:26px;top:84px;width:70px;height:60px;z-index:30";
+      document.body.append(target);
+      const received: [string, number, number][] = [];
+      const record = (event: PointerEvent) => received.push([event.type === "gotpointercapture" ? "got" : event.type === "lostpointercapture" ? "lost" : event.type, event.button, event.buttons] as [string, number, number]);
+      target.addEventListener("pointerdown", event => {
+        record(event);
+        target.setPointerCapture(event.pointerId);
+      });
+      target.addEventListener("pointerup", record);
+      target.addEventListener("gotpointercapture", record);
+      target.addEventListener("lostpointercapture", record);
+      try {
+        equal(document.elementFromPoint(40, 100) === target, true);
+        const inject = async (kind: string, x = 40, y = 100, button?: "left" | "middle" | "right") => {
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind, x, y, button } }, 700);
+          equal(reply.injected, true);
+          await untilFrame(signal);
+          await untilFrame(signal);
+        };
+        // An earlier native-input probe can time out with a button still down; release the
+        // mouse outside this target before expecting a clean lifecycle sequence.
+        for (const button of ["left", "middle", "right"] as const) {
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "mouseup", x: 12, y: 12, button } }, 700);
+          equal(reply.injected, true);
+        }
+        await untilFrame(signal);
+        received.splice(0);
+        await inject("mousedown");
+        equal(target.hasPointerCapture(1), true);
+        await inject("mouseup", 150, 180);
+        equal(target.hasPointerCapture(1), false);
+        const implicit = received.splice(0);
+
+        await inject("mousedown");
+        equal(target.hasPointerCapture(1), true);
+        await inject("leave");
+        await inject("move", 12, 12);
+        equal(target.hasPointerCapture(1), false);
+        const outside = received.splice(0);
+
+        await inject("mousedown");
+        equal(target.hasPointerCapture(1), true);
+        await inject("move", 40, 100, "left");
+        target.releasePointerCapture(1);
+        equal(target.hasPointerCapture(1), false);
+        await inject("mouseup");
+        const explicit = received.splice(0);
+
+        await inject("mousedown");
+        equal(target.hasPointerCapture(1), true);
+        await inject("move", 40, 100, "left");
+        let lostAtDocument = false;
+        document.addEventListener("lostpointercapture", event => {
+          lostAtDocument = event.target === document;
+          record(event as PointerEvent);
+        }, { once: true });
+        target.remove();
+        equal(target.hasPointerCapture(1), false);
+        const beforeRemovalLoss = received.splice(0);
+        equal(lostAtDocument, false);
+        await inject("move", 40, 100, "left");
+        equal(lostAtDocument, true);
+        const removed = received.splice(0);
+        await inject("mouseup");
+        const actual = { implicit, outside, explicit, beforeRemovalLoss, removed };
+        const expected = {
+          implicit: [["pointerdown", 0, 1], ["got", 0, 0], ["pointerup", 0, 0], ["lost", 0, 0]],
+          outside: [["pointerdown", 0, 1], ["got", 0, 0], ["lost", 0, 0]],
+          explicit: [["pointerdown", 0, 1], ["got", 0, 1], ["lost", 0, 0], ["pointerup", 0, 0]],
+          beforeRemovalLoss: [["pointerdown", 0, 1], ["got", 0, 1]],
+          removed: [["lost", 0, 1]],
+        };
+        if (!Bun.deepEquals(actual, expected, true)) {
+          throw new Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+        }
+      } finally {
+        bench.close();
+        target.remove();
+      }
+    } }] : []),
+    ...(socket ? [{ name: "DOM · Native pointer capture validation and click", timeoutMs: 5000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const parent = document.createElement("div");
+      parent.id = "capture-parent";
+      parent.style.cssText = "position:fixed;left:26px;top:84px;width:100px;height:90px;z-index:30";
+      const target = document.createElement("button");
+      target.id = "capture-target";
+      target.type = "button";
+      target.style.cssText = "position:absolute;left:10px;top:10px;width:40px;height:40px";
+      const other = document.createElement("button");
+      other.id = "capture-other";
+      other.type = "button";
+      other.style.cssText = "position:fixed;left:150px;top:84px;width:30px;height:30px;z-index:30";
+      parent.append(target);
+      document.body.append(parent, other);
+      const received: [string, string][] = [];
+      const label = (node: EventTarget | null) => node === parent ? "parent" : node === target ? "target" : node === document ? "document" : "other";
+      const record = (event: Event) => {
+        if (event.target === event.currentTarget) received.push([event.type, label(event.target)]);
+      };
+      const types = ["pointerdown", "mousedown", "pointerout", "pointerover", "gotpointercapture", "pointermove", "mousemove", "pointerup", "mouseup", "lostpointercapture", "click", "dblclick"] as const;
+      for (const node of [parent, target, other]) for (const type of types) node.addEventListener(type, record);
+      let mode = "";
+      const errors: Record<string, string> = {};
+      const attempt = (key: string, fn: () => void) => {
+        try {
+          fn();
+          errors[key] = "no throw";
+        } catch (error) {
+          errors[key] = error instanceof Error ? error.name : String(error);
+        }
+      };
+      const detached = document.createElement("button");
+      target.addEventListener("pointerdown", event => {
+        if (mode === "validation") {
+          attempt("disconnectedSet", () => detached.setPointerCapture(event.pointerId));
+          attempt("invalidSet", () => target.setPointerCapture(-39548));
+          attempt("invalidRelease", () => target.releasePointerCapture(-39548));
+          attempt("uncapturedRelease", () => other.releasePointerCapture(event.pointerId));
+          attempt("disconnectedRelease", () => detached.releasePointerCapture(event.pointerId));
+          attempt("missingSet", () => (target as unknown as { setPointerCapture(): void }).setPointerCapture());
+          attempt("missingRelease", () => (target as unknown as { releasePointerCapture(): void }).releasePointerCapture());
+          attempt("missingHas", () => (target as unknown as { hasPointerCapture(): void }).hasPointerCapture());
+        } else if (mode === "click") {
+          parent.setPointerCapture(event.pointerId);
+        }
+      });
+      parent.addEventListener("pointerup", event => parent.releasePointerCapture(event.pointerId));
+      try {
+        equal(document.elementFromPoint(56, 114) === target, true);
+        const inject = async (kind: string, x = 56, y = 114, button?: "left" | "middle" | "right", clickCount?: number) => {
+          let reply: { injected?: boolean; diagnostics?: unknown };
+          try {
+            reply = await bench.cmd({ cmd: "input", acknowledge: true, diagnostics: true, input: { kind, x, y, button, clickCount } }, 700) as { injected?: boolean; diagnostics?: unknown };
+          } catch (error) {
+            throw new Error(`input ${kind} at ${x},${y}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          equal(reply.injected, true);
+          await untilFrame(signal);
+          await untilFrame(signal);
+          return reply;
+        };
+        for (const button of ["left", "middle", "right"] as const) {
+          const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "mouseup", x: 12, y: 12, button } }, 700);
+          equal(reply.injected, true);
+        }
+        mode = "validation";
+        await inject("click");
+        const expectedErrors = {
+          disconnectedSet: "InvalidStateError",
+          invalidSet: "NotFoundError",
+          invalidRelease: "NotFoundError",
+          uncapturedRelease: "no throw",
+          disconnectedRelease: "no throw",
+          missingSet: "TypeError",
+          missingRelease: "TypeError",
+          missingHas: "TypeError",
+        };
+        if (!Bun.deepEquals(errors, expectedErrors, true)) {
+          throw new Error(`Expected ${JSON.stringify(expectedErrors)}, received ${JSON.stringify(errors)}`);
+        }
+
+        mode = "inactive";
+        target.setPointerCapture(1);
+        received.splice(0);
+        await inject("move", 56, 114);
+        equal(target.hasPointerCapture(1), false);
+        equal(received.filter(([type]) => type === "gotpointercapture"), []);
+
+        mode = "click";
+        received.splice(0);
+        await inject("click");
+        const actual = received.splice(0);
+        actual.splice(0, Math.max(0, actual.findIndex(([type, node]) => type === "pointerdown" && node === "target")));
+        const expected = [
+          ["pointerdown", "target"],
+          ["mousedown", "target"],
+          ["pointerout", "target"],
+          ["pointerover", "parent"],
+          ["gotpointercapture", "parent"],
+          ["pointerup", "parent"],
+          ["mouseup", "parent"],
+          ["lostpointercapture", "parent"],
+          ["click", "parent"],
+          ["pointerout", "parent"],
+          ["pointerover", "target"],
+        ];
+        if (!Bun.deepEquals(actual, expected, true)) {
+          throw new Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+        }
+
+        received.splice(0);
+        await inject("mousedown", 56, 114);
+        await inject("move", 165, 99, "left");
+        const releaseState = await inject("mouseup", 165, 99);
+        const dragged = received.splice(0);
+        dragged.splice(0, Math.max(0, dragged.findIndex(([type, node]) => type === "pointerdown" && node === "target")));
+        const expectedDrag = [
+          ["pointerdown", "target"],
+          ["mousedown", "target"],
+          ["pointerout", "target"],
+          ["pointerover", "parent"],
+          ["gotpointercapture", "parent"],
+          ["pointermove", "parent"],
+          ["mousemove", "parent"],
+          ["pointerup", "parent"],
+          ["mouseup", "parent"],
+          ["lostpointercapture", "parent"],
+          ["click", "parent"],
+          ["pointerout", "parent"],
+          ["pointerover", "other"],
+        ];
+        if (!Bun.deepEquals(dragged, expectedDrag, true)) {
+          throw new Error(`Expected ${JSON.stringify(expectedDrag)}, received ${JSON.stringify(dragged)}; state ${JSON.stringify(releaseState.diagnostics)}`);
+        }
+
+        received.splice(0);
+        await inject("click", 56, 114, "left", 2);
+        const double = received.splice(0);
+        double.splice(0, Math.max(0, double.findIndex(([type, node]) => type === "pointerdown" && node === "target")));
+        const expectedDouble = [
+          ["pointerdown", "target"],
+          ["mousedown", "target"],
+          ["pointerout", "target"],
+          ["pointerover", "parent"],
+          ["gotpointercapture", "parent"],
+          ["pointerup", "parent"],
+          ["mouseup", "parent"],
+          ["lostpointercapture", "parent"],
+          ["click", "parent"],
+          ["dblclick", "parent"],
+          ["pointerout", "parent"],
+          ["pointerover", "target"],
+        ];
+        if (!Bun.deepEquals(double, expectedDouble, true)) {
+          throw new Error(`Expected ${JSON.stringify(expectedDouble)}, received ${JSON.stringify(double)}`);
+        }
+      } finally {
+        bench.close();
+        for (const node of [parent, target, other]) for (const type of types) node.removeEventListener(type, record);
+        parent.remove();
+        other.remove();
       }
     } }] : []),
     ...(socket ? [{ name: "DOM · Native keyboard opens context menus at the focused element", async run(signal: AbortSignal) {

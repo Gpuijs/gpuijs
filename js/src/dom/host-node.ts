@@ -158,9 +158,9 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
     finished: Promise<unknown>;
     onfinish: ((event: { type: string }) => void) | null;
   };
-  setPointerCapture?(id?: number): void;
-  releasePointerCapture?(id?: number): void;
-  hasPointerCapture?(id?: number): boolean;
+  setPointerCapture?(id: number): void;
+  releasePointerCapture?(id: number): void;
+  hasPointerCapture?(id: number): boolean;
   className: string;
   tag?: string;
   nodeType?: number;

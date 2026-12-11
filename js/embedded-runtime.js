@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/home/ubuntu/repos/gpuijs/js/src/env";
+  var __dirname = "/tmp/gpuijs-pr29/js/src/env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -2890,7 +2890,7 @@ var require_woff2_glue = __commonJS(function(exports, module) {
     exports["Module"] = Module;
 });
 
-// ../node_modules/.bun/react@19.3.1/node_modules/react/cjs/react.development.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react@19.3.1/node_modules/react/cjs/react.development.js
 var require_react_development = __commonJS(function(exports, module) {
   (function() {
     function defineDeprecationWarning(methodName, info) {
@@ -3736,7 +3736,7 @@ See https://react.dev/link/invalid-hook-call for tips about how to debug and fix
   })();
 });
 
-// ../node_modules/.bun/react@19.3.1/node_modules/react/index.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react@19.3.1/node_modules/react/index.js
 var require_react = __commonJS(function(exports, module) {
   var react_development = __toESM(require_react_development());
   if (false) {} else {
@@ -3744,7 +3744,7 @@ var require_react = __commonJS(function(exports, module) {
   }
 });
 
-// ../node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/cjs/scheduler.development.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/cjs/scheduler.development.js
 var require_scheduler_development = __commonJS(function(exports) {
   (function() {
     function performWorkUntilDeadline() {
@@ -3999,7 +3999,7 @@ var require_scheduler_development = __commonJS(function(exports) {
   })();
 });
 
-// ../node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/index.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/scheduler@0.28.0/node_modules/scheduler/index.js
 var require_scheduler = __commonJS(function(exports, module) {
   var scheduler_development = __toESM(require_scheduler_development());
   if (false) {} else {
@@ -4007,7 +4007,7 @@ var require_scheduler = __commonJS(function(exports, module) {
   }
 });
 
-// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler.development.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler.development.js
 var require_react_reconciler_development = __commonJS(function(exports, module) {
   var React = __toESM(require_react());
   var Scheduler = __toESM(require_scheduler());
@@ -15216,19 +15216,19 @@ No matching component was found for:
   }, module.exports.default = module.exports, Object.defineProperty(module.exports, "__esModule", { value: true });
 });
 
-// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/index.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/index.js
 var require_react_reconciler = __commonJS(function(exports, module) {
   if (false) {} else {
     module.exports = require_react_reconciler_development();
   }
 });
 
-// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler-constants.development.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/cjs/react-reconciler-constants.development.js
 var require_react_reconciler_constants_development = __commonJS(function(exports) {
   exports.ConcurrentRoot = 1, exports.ContinuousEventPriority = 8, exports.DefaultEventPriority = 32, exports.DiscreteEventPriority = 2, exports.IdleEventPriority = 268435456, exports.LegacyRoot = 0, exports.NoEventPriority = 0;
 });
 
-// ../node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/constants.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-reconciler@0.34.0+0441d6f8f57aca1e/node_modules/react-reconciler/constants.js
 var require_constants = __commonJS(function(exports, module) {
   if (false) {} else {
     module.exports = require_react_reconciler_constants_development();
@@ -20994,6 +20994,8 @@ for (const [prop, type] of Object.entries(EVENTS))
     EVENTS[prop + "Capture"] = type;
 EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keyup";
 HANDLERS.keyup = ["onKeyUp"];
+HANDLERS.gotpointercapture = ["onGotPointerCapture"];
+HANDLERS.lostpointercapture = ["onLostPointerCapture"];
 var EVENT_ENTRIES = Object.entries(EVENTS);
 HANDLERS.submit = ["onSubmit", "onsubmit"];
 HANDLERS.reset = ["onReset", "onreset"];
@@ -21042,7 +21044,7 @@ Object.assign(DOM_EVENTS, {
   blur: [["blur", false], ["focusout", true]]
 });
 var EVENT_CONSTRUCTORS = [
-  [/^pointer/, "PointerEvent"],
+  [/^(?:pointer|gotpointercapture|lostpointercapture)/, "PointerEvent"],
   [/^wheel$/, "WheelEvent"],
   [/^(mouse|click$|dblclick$|auxclick$|contextmenu$)/, "MouseEvent"],
   [/^(drag|drop$)/, "DragEvent"],
@@ -24066,9 +24068,9 @@ function createRendererDomEvents(body) {
     propagate(event, target);
     return event;
   }
-  function newDomEvent(type, target, msg, bubbles) {
+  function newDomEvent(type, target, msg, bubbles, cancelable = true) {
     const pressed = msg.buttons ?? pressButtons[type];
-    if (pressed != null && msg.key == null)
+    if (pressed != null && msg.key == null && !type.endsWith("pointercapture"))
       buttons = pressed;
     const { clientX = 0, clientY = 0, detail } = msg;
     const button = eventButton(type, msg);
@@ -24079,13 +24081,18 @@ function createRendererDomEvents(body) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button, buttons: msg.buttons ?? buttons, detail: type.startsWith("pointer") ? 0 : detail, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
-    const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
+    const pointer = type.startsWith("pointer") || type.endsWith("pointercapture");
+    const init = { button, buttons: msg.buttons ?? buttons, detail: pointer ? 0 : detail, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
+    const event = makeDomEvent(type, { bubbles, cancelable }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     const path = [];
     for (let n = target;n; n = n.parent)
       path.push(n);
-    Object.defineProperty(event, "composedPath", { value: () => [...path, globalThis.document, globalThis].filter(Boolean) });
+    if (globalThis.document && !path.includes(globalThis.document))
+      path.push(globalThis.document);
+    if (!path.includes(globalThis))
+      path.push(globalThis);
+    Object.defineProperty(event, "composedPath", { value: () => [...path] });
     return event;
   }
   function bubbleDomEvent(event, target) {
@@ -24123,7 +24130,8 @@ function createRendererDomEvents(body) {
       currentTarget: target,
       button: eventButton(type, msg),
       buttons: msg.buttons ?? buttons,
-      detail: type.startsWith("pointer") ? 0 : msg.detail ?? 0,
+      detail: type.startsWith("pointer") || type.endsWith("pointercapture") ? 0 : msg.detail ?? 0,
+      pointerId: 1,
       pointerType: "mouse",
       ctrlKey: msg.ctrlKey ?? false,
       metaKey: msg.metaKey ?? false,
@@ -24443,6 +24451,8 @@ function pointerEventType(type, msg) {
 var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
+var CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu", "dblclick"]);
+var DOCUMENT_CAPTURE = Symbol("document pointer capture");
 function outermostSvg(n) {
   let svg = null;
   for (let e = n;e?.tag; e = e.parent)
@@ -24471,7 +24481,80 @@ function createRendererEvents({
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
   let scale = 1;
-  let captured = null;
+  let effectiveCapture = null;
+  let pendingCapture = null;
+  let capturePointerId = 1;
+  let pointerButtons = 0;
+  let capturedClickTarget = null;
+  let effectiveHover = null;
+  let deferredBoundary = null;
+  let captureBoundaryTransition = false;
+  function captureLifecycle(type, node, msg = {}) {
+    if (node !== DOCUMENT_CAPTURE) {
+      const dom = newDomEvent(type, node, msg, true, false);
+      captureOutside(dom);
+      fire(node, type, msg, dom.defaultPrevented);
+      bubbleDomEvent(dom, node);
+      return;
+    }
+    const doc = globalThis.document;
+    if (!doc)
+      return;
+    const dom = newDomEvent(type, doc, msg, true, false);
+    const win = globalThis;
+    win.dispatchCapture?.(dom);
+    doc.dispatchEvent(dom);
+    win.dispatchBubble?.(dom);
+  }
+  function captureBoundary(from, to, msg) {
+    if (!from && !to)
+      return;
+    if (from === to)
+      return;
+    captureBoundaryTransition = true;
+    const { events: _events, hit: _hit, target: _target, id: _id, ...rest } = msg;
+    if (from)
+      dispatchTo({ ...rest, type: "mouseleave", id: from.hid, relatedTarget: to ?? null });
+    if (to)
+      dispatchTo({ ...rest, type: "mouseenter", id: to.hid, relatedTarget: from ?? null });
+  }
+  function deferCaptureBoundary(from, to, msg) {
+    deferredBoundary = { from, to, msg: { ...msg } };
+  }
+  function flushDeferredBoundary() {
+    if (!deferredBoundary)
+      return;
+    const boundary = deferredBoundary;
+    deferredBoundary = null;
+    captureBoundary(boundary.from, boundary.to, boundary.msg);
+  }
+  function processPendingCapture(msg = {}, physicalTarget = null, deferLossBoundary = false) {
+    let lostCapture = false;
+    if (effectiveCapture && effectiveCapture !== pendingCapture) {
+      const lost = effectiveCapture;
+      effectiveCapture = null;
+      captureLifecycle("lostpointercapture", lost, msg);
+      lostCapture = true;
+      if (lost !== DOCUMENT_CAPTURE) {
+        if (pendingCapture)
+          captureBoundary(lost, pendingCapture, msg);
+        else if (deferLossBoundary)
+          deferCaptureBoundary(lost, physicalTarget, msg);
+        else
+          captureBoundary(lost, physicalTarget, msg);
+      }
+    }
+    if (pendingCapture && pendingCapture !== effectiveCapture) {
+      if (!lostCapture)
+        captureBoundary(effectiveHover ?? physicalTarget, pendingCapture, msg);
+      effectiveCapture = pendingCapture;
+      captureLifecycle("gotpointercapture", pendingCapture, msg);
+    }
+  }
+  function clearPendingCapture(msg = {}, options = {}) {
+    pendingCapture = null;
+    processPendingCapture(msg, options.physicalTarget ?? null, Boolean(options.deferLossBoundary));
+  }
   const downKeys = new Set;
   function fireDrag(type, target, msg) {
     const cancelable = ["dragstart", "dragenter", "dragover", "drop"].includes(type);
@@ -24605,9 +24688,28 @@ function createRendererEvents({
         dnd.externalExit(msg);
       return;
     }
+    const clickLike = CAPTURE_CLICKS.has(msg.type) || msg.type === "document" && msg.events?.some((type) => CAPTURE_CLICKS.has(type));
+    captureBoundaryTransition = false;
+    if (deferredBoundary && !clickLike)
+      flushDeferredBoundary();
+    const pointerInput = ["mousedown", "mousemove", "mouseup", "mouseenter", "mouseleave"].includes(msg.type) || msg.events?.some((type) => ["pointerdown", "pointermove", "pointerup"].includes(type));
+    const physicalTarget = pointerInput ? dragTargetOf(msg) : null;
+    if (pointerInput) {
+      if (msg.buttons != null)
+        pointerButtons = msg.buttons;
+      else if (msg.type === "mousedown" || msg.events?.some((type) => type === "mousedown" || type === "pointerdown"))
+        pointerButtons = 1;
+      else if (msg.type === "mouseup" || msg.events?.some((type) => type === "mouseup" || type === "pointerup"))
+        pointerButtons = 0;
+      processPendingCapture(msg, physicalTarget);
+      if (effectiveCapture && effectiveCapture !== DOCUMENT_CAPTURE)
+        effectiveHover = effectiveCapture;
+      else if (!effectiveCapture && physicalTarget)
+        effectiveHover = physicalTarget;
+    }
     const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
-    if (captured && (!instances.has(captured.hid) || move && msg.buttons === 0))
-      captured = null;
+    if (pendingCapture && (!instances.has(pendingCapture.hid) || move && msg.buttons === 0))
+      clearPendingCapture(msg);
     const pointerReleased = msg.pointerEvent === undefined || msg.pointerEvent === "pointerup";
     const primary = (msg.button ?? 0) === 0;
     if (primary && msg.type === "mousedown") {
@@ -24626,34 +24728,61 @@ function createRendererEvents({
         }) : dnd.move(dragTargetOf(msg), msg);
         if (done) {
           if (up && pointerReleased)
-            captured = null;
+            clearPendingCapture(msg);
           return;
         }
       }
     }
     if (msg.type === "click" && (dnd.active() || (msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))
       return;
-    if (!captured)
-      return dispatchTo(msg);
+    if ((msg.type === "mouseenter" || msg.type === "mouseleave") && (effectiveCapture || captureBoundaryTransition))
+      return;
+    if (capturedClickTarget && CAPTURE_CLICKS.has(msg.type)) {
+      const clickTarget = capturedClickTarget;
+      const expectsDoubleClick = msg.type === "click" && (msg.detail ?? 1) >= 2;
+      if (!expectsDoubleClick)
+        capturedClickTarget = null;
+      dispatchTo({ ...msg, id: clickTarget.hid, target: null });
+      if (!expectsDoubleClick)
+        flushDeferredBoundary();
+      return;
+    }
+    if (capturedClickTarget && POINTER.has(msg.type))
+      capturedClickTarget = null;
+    const capture = effectiveCapture;
+    if (!capture || capture === DOCUMENT_CAPTURE) {
+      dispatchTo(msg);
+      const expectsDoubleClick = msg.type === "document" && msg.events?.includes("click") && !msg.events.includes("dblclick") && (msg.detail ?? 1) >= 2;
+      if (clickLike && !expectsDoubleClick)
+        flushDeferredBoundary();
+      return;
+    }
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || chordPress && msg.type === "mousedown") {
-      dispatchTo({ ...msg, id: captured.hid, target: null });
+      dispatchTo({ ...msg, id: capture.hid, target: null });
+      if (msg.type === "mouseup" && pointerReleased) {
+        capturedClickTarget = capture;
+        clearPendingCapture(msg, { physicalTarget, deferLossBoundary: true });
+      }
     } else if (msg.type === "document" && msg.events) {
       const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
       const down = chordPress && msg.events.includes("mousedown");
       if (!up && !down && !move)
         return dispatchTo(msg);
-      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: captured.hid, target: null });
+      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: capture.hid, target: null });
+      if (up && pointerReleased) {
+        capturedClickTarget = capture;
+        clearPendingCapture(msg, { physicalTarget, deferLossBoundary: true });
+      }
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length)
         dispatchTo({ ...msg, events: rest });
-      if (!up)
-        return;
+      const expectsDoubleClick = rest.includes("click") && !rest.includes("dblclick") && (msg.detail ?? 1) >= 2;
+      if (rest.some((type) => CAPTURE_CLICKS.has(type)) && !expectsDoubleClick)
+        flushDeferredBoundary();
     } else {
       return dispatchTo(msg);
     }
-    if (msg.type !== "mousemove" && pointerReleased)
-      captured = null;
   }
   function commonAncestor(a, b) {
     if (a === b)
@@ -24748,7 +24877,7 @@ function createRendererEvents({
     try {
       if (msg.type === "document") {
         const from = msg.target != null && instances.get(msg.target) || body;
-        const clickTarget = hit ? commonAncestor(from, hit) : from;
+        const clickTarget = capturedClickTarget ?? (hit ? commonAncestor(from, hit) : from);
         const seen = [];
         for (const wireType of msg.events ?? []) {
           const type = pointerEventType(wireType, msg);
@@ -24756,8 +24885,10 @@ function createRendererEvents({
             continue;
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget)))
             continue;
+          if (CAPTURE_CLICKS.has(type) && !(type === "click" && (msg.detail ?? 1) >= 2))
+            capturedClickTarget = null;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
-          const eventTarget = type === "click" ? clickTarget : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
+          const eventTarget = CAPTURE_CLICKS.has(type) ? clickTarget : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
           const event = domEvent(type, eventTarget, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
@@ -24903,14 +25034,30 @@ function createRendererEvents({
     dispatch,
     prefersDark: () => dark,
     viewportScale: () => scale,
-    capture(node) {
-      captured = node;
+    capture(node, pointerId = 1) {
+      if (pointerId !== 1)
+        throw new DOMException("The provided pointerId does not match any active pointer.", "NotFoundError");
+      if (!node.isConnected)
+        throw new DOMException("The element is not connected to the active document.", "InvalidStateError");
+      if (pointerButtons === 0)
+        return;
+      pendingCapture = node;
+      capturePointerId = pointerId;
     },
-    releaseCapture(node) {
-      if (captured === node)
-        captured = null;
+    releaseCapture(node, pointerId) {
+      if (pointerId !== undefined && pointerId !== 1)
+        throw new DOMException("The provided pointerId does not match any active pointer.", "NotFoundError");
+      if (pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId))
+        pendingCapture = null;
     },
-    hasCapture: (node) => captured === node,
+    releaseWithin(root) {
+      const inside = (node) => node != null && node !== DOCUMENT_CAPTURE && (node === root || subtree(root).includes(node));
+      if (inside(pendingCapture))
+        pendingCapture = null;
+      if (inside(effectiveCapture))
+        effectiveCapture = DOCUMENT_CAPTURE;
+    },
+    hasCapture: (node, pointerId) => pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId),
     close: dnd.reset
   };
 }
@@ -25155,6 +25302,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     remove(parent, child) {
       detach(child);
       child.parent = null;
+      events.releaseWithin(child);
       if (owned(parent) && live(parent) && live(child))
         queue({ detach: [parent.hid, child.hid] });
       later();
@@ -25214,6 +25362,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     },
     release(n) {
       unfocusIfInside(n);
+      events.releaseWithin(n);
       instances.delete(n.hid);
     },
     attributeChanged
@@ -25261,14 +25410,20 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       flush();
       syncLayout(this);
     },
-    setPointerCapture() {
-      events.capture(this);
+    setPointerCapture(pointerId) {
+      if (pointerId === undefined)
+        throw new TypeError("Failed to execute 'setPointerCapture' on 'Element': 1 argument required, but only 0 present.");
+      events.capture(this, pointerId);
     },
-    releasePointerCapture() {
-      events.releaseCapture(this);
+    releasePointerCapture(pointerId) {
+      if (pointerId === undefined)
+        throw new TypeError("Failed to execute 'releasePointerCapture' on 'Element': 1 argument required, but only 0 present.");
+      events.releaseCapture(this, pointerId);
     },
-    hasPointerCapture() {
-      return events.hasCapture(this);
+    hasPointerCapture(pointerId) {
+      if (pointerId === undefined)
+        throw new TypeError("Failed to execute 'hasPointerCapture' on 'Element': 1 argument required, but only 0 present.");
+      return events.hasCapture(this, pointerId);
     },
     setFocus,
     isFocused() {
@@ -25467,6 +25622,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
   function remove(parent, child) {
     detach(child);
     child.parent = null;
+    events.releaseWithin(child);
     if (!owned(parent) || !live(parent) || !live(child))
       return;
     queue({ remove: [parent.hid, child.hid] });
@@ -25940,7 +26096,7 @@ function createStorage(file) {
   };
 }
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/errors.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/errors.js
 var messages = {
   AbortError: "A request was aborted, for example through a call to IDBTransaction.abort.",
   ConstraintError: "A mutation operation in the transaction failed because a constraint was not satisfied. For example, an object such as an object store or index already exists and a request attempted to create a new one.",
@@ -26026,12 +26182,12 @@ class VersionError extends DOMException {
   }
 }
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isSharedArrayBuffer.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isSharedArrayBuffer.js
 function isSharedArrayBuffer(input) {
   return typeof SharedArrayBuffer !== "undefined" && input instanceof SharedArrayBuffer;
 }
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyWithoutThrowing.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyWithoutThrowing.js
 var INVALID_TYPE = Symbol("INVALID_TYPE");
 var INVALID_VALUE = Symbol("INVALID_VALUE");
 var valueToKeyWithoutThrowing = (input, seen) => {
@@ -26101,7 +26257,7 @@ var valueToKeyWithoutThrowing = (input, seen) => {
 };
 var valueToKeyWithoutThrowing_default = valueToKeyWithoutThrowing;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKey.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKey.js
 var valueToKey = (input, seen) => {
   const result = valueToKeyWithoutThrowing_default(input, seen);
   if (result === INVALID_VALUE || result === INVALID_TYPE) {
@@ -26111,7 +26267,7 @@ var valueToKey = (input, seen) => {
 };
 var valueToKey_default = valueToKey;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cmp.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cmp.js
 var getType = (x) => {
   if (typeof x === "number") {
     return "Number";
@@ -26205,7 +26361,7 @@ var cmp = (first, second) => {
 };
 var cmp_default = cmp;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js
 class FDBKeyRange {
   static only(value) {
     if (arguments.length === 0) {
@@ -26271,7 +26427,7 @@ class FDBKeyRange {
 }
 var FDBKeyRange_default = FDBKeyRange;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractKey.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractKey.js
 var extractKey = (keyPath, value) => {
   if (Array.isArray(keyPath)) {
     const result = [];
@@ -26320,7 +26476,7 @@ var extractKey = (keyPath, value) => {
 };
 var extractKey_default = extractKey;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cloneValueForInsertion.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/cloneValueForInsertion.js
 function cloneValueForInsertion(value, transaction) {
   if (transaction._state !== "active") {
     throw new Error("Assert: transaction state is active");
@@ -26333,7 +26489,7 @@ function cloneValueForInsertion(value, transaction) {
   }
 }
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursor.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursor.js
 var getEffectiveObjectStore = (cursor) => {
   if (cursor.source instanceof FDBObjectStore_default) {
     return cursor.source;
@@ -26754,7 +26910,7 @@ class FDBCursor {
 }
 var FDBCursor_default = FDBCursor;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursorWithValue.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBCursorWithValue.js
 class FDBCursorWithValue extends FDBCursor_default {
   value = undefined;
   constructor(source, range, direction, request) {
@@ -26766,7 +26922,7 @@ class FDBCursorWithValue extends FDBCursor_default {
 }
 var FDBCursorWithValue_default = FDBCursorWithValue;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEventTarget.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEventTarget.js
 var stopped = (event, listener) => {
   return event.immediatePropagationStopped || event.eventPhase === event.CAPTURING_PHASE && listener.capture === false || event.eventPhase === event.BUBBLING_PHASE && listener.capture === true;
 };
@@ -26871,7 +27027,7 @@ class FakeEventTarget {
 }
 var FakeEventTarget_default = FakeEventTarget;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRequest.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRequest.js
 class FDBRequest extends FakeEventTarget_default {
   _result = null;
   _error = null;
@@ -26904,7 +27060,7 @@ class FDBRequest extends FakeEventTarget_default {
 }
 var FDBRequest_default = FDBRequest;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeDOMStringList.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeDOMStringList.js
 class FakeDOMStringList {
   constructor(...values) {
     this._values = values;
@@ -26943,7 +27099,7 @@ class FakeDOMStringList {
 }
 var FakeDOMStringList_default = FakeDOMStringList;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyRange.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/valueToKeyRange.js
 var valueToKeyRange = (value, nullDisallowedFlag = false) => {
   if (value instanceof FDBKeyRange_default) {
     return value;
@@ -26959,13 +27115,13 @@ var valueToKeyRange = (value, nullDisallowedFlag = false) => {
 };
 var valueToKeyRange_default = valueToKeyRange;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/getKeyPath.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/getKeyPath.js
 var convertKey = (key) => typeof key === "object" && key ? key + "" : key;
 function getKeyPath(keyPath) {
   return Array.isArray(keyPath) ? keyPath.map(convertKey) : convertKey(keyPath);
 }
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isPotentiallyValidKeyRange.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/isPotentiallyValidKeyRange.js
 var isPotentiallyValidKeyRange = (value) => {
   if (value instanceof FDBKeyRange_default) {
     return true;
@@ -26975,7 +27131,7 @@ var isPotentiallyValidKeyRange = (value) => {
 };
 var isPotentiallyValidKeyRange_default = isPotentiallyValidKeyRange;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/enforceRange.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/enforceRange.js
 var enforceRange = (num, type) => {
   const min = 0;
   const max = type === "unsigned long" ? 4294967295 : 9007199254740991;
@@ -26988,7 +27144,7 @@ var enforceRange = (num, type) => {
 };
 var enforceRange_default = enforceRange;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractGetAllOptions.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/extractGetAllOptions.js
 var extractGetAllOptions = (queryOrOptions, count, numArguments) => {
   let query;
   let direction;
@@ -27017,7 +27173,7 @@ var extractGetAllOptions = (queryOrOptions, count, numArguments) => {
 };
 var extractGetAllOptions_default = extractGetAllOptions;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBIndex.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBIndex.js
 var confirmActiveTransaction = (index) => {
   if (index._rawIndex.deleted || index.objectStore._rawObjectStore.deleted) {
     throw new InvalidStateError;
@@ -27198,7 +27354,7 @@ class FDBIndex {
 }
 var FDBIndex_default = FDBIndex;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/canInjectKey.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/canInjectKey.js
 var canInjectKey = (keyPath, value) => {
   if (Array.isArray(keyPath)) {
     throw new Error("The key paths used in this section are always strings and never sequences, since it is not possible to create a object store which has a key generator and also has a key path that is a sequence.");
@@ -27222,7 +27378,7 @@ var canInjectKey = (keyPath, value) => {
 };
 var canInjectKey_default = canInjectKey;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRecord.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBRecord.js
 class FDBRecord {
   constructor(key, primaryKey, value) {
     this._key = key;
@@ -27247,7 +27403,7 @@ class FDBRecord {
 }
 var FDBRecord_default = FDBRecord;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/binarySearchTree.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/binarySearchTree.js
 var MAX_TOMBSTONE_FACTOR = 2 / 3;
 var EVERYTHING_KEY_RANGE = new FDBKeyRange_default(undefined, undefined, false, false);
 
@@ -27487,7 +27643,7 @@ class BinarySearchTree {
   }
 }
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/RecordStore.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/RecordStore.js
 class RecordStore {
   constructor(keysAreUnique) {
     this.keysAreUnique = keysAreUnique;
@@ -27571,7 +27727,7 @@ class RecordStore {
 }
 var RecordStore_default = RecordStore;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Index.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Index.js
 class Index {
   deleted = false;
   initialized = false;
@@ -27732,7 +27888,7 @@ class Index {
 }
 var Index_default = Index;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateKeyPath.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateKeyPath.js
 var validateKeyPath = (keyPath, parent) => {
   if (keyPath !== undefined && keyPath !== null && typeof keyPath !== "string" && keyPath.toString && (parent === "array" || !Array.isArray(keyPath))) {
     keyPath = keyPath.toString();
@@ -27772,7 +27928,7 @@ var validateKeyPath = (keyPath, parent) => {
 };
 var validateKeyPath_default = validateKeyPath;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBObjectStore.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBObjectStore.js
 var confirmActiveTransaction2 = (objectStore) => {
   if (objectStore._rawObjectStore.deleted) {
     throw new InvalidStateError;
@@ -28124,7 +28280,7 @@ class FDBObjectStore {
 }
 var FDBObjectStore_default = FDBObjectStore;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEvent.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/FakeEvent.js
 class Event2 {
   eventPath = [];
   NONE = 0;
@@ -28162,7 +28318,7 @@ class Event2 {
 }
 var FakeEvent_default = Event2;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/scheduling.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/scheduling.js
 function getSetImmediateFromJsdom() {
   if (typeof navigator !== "undefined" && /jsdom/.test(navigator.userAgent)) {
     const outerRealmFunctionConstructor = Node.constructor;
@@ -28178,7 +28334,7 @@ var queueTask = (fn) => {
   setImmediate2(fn);
 };
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBTransaction.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBTransaction.js
 var prioritizedListenerTypes = ["error", "abort", "complete"];
 
 class FDBTransaction extends FakeEventTarget_default {
@@ -28400,7 +28556,7 @@ class FDBTransaction extends FakeEventTarget_default {
 }
 var FDBTransaction_default = FDBTransaction;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/KeyGenerator.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/KeyGenerator.js
 var MAX_KEY = 9007199254740992;
 
 class KeyGenerator {
@@ -28421,7 +28577,7 @@ class KeyGenerator {
 }
 var KeyGenerator_default = KeyGenerator;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/ObjectStore.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/ObjectStore.js
 class ObjectStore {
   deleted = false;
   records = new RecordStore_default(true);
@@ -28623,7 +28779,7 @@ class ObjectStore {
 }
 var ObjectStore_default = ObjectStore;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/closeConnection.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/closeConnection.js
 var closeConnection = (connection, forced = false) => {
   connection._closePending = true;
   const transactionsComplete = connection._rawDatabase.transactions.every((transaction) => {
@@ -28650,7 +28806,7 @@ var closeConnection = (connection, forced = false) => {
 };
 var closeConnection_default = closeConnection;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBDatabase.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBDatabase.js
 var confirmActiveVersionchangeTransaction = (database) => {
   let transaction;
   if (database._runningVersionchangeTransaction) {
@@ -28789,7 +28945,7 @@ class FDBDatabase extends FakeEventTarget_default {
 }
 var FDBDatabase_default = FDBDatabase;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBOpenDBRequest.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBOpenDBRequest.js
 class FDBOpenDBRequest extends FDBRequest_default {
   onupgradeneeded = null;
   onblocked = null;
@@ -28799,7 +28955,7 @@ class FDBOpenDBRequest extends FDBRequest_default {
 }
 var FDBOpenDBRequest_default = FDBOpenDBRequest;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBVersionChangeEvent.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBVersionChangeEvent.js
 class FDBVersionChangeEvent extends FakeEvent_default {
   constructor(type, parameters = {}) {
     super(type);
@@ -28812,7 +28968,7 @@ class FDBVersionChangeEvent extends FakeEvent_default {
 }
 var FDBVersionChangeEvent_default = FDBVersionChangeEvent;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/intersection.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/intersection.js
 function intersection(set1, set2) {
   if ("intersection" in set1) {
     return set1.intersection(set2);
@@ -28820,7 +28976,7 @@ function intersection(set1, set2) {
   return new Set([...set1].filter((item) => set2.has(item)));
 }
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Database.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/Database.js
 class Database {
   transactions = [];
   rawObjectStores = new Map;
@@ -28852,14 +29008,14 @@ class Database {
 }
 var Database_default = Database;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateRequiredArguments.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/lib/validateRequiredArguments.js
 function validateRequiredArguments(numArguments, expectedNumArguments, methodName) {
   if (numArguments < expectedNumArguments) {
     throw new TypeError(`${methodName}: At least ${expectedNumArguments} ${expectedNumArguments === 1 ? "argument" : "arguments"} ` + `required, but only ${arguments.length} passed`);
   }
 }
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBFactory.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/FDBFactory.js
 var runTaskInConnectionQueue = (connectionQueues, name, task) => {
   const queue = connectionQueues.get(name) ?? Promise.resolve();
   connectionQueues.set(name, queue.then(task));
@@ -29160,9 +29316,9 @@ class FDBFactory {
 }
 var FDBFactory_default = FDBFactory;
 
-// ../node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/fake-indexeddb@6.2.7/node_modules/fake-indexeddb/build/esm/fakeIndexedDB.js
 var fakeIndexedDB = new FDBFactory_default;
-// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/clone.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/clone.js
 var JSON_KIND = 0;
 var STRUCT_KIND = 1;
 var OTHER_KIND = 2;
@@ -29291,7 +29447,7 @@ function fastClone(value, stored = false) {
   return structuredClone(value);
 }
 
-// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/encoding.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/encoding.js
 var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 var B64_LOOKUP = new Uint8Array(128);
 for (let i = 0;i < B64.length; i++)
@@ -29554,7 +29710,7 @@ function decodeKey(text) {
   return untagKey(JSON.parse(text.slice(1)));
 }
 
-// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/scheduler.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/scheduler.js
 function rethrow(error) {
   setTimeout(() => {
     throw error;
@@ -29655,7 +29811,7 @@ function createTaskScheduler(options = {}) {
   };
 }
 
-// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/index.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/index.js
 var QUEUE_TASK_HOOK = Symbol.for("fake-indexeddb.queueTask");
 var CLONE_HOOK = Symbol.for("fake-indexeddb.structuredClone");
 var WRITES = Symbol("react-native-indexeddb-sqlite.writes");
@@ -30322,7 +30478,7 @@ async function installPersistentIndexedDB(options) {
   };
 }
 
-// ../node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/node.js
+// ../../../home/ubuntu/repos/gpuijs/node_modules/.bun/react-native-indexeddb-sqlite@0.2.0/node_modules/react-native-indexeddb-sqlite/dist/node.js
 function nodeSqlite(db) {
   return {
     exec: (sql) => db.exec(sql),
@@ -30663,11 +30819,11 @@ var keyboardDefaults = {
   repeat: false,
   isComposing: false
 };
-var pointerTypes = /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
+var pointerTypes = /^(pointer|gotpointercapture|lostpointercapture|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
 var constructors = [
-  ["UIEvent", /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
+  ["UIEvent", /^(pointer|gotpointercapture|lostpointercapture|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
   ["MouseEvent", pointerTypes, mouseDefaults],
-  ["PointerEvent", /^pointer/, pointerDefaults],
+  ["PointerEvent", /^(pointer|gotpointercapture|lostpointercapture)/, pointerDefaults],
   ["WheelEvent", /^wheel$/, { ...mouseDefaults, deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 }],
   ["DragEvent", /^(drag|drop$)/, { ...mouseDefaults, dataTransfer: null }],
   ["KeyboardEvent", /^key/, keyboardDefaults],

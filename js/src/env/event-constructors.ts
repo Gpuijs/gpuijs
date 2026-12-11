@@ -118,11 +118,11 @@ const keyboardDefaults: Defaults = {
   repeat: false,
   isComposing: false,
 };
-const pointerTypes = /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
+const pointerTypes = /^(pointer|gotpointercapture|lostpointercapture|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
 const constructors: readonly [name: string, types: RegExp, defaults: Defaults][] = [
-  ["UIEvent", /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
+  ["UIEvent", /^(pointer|gotpointercapture|lostpointercapture|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
   ["MouseEvent", pointerTypes, mouseDefaults],
-  ["PointerEvent", /^pointer/, pointerDefaults],
+  ["PointerEvent", /^(pointer|gotpointercapture|lostpointercapture)/, pointerDefaults],
   ["WheelEvent", /^wheel$/, { ...mouseDefaults, deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 }],
   ["DragEvent", /^(drag|drop$)/, { ...mouseDefaults, dataTransfer: null }],
   ["KeyboardEvent", /^key/, keyboardDefaults],
