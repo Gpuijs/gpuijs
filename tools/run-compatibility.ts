@@ -44,11 +44,16 @@ const stop = (signal: NodeJS.Signals) => {
 };
 let expired = false;
 let forceStop: ReturnType<typeof setTimeout> | undefined;
+const timeoutMs = Number(process.env.GPUIJS_COMPAT_TIMEOUT_MS ?? 40_000);
+if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+  console.error("GPUIJS_COMPAT_TIMEOUT_MS expects a positive number of milliseconds");
+  process.exit(2);
+}
 const timeout = setTimeout(() => {
   expired = true;
   stop("SIGTERM");
   forceStop = setTimeout(() => stop("SIGKILL"), 1000);
-}, 40_000);
+}, timeoutMs);
 const interrupts = ["SIGINT", "SIGTERM"] as const;
 const interrupt = () => {
   stop("SIGTERM");
