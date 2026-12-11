@@ -20994,6 +20994,8 @@ for (const [prop, type] of Object.entries(EVENTS))
     EVENTS[prop + "Capture"] = type;
 EVENTS.onKeyUp = EVENTS.onKeyUpCapture = "keyup";
 HANDLERS.keyup = ["onKeyUp"];
+HANDLERS.gotpointercapture = ["onGotPointerCapture"];
+HANDLERS.lostpointercapture = ["onLostPointerCapture"];
 EVENTS.onKeyPress = EVENTS.onKeyPressCapture = "keydown";
 HANDLERS.keypress = ["onKeyPress"];
 var EVENT_ENTRIES = Object.entries(EVENTS);
@@ -21045,7 +21047,7 @@ Object.assign(DOM_EVENTS, {
   blur: [["blur", false], ["focusout", true]]
 });
 var EVENT_CONSTRUCTORS = [
-  [/^pointer/, "PointerEvent"],
+  [/^(?:pointer|gotpointercapture|lostpointercapture)/, "PointerEvent"],
   [/^wheel$/, "WheelEvent"],
   [/^(mouse|click$|dblclick$|auxclick$|contextmenu$)/, "MouseEvent"],
   [/^(drag|drop$)/, "DragEvent"],
@@ -21180,6 +21182,64 @@ function rangeSpecOf(n) {
   const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
   return { min, max, step };
 }
+function stepSpecOf(n) {
+  const range = isRangeInput(n);
+  const num = (k, d) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    if (raw == null || raw === "")
+      return d;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : d;
+  };
+  const min = num("min", range ? 0 : -Infinity);
+  let max = num("max", range ? 100 : Infinity);
+  if (max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
+  return { min, max, step };
+}
+var stepIndex = (v, round) => {
+  const near = Math.round(v);
+  return Math.abs(v - near) < 0.000000001 ? near : round(v);
+};
+function steppedInputValue(n, raw, count) {
+  const { min, max, step } = stepSpecOf(n);
+  const text = raw == null ? "" : String(raw).trim();
+  const parsed = text === "" ? NaN : Number(text);
+  const current = Number.isFinite(parsed) ? parsed : 0;
+  if (count === 0)
+    return text;
+  if (step == null) {
+    const v = Math.min(max, Math.max(min, current + count));
+    const r = Math.round(v * 10000000000) / 10000000000;
+    return String(Object.is(r, -0) ? 0 : r);
+  }
+  const base = Number.isFinite(min) ? min : 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 0.000000001) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (Number.isFinite(max) && v > max)
+    v = base + Math.floor((max - base) / step) * step;
+  if (Number.isFinite(min) && v < min)
+    v = base + Math.ceil((min - base) / step) * step;
+  if (Number.isFinite(parsed) && (remaining < 0 && current < v || remaining > 0 && current > v))
+    return text;
+  v = Math.min(max, Math.max(min, v));
+  const r = Math.round(v * 10000000000) / 10000000000;
+  return String(Object.is(r, -0) ? 0 : r);
+}
 function sanitizeRange(n, raw) {
   const { min, max, step } = rangeSpecOf(n);
   const text = raw == null ? "" : String(raw).trim();
@@ -21187,8 +21247,13 @@ function sanitizeRange(n, raw) {
   if (!Number.isFinite(v))
     v = (min + max) / 2;
   v = Math.min(max, Math.max(min, v));
-  if (step != null && v !== min && v !== max)
-    v = Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step));
+  if (step != null) {
+    v = min + Math.round((v - min) / step) * step;
+    if (v > max)
+      v = min + Math.floor((max - min) / step) * step;
+    if (v < min)
+      v = min;
+  }
   const r = Math.round(v * 10000000000) / 10000000000;
   return String(Object.is(r, -0) ? 0 : r);
 }
@@ -21432,6 +21497,15 @@ function createForms({
             flags.rangeUnderflow = true;
           if (propOrAttr(inst, "max") != null && Number.isFinite(max) && num > max)
             flags.rangeOverflow = true;
+          const stepRaw = propOrAttr(inst, "step");
+          const stepNumber = Number(stepRaw);
+          const step = String(stepRaw ?? "").trim().toLowerCase() === "any" ? null : Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : 1;
+          if (step != null) {
+            const base = propOrAttr(inst, "min") != null && Number.isFinite(min) ? min : 0;
+            const quotient = (num - base) / step;
+            if (Math.abs(quotient - Math.round(quotient)) > 0.00000001)
+              flags.stepMismatch = true;
+          }
         }
       }
     }
@@ -21459,6 +21533,29 @@ function createForms({
       return `Value must be greater than or equal to ${propOrAttr(inst, "min")}.`;
     if (v.rangeOverflow)
       return `Value must be less than or equal to ${propOrAttr(inst, "max")}.`;
+    if (v.stepMismatch) {
+      const num = Number(inst.value ?? "");
+      const stepRaw = propOrAttr(inst, "step");
+      const parsedStep = Number(stepRaw);
+      const step = stepRaw == null || !Number.isFinite(parsedStep) || parsedStep <= 0 ? 1 : parsedStep;
+      const parsedMin = Number(propOrAttr(inst, "min"));
+      const base = propOrAttr(inst, "min") != null && Number.isFinite(parsedMin) ? parsedMin : 0;
+      const lower = base + Math.floor((num - base) / step) * step;
+      const upper = lower + step;
+      const minAligned = Number.isFinite(parsedMin) ? base + Math.ceil((parsedMin - base) / step) * step : -Infinity;
+      const maxRaw = Number(propOrAttr(inst, "max"));
+      const maxAligned = propOrAttr(inst, "max") != null && Number.isFinite(maxRaw) ? base + Math.floor((maxRaw - base) / step) * step : Infinity;
+      const lowValid = lower >= minAligned - 0.000000001 && lower <= maxAligned + 0.000000001;
+      const highValid = upper >= minAligned - 0.000000001 && upper <= maxAligned + 0.000000001;
+      const format = (v) => String(Math.round(v * 10000000000) / 10000000000);
+      if (lowValid && highValid && Math.abs(upper - lower) > 0.000000001) {
+        return `Please enter a valid value. The two nearest valid values are ${format(lower)} and ${format(upper)}.`;
+      }
+      if (lowValid)
+        return `Please enter a valid value. The nearest valid value is ${format(lower)}.`;
+      if (highValid)
+        return `Please enter a valid value. The nearest valid value is ${format(upper)}.`;
+    }
     if (v.badInput)
       return "Please enter a number.";
     return "";
@@ -22576,6 +22673,18 @@ var HostNode = {
     this._selectionEnd = ne;
     this._selectionDirection = direction;
     this.dom?.setSelection?.(this, ns, ne, direction === "backward");
+  },
+  stepUp(count = 1) {
+    if (this.tag !== "input" || !["number", "range"].includes(inputTypeOf(this))) {
+      throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    this.value = steppedInputValue(this, this.value, Math.trunc(Number(count) || 0));
+  },
+  stepDown(count = 1) {
+    if (this.tag !== "input" || !["number", "range"].includes(inputTypeOf(this))) {
+      throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    this.value = steppedInputValue(this, this.value, -Math.trunc(Number(count) || 0));
   },
   select() {
     if (!selectionSupported(this))
@@ -24069,9 +24178,9 @@ function createRendererDomEvents(body) {
     propagate(event, target);
     return event;
   }
-  function newDomEvent(type, target, msg, bubbles) {
+  function newDomEvent(type, target, msg, bubbles, cancelable = true) {
     const pressed = msg.buttons ?? pressButtons[type];
-    if (pressed != null && msg.key == null)
+    if (pressed != null && msg.key == null && !type.endsWith("pointercapture"))
       buttons = pressed;
     const { clientX = 0, clientY = 0, detail } = msg;
     const button = eventButton(type, msg);
@@ -24082,13 +24191,18 @@ function createRendererDomEvents(body) {
     const { key, ctrlKey = false, metaKey = false, shiftKey = false, altKey = false } = msg;
     const { deltaX = 0, deltaY = 0, deltaZ = 0, deltaMode = 0 } = msg;
     const { animationName, elapsedTime, propertyName } = msg;
-    const init = { button, buttons: msg.buttons ?? buttons, detail: type.startsWith("pointer") ? 0 : detail, isPrimary: true, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
-    const event = makeDomEvent(type, { bubbles, cancelable: true }, init);
+    const pointer = type.startsWith("pointer") || type.endsWith("pointercapture");
+    const init = { button, buttons: msg.buttons ?? buttons, detail: pointer ? 0 : detail, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...msg.clipboardData ? { clipboardData: msg.clipboardData } : {} };
+    const event = makeDomEvent(type, { bubbles, cancelable }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
     const path = [];
     for (let n = target;n; n = n.parent)
       path.push(n);
-    Object.defineProperty(event, "composedPath", { value: () => [...path, globalThis.document, globalThis].filter(Boolean) });
+    if (globalThis.document && !path.includes(globalThis.document))
+      path.push(globalThis.document);
+    if (!path.includes(globalThis))
+      path.push(globalThis);
+    Object.defineProperty(event, "composedPath", { value: () => [...path] });
     return event;
   }
   function bubbleDomEvent(event, target) {
@@ -24126,7 +24240,8 @@ function createRendererDomEvents(body) {
       currentTarget: target,
       button: eventButton(type, msg),
       buttons: msg.buttons ?? buttons,
-      detail: type.startsWith("pointer") ? 0 : msg.detail ?? 0,
+      detail: type.startsWith("pointer") || type.endsWith("pointercapture") ? 0 : msg.detail ?? 0,
+      pointerId: 1,
       pointerType: "mouse",
       ctrlKey: msg.ctrlKey ?? false,
       metaKey: msg.metaKey ?? false,
@@ -24446,6 +24561,8 @@ function pointerEventType(type, msg) {
 var NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSettle", "visibilitychange", "appearance", "focusmodality", "menu", "menu-closed", "dialog", "clipboard", "window", "app", "media", "notification", "open-url", "protocol", "selection"]);
 var FIELDS = new Set(["input", "textarea", "select"]);
 var POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "auxclick", "dblclick", "contextmenu", "mouseenter", "mouseleave"]);
+var CAPTURE_CLICKS = new Set(["click", "auxclick", "contextmenu", "dblclick"]);
+var DOCUMENT_CAPTURE = Symbol("document pointer capture");
 function outermostSvg(n) {
   let svg = null;
   for (let e = n;e?.tag; e = e.parent)
@@ -24474,7 +24591,80 @@ function createRendererEvents({
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
   let scale = 1;
-  let captured = null;
+  let effectiveCapture = null;
+  let pendingCapture = null;
+  let capturePointerId = 1;
+  let pointerButtons = 0;
+  let capturedClickTarget = null;
+  let effectiveHover = null;
+  let deferredBoundary = null;
+  let captureBoundaryTransition = false;
+  function captureLifecycle(type, node, msg = {}) {
+    if (node !== DOCUMENT_CAPTURE) {
+      const dom = newDomEvent(type, node, msg, true, false);
+      captureOutside(dom);
+      fire(node, type, msg, dom.defaultPrevented);
+      bubbleDomEvent(dom, node);
+      return;
+    }
+    const doc = globalThis.document;
+    if (!doc)
+      return;
+    const dom = newDomEvent(type, doc, msg, true, false);
+    const win = globalThis;
+    win.dispatchCapture?.(dom);
+    doc.dispatchEvent(dom);
+    win.dispatchBubble?.(dom);
+  }
+  function captureBoundary(from, to, msg) {
+    if (!from && !to)
+      return;
+    if (from === to)
+      return;
+    captureBoundaryTransition = true;
+    const { events: _events, hit: _hit, target: _target, id: _id, ...rest } = msg;
+    if (from)
+      dispatchTo({ ...rest, type: "mouseleave", id: from.hid, relatedTarget: to ?? null });
+    if (to)
+      dispatchTo({ ...rest, type: "mouseenter", id: to.hid, relatedTarget: from ?? null });
+  }
+  function deferCaptureBoundary(from, to, msg) {
+    deferredBoundary = { from, to, msg: { ...msg } };
+  }
+  function flushDeferredBoundary() {
+    if (!deferredBoundary)
+      return;
+    const boundary = deferredBoundary;
+    deferredBoundary = null;
+    captureBoundary(boundary.from, boundary.to, boundary.msg);
+  }
+  function processPendingCapture(msg = {}, physicalTarget = null, deferLossBoundary = false) {
+    let lostCapture = false;
+    if (effectiveCapture && effectiveCapture !== pendingCapture) {
+      const lost = effectiveCapture;
+      effectiveCapture = null;
+      captureLifecycle("lostpointercapture", lost, msg);
+      lostCapture = true;
+      if (lost !== DOCUMENT_CAPTURE) {
+        if (pendingCapture)
+          captureBoundary(lost, pendingCapture, msg);
+        else if (deferLossBoundary)
+          deferCaptureBoundary(lost, physicalTarget, msg);
+        else
+          captureBoundary(lost, physicalTarget, msg);
+      }
+    }
+    if (pendingCapture && pendingCapture !== effectiveCapture) {
+      if (!lostCapture)
+        captureBoundary(effectiveHover ?? physicalTarget, pendingCapture, msg);
+      effectiveCapture = pendingCapture;
+      captureLifecycle("gotpointercapture", pendingCapture, msg);
+    }
+  }
+  function clearPendingCapture(msg = {}, options = {}) {
+    pendingCapture = null;
+    processPendingCapture(msg, options.physicalTarget ?? null, Boolean(options.deferLossBoundary));
+  }
   const downKeys = new Set;
   function fireDrag(type, target, msg) {
     const cancelable = ["dragstart", "dragenter", "dragover", "drop"].includes(type);
@@ -24621,9 +24811,28 @@ function createRendererEvents({
         dnd.externalExit(msg);
       return;
     }
+    const clickLike = CAPTURE_CLICKS.has(msg.type) || msg.type === "document" && msg.events?.some((type) => CAPTURE_CLICKS.has(type));
+    captureBoundaryTransition = false;
+    if (deferredBoundary && !clickLike)
+      flushDeferredBoundary();
+    const pointerInput = ["mousedown", "mousemove", "mouseup", "mouseenter", "mouseleave"].includes(msg.type) || msg.events?.some((type) => ["pointerdown", "pointermove", "pointerup"].includes(type));
+    const physicalTarget = pointerInput ? dragTargetOf(msg) : null;
+    if (pointerInput) {
+      if (msg.buttons != null)
+        pointerButtons = msg.buttons;
+      else if (msg.type === "mousedown" || msg.events?.some((type) => type === "mousedown" || type === "pointerdown"))
+        pointerButtons = 1;
+      else if (msg.type === "mouseup" || msg.events?.some((type) => type === "mouseup" || type === "pointerup"))
+        pointerButtons = 0;
+      processPendingCapture(msg, physicalTarget);
+      if (effectiveCapture && effectiveCapture !== DOCUMENT_CAPTURE)
+        effectiveHover = effectiveCapture;
+      else if (!effectiveCapture && physicalTarget)
+        effectiveHover = physicalTarget;
+    }
     const move = msg.type === "mousemove" || msg.events?.includes("pointermove");
-    if (captured && (!instances.has(captured.hid) || move && msg.buttons === 0))
-      captured = null;
+    if (pendingCapture && (!instances.has(pendingCapture.hid) || move && msg.buttons === 0))
+      clearPendingCapture(msg);
     const pointerReleased = msg.pointerEvent === undefined || msg.pointerEvent === "pointerup";
     const primary = (msg.button ?? 0) === 0;
     if (primary && msg.type === "mousedown") {
@@ -24642,34 +24851,61 @@ function createRendererEvents({
         }) : dnd.move(dragTargetOf(msg), msg);
         if (done) {
           if (up && pointerReleased)
-            captured = null;
+            clearPendingCapture(msg);
           return;
         }
       }
     }
     if (msg.type === "click" && (dnd.active() || (msg.clientX != null || msg.target != null) && dnd.takeSuppressClick()))
       return;
-    if (!captured)
-      return dispatchTo(msg);
+    if ((msg.type === "mouseenter" || msg.type === "mouseleave") && (effectiveCapture || captureBoundaryTransition))
+      return;
+    if (capturedClickTarget && CAPTURE_CLICKS.has(msg.type)) {
+      const clickTarget = capturedClickTarget;
+      const expectsDoubleClick = msg.type === "click" && (msg.detail ?? 1) >= 2;
+      if (!expectsDoubleClick)
+        capturedClickTarget = null;
+      dispatchTo({ ...msg, id: clickTarget.hid, target: null });
+      if (!expectsDoubleClick)
+        flushDeferredBoundary();
+      return;
+    }
+    if (capturedClickTarget && POINTER.has(msg.type))
+      capturedClickTarget = null;
+    const capture = effectiveCapture;
+    if (!capture || capture === DOCUMENT_CAPTURE) {
+      dispatchTo(msg);
+      const expectsDoubleClick = msg.type === "document" && msg.events?.includes("click") && !msg.events.includes("dblclick") && (msg.detail ?? 1) >= 2;
+      if (clickLike && !expectsDoubleClick)
+        flushDeferredBoundary();
+      return;
+    }
     const chordPress = msg.pointerEvent === "pointermove";
     if (msg.type === "mousemove" || msg.type === "mouseup" || chordPress && msg.type === "mousedown") {
-      dispatchTo({ ...msg, id: captured.hid, target: null });
+      dispatchTo({ ...msg, id: capture.hid, target: null });
+      if (msg.type === "mouseup" && pointerReleased) {
+        capturedClickTarget = capture;
+        clearPendingCapture(msg, { physicalTarget, deferLossBoundary: true });
+      }
     } else if (msg.type === "document" && msg.events) {
       const up = msg.events.includes("mouseup") || msg.events.includes("pointerup");
       const down = chordPress && msg.events.includes("mousedown");
       if (!up && !down && !move)
         return dispatchTo(msg);
-      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: captured.hid, target: null });
+      dispatchTo({ ...msg, type: up ? "mouseup" : down ? "mousedown" : "mousemove", id: capture.hid, target: null });
+      if (up && pointerReleased) {
+        capturedClickTarget = capture;
+        clearPendingCapture(msg, { physicalTarget, deferLossBoundary: true });
+      }
       const rest = msg.events.filter((e) => !["pointermove", "mousemove", "pointerup", "mouseup", "pointerdown", "mousedown"].includes(e));
       if (rest.length)
         dispatchTo({ ...msg, events: rest });
-      if (!up)
-        return;
+      const expectsDoubleClick = rest.includes("click") && !rest.includes("dblclick") && (msg.detail ?? 1) >= 2;
+      if (rest.some((type) => CAPTURE_CLICKS.has(type)) && !expectsDoubleClick)
+        flushDeferredBoundary();
     } else {
       return dispatchTo(msg);
     }
-    if (msg.type !== "mousemove" && pointerReleased)
-      captured = null;
   }
   function commonAncestor(a, b) {
     if (a === b)
@@ -24764,7 +25000,7 @@ function createRendererEvents({
     try {
       if (msg.type === "document") {
         const from = msg.target != null && instances.get(msg.target) || body;
-        const clickTarget = hit ? commonAncestor(from, hit) : from;
+        const clickTarget = capturedClickTarget ?? (hit ? commonAncestor(from, hit) : from);
         const seen = [];
         for (const wireType of msg.events ?? []) {
           const type = pointerEventType(wireType, msg);
@@ -24772,8 +25008,10 @@ function createRendererEvents({
             continue;
           if (type === "click" && (dnd.active() || dnd.takeSuppressClick() || disabledClickTarget(clickTarget)))
             continue;
+          if (CAPTURE_CLICKS.has(type) && !(type === "click" && (msg.detail ?? 1) >= 2))
+            capturedClickTarget = null;
           const preToggle = type === "click" ? preFlip(clickTarget) : null;
-          const eventTarget = type === "click" ? clickTarget : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
+          const eventTarget = CAPTURE_CLICKS.has(type) ? clickTarget : wireType === "pointerup" || wireType === "mouseup" ? hit ?? from : from;
           const event = domEvent(type, eventTarget, msg, true);
           seen.push(event);
           if (type === "click" && !event.defaultPrevented) {
@@ -24922,14 +25160,30 @@ function createRendererEvents({
     dispatch,
     prefersDark: () => dark,
     viewportScale: () => scale,
-    capture(node) {
-      captured = node;
+    capture(node, pointerId = 1) {
+      if (pointerId !== 1)
+        throw new DOMException("The provided pointerId does not match any active pointer.", "NotFoundError");
+      if (!node.isConnected)
+        throw new DOMException("The element is not connected to the active document.", "InvalidStateError");
+      if (pointerButtons === 0)
+        return;
+      pendingCapture = node;
+      capturePointerId = pointerId;
     },
-    releaseCapture(node) {
-      if (captured === node)
-        captured = null;
+    releaseCapture(node, pointerId) {
+      if (pointerId !== undefined && pointerId !== 1)
+        throw new DOMException("The provided pointerId does not match any active pointer.", "NotFoundError");
+      if (pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId))
+        pendingCapture = null;
     },
-    hasCapture: (node) => captured === node,
+    releaseWithin(root) {
+      const inside = (node) => node != null && node !== DOCUMENT_CAPTURE && (node === root || subtree(root).includes(node));
+      if (inside(pendingCapture))
+        pendingCapture = null;
+      if (inside(effectiveCapture))
+        effectiveCapture = DOCUMENT_CAPTURE;
+    },
+    hasCapture: (node, pointerId) => pendingCapture === node && (pointerId === undefined || capturePointerId === pointerId),
     close: dnd.reset
   };
 }
@@ -25174,6 +25428,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     remove(parent, child) {
       detach(child);
       child.parent = null;
+      events.releaseWithin(child);
       if (owned(parent) && live(parent) && live(child))
         queue({ detach: [parent.hid, child.hid] });
       later();
@@ -25233,6 +25488,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     },
     release(n) {
       unfocusIfInside(n);
+      events.releaseWithin(n);
       instances.delete(n.hid);
     },
     attributeChanged
@@ -25280,14 +25536,20 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
       flush();
       syncLayout(this);
     },
-    setPointerCapture() {
-      events.capture(this);
+    setPointerCapture(pointerId) {
+      if (pointerId === undefined)
+        throw new TypeError("Failed to execute 'setPointerCapture' on 'Element': 1 argument required, but only 0 present.");
+      events.capture(this, pointerId);
     },
-    releasePointerCapture() {
-      events.releaseCapture(this);
+    releasePointerCapture(pointerId) {
+      if (pointerId === undefined)
+        throw new TypeError("Failed to execute 'releasePointerCapture' on 'Element': 1 argument required, but only 0 present.");
+      events.releaseCapture(this, pointerId);
     },
-    hasPointerCapture() {
-      return events.hasCapture(this);
+    hasPointerCapture(pointerId) {
+      if (pointerId === undefined)
+        throw new TypeError("Failed to execute 'hasPointerCapture' on 'Element': 1 argument required, but only 0 present.");
+      return events.hasCapture(this, pointerId);
     },
     setFocus,
     isFocused() {
@@ -25486,6 +25748,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
   function remove(parent, child) {
     detach(child);
     child.parent = null;
+    events.releaseWithin(child);
     if (!owned(parent) || !live(parent) || !live(child))
       return;
     queue({ remove: [parent.hid, child.hid] });
@@ -30682,11 +30945,11 @@ var keyboardDefaults = {
   repeat: false,
   isComposing: false
 };
-var pointerTypes = /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
+var pointerTypes = /^(pointer|gotpointercapture|lostpointercapture|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$)/;
 var constructors = [
-  ["UIEvent", /^(pointer|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
+  ["UIEvent", /^(pointer|gotpointercapture|lostpointercapture|mouse|click$|dblclick$|auxclick$|contextmenu$|wheel$|drag|drop$|key|focus|blur$|input$|beforeinput$|touch)/, { detail: 0, view: null }],
   ["MouseEvent", pointerTypes, mouseDefaults],
-  ["PointerEvent", /^pointer/, pointerDefaults],
+  ["PointerEvent", /^(pointer|gotpointercapture|lostpointercapture)/, pointerDefaults],
   ["WheelEvent", /^wheel$/, { ...mouseDefaults, deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 }],
   ["DragEvent", /^(drag|drop$)/, { ...mouseDefaults, dataTransfer: null }],
   ["KeyboardEvent", /^key/, keyboardDefaults],

@@ -6,7 +6,7 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, clampSelectionIndex, inputTypeOf, isDraggableNode, isRangeInput, on, optionDisabled, sanitizeRange, selectionSupported } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, inputTypeOf, isDraggableNode, isRangeInput, on, optionDisabled, sanitizeRange, selectionSupported, steppedInputValue } from "./form-fields.ts";
 import type { createHead } from "./head.ts";
 import { isRawTextElement, parseMarkup, type MarkupNode } from "./markup.ts";
 import { ATTRS, ATTR_PROPS, PROP_SPELLINGS, type Props } from "./props.ts";
@@ -79,6 +79,8 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   requestClose?(): void;
   close?(returnValue?: string): void;
   focus(options?: FocusOptions): void;
+  stepUp?(count?: number): void;
+  stepDown?(count?: number): void;
   tabIndex: number;
   contains(other: HostElement | null): boolean;
   querySelector(selector: string): HostElement | null;
@@ -470,6 +472,18 @@ export const HostNode = {
     this._selectionEnd = ne;
     this._selectionDirection = direction;
     this.dom?.setSelection?.(this, ns, ne, direction === "backward");
+  },
+  stepUp(count = 1) {
+    if (this.tag !== "input" || !["number", "range"].includes(inputTypeOf(this))) {
+      throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    this.value = steppedInputValue(this, this.value, Math.trunc(Number(count) || 0));
+  },
+  stepDown(count = 1) {
+    if (this.tag !== "input" || !["number", "range"].includes(inputTypeOf(this))) {
+      throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    this.value = steppedInputValue(this, this.value, -Math.trunc(Number(count) || 0));
   },
   select() {
     if (!selectionSupported(this)) return;

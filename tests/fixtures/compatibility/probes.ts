@@ -2236,9 +2236,9 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
 
       const stepping = document.createElement("input");
       stepping.setAttribute("type", "number");
-      stepping.setAttribute("min", "0");
-      stepping.setAttribute("max", "3");
-      stepping.setAttribute("step", "0.5");
+      stepping.setAttribute("min", "1");
+      stepping.setAttribute("max", "8");
+      stepping.setAttribute("step", "2");
       stepping.value = "2";
       stepping.style.cssText = "position:fixed;left:26px;top:184px;width:90px;height:26px;z-index:30";
       document.body.append(stepping);
@@ -2246,16 +2246,93 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         stepping.focus();
         equal(document.activeElement === stepping, true);
         await frames();
-        for (const expected of ["2.5", "3", "3", "2.5"]) {
-          await key(expected === "2.5" && stepping.value === "3" ? "down" : "up");
+        for (const [arrow, expected] of [["up", "3"], ["up", "5"], ["up", "7"], ["up", "7"], ["down", "5"]]) {
+          await key(arrow);
           await frames();
           equal(stepping.value, expected);
         }
       } finally {
         stepping.remove();
+      }
+
+      const slider = document.createElement("input");
+      slider.setAttribute("type", "range");
+      slider.setAttribute("min", "0");
+      slider.setAttribute("max", "10");
+      slider.setAttribute("step", "3");
+      slider.value = "6";
+      slider.style.cssText = "position:fixed;left:26px;top:218px;width:120px;height:24px;z-index:30";
+      document.body.append(slider);
+      try {
+        slider.focus();
+        equal(document.activeElement === slider, true);
+        await frames();
+        for (const [arrow, expected] of [["up", "9"], ["up", "9"], ["down", "6"]]) {
+          await key(arrow);
+          await frames();
+          equal(slider.value, expected);
+        }
+      } finally {
+        slider.remove();
         bench.close();
       }
     } }] : []),
+    { name: "Forms · Number inputs validate the step lattice", run() {
+      const number = document.createElement("input");
+      number.setAttribute("type", "number");
+      number.setAttribute("min", "1");
+      number.setAttribute("max", "8");
+      number.setAttribute("step", "2");
+      number.value = "4";
+      document.body.append(number);
+      try {
+        equal(number.validity?.stepMismatch, true);
+        equal(number.validationMessage, "Please enter a valid value. The two nearest valid values are 3 and 5.");
+        number.value = "7.5";
+        equal(number.validationMessage, "Please enter a valid value. The nearest valid value is 7.");
+        number.value = "5";
+        equal(number.validity?.valid, true);
+      } finally {
+        number.remove();
+      }
+    } },
+    { name: "Forms · Number and range inputs expose browser stepper methods", run() {
+      const number = document.createElement("input");
+      number.setAttribute("type", "number");
+      number.setAttribute("min", "1");
+      number.setAttribute("max", "8");
+      number.setAttribute("step", "2");
+      const range = document.createElement("input");
+      range.setAttribute("type", "range");
+      range.setAttribute("min", "0");
+      range.setAttribute("max", "10");
+      range.setAttribute("step", "3");
+      document.body.append(number, range);
+      try {
+        number.value = "4";
+        number.stepUp!();
+        equal(number.value, "5");
+        number.stepUp!(3);
+        equal(number.value, "7", "the off-lattice maximum itself is not a step");
+        number.stepDown!(2);
+        equal(number.value, "3");
+        number.value = "9";
+        number.stepUp!();
+        equal(number.value, "9", "an aligned value past max does not step backwards");
+        number.value = "10";
+        number.stepUp!();
+        equal(number.value, "7", "a mismatched value consumes its upward snap first");
+        range.value = "200";
+        equal(range.value, "9", "range sanitization uses the last lattice point inside max");
+        range.stepUp!();
+        equal(range.value, "9");
+        range.stepDown!();
+        equal(range.value, "6");
+      } finally {
+        number.remove();
+        range.remove();
+      }
+    } },
     { name: "Forms · FormData uses associated controls in document order", run() {
       const sample = document.createElement("section");
       sample.innerHTML = `

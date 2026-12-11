@@ -794,20 +794,40 @@ fn is_password(props: &Props, multiline: bool) -> bool {
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("password"))
 }
 
-/// The value an arrow step moves to: the nearest lattice point one step up/down from the
-/// current number (or the base when empty/invalid), clamped to min/max.
+/// The value an arrow step moves to, as HTML's step algorithm applies it: a value off the
+/// lattice first snaps in the arrow's direction and consumes that one step; the lattice ends
+/// clamp the result. The reversed-direction guard uses the count left after that snap.
 fn stepped_number_value(content: &str, min: Option<f64>, max: Option<f64>, step: Option<f64>, direction: f64) -> f64 {
     let step = step.filter(|v| *v > 0.0 && v.is_finite()).unwrap_or(1.0);
     let base = min.unwrap_or(0.0);
-    // An empty or invalid value starts at zero without first snapping it onto the lattice;
-    // clamping then lands on a minimum/maximum, which browsers always allow even when off it.
     let parsed = content.trim().parse::<f64>().ok().filter(|v| v.is_finite());
-    let mut value = match parsed {
-        None if min.is_some_and(|min| min > 0.0) => min.unwrap(),
-        None if max.is_some_and(|max| max < 0.0) => max.unwrap(),
-        None => direction * step,
-        Some(current) => base + ((current - base) / step + direction).round() * step,
-    };
+    let current = parsed.unwrap_or(0.0);
+    if direction == 0.0 {
+        return current;
+    }
+    let quotient = (current - base) / step;
+    let near = quotient.round();
+    let mut value = current;
+    let mut remaining = direction;
+    if (quotient - near).abs() >= 1e-9 {
+        value = if direction < 0.0 {
+            remaining += 1.0;
+            base + quotient.floor() * step
+        } else {
+            remaining -= 1.0;
+            base + quotient.ceil() * step
+        };
+    }
+    value += step * remaining;
+    if let Some(max) = max.filter(|max| value > *max) {
+        value = base + ((max - base) / step).floor() * step;
+    }
+    if let Some(min) = min.filter(|min| value < *min) {
+        value = base + ((min - base) / step).ceil() * step;
+    }
+    if parsed.is_some() && ((remaining < 0.0 && current < value) || (remaining > 0.0 && current > value)) {
+        return current;
+    }
     if let Some(min) = min {
         value = value.max(min);
     }
@@ -1006,7 +1026,16 @@ mod tests {
         assert_eq!(stepped_number_value("3", Some(0.0), Some(3.0), Some(0.5), -1.0), 2.5);
         assert_eq!(stepped_number_value("", Some(1.0), None, Some(2.0), 1.0), 1.0);
         assert_eq!(stepped_number_value("", Some(1.0), None, Some(2.0), -1.0), 1.0);
+        assert_eq!(stepped_number_value("", None, Some(-1.0), Some(2.0), 1.0), -2.0);
+        assert_eq!(stepped_number_value("", None, Some(-1.0), Some(2.0), -1.0), -2.0);
         assert_eq!(stepped_number_value("invalid", None, None, None, -1.0), -1.0);
+        assert_eq!(stepped_number_value("7", Some(1.0), Some(8.0), Some(2.0), 1.0), 7.0, "an off-lattice max does not become a step");
+        assert_eq!(stepped_number_value("7", Some(1.0), Some(8.0), Some(2.0), -1.0), 5.0);
+        assert_eq!(stepped_number_value("4", Some(1.0), Some(8.0), Some(2.0), 1.0), 5.0, "an off-lattice value steps to the next lattice point");
+        assert_eq!(stepped_number_value("2", Some(1.0), Some(8.0), Some(2.0), -1.0), 1.0);
+        assert_eq!(stepped_number_value("9", Some(1.0), Some(8.0), Some(2.0), 1.0), 9.0, "an aligned value past max does not step backwards");
+        assert_eq!(stepped_number_value("10", Some(1.0), Some(8.0), Some(2.0), 1.0), 7.0, "a mismatched value consumes the step snapping first");
+        assert_eq!(stepped_number_value("-3", Some(1.0), Some(8.0), Some(2.0), -1.0), -3.0);
     }
 
     #[test]

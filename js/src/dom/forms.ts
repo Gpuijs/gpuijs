@@ -111,6 +111,16 @@ export function createForms<Node extends FormNode<Node>>({
           const max = Number(propOrAttr(inst, "max"));
           if (propOrAttr(inst, "min") != null && Number.isFinite(min) && num < min) flags.rangeUnderflow = true;
           if (propOrAttr(inst, "max") != null && Number.isFinite(max) && num > max) flags.rangeOverflow = true;
+          const stepRaw = propOrAttr(inst, "step");
+          const stepNumber = Number(stepRaw);
+          const step = String(stepRaw ?? "").trim().toLowerCase() === "any" ? null : Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : 1;
+          if (step != null) {
+            // The step lattice starts at min when one parses and otherwise at zero (the useful
+            // part of the HTML step base for number-like fields). A missing or invalid step is 1.
+            const base = propOrAttr(inst, "min") != null && Number.isFinite(min) ? min : 0;
+            const quotient = (num - base) / step;
+            if (Math.abs(quotient - Math.round(quotient)) > 1e-8) flags.stepMismatch = true;
+          }
         }
       }
     }
@@ -129,6 +139,27 @@ export function createForms<Node extends FormNode<Node>>({
     if (v.tooShort) return "Please lengthen this text.";
     if (v.rangeUnderflow) return `Value must be greater than or equal to ${propOrAttr(inst, "min")}.`;
     if (v.rangeOverflow) return `Value must be less than or equal to ${propOrAttr(inst, "max")}.`;
+    if (v.stepMismatch) {
+      const num = Number(inst.value ?? "");
+      const stepRaw = propOrAttr(inst, "step");
+      const parsedStep = Number(stepRaw);
+      const step = stepRaw == null || !Number.isFinite(parsedStep) || parsedStep <= 0 ? 1 : parsedStep;
+      const parsedMin = Number(propOrAttr(inst, "min"));
+      const base = propOrAttr(inst, "min") != null && Number.isFinite(parsedMin) ? parsedMin : 0;
+      const lower = base + Math.floor((num - base) / step) * step;
+      const upper = lower + step;
+      const minAligned = Number.isFinite(parsedMin) ? base + Math.ceil((parsedMin - base) / step) * step : -Infinity;
+      const maxRaw = Number(propOrAttr(inst, "max"));
+      const maxAligned = propOrAttr(inst, "max") != null && Number.isFinite(maxRaw) ? base + Math.floor((maxRaw - base) / step) * step : Infinity;
+      const lowValid = lower >= minAligned - 1e-9 && lower <= maxAligned + 1e-9;
+      const highValid = upper >= minAligned - 1e-9 && upper <= maxAligned + 1e-9;
+      const format = (v: number) => String(Math.round(v * 1e10) / 1e10);
+      if (lowValid && highValid && Math.abs(upper - lower) > 1e-9) {
+        return `Please enter a valid value. The two nearest valid values are ${format(lower)} and ${format(upper)}.`;
+      }
+      if (lowValid) return `Please enter a valid value. The nearest valid value is ${format(lower)}.`;
+      if (highValid) return `Please enter a valid value. The nearest valid value is ${format(upper)}.`;
+    }
     if (v.badInput) return "Please enter a number.";
     return "";
   };

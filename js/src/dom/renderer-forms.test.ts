@@ -296,6 +296,32 @@ test("forms validate their controls before submitting", async () => {
   expect(r.activeElement()).toBe(input);
 });
 
+test("number validation checks min, max and the step lattice", async () => {
+  let input!: HostElement;
+  setup(h("input", { type: "number", min: "1", max: "8", step: "2", ref: (n) => (input = n) }));
+  await tick();
+  input.value = "4";
+  expect(input.validity!.stepMismatch).toBe(true);
+  expect(input.validationMessage).toBe("Please enter a valid value. The two nearest valid values are 3 and 5.");
+  expect(input.checkValidity!()).toBe(false);
+  input.value = "7.5";
+  expect(input.validationMessage, "only one lattice point remains below an off-lattice max").toBe("Please enter a valid value. The nearest valid value is 7.");
+  input.value = "5";
+  expect(input.validity!.valid).toBe(true);
+  input.value = "0";
+  expect(input.validity!.rangeUnderflow).toBe(true);
+  input.value = "9";
+  expect(input.validity!.rangeOverflow).toBe(true);
+
+  input.setAttribute("step", "any");
+  input.value = "4.25";
+  expect(input.validity!.stepMismatch).toBe(false);
+  input.setAttribute("step", "bogus");
+  expect(input.validity!.stepMismatch, "an invalid step falls back to 1").toBe(true);
+  input.value = "4";
+  expect(input.validity!.stepMismatch).toBe(false);
+});
+
 test("validation reads controlled values, radio groups, select defaults and outside controls", async () => {
   const events: unknown[] = [];
   let form, input, select, outside, button, set;
@@ -629,6 +655,52 @@ test("mixed-case SUBMIT and Checkbox types keep their behavior", async () => {
   expect(changes).toEqual([true]);
 });
 
+test("number and range inputs expose stepUp and stepDown", async () => {
+  let number!: HostElement, range!: HostElement, text!: HostElement;
+  setup(
+    h(
+      "div",
+      null,
+      h("input", { type: "number", min: "1", max: "8", step: "2", ref: (n) => (number = n) }),
+      h("input", { type: "range", min: "0", max: "10", step: "3", ref: (n) => (range = n) }),
+      h("input", { type: "text", ref: (n) => (text = n) }),
+    ),
+  );
+  await tick();
+
+  number.stepUp!();
+  expect(number.value, "an empty value first clamps into a positive min").toBe("1");
+  number.stepUp!();
+  expect(number.value, "then follows the min-based step lattice").toBe("3");
+  number.stepUp!(3);
+  expect(number.value, "clamped to the last lattice point before max").toBe("7");
+  number.stepDown!(2);
+  expect(number.value).toBe("3");
+  number.value = "4";
+  number.stepUp!();
+  expect(number.value, "an off-lattice value first snaps upward").toBe("5");
+  number.value = "4";
+  number.stepDown!();
+  expect(number.value, "or downward").toBe("3");
+  number.value = "9";
+  number.stepUp!();
+  expect(number.value, "an aligned value past max does not step backwards").toBe("9");
+  number.value = "10";
+  number.stepUp!();
+  expect(number.value, "a mismatched value consumes its upward snap first").toBe("7");
+
+  range.stepUp!();
+  expect(range.value, "a range steps from its snapped midpoint").toBe("9");
+  range.stepDown!(2);
+  expect(range.value).toBe("3");
+  expect(() => text.stepUp!()).toThrow();
+  try {
+    text.stepUp!();
+  } catch (error) {
+    expect(error instanceof Error ? error.name : undefined).toBe("InvalidStateError");
+  }
+});
+
 test("a range's value sanitizes (clamp, snap, midpoint) and host steps fire onInput and onChange", async () => {
   let input!: HostElement;
   const seen: unknown[] = [];
@@ -648,7 +720,7 @@ test("a range's value sanitizes (clamp, snap, midpoint) and host steps fire onIn
   await tick();
   expect(input.value, "7 snaps to the step grid").toBe("6");
   input.value = "200";
-  expect(input.value, "clamped to max").toBe("10");
+  expect(input.value, "clamped to the last lattice point inside max").toBe("9");
   input.value = "abc";
   expect(input.value, "an unparsable value is the snapped midpoint").toBe("6");
   expect(input.selectionStart, "a range has no text selection").toBe(null);

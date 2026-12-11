@@ -105,14 +105,78 @@ export function rangeSpecOf(n: Control) {
   const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
   return { min, max, step };
 }
+export function stepSpecOf(n: Control) {
+  const range = isRangeInput(n);
+  const num = (k: string, d: number) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    if (raw == null || raw === "") return d;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : d;
+  };
+  const min = num("min", range ? 0 : -Infinity);
+  let max = num("max", range ? 100 : Infinity);
+  if (max < min) max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const step = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any" ? null : Number.isFinite(Number(stepRaw)) && Number(stepRaw) > 0 ? Number(stepRaw) : 1;
+  return { min, max, step };
+}
+
+/** `v` floored/ceiled to an integer except when float arithmetic put it just off one. */
+const stepIndex = (v: number, round: (v: number) => number) => {
+  const near = Math.round(v);
+  return Math.abs(v - near) < 1e-9 ? near : round(v);
+};
+
+/** An input step as HTML applies it. A value off the step lattice first snaps in the step's
+ * direction and consumes one step; the lattice ends clamp the result. The guard uses the
+ * count left after that snap, matching browsers' odd but observable out-of-range cases. */
+export function steppedInputValue(n: Control, raw: unknown, count: number) {
+  const { min, max, step } = stepSpecOf(n);
+  const text = raw == null ? "" : String(raw).trim();
+  const parsed = text === "" ? NaN : Number(text);
+  const current = Number.isFinite(parsed) ? parsed : 0;
+  if (count === 0) return text;
+  if (step == null) {
+    const v = Math.min(max, Math.max(min, current + count));
+    const r = Math.round(v * 1e10) / 1e10;
+    return String(Object.is(r, -0) ? 0 : r);
+  }
+  const base = Number.isFinite(min) ? min : 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 1e-9) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (Number.isFinite(max) && v > max) v = base + Math.floor((max - base) / step) * step;
+  if (Number.isFinite(min) && v < min) v = base + Math.ceil((min - base) / step) * step;
+  if (Number.isFinite(parsed) && ((remaining < 0 && current < v) || (remaining > 0 && current > v))) return text;
+  v = Math.min(max, Math.max(min, v));
+  const r = Math.round(v * 1e10) / 1e10;
+  return String(Object.is(r, -0) ? 0 : r);
+}
+
 export function sanitizeRange(n: Control, raw: unknown) {
   const { min, max, step } = rangeSpecOf(n);
   const text = raw == null ? "" : String(raw).trim();
   let v = text === "" ? NaN : Number(text);
   if (!Number.isFinite(v)) v = (min + max) / 2;
   v = Math.min(max, Math.max(min, v));
-  // The limits themselves are always allowed (see the host's sanitization).
-  if (step != null && v !== min && v !== max) v = Math.min(max, Math.max(min, min + Math.round((v - min) / step) * step));
+  if (step != null) {
+    v = min + Math.round((v - min) / step) * step;
+    // An off-lattice maximum is not an allowed value either: past its end the value falls
+    // back to the last lattice point inside the range (`min=0 max=10 step=3` gives 9).
+    if (v > max) v = min + Math.floor((max - min) / step) * step;
+    if (v < min) v = min;
+  }
   const r = Math.round(v * 1e10) / 1e10;
   return String(Object.is(r, -0) ? 0 : r);
 }

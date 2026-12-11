@@ -58,7 +58,7 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 ### Number fields
 
-`type="number"` is still a text field rather than a spinner control, but typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). ArrowUp/ArrowDown step the value by `step` (default 1) on the `min` lattice and clamp it to `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. The visible spinner buttons aren't drawn yet, and `value` does not yet reproduce every browser intermediate-value sanitization detail while an incomplete exponent or sign is visible.
+`type="number"` is still a text field rather than a spinner control, but typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. The visible spinner buttons aren't drawn yet, and `value` does not yet reproduce every browser intermediate-value sanitization detail while an incomplete exponent or sign is visible.
 
 ### Selection
 
@@ -102,7 +102,7 @@ The text caret follows `caret-color` (inherited as in CSS); `auto` uses the fiel
 
 `type="range"` is a native slider: a track filled to a thumb, in the accent color (`accent-color`, else the link blue). Pressing or dragging along it sets the value, and `onInput`/`onChange` fire with the new value in `e.target.value` (Vue's `v-model` and Solid's `onInput` hear the DOM `input` event, as with text fields). The arrow keys step when it has focus (Left/Right and Up/Down), Home and End jump to the limits, and PageUp/PageDown step by ten.
 
-`min`, `max` and `step` work as in a browser (defaults 0, 100 and 1; `step="any"` disables snapping, and the arrows then move by 1). The value is always sanitized — clamped to `[min, max]` and snapped to the step grid — so `el.value` reads back the snapped value, a value of the maximum reads back the maximum, and with no value at all it reads the (snapped) midpoint. A `disabled` range is unfocusable and painted grey; a `readOnly` one takes focus but ignores presses and keys. CSS sizes and styles the box as usual; vertical sliders (`orient`, writing modes) aren't supported.
+`min`, `max` and `step` work as in a browser (defaults 0, 100 and 1; `step="any"` disables snapping, and the arrows then move by 1). The value is always sanitized — clamped to `[min, max]` and snapped to the step grid — so `el.value` reads back the snapped value, including the largest in-range step when `max` itself is off the grid, and with no value at all it reads the (snapped) midpoint. A `disabled` range is unfocusable and painted grey; a `readOnly` one takes focus but ignores presses and keys. CSS sizes and styles the box as usual; vertical sliders (`orient`, writing modes) aren't supported.
 
 ## Labels
 
@@ -151,7 +151,7 @@ The form is the button's `form` attribute (a form `id`), or its nearest `<form>`
 
 ### Constraint validation
 
-Before a submit fires, the form validates as a browser does: an invalid control blocks the submission, hears `invalid` (React `onInvalid` too) and the first one takes focus — unless the form has `noValidate` or the submitter `formNoValidate`. Controls expose `validity`, `validationMessage`, `willValidate`, `checkValidity()`, `reportValidity()` and `setCustomValidity()`; forms expose `checkValidity()`, `reportValidity()` and `requestSubmit()`. `required`, `type="email"`/`"url"`, `pattern`, `minLength`/`maxLength` and `min`/`max` on numbers are checked; `step` and date constraints aren't yet, and there is no native validation bubble — `reportValidity` is `checkValidity` plus focus.
+Before a submit fires, the form validates as a browser does: an invalid control blocks the submission, hears `invalid` (React `onInvalid` too) and the first one takes focus — unless the form has `noValidate` or the submitter `formNoValidate`. Controls expose `validity`, `validationMessage`, `willValidate`, `checkValidity()`, `reportValidity()` and `setCustomValidity()`; forms expose `checkValidity()`, `reportValidity()` and `requestSubmit()`. `required`, `type="email"`/`"url"`, `pattern`, `minLength`/`maxLength` and `min`/`max`/`step` on numbers are checked; date constraints aren't yet, and there is no native validation bubble — `reportValidity` is `checkValidity` plus focus.
 
 ## Form libraries
 
