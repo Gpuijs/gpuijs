@@ -257,8 +257,8 @@ pub struct Builder<'f> {
     /// Outline width, whether its style is `none`, and its color (`None` is currentColor).
     outline: (f32, bool, Option<Hsla>),
     outline_offset: f32,
-    /// `text-decoration-color`, wavy `-style`, `-thickness` in px, and `text-underline-offset`.
-    decoration: (Option<Hsla>, bool, Option<f32>, Option<f32>),
+    /// `text-decoration-color`, `-style`, `-thickness` in px, and `text-underline-offset`.
+    decoration: (Option<Hsla>, gpui::DecorationLineStyle, bool, Option<f32>, Option<f32>),
     /// OpenType features from `font-variant-caps`, `font-variant-numeric` and `font-feature-settings`, in that order.
     features: [Option<Vec<(String, u32)>>; 3],
     /// `container-type: inline-size | size`: size containment keeps content from widening the box,
@@ -588,7 +588,7 @@ impl<'f> Builder<'f> {
             transition: TransitionParts::default(),
             outline: (3.0, true, None),
             outline_offset: 0.0,
-            decoration: (None, false, None, None),
+            decoration: (None, gpui::DecorationLineStyle::Solid, false, None, None),
             features: [None, None, None],
             contain_inline: false,
             container_names: Vec::new(),
@@ -692,11 +692,12 @@ impl<'f> Builder<'f> {
             self.s.min_size.width.get_or_insert(px(0.0).into());
         }
         // `text-decoration-*` refine the lines this element draws, whatever order they came in.
-        let (color, wavy, thickness, offset) = self.decoration;
+        let (color, line_style, wavy, thickness, offset) = self.decoration;
         if let Some(t) = &mut self.s.text {
             if let Some(u) = &mut t.underline {
                 u.color = color.or(u.color);
                 u.wavy = wavy;
+                u.line_style = line_style;
                 u.thickness = thickness.map_or(u.thickness, px);
                 u.offset = offset.map(px).or(u.offset);
             }
@@ -770,6 +771,12 @@ impl<'f> Builder<'f> {
                     _ => b.left = w,
                 }
             }
+        }
+        // With no explicit `text-align`, `start` is the right edge in RTL content.
+        if self.ctx.rtl
+            && self.s.text.as_ref().and_then(|t| t.text_align).is_none()
+        {
+            self.text().text_align = Some(gpui::TextAlign::Right);
         }
         (self.s, self.disp)
     }

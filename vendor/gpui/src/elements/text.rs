@@ -1,8 +1,9 @@
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
-    HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
+    HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, LineLayout,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
-    TextAlign, TextRun, TextStyle, TooltipId, WhiteSpace, Window, WordBreak, WrappedLine, WrappedLineLayout,
+    TextAlign, TextRun, TextStyle, TooltipId, WhiteSpace, Window, WordBreak, WrapBoundary, WrappedLine,
+    WrappedLineLayout,
     register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
 use anyhow::Context as _;
@@ -307,6 +308,74 @@ impl IntoElement for StyledText {
     }
 }
 
+fn boundary_glyph<'a>(layout: &'a LineLayout, boundary: WrapBoundary) -> &'a crate::ShapedGlyph {
+    &layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix]
+}
+
+/// gpuijs patch: distribute the free space of every wrapped row but the last over its
+/// word-separator spaces. The line keeps one logical string and set of indices; only the
+/// shaped glyph positions expand.
+fn justify_lines(lines: &mut SmallVec<[WrappedLine; 1]>, wrap_width: Pixels, first_line_indent: Pixels) {
+    for line in lines.iter_mut() {
+        if line.layout.wrap_boundaries.is_empty() {
+            continue;
+        }
+        let mut wrapped = (*line.layout).clone();
+        let mut unwrapped = (*wrapped.unwrapped_layout).clone();
+        let rows = wrapped.wrap_boundaries.len() + 1;
+        let mut steps = vec![Pixels::ZERO; rows];
+        let mut row_start_index = 0;
+        let mut row_start_x = Pixels::ZERO;
+        for row in 0..rows {
+            let boundary = wrapped.wrap_boundaries.get(row).copied();
+            let (row_end_index, row_end_x) = boundary.map_or((unwrapped.len, unwrapped.width), |b| {
+                let glyph = boundary_glyph(&unwrapped, b);
+                (glyph.index, glyph.position.x)
+            });
+            if row + 1 < rows {
+                let available = wrap_width - if row == 0 { first_line_indent } else { Pixels::ZERO };
+                let extra = available - (row_end_x - row_start_x);
+                if extra > Pixels::ZERO && row_end_index > row_start_index {
+                    let segment = &line.text[row_start_index..row_end_index];
+                    let content_len = segment.trim_end_matches(char::is_whitespace).len();
+                    let spaces = segment[..content_len].matches(' ').count();
+                    if spaces > 0 {
+                        steps[row] = extra / spaces as f32;
+                    }
+                }
+            }
+            if let Some(b) = boundary {
+                let glyph = boundary_glyph(&unwrapped, b);
+                row_start_index = glyph.index;
+                row_start_x = glyph.position.x;
+            }
+        }
+
+        let mut row = 0;
+        let mut shift = Pixels::ZERO;
+        let mut wraps = wrapped.wrap_boundaries.iter().copied().peekable();
+        for (run_ix, run) in unwrapped.runs.iter_mut().enumerate() {
+            for (glyph_ix, glyph) in run.glyphs.iter_mut().enumerate() {
+                while wraps.peek() == Some(&WrapBoundary { run_ix, glyph_ix }) {
+                    wraps.next();
+                    row += 1;
+                    shift = Pixels::ZERO;
+                }
+                glyph.position.x += shift;
+                if row < steps.len().saturating_sub(1)
+                    && steps[row] > Pixels::ZERO
+                    && line.text[glyph.index..].chars().next() == Some(' ')
+                {
+                    shift += steps[row];
+                }
+            }
+        }
+
+        wrapped.unwrapped_layout = Arc::new(unwrapped);
+        line.layout = Arc::new(wrapped);
+    }
+}
+
 /// The Layout for TextElement. This can be used to map indices to pixels and vice versa.
 #[derive(Default, Clone)]
 pub struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>);
@@ -466,7 +535,7 @@ impl TextLayout {
                         lines = best;
                     }
                 }
-                let Some(lines) = lines else {
+                let Some(mut lines) = lines else {
                     element_state.0.borrow_mut().replace(TextLayoutInner {
                         lines: Default::default(),
                         len: 0,
@@ -479,6 +548,11 @@ impl TextLayout {
                     });
                     return Size::default();
                 };
+                if text_style.text_align == TextAlign::Justify
+                    && let Some(width) = wrap_width
+                {
+                    justify_lines(&mut lines, width, text_style.text_indent);
+                }
 
                 let mut size: Size<Pixels> = Size::default();
                 for line in &lines {

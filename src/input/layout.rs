@@ -226,6 +226,8 @@ impl Element for TextElement {
                         color: Some(color),
                         thickness: px(1.0),
                         wavy: false,
+                        line_style: gpui::DecorationLineStyle::Solid,
+                        overline: false,
                     }),
                     color,
                     ..run.clone()

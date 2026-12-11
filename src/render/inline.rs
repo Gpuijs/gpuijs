@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AbsoluteLength, AnyElement, DefiniteLength, HighlightStyle, IntoElement, Length, ParentElement,
-    Refineable, SharedString, StyleRefinement, Styled, StyledText, TextStyleRefinement, div, px,
+    AbsoluteLength, AnyElement, DefiniteLength, FontFeatures, HighlightStyle, IntoElement, Length,
+    ParentElement, Refineable, SharedString, StyleRefinement, Styled, StyledText, TextStyleRefinement, div, px,
 };
 
 use crate::css::cascade::Computed;
@@ -440,6 +440,47 @@ fn inline_margins(s: &StyleRefinement) -> bool {
     nonzero(&s.margin.left) || nonzero(&s.margin.right)
 }
 
+/// Whether `font-variant-caps` asks for small capitals, and whether capitals themselves
+/// shrink too (`all-small-caps`, the `c2sc` feature). Fonts commonly lack `smcp`; the
+/// word-box path synthesizes those caps instead of leaving lowercase text unchanged.
+fn small_caps_mode(t: &TextStyleRefinement) -> Option<bool> {
+    let features = t.font_features.as_ref()?;
+    let enabled = |tag| features.tag_value_list().iter().any(|(name, value)| name == tag && *value != 0);
+    enabled("smcp").then(|| enabled("c2sc"))
+}
+
+/// `(is_small, text)` pieces: lowercase letters become capitals at a reduced size; with
+/// `all-small-caps` capitals shrink too. Spaces and punctuation stay at the full size.
+fn small_caps_pieces(text: &str, all: bool) -> Vec<(bool, String)> {
+    let mut pieces: Vec<(bool, String)> = Vec::new();
+    for c in text.chars() {
+        let small = if all { c.is_alphabetic() } else { c.is_lowercase() };
+        let upper: String = if small { c.to_uppercase().collect() } else { c.to_string() };
+        if let Some((last_small, last)) = pieces.last_mut()
+            && *last_small == small
+        {
+            last.push_str(&upper);
+        } else {
+            pieces.push((small, upper));
+        }
+    }
+    pieces
+}
+
+/// Features with small-caps substitutions disabled, so a font that does provide them does
+/// not apply them a second time after the synthesis above.
+fn without_small_caps(features: Option<&FontFeatures>) -> FontFeatures {
+    let mut list = features.map_or_else(Vec::new, |f| f.tag_value_list().to_vec());
+    for tag in ["smcp", "c2sc"] {
+        if let Some((_, value)) = list.iter_mut().find(|(name, _)| name == tag) {
+            *value = 0;
+        } else {
+            list.push((tag.into(), 0));
+        }
+    }
+    FontFeatures(std::sync::Arc::new(list))
+}
+
 /// An inline element that draws a box around its text: a background, padding or
 /// border, or a start/end margin the word-boxes path has to place.
 fn inline_box(s: &StyleRefinement) -> bool {
@@ -517,12 +558,22 @@ impl Root {
         }
         if ids.iter().all(|&id| self.is_phrasing(id)) {
             // One span of its own size is drawn at that size below, wrapping as text does.
-            let mixed = match ids {
-                [only] if self.styles.get(only).is_some_and(|c| c.table.valign.is_none() && !inline_box(&c.base)) => {
-                    self.kids(*only).into_iter().any(|k| self.needs_words(k))
-                }
-                _ => ids.iter().any(|&id| self.needs_words(id)),
-            };
+            let inherited_caps = ids.iter().any(|&id| {
+                std::iter::successors(self.tree.get(id).parent, |&n| self.tree.get(n).parent).any(|n| {
+                    self.styles.get(&n).is_some_and(|c| c.base.text.as_ref().and_then(small_caps_mode).is_some())
+                })
+            });
+            let mixed = inherited_caps
+                || match ids {
+                    [only]
+                        if self.styles.get(only).is_some_and(|c| {
+                            c.table.valign.is_none() && !inline_box(&c.base) && c.base.text.as_ref().and_then(small_caps_mode).is_none()
+                        }) =>
+                    {
+                        self.kids(*only).into_iter().any(|k| self.needs_words(k))
+                    }
+                    _ => ids.iter().any(|&id| self.needs_words(id)),
+                };
             if mixed {
                 return Some(self.word_boxes(ids));
             }
@@ -784,6 +835,21 @@ impl Root {
         Some((label, inside))
     }
 
+    /// Text refinements inherited by `id` from its element ancestors, nearest root first.
+    /// Word boxes otherwise see only the inline elements passed to them; a block's own
+    /// `font-variant-caps` still shapes the text directly inside it.
+    fn inherited_text(&self, id: u64) -> TextStyleRefinement {
+        let mut ancestors: Vec<u64> = std::iter::successors(self.tree.get(id).parent, |&n| self.tree.get(n).parent).collect();
+        ancestors.reverse();
+        let mut out = TextStyleRefinement::default();
+        for n in ancestors {
+            if let Some(t) = self.styles.get(&n).and_then(|c| c.base.text.as_ref()) {
+                out.refine(t);
+            }
+        }
+        out
+    }
+
     /// Inline text in `id` that one gpui text can't draw: another font size or family, raised
     /// or lowered (`sub`, `super`), or in a span with a box of its own (a background, padding
     /// or border). Inside editable content a font difference alone never counts (see
@@ -800,6 +866,7 @@ impl Root {
         matches!(c.table.valign, Some(VAlign::Sub | VAlign::Super | VAlign::Middle | VAlign::Raise(_)))
             || inline_box(&c.base)
             || font_needs_words(&self.styles, &self.tree, id)
+            || (!editable_at(&self.tree, id) && c.base.text.as_ref().and_then(small_caps_mode).is_some())
             || self.kids(id).into_iter().any(|k| self.needs_words(k))
     }
 
@@ -854,9 +921,10 @@ impl Root {
             }
         }
         let mut segments = Vec::new();
+        let inherited = ids.first().map_or_else(TextStyleRefinement::default, |&id| self.inherited_text(id));
         let root = WordSegment {
             text: String::new(),
-            style: TextStyleRefinement::default(),
+            style: inherited,
             shift: 0.0,
             boxes: Vec::new(),
             ws: Ws::Collapse,
@@ -881,11 +949,31 @@ impl Root {
                 return div().w_full().h_0().into_any_element();
             };
             let len = w.text.len();
-            let text = StyledText::new(w.text);
+            let caps = small_caps_mode(&w.style);
+            let mut style = w.style.clone();
+            if caps.is_some() {
+                style.font_features = Some(without_small_caps(style.font_features.as_ref()));
+            }
+            let text = StyledText::new(w.text.clone());
             let text = self.range_geometry.register_text(text, w.mapped.as_ref(), 0..len);
-            let mut el = div().flex_none().relative().child(text);
+            let mut el = div().flex_none().relative();
+            if let Some(all) = caps {
+                let font_size = style.font_size.map_or(REM, |l| f32::from(l.to_pixels(px(REM))));
+                for (small, piece) in small_caps_pieces(&w.text, all) {
+                    let mut piece_style = style.clone();
+                    if small {
+                        piece_style.font_size = Some(AbsoluteLength::Pixels(px(font_size * 0.8)));
+                    }
+                    let mut child = div().child(StyledText::new(piece));
+                    child.style().text = Some(piece_style);
+                    el = el.child(child);
+                }
+                el = el.flex().flex_row().items_baseline();
+            } else {
+                el = el.child(text);
+            }
             let s = el.style();
-            s.text = Some(w.style);
+            s.text = Some(style);
             if w.shift != 0.0 {
                 s.inset.top = Some(px(w.shift).into());
             }
@@ -940,6 +1028,20 @@ mod tests {
     use gpui::rems;
 
     use super::*;
+
+    #[test]
+    fn small_caps_split_preserves_capitals_and_shrinks_lowercase_pieces() {
+        assert_eq!(
+            small_caps_pieces("Small Caps", false),
+            vec![
+                (false, "S".into()),
+                (true, "MALL".into()),
+                (false, " C".into()),
+                (true, "APS".into()),
+            ]
+        );
+        assert_eq!(small_caps_pieces("Ab", true), vec![(true, "AB".into())]);
+    }
 
     #[test]
     fn a_span_with_another_font_family_or_size_needs_its_own_word_boxes() {

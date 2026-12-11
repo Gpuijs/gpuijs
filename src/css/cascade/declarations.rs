@@ -64,6 +64,7 @@ pub(super) fn resolve<'a>(
                     "scrollbar-width"
                         | "scrollbar-color"
                         | "content"
+                        | "font-variant"
                         | "font-variant-numeric"
                         | "font-feature-settings"
                         | "object-fit"

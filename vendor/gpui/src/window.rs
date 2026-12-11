@@ -3401,29 +3401,64 @@ impl Window {
         style: &UnderlineStyle,
     ) {
         self.invalidator.debug_assert_paint();
+        if width <= px(0.) || style.thickness <= px(0.) {
+            return;
+        }
 
         let scale_factor = self.scale_factor();
-        let height = if style.wavy {
-            style.thickness * 3.
-        } else {
-            style.thickness
-        };
-        let bounds = Bounds {
-            origin,
-            size: size(width, height),
-        };
         let content_mask = self.content_mask();
         let element_opacity = self.element_opacity();
+        let color = style.color.unwrap_or_default().opacity(element_opacity);
+        let mut insert = |scene: &mut Scene, origin, width, height| {
+            scene.insert_primitive(Underline {
+                order: 0,
+                pad: 0,
+                bounds: Bounds { origin, size: size(width, height) }.scale(scale_factor),
+                content_mask: content_mask.scale(scale_factor),
+                color,
+                thickness: style.thickness.scale(scale_factor),
+                wavy: if style.wavy { 1 } else { 0 },
+            });
+        };
 
-        self.next_frame.scene.insert_primitive(Underline {
-            order: 0,
-            pad: 0,
-            bounds: bounds.scale(scale_factor),
-            content_mask: content_mask.scale(scale_factor),
-            color: style.color.unwrap_or_default().opacity(element_opacity),
-            thickness: style.thickness.scale(scale_factor),
-            wavy: if style.wavy { 1 } else { 0 },
-        });
+        if style.wavy {
+            insert(&mut self.next_frame.scene, origin, width, style.thickness * 3.);
+            return;
+        }
+
+        match style.line_style {
+            crate::DecorationLineStyle::Solid => {
+                insert(&mut self.next_frame.scene, origin, width, style.thickness);
+            }
+            crate::DecorationLineStyle::Double => {
+                insert(&mut self.next_frame.scene, origin, width, style.thickness);
+                insert(
+                    &mut self.next_frame.scene,
+                    origin + point(px(0.), style.thickness * 2.),
+                    width,
+                    style.thickness,
+                );
+            }
+            crate::DecorationLineStyle::Dotted | crate::DecorationLineStyle::Dashed => {
+                let (dash, gap) = if style.line_style == crate::DecorationLineStyle::Dotted {
+                    (style.thickness, style.thickness)
+                } else {
+                    (style.thickness * 3., style.thickness * 2.)
+                };
+                let mut x = origin.x;
+                let end = origin.x + width;
+                while x < end {
+                    let w = dash.min(end - x);
+                    insert(
+                        &mut self.next_frame.scene,
+                        point(x, origin.y),
+                        w,
+                        style.thickness,
+                    );
+                    x += dash + gap;
+                }
+            }
+        }
     }
 
     /// Paint a strikethrough into the scene for the next frame at the current z-index.

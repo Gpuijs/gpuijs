@@ -567,17 +567,26 @@ fn paint_line(
                             finished_underline = current_underline.take();
                         }
                         if let Some(run_underline) = style_run.underline.as_ref() {
+                            // An overline sits at the top of the line box. `text-underline-offset`
+                            // is an underline concept in CSS, so ignore it there.
+                            let default_offset = if run_underline.overline {
+                                -baseline_offset.y
+                            } else {
+                                layout.descent * 0.618
+                            };
                             current_underline.get_or_insert((
                                 point(
                                     glyph_origin.x,
                                     glyph_origin.y
                                         + baseline_offset.y
-                                        + run_underline.offset.unwrap_or(layout.descent * 0.618),
+                                        + run_underline.offset.filter(|_| !run_underline.overline).unwrap_or(default_offset),
                                 ),
                                 UnderlineStyle {
                                     color: Some(run_underline.color.unwrap_or(style_run.color)),
                                     thickness: run_underline.thickness,
                                     wavy: run_underline.wavy,
+                                    line_style: run_underline.line_style,
+                                    overline: run_underline.overline,
                                     offset: run_underline.offset,
                                 },
                             ));
@@ -865,7 +874,7 @@ fn aligned_origin_x(
     let line_width = end_of_line - last_glyph_x;
 
     match align {
-        TextAlign::Left => origin.x,
+        TextAlign::Left | TextAlign::Justify => origin.x,
         TextAlign::Center => (origin.x * 2.0 + align_width - line_width) / 2.0,
         TextAlign::Right => origin.x + align_width - line_width,
     }
