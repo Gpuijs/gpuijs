@@ -160,6 +160,19 @@ fn color_scheme_drives_light_dark_system_colors_and_ua_controls() {
 }
 
 #[test]
+fn hidden_inputs_have_no_box_in_the_ua_sheet() {
+    let mut tree = Tree::default();
+    tree.apply(Op::El(
+        2,
+        "input".into(),
+        Props { attrs: [("type".into(), "hidden".into())].into_iter().collect(), ..Default::default() },
+    ));
+    tree.apply(Op::Append(BODY, 2));
+    let out = compute(&tree, &Stylesheet::parse("").unwrap(), &WIDE, &|_| Some(0.5));
+    assert_eq!(out[&2].disp, Disp::None);
+}
+
+#[test]
 fn winning_color_scheme_resolves_early_color_and_background() {
     use crate::css::props::ColorScheme;
     // Inline `dark` beats the rule's `light`: both the early `color` and the later

@@ -6,6 +6,7 @@ thead, tbody, tfoot, tr, td, th, caption {
 input, button, select, textarea, img, svg, canvas, video, audio {
   display: inline-block;
 }
+input[type=hidden] { display: none; }
 /* Without controls an <audio> has nothing to show. */
 audio:not([controls]) { display: none; }
 html {
