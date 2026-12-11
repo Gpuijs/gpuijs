@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::editing::clamp_range_to_text;
 
-use super::{CONTEXT, TextInput, display_offset_for_content, masked_text};
+use super::{CONTEXT, TextInput, display_offset_for_content, is_number, masked_text};
 
 /// The shaped text: one wrapped line per `\n`-separated line, with its byte offset and top.
 #[derive(Clone)]
@@ -328,12 +328,70 @@ impl Element for TextElement {
     }
 }
 
+/// The browser number field's pair of step buttons. They are part of the control rather
+/// than author-visible DOM: a press steps the value through the same input/change path the
+/// arrow keys use, and the raw click still targets the input itself for JS.
+fn number_spinner(id: u64, cx: &mut Context<TextInput>) -> impl IntoElement {
+    let up = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+        if !this.props.disabled {
+            window.focus(&this.focus_handle);
+            this.step_number(1.0, cx);
+        }
+        cx.stop_propagation();
+    });
+    let down = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+        if !this.props.disabled {
+            window.focus(&this.focus_handle);
+            this.step_number(-1.0, cx);
+        }
+        cx.stop_propagation();
+    });
+    let button = |id, glyph: &'static str| {
+        div()
+            .id(id)
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::Arrow)
+            .text_size(px(7.0))
+            .text_color(gpui::rgba(0x00000099))
+            .child(glyph)
+    };
+    div()
+        .absolute()
+        .top(px(1.0))
+        .bottom(px(1.0))
+        .right(px(1.0))
+        .w(px(14.0))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .border_l_1()
+        .border_color(gpui::rgba(0x00000026))
+        .bg(gpui::rgba(0xf5f5f5cc))
+        .child(button(("number-spin-up", id), "▲").on_mouse_down(MouseButton::Left, up))
+        .child(div().h(px(1.0)).bg(gpui::rgba(0x00000026)))
+        .child(button(("number-spin-down", id), "▼").on_mouse_down(MouseButton::Left, down))
+}
+
+/// Adds the text element, then the control-internal spinner over its trailing edge. The
+/// trailing padding keeps the value from painting underneath the buttons.
+fn finish_text_input<E: ParentElement>(el: E, input: &TextInput, cx: &mut Context<TextInput>) -> E {
+    let el = el.child(TextElement { input: cx.entity() });
+    if !input.multiline && is_number(&input.props) {
+        return el.child(number_spinner(input.id, cx));
+    }
+    el
+}
+
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let el = div().size_full().flex().key_context(CONTEXT);
+        let el = div().size_full().flex().relative().key_context(CONTEXT);
         let el = if self.multiline { el.items_start() } else { el.items_center() };
+        let el = if !self.multiline && is_number(&self.props) { el.pr(px(15.0)) } else { el };
         if self.props.disabled {
-            return el.child(TextElement { input: cx.entity() });
+            return finish_text_input(el, self, cx);
         }
         let el = el
             .track_focus(&self.focus_handle(cx))
@@ -355,13 +413,13 @@ impl Render for TextInput {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up));
         if self.inert.get() {
-            return el.child(TextElement { input: cx.entity() });
+            return finish_text_input(el, self, cx);
         }
-        el.cursor(CursorStyle::IBeam)
+        let el = el.cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .child(TextElement { input: cx.entity() })
+            .on_mouse_move(cx.listener(Self::on_mouse_move));
+        finish_text_input(el, self, cx)
     }
 }

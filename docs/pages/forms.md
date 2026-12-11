@@ -59,7 +59,7 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 ### Number fields
 
-`type="number"` is still a text field rather than a spinner control, but typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. Scripted writes keep valid number spelling exactly and become empty when invalid; while typing, a trailing decimal point reads as its integer and an incomplete exponent reads empty with `validity.badInput`, as in a browser. The visible spinner buttons aren't drawn yet.
+`type="number"` is a text field with browser-style spinner buttons at its trailing edge. Typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). The spinner buttons, ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. Scripted writes keep valid number spelling exactly and become empty when invalid; while typing, a trailing decimal point reads as its integer and an incomplete exponent reads empty with `validity.badInput`, as in a browser.
 
 ### File fields
 
@@ -76,7 +76,7 @@ Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s 
 ### Limitations
 
 - **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. The resize-handle grip is missing.
-- **Other input types are text fields.** `date` and `color` have no special behaviour yet (they edit as plain text). `file` opens the native chooser but remains visually text-like; `number` has numeric typing and arrow-key stepping without spinner buttons; `password` and `range` have native behaviour, below.
+- **Other input types are text fields.** `date` and `color` have no special behaviour yet (they edit as plain text). `file` opens the native chooser but remains visually text-like; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
 
 ## Checkboxes and radios
 

@@ -2296,6 +2296,23 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
           await frames();
           equal(stepping.value, expected);
         }
+        let spinClicks = 0;
+        stepping.addEventListener("click", () => spinClicks++);
+        const spinBox = stepping.getBoundingClientRect();
+        const spinnerClick = async (up: boolean) => {
+          const reply = await bench.cmd({
+            cmd: "input", acknowledge: true,
+            input: { kind: "click", x: spinBox.x + spinBox.width - 7, y: spinBox.y + (up ? 7 : spinBox.height - 7) },
+          }, 700);
+          equal(reply.injected, true);
+        };
+        await spinnerClick(true);
+        await frames();
+        equal(stepping.value, "7", "the upper spinner button steps up");
+        await spinnerClick(false);
+        await frames();
+        equal(stepping.value, "5", "the lower spinner button steps down");
+        equal(spinClicks, 2, "spinner clicks still target the input");
       } finally {
         stepping.remove();
       }
