@@ -9,7 +9,7 @@ use lightningcss::properties::animation::{
     AnimationDirection, AnimationIterationCount, AnimationName, AnimationPlayState,
 };
 use lightningcss::properties::background::{
-    BackgroundClip, BackgroundRepeatKeyword, BackgroundSize,
+    BackgroundClip, BackgroundOrigin, BackgroundRepeatKeyword, BackgroundSize,
 };
 use lightningcss::properties::border::LineStyle;
 use lightningcss::properties::contain::{ContainerNameList, ContainerType};
@@ -278,7 +278,7 @@ impl Builder<'_> {
                     LengthPercentageOrAuto::Auto => None,
                     LengthPercentageOrAuto::LengthPercentage(l) => self.lp(l),
                 };
-                self.bg_sizes = sizes
+                let bg_sizes: Vec<_> = sizes
                     .iter()
                     .map(|s| match s {
                         BackgroundSize::Explicit { width, height } => [auto_or(width), auto_or(height)],
@@ -289,20 +289,19 @@ impl Builder<'_> {
                 let full = |l: &LengthPercentageOrAuto| {
                     matches!(l, LengthPercentageOrAuto::LengthPercentage(l) if self.lp(l) == Some(Lp::Fraction(1.0)))
                 };
-                self.bg_place.fit = match sizes.first() {
+                let explicit = match sizes.first() {
+                    Some(BackgroundSize::Explicit { width, height }) => [auto_or(width), auto_or(height)],
+                    _ => [None, None],
+                };
+                let fit = match sizes.first() {
                     Some(BackgroundSize::Cover) => ObjectFit::Cover,
                     Some(BackgroundSize::Contain) => ObjectFit::Contain,
                     Some(BackgroundSize::Explicit { width, height }) if full(width) && full(height) => ObjectFit::Fill,
-                    Some(BackgroundSize::Explicit {
-                        width: LengthPercentageOrAuto::Auto,
-                        height: LengthPercentageOrAuto::Auto,
-                    })
-                    | None => ObjectFit::None,
-                    Some(BackgroundSize::Explicit { .. }) => {
-                        warn_once("background-size other than cover, contain, auto and 100% 100% (using contain)");
-                        ObjectFit::Contain
-                    }
-                }
+                    _ => ObjectFit::None,
+                };
+                self.bg_sizes = bg_sizes;
+                self.bg_place.size = explicit;
+                self.bg_place.fit = fit;
             }
             P::BackgroundPositionX(xs) => {
                 self.bg_at[0] = xs
@@ -984,7 +983,6 @@ impl Builder<'_> {
             | P::ScrollPaddingInlineEnd(..)
             // Longhands every `background:` shorthand expands into that aren't drawn.
             | P::BackgroundAttachment(..)
-            | P::BackgroundOrigin(..)
             | P::FontSize(..)
             | P::Color(..)
             | P::Custom(..)
@@ -1023,7 +1021,25 @@ impl Builder<'_> {
                 let on = |k: &BackgroundRepeatKeyword| *k != BackgroundRepeatKeyword::NoRepeat;
                 self.bg_repeats = repeats.iter().map(|r| [on(&r.x), on(&r.y)]).collect();
             }
-            P::BackgroundClip(clips, _) => self.clip_text = clips.contains(&BackgroundClip::Text),
+            P::BackgroundOrigin(origins) => {
+                if let Some(origin) = origins.first() {
+                    self.bg_origin = match origin {
+                        BackgroundOrigin::BorderBox => crate::css::props::BgBox::BorderBox,
+                        BackgroundOrigin::PaddingBox => crate::css::props::BgBox::PaddingBox,
+                        BackgroundOrigin::ContentBox => crate::css::props::BgBox::ContentBox,
+                    };
+                }
+            }
+            P::BackgroundClip(clips, _) => {
+                self.clip_text = clips.contains(&BackgroundClip::Text);
+                if let Some(clip) = clips.iter().find(|c| **c != BackgroundClip::Text) {
+                    self.bg_clip = match clip {
+                        BackgroundClip::PaddingBox | BackgroundClip::Border => crate::css::props::BgBox::PaddingBox,
+                        BackgroundClip::ContentBox => crate::css::props::BgBox::ContentBox,
+                        _ => crate::css::props::BgBox::BorderBox,
+                    };
+                }
+            }
             other => warn_once(other.property_id().name()),
         }
     }

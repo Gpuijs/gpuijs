@@ -18,7 +18,7 @@ use lightningcss::declaration::DeclarationBlock;
 use pseudo::generated;
 
 use crate::css::props::{
-    AppRegion, BgLayer, ColorScheme, Counters, Disp, Float, GridAreas, ListStyle, Paint, Placement,
+    AppRegion, BgBox, BgLayer, ColorScheme, Counters, Disp, Float, GridAreas, ListStyle, Paint, Placement,
     REM, ScrollbarWidth, TableStyle, TextCase, Ws,
 };
 use crate::css::{
@@ -158,6 +158,9 @@ pub struct Computed {
     pub bg_image: Option<(String, Placement)>,
     /// Gradient layers the element's own background can't draw, top first (`crate::background`).
     pub bg_layers: Rc<[BgLayer]>,
+    /// First-layer `background-origin` and `background-clip` boxes.
+    pub bg_origin: BgBox,
+    pub bg_clip: BgBox,
     /// `order` among flex and grid siblings.
     pub order: i32,
     /// A text field's `::placeholder` style.
@@ -236,6 +239,8 @@ struct Cascaded {
     mask_image: Option<(String, Hsla)>,
     bg_image: Option<(String, Placement)>,
     bg_layers: Rc<[BgLayer]>,
+    bg_origin: BgBox,
+    bg_clip: BgBox,
     order: i32,
     dark: bool,
 }
@@ -865,6 +870,8 @@ impl Walk<'_> {
             mask_image,
             bg_image,
             bg_layers,
+            bg_origin,
+            bg_clip,
             order,
             dark,
         } = cascade(&base);
@@ -1014,6 +1021,8 @@ impl Walk<'_> {
             mask_image,
             bg_image,
             bg_layers,
+            bg_origin,
+            bg_clip,
             order,
             placeholder: None,
             marker: None,

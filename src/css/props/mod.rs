@@ -311,6 +311,9 @@ pub struct Builder<'f> {
     bg_sizes: Vec<[Option<Lp>; 2]>,
     bg_at: [Vec<Lp>; 2],
     pub bg_repeats: Vec<[bool; 2]>,
+    /// First-layer `background-origin` and `background-clip` boxes.
+    pub bg_origin: BgBox,
+    pub bg_clip: BgBox,
     /// Flex and grid items are laid out in `order`, then tree order.
     pub order: i32,
     /// The independent `translate` property's x/y parts as (fraction of the box, px).
@@ -333,6 +336,15 @@ pub struct Builder<'f> {
 
 pub type GridAreas = std::rc::Rc<Vec<(String, [i16; 4])>>;
 
+/// A CSS box a background is positioned from or clipped to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BgBox {
+    BorderBox,
+    #[default]
+    PaddingBox,
+    ContentBox,
+}
+
 /// Where an image sits in its box: how it is fitted, and its position as fractions of the room
 /// left around it (`object-fit`/`-position`, or `background-size`/`-position`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -341,6 +353,8 @@ pub struct Placement {
     pub at: (f32, f32),
     /// `background-repeat` per axis (ignored for an `<img>`'s object placement).
     pub repeat: [bool; 2],
+    /// Explicit `background-size` per axis (`None` is auto).
+    pub size: [Option<Lp>; 2],
 }
 
 /// `counter-reset` (and `-set`) and `counter-increment`: (name, value) pairs.
@@ -603,7 +617,7 @@ impl<'f> Builder<'f> {
             animation: AnimationParts::default(),
             grid_areas: None,
             parent_areas: None,
-            image: Placement { fit: ObjectFit::Fill, at: (0.5, 0.5), repeat: [false, false] },
+            image: Placement { fit: ObjectFit::Fill, at: (0.5, 0.5), repeat: [false, false], size: [None, None] },
             list: ListStyle::default(),
             table: TableStyle::default(),
             text_shadow: None,
@@ -613,12 +627,15 @@ impl<'f> Builder<'f> {
             mask_luminance: false,
             bg_url: None,
             // `auto` draws the image at its natural size; `background-repeat` defaults to tiling.
-            bg_place: Placement { fit: ObjectFit::None, at: (0.0, 0.0), repeat: [true, true] },
+            bg_place: Placement { fit: ObjectFit::None, at: (0.0, 0.0), repeat: [true, true], size: [None, None] },
             bg_layers: Vec::new(),
             bg_oklab: false,
             bg_sizes: Vec::new(),
             bg_at: [Vec::new(), Vec::new()],
             bg_repeats: Vec::new(),
+            bg_origin: BgBox::PaddingBox,
+            // CSS defaults to clipping at the border box.
+            bg_clip: BgBox::BorderBox,
             order: 0,
             translate_property: [(0.0, 0.0); 2],
             translate_seen: false,

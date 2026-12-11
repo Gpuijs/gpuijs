@@ -58,6 +58,8 @@ pub(super) fn generated(c: Cascaded) -> Computed {
         mask_image: c.mask_image,
         bg_image: c.bg_image,
         bg_layers: c.bg_layers,
+        bg_origin: c.bg_origin,
+        bg_clip: c.bg_clip,
         order: c.order,
         placeholder: None,
         marker: None,

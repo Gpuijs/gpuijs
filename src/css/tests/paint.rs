@@ -516,6 +516,26 @@ fn object_fit_and_background_url_place_images() {
     assert!(c.base.background.is_some(), "the color is still drawn under it");
     let c = inner(".c { background-image: url(a.png); background-image: linear-gradient(red, blue) }", "c");
     assert!(c.bg_image.is_none(), "a later background-image replaces the url");
+    let c = inner(".c { background: url(a.png) 0 0 / 40px auto repeat }", "c");
+    let (_, at) = c.bg_image.unwrap();
+    assert_eq!(at.size, [Some(crate::css::props::Lp::Px(40.0)), None]);
+    assert_eq!(at.repeat, [true, true]);
+}
+
+#[test]
+fn background_clip_and_origin_keep_backgrounds_in_paint_layers() {
+    use crate::css::props::{BgBox, BgShape};
+    let c = inner(".c { padding: 10px; background-color: green; background-clip: content-box }", "c");
+    assert_eq!((c.bg_origin, c.bg_clip), (BgBox::PaddingBox, BgBox::ContentBox));
+    assert!(c.base.background.is_none(), "the unclipped element fill would cover the padding");
+    assert!(matches!(c.bg_layers.last().map(|l| &l.shape), Some(BgShape::Solid(_))));
+    let c = inner(
+        ".c { background: linear-gradient(red, blue) no-repeat 0 0 / 20px 20px; background-origin: content-box }",
+        "c",
+    );
+    assert_eq!(c.bg_origin, BgBox::ContentBox);
+    assert_eq!(c.bg_layers.len(), 1, "the positioning box needs canvas painting");
+    assert!(c.base.background.as_ref().is_none_or(|f| f.color().is_none_or(|c| c.is_transparent())), "{:?}", c.base.background);
 }
 
 #[test]

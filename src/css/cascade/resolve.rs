@@ -158,6 +158,7 @@ impl Walk<'_> {
         // Before the tuple below reads `gradient_mid`: finalizing the layers can refresh it
         // (a `background-color` written after `background-image` still composites under it).
         let bg_layers = b.bg_layers().into();
+        let (bg_origin, bg_clip) = (b.bg_origin, b.bg_clip);
         let (bg, gradient_mid, fit, float, clip_polygon, fixed, sticky, app_region) = (
             b.bg,
             b.gradient_mid,
@@ -312,6 +313,8 @@ impl Walk<'_> {
             mask_image,
             bg_image,
             bg_layers,
+            bg_origin,
+            bg_clip,
             order,
             dark: ctx.dark,
         }
