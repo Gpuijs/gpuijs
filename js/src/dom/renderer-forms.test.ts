@@ -839,6 +839,52 @@ test("number and range inputs expose stepUp and stepDown", async () => {
   }
 });
 
+test("date inputs sanitize values, expose date accessors and step on the date lattice", async () => {
+  let input!: HostElement;
+  setup(h("input", { type: "date", min: "2024-01-10", max: "2024-01-20", step: "2", ref: (n) => (input = n) }));
+  await tick();
+
+  input.value = "2024-02-29";
+  expect(input.value).toBe("2024-02-29");
+  input.value = "2023-02-29";
+  expect(input.value, "a nonexistent calendar date reads empty").toBe("");
+  input.value = "2024-2-3";
+  expect(input.value, "the strict yyyy-mm-dd form is required").toBe("");
+
+  input.value = "2024-01-15";
+  expect(input.valueAsNumber).toBe(Date.UTC(2024, 0, 15));
+  expect(input.valueAsDate?.toISOString()).toBe("2024-01-15T00:00:00.000Z");
+  input.valueAsNumber = Date.UTC(2024, 0, 20);
+  expect(input.value).toBe("2024-01-20");
+  input.valueAsNumber = Date.UTC(2024, 0, 20) + 86_399_999;
+  expect(input.value, "timestamps floor to their UTC day").toBe("2024-01-20");
+  input.valueAsDate = new Date(Date.UTC(2024, 1, 3));
+  expect(input.value).toBe("2024-02-03");
+
+  input.value = "2024-01-11";
+  expect(input.validity!.stepMismatch, "the lattice starts at min").toBe(true);
+  input.stepUp!();
+  expect(input.value).toBe("2024-01-12");
+  input.stepDown!(2);
+  expect(input.value).toBe("2024-01-10");
+  input.value = "2024-01-05";
+  expect(input.validity!.rangeUnderflow).toBe(true);
+  input.value = "2024-01-25";
+  expect(input.validity!.rangeOverflow).toBe(true);
+
+  input.removeAttribute("min");
+  input.removeAttribute("max");
+  input.removeAttribute("step");
+  input.value = "";
+  input.stepUp!();
+  expect(input.value, "an empty date steps from the epoch").toBe("1970-01-02");
+  input.value = "";
+  input.stepDown!();
+  expect(input.value).toBe("1969-12-31");
+  input.setAttribute("step", "any");
+  expect(() => input.stepUp!()).toThrow(/allowed value step/);
+});
+
 test("a range's value sanitizes (clamp, snap, midpoint) and host steps fire onInput and onChange", async () => {
   let input!: HostElement;
   const seen: unknown[] = [];

@@ -207,6 +207,99 @@ export function sanitizeRange(n: Control, raw: unknown) {
   const r = Math.round(v * 1e10) / 1e10;
   return String(Object.is(r, -0) ? 0 : r);
 }
+
+const DAY_MS = 86_400_000;
+const DATE_VALUE = /^(\d{4,})-(\d{2})-(\d{2})$/;
+const utcDateMs = (year: number, month: number, day: number) => {
+  // Date.UTC maps years 0..99 onto 1900..1999; setting the year after construction doesn't.
+  const date = new Date(Date.UTC(2000, month - 1, day));
+  date.setUTCFullYear(year);
+  return date.getTime();
+};
+
+/** Milliseconds at UTC midnight for a valid HTML date string, or null. */
+export function parseDateValue(raw: unknown) {
+  const match = DATE_VALUE.exec(String(raw));
+  if (!match) return null;
+  const [, y, m, d] = match;
+  const [year, month, day] = [Number(y), Number(m), Number(d)];
+  const ms = utcDateMs(year, month, day);
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8_640_000_000_000_000) return null;
+  const date = new Date(ms);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? ms : null;
+}
+
+/** The HTML date string at a UTC timestamp, floored to its day as HTML date conversion is. */
+export function formatDateValue(ms: number) {
+  const rounded = Math.floor(ms / DAY_MS) * DAY_MS;
+  if (!Number.isFinite(rounded) || Math.abs(rounded) > 8_640_000_000_000_000) return "";
+  const date = new Date(rounded);
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/** A date input's scripted/default value: a valid `yyyy-mm-dd` date, anything else empty. */
+export function sanitizeDateValue(raw: unknown) {
+  const ms = parseDateValue(raw);
+  return ms == null ? "" : formatDateValue(ms);
+}
+export const isDateInput = (n: Control) => n.tag === "input" && inputTypeOf(n) === "date";
+
+function dateSpecOf(n: Control) {
+  const date = (k: string) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    const ms = raw == null ? null : parseDateValue(raw);
+    return ms == null ? null : ms / DAY_MS;
+  };
+  const min = date("min");
+  let max = date("max");
+  if (min != null && max != null && max < min) max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const any = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any";
+  const stepNumber = Number(stepRaw);
+  const step = !any && Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : 1;
+  return { min, max, step, any };
+}
+
+/** `stepUp`/`stepDown` for a date input, in day units on the min/epoch step lattice. */
+export function steppedDateValue(n: Control, raw: unknown, count: number) {
+  const { min, max, step } = dateSpecOf(n);
+  const text = raw == null ? "" : String(raw);
+  if (count === 0) return text;
+  const parsedMs = parseDateValue(text);
+  const current = parsedMs == null ? 0 : parsedMs / DAY_MS;
+  const base = min ?? 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 1e-9) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (max != null && v > max) v = base + Math.floor((max - base) / step) * step;
+  if (min != null && v < min) v = base + Math.ceil((min - base) / step) * step;
+  if (parsedMs != null && ((remaining < 0 && current < v) || (remaining > 0 && current > v))) return text;
+  if (max != null) v = Math.min(max, v);
+  if (min != null) v = Math.max(min, v);
+  // Fractional steps still produce whole dates; halves step away from the current day.
+  const rounded = Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+  return formatDateValue(rounded * DAY_MS);
+}
+
+/** Whether the date input's `step` is `any`, which makes stepping methods throw. */
+export function dateStepIsAny(n: Control) {
+  return dateSpecOf(n).any;
+}
+
 /** A color input's scripted/default value: exactly `#rrggbb`, lowercase; anything else is black. */
 export function sanitizeColorValue(raw: unknown) {
   const text = String(raw);
@@ -220,6 +313,7 @@ export function controlWriteValue(n: Control, raw: unknown) {
   if (isRangeInput(n)) return sanitizeRange(n, raw);
   if (n.tag === "input" && inputTypeOf(n) === "number") return sanitizeNumberValue(raw);
   if (isColorInput(n)) return sanitizeColorValue(raw);
+  if (isDateInput(n)) return sanitizeDateValue(raw);
   return String(raw);
 }
 

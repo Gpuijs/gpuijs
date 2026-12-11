@@ -1,4 +1,4 @@
-import { disabledForForm, inputTypeOf, numberBadInput } from "./form-fields.ts";
+import { disabledForForm, inputTypeOf, numberBadInput, parseDateValue } from "./form-fields.ts";
 import type { Props } from "./props.ts";
 import { subtree } from "./wire-props.ts";
 
@@ -105,12 +105,15 @@ export function createForms<Node extends FormNode<Node>>({
       if (Number.isFinite(minLength) && propOrAttr(inst, "minLength") != null && value.length < minLength) flags.tooShort = true;
       const maxLength = Number(propOrAttr(inst, "maxLength") ?? propOrAttr(inst, "maxlength"));
       if (Number.isFinite(maxLength) && maxLength >= 0 && propOrAttr(inst, "maxLength") != null && value.length > maxLength) flags.tooLong = true;
-      if (type === "number" || type === "range") {
-        const num = Number(value);
+      if (type === "number" || type === "range" || type === "date") {
+        const date = type === "date";
+        const dayMs = 86_400_000;
+        const num = date ? (parseDateValue(value) ?? NaN) / dayMs : Number(value);
         if (Number.isNaN(num)) flags.badInput = true;
         else {
-          const min = Number(propOrAttr(inst, "min"));
-          const max = Number(propOrAttr(inst, "max"));
+          const parseLimit = (raw: unknown) => date ? (parseDateValue(raw) ?? NaN) / dayMs : Number(raw);
+          const min = parseLimit(propOrAttr(inst, "min"));
+          const max = parseLimit(propOrAttr(inst, "max"));
           if (propOrAttr(inst, "min") != null && Number.isFinite(min) && num < min) flags.rangeUnderflow = true;
           if (propOrAttr(inst, "max") != null && Number.isFinite(max) && num > max) flags.rangeOverflow = true;
           const stepRaw = propOrAttr(inst, "step");

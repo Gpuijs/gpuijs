@@ -16794,6 +16794,94 @@ function sanitizeRange(n, raw) {
   const r = Math.round(v * 10000000000) / 10000000000;
   return String(Object.is(r, -0) ? 0 : r);
 }
+var DAY_MS = 86400000;
+var DATE_VALUE = /^(\d{4,})-(\d{2})-(\d{2})$/;
+var utcDateMs = (year, month, day) => {
+  const date = new Date(Date.UTC(2000, month - 1, day));
+  date.setUTCFullYear(year);
+  return date.getTime();
+};
+function parseDateValue(raw) {
+  const match = DATE_VALUE.exec(String(raw));
+  if (!match)
+    return null;
+  const [, y, m, d] = match;
+  const [year, month, day] = [Number(y), Number(m), Number(d)];
+  const ms = utcDateMs(year, month, day);
+  if (!Number.isFinite(ms) || Math.abs(ms) > 8640000000000000)
+    return null;
+  const date = new Date(ms);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? ms : null;
+}
+function formatDateValue(ms) {
+  const rounded = Math.floor(ms / DAY_MS) * DAY_MS;
+  if (!Number.isFinite(rounded) || Math.abs(rounded) > 8640000000000000)
+    return "";
+  const date = new Date(rounded);
+  const year = String(date.getUTCFullYear()).padStart(4, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+function sanitizeDateValue(raw) {
+  const ms = parseDateValue(raw);
+  return ms == null ? "" : formatDateValue(ms);
+}
+var isDateInput = (n) => n.tag === "input" && inputTypeOf(n) === "date";
+function dateSpecOf(n) {
+  const date = (k) => {
+    const raw = n.props?.[k] ?? n.getAttribute?.(k);
+    const ms = raw == null ? null : parseDateValue(raw);
+    return ms == null ? null : ms / DAY_MS;
+  };
+  const min = date("min");
+  let max = date("max");
+  if (min != null && max != null && max < min)
+    max = min;
+  const stepRaw = n.props?.step ?? n.getAttribute?.("step");
+  const any = stepRaw != null && String(stepRaw).trim().toLowerCase() === "any";
+  const stepNumber = Number(stepRaw);
+  const step = !any && Number.isFinite(stepNumber) && stepNumber > 0 ? stepNumber : 1;
+  return { min, max, step, any };
+}
+function steppedDateValue(n, raw, count) {
+  const { min, max, step } = dateSpecOf(n);
+  const text = raw == null ? "" : String(raw);
+  if (count === 0)
+    return text;
+  const parsedMs = parseDateValue(text);
+  const current = parsedMs == null ? 0 : parsedMs / DAY_MS;
+  const base = min ?? 0;
+  const q = (current - base) / step;
+  const integral = stepIndex(q, Math.round);
+  let v = current;
+  let remaining = count;
+  if (Math.abs(q - integral) >= 0.000000001) {
+    if (remaining < 0) {
+      v = base + stepIndex(q, Math.floor) * step;
+      remaining += 1;
+    } else {
+      v = base + stepIndex(q, Math.ceil) * step;
+      remaining -= 1;
+    }
+  }
+  v += step * remaining;
+  if (max != null && v > max)
+    v = base + Math.floor((max - base) / step) * step;
+  if (min != null && v < min)
+    v = base + Math.ceil((min - base) / step) * step;
+  if (parsedMs != null && (remaining < 0 && current < v || remaining > 0 && current > v))
+    return text;
+  if (max != null)
+    v = Math.min(max, v);
+  if (min != null)
+    v = Math.max(min, v);
+  const rounded = Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+  return formatDateValue(rounded * DAY_MS);
+}
+function dateStepIsAny(n) {
+  return dateSpecOf(n).any;
+}
 function sanitizeColorValue(raw) {
   const text = String(raw);
   return /^#[0-9a-fA-F]{6}$/.test(text) ? text.toLowerCase() : "#000000";
@@ -16806,6 +16894,8 @@ function controlWriteValue(n, raw) {
     return sanitizeNumberValue(raw);
   if (isColorInput(n))
     return sanitizeColorValue(raw);
+  if (isDateInput(n))
+    return sanitizeDateValue(raw);
   return String(raw);
 }
 function clampSelectionIndex(v, len) {
@@ -21586,13 +21676,16 @@ function createForms({
       const maxLength = Number(propOrAttr(inst, "maxLength") ?? propOrAttr(inst, "maxlength"));
       if (Number.isFinite(maxLength) && maxLength >= 0 && propOrAttr(inst, "maxLength") != null && value.length > maxLength)
         flags.tooLong = true;
-      if (type === "number" || type === "range") {
-        const num = Number(value);
+      if (type === "number" || type === "range" || type === "date") {
+        const date = type === "date";
+        const dayMs = 86400000;
+        const num = date ? (parseDateValue(value) ?? NaN) / dayMs : Number(value);
         if (Number.isNaN(num))
           flags.badInput = true;
         else {
-          const min = Number(propOrAttr(inst, "min"));
-          const max = Number(propOrAttr(inst, "max"));
+          const parseLimit = (raw) => date ? (parseDateValue(raw) ?? NaN) / dayMs : Number(raw);
+          const min = parseLimit(propOrAttr(inst, "min"));
+          const max = parseLimit(propOrAttr(inst, "max"));
           if (propOrAttr(inst, "min") != null && Number.isFinite(min) && num < min)
             flags.rangeUnderflow = true;
           if (propOrAttr(inst, "max") != null && Number.isFinite(max) && num > max)
@@ -22643,6 +22736,9 @@ var HostNode = {
     if (isColorInput(this)) {
       return sanitizeColorValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "#000000");
     }
+    if (isDateInput(this)) {
+      return sanitizeDateValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "");
+    }
     if (isRangeInput(this))
       return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
     if (this.tag === "input" && inputTypeOf(this) === "number") {
@@ -22830,15 +22926,61 @@ var HostNode = {
     this._selectionDirection = direction;
     this.dom?.setSelection?.(this, ns, ne, direction === "backward");
   },
+  get valueAsNumber() {
+    if (this.tag !== "input")
+      return;
+    if (isDateInput(this))
+      return parseDateValue(this.value) ?? NaN;
+    if (["number", "range"].includes(inputTypeOf(this))) {
+      const text = String(this.value ?? "");
+      return text === "" ? NaN : Number(text);
+    }
+    return NaN;
+  },
+  set valueAsNumber(v) {
+    if (this.tag !== "input")
+      return;
+    const ms = Number(v);
+    if (isDateInput(this)) {
+      this.value = Number.isFinite(ms) ? formatDateValue(ms) : "";
+      return;
+    }
+    if (["number", "range"].includes(inputTypeOf(this)))
+      this.value = Number.isFinite(ms) ? String(ms) : "";
+  },
+  get valueAsDate() {
+    if (!isDateInput(this))
+      return null;
+    const ms = parseDateValue(this.value);
+    return ms == null ? null : new Date(ms);
+  },
+  set valueAsDate(v) {
+    if (!isDateInput(this))
+      return;
+    const time = v instanceof Date ? v.getTime() : NaN;
+    this.value = Number.isFinite(time) ? formatDateValue(time) : "";
+  },
   stepUp(count = 1) {
-    if (this.tag !== "input" || !["number", "range"].includes(inputTypeOf(this))) {
+    if (this.tag !== "input" || !["number", "range", "date"].includes(inputTypeOf(this))) {
       throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    if (isDateInput(this)) {
+      if (dateStepIsAny(this))
+        throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedDateValue(this, this.value, Math.trunc(Number(count) || 0));
+      return;
     }
     this.value = steppedInputValue(this, this.value, Math.trunc(Number(count) || 0));
   },
   stepDown(count = 1) {
-    if (this.tag !== "input" || !["number", "range"].includes(inputTypeOf(this))) {
+    if (this.tag !== "input" || !["number", "range", "date"].includes(inputTypeOf(this))) {
       throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    if (isDateInput(this)) {
+      if (dateStepIsAny(this))
+        throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedDateValue(this, this.value, -Math.trunc(Number(count) || 0));
+      return;
     }
     this.value = steppedInputValue(this, this.value, -Math.trunc(Number(count) || 0));
   },

@@ -6,7 +6,7 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, clampSelectionIndex, inputTypeOf, isColorInput, isDraggableNode, isFileInput, isRangeInput, controlWriteValue, numberValueForReading, on, optionDisabled, sanitizeColorValue, sanitizeNumberValue, sanitizeRange, selectionSupported, steppedInputValue } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, inputTypeOf, isColorInput, isDateInput, isDraggableNode, isFileInput, isRangeInput, controlWriteValue, dateStepIsAny, formatDateValue, numberValueForReading, on, optionDisabled, parseDateValue, sanitizeColorValue, sanitizeDateValue, sanitizeNumberValue, sanitizeRange, selectionSupported, steppedDateValue, steppedInputValue } from "./form-fields.ts";
 import { osFileFromPath } from "./data-transfer.ts";
 import { fileList, GPUiJSFileList } from "./file-list.ts";
 import type { createHead } from "./head.ts";
@@ -197,6 +197,8 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   content?: HostElement;
   tagName?: string;
   value?: unknown;
+  valueAsNumber?: number;
+  valueAsDate?: Date | null;
   selectionStart?: number | null;
   selectionEnd?: number | null;
   kids?: HostElement[];
@@ -373,6 +375,9 @@ export const HostNode = {
     if (isColorInput(this)) {
       return sanitizeColorValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "#000000");
     }
+    if (isDateInput(this)) {
+      return sanitizeDateValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "");
+    }
     // A range's value is always sanitized (clamped, snapped, the midpoint when unset), as in
     // a browser: `el.value` never reads back what was set out of range.
     if (isRangeInput(this)) return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
@@ -538,15 +543,53 @@ export const HostNode = {
     this._selectionDirection = direction;
     this.dom?.setSelection?.(this, ns, ne, direction === "backward");
   },
+  get valueAsNumber() {
+    if (this.tag !== "input") return undefined;
+    if (isDateInput(this)) return parseDateValue(this.value) ?? NaN;
+    if (["number", "range"].includes(inputTypeOf(this))) {
+      const text = String(this.value ?? "");
+      return text === "" ? NaN : Number(text);
+    }
+    return NaN;
+  },
+  set valueAsNumber(v: unknown) {
+    if (this.tag !== "input") return;
+    const ms = Number(v);
+    if (isDateInput(this)) {
+      this.value = Number.isFinite(ms) ? formatDateValue(ms) : "";
+      return;
+    }
+    if (["number", "range"].includes(inputTypeOf(this))) this.value = Number.isFinite(ms) ? String(ms) : "";
+  },
+  get valueAsDate() {
+    if (!isDateInput(this)) return null;
+    const ms = parseDateValue(this.value);
+    return ms == null ? null : new Date(ms);
+  },
+  set valueAsDate(v: unknown) {
+    if (!isDateInput(this)) return;
+    const time = v instanceof Date ? v.getTime() : NaN;
+    this.value = Number.isFinite(time) ? formatDateValue(time) : "";
+  },
   stepUp(count = 1) {
-    if (this.tag !== "input" || !["number", "range"].includes(inputTypeOf(this))) {
+    if (this.tag !== "input" || !["number", "range", "date"].includes(inputTypeOf(this))) {
       throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    if (isDateInput(this)) {
+      if (dateStepIsAny(this)) throw selectionError("Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedDateValue(this, this.value, Math.trunc(Number(count) || 0));
+      return;
     }
     this.value = steppedInputValue(this, this.value, Math.trunc(Number(count) || 0));
   },
   stepDown(count = 1) {
-    if (this.tag !== "input" || !["number", "range"].includes(inputTypeOf(this))) {
+    if (this.tag !== "input" || !["number", "range", "date"].includes(inputTypeOf(this))) {
       throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This input element does not support stepping.");
+    }
+    if (isDateInput(this)) {
+      if (dateStepIsAny(this)) throw selectionError("Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.");
+      this.value = steppedDateValue(this, this.value, -Math.trunc(Number(count) || 0));
+      return;
     }
     this.value = steppedInputValue(this, this.value, -Math.trunc(Number(count) || 0));
   },

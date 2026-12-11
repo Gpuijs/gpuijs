@@ -2396,6 +2396,26 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         color.remove();
       }
 
+      const date = document.createElement("input");
+      date.setAttribute("type", "date");
+      date.setAttribute("min", "2024-01-10");
+      date.setAttribute("step", "2");
+      document.body.append(date);
+      try {
+        date.value = "2023-02-29";
+        equal(date.value, "");
+        date.value = "2024-01-11";
+        equal(date.validity?.stepMismatch, true);
+        date.stepUp();
+        equal(date.value, "2024-01-12");
+        equal(date.valueAsNumber, Date.UTC(2024, 0, 12));
+        equal(date.valueAsDate?.toISOString(), "2024-01-12T00:00:00.000Z");
+        date.valueAsDate = new Date(Date.UTC(2024, 1, 3));
+        equal(date.value, "2024-02-03");
+      } finally {
+        date.remove();
+      }
+
       const intrinsic = ["text", "number", "file"].map((type, i) => {
         const input = document.createElement("input");
         input.setAttribute("type", type);

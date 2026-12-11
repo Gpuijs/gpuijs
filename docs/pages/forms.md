@@ -61,6 +61,10 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 `type="number"` is a text field with browser-style spinner buttons at its trailing edge (`appearance: none` removes them). Typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). The spinner buttons, ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. Scripted writes keep valid number spelling exactly and become empty when invalid; while typing, a trailing decimal point reads as its integer and an incomplete exponent reads empty with `validity.badInput`, as in a browser.
 
+### Date fields
+
+`type="date"` uses the browser's value semantics: scripted/default values must be valid `yyyy-mm-dd` calendar dates, invalid writes read empty, `valueAsNumber` is the UTC-midnight timestamp and `valueAsDate` round-trips a `Date`. `stepUp()`/`stepDown()` step in days on the `min` lattice (or the epoch), clamped to `min`/`max`; `step="any"` makes them throw `InvalidStateError`, and constraint validation reports `rangeUnderflow`, `rangeOverflow` and `stepMismatch`. Editing is still plain text and there is no calendar popup yet.
+
 ### File fields
 
 `type="file"` opens the native file chooser when clicked, label-clicked, activated from the keyboard, or sent `showPicker()`/`click()`. `multiple` forwards multi-selection and common `accept` extensions/MIME wildcards filter the chooser. Chosen paths become `File` objects in `input.files` (a `FileList`); their bytes read lazily from disk, like files dropped from the OS, and `FormData` serializes them. `input.value` is the browser's fake path (`C:\fakepath\name`) for the first file, assigning anything except `""` throws `InvalidStateError`, and assigning `""` clears the selection. The control draws a browser-style “Choose File” button plus the chosen filename (or “No file chosen”/“N files”).
@@ -84,7 +88,7 @@ Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s 
 ### Limitations
 
 - **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. It has a browser-style resize grip; `resize: both` (the textarea default), `horizontal`/`inline`, `vertical`/`block` and `none` control which axes dragging writes to the inline size.
-- **Other input types are text fields.** `date` has no special behaviour yet (it edits as plain text). `color` has value normalization and a color well but no picker popup yet. `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
+- **Other input types are text fields.** `date` has browser value/step/validation semantics but edits as plain text and has no calendar popup yet. `color` has value normalization and a color well but no picker popup yet. `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
 
 ## Checkboxes and radios
 
