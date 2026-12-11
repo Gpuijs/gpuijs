@@ -65,6 +65,10 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 `type="file"` opens the native file chooser when clicked, label-clicked, activated from the keyboard, or sent `showPicker()`/`click()`. `multiple` forwards multi-selection and common `accept` extensions/MIME wildcards filter the chooser. Chosen paths become `File` objects in `input.files` (a `FileList`); their bytes read lazily from disk, like files dropped from the OS, and `FormData` serializes them. `input.value` is the browser's fake path (`C:\fakepath\name`) for the first file, assigning anything except `""` throws `InvalidStateError`, and assigning `""` clears the selection. The control draws a browser-style “Choose File” button plus the chosen filename (or “No file chosen”/“N files”).
 
+### Color fields
+
+`type="color"` draws as a native-style color well: its value is normalized to lowercase `#rrggbb` and invalid or empty writes become `#000000`. The swatch follows scripted value changes, and typing does not edit it. There is no color-picker popup yet.
+
 ### Button inputs
 
 `type="submit"`, `type="reset"` and `type="button"` draw as native buttons rather than editable text fields. Empty submit/reset controls use their browser default labels (“Submit”/“Reset”) unless `value=""` is explicit, labels center in the control, and clicks still carry out form submission/reset activation. Typing does not edit the label.
@@ -80,7 +84,7 @@ Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s 
 ### Limitations
 
 - **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. It has a browser-style resize grip; `resize: both` (the textarea default), `horizontal`/`inline`, `vertical`/`block` and `none` control which axes dragging writes to the inline size.
-- **Other input types are text fields.** `date` and `color` have no special behaviour yet (they edit as plain text). `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
+- **Other input types are text fields.** `date` has no special behaviour yet (it edits as plain text). `color` has value normalization and a color well but no picker popup yet. `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
 
 ## Checkboxes and radios
 

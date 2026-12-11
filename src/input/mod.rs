@@ -457,7 +457,7 @@ impl TextInput {
         window.focus(&self.focus_handle);
         // Control labels are not editable text: clicking activates the control through the
         // page click path, but must not leave a caret or start a selection.
-        if is_file(&self.props) || is_button_input(&self.props) {
+        if is_file(&self.props) || is_button_input(&self.props) || is_color(&self.props) {
             return;
         }
         self.is_selecting = true;
@@ -564,7 +564,7 @@ impl TextInput {
     /// the deferred clipboard default runs it from the root's message handling, where there is
     /// no window.
     fn replace_content(&mut self, range_utf16: Option<Range<usize>>, new_text: &str, cx: &mut Context<Self>) {
-        if self.props.disabled || is_readonly(&self.props) || is_file(&self.props) || is_button_input(&self.props) {
+        if self.props.disabled || is_readonly(&self.props) || is_file(&self.props) || is_button_input(&self.props) || is_color(&self.props) {
             return;
         }
         let range = clamp_range_to_text(
@@ -958,6 +958,15 @@ pub(super) fn is_button_input(props: &Props) -> bool {
         let t = t.trim();
         t.eq_ignore_ascii_case("submit") || t.eq_ignore_ascii_case("reset") || t.eq_ignore_ascii_case("button")
     })
+}
+
+/// Whether these props are a color input. It keeps the input entity for focus and activation,
+/// but its shown color is control chrome rather than editable text.
+pub(super) fn is_color(props: &Props) -> bool {
+    props
+        .attrs
+        .get("type")
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("color"))
 }
 
 /// Whether these props are a number field: a single-line `<input type=number>`.

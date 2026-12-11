@@ -2377,6 +2377,25 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         buttonInputs.forEach((input) => input.remove());
       }
 
+      const color = document.createElement("input");
+      color.setAttribute("type", "color");
+      color.value = "#12ab34";
+      color.style.cssText = "position:fixed;left:520px;top:214px;z-index:30";
+      document.body.append(color);
+      try {
+        await frames();
+        equal(Math.round(color.getBoundingClientRect().width), 50);
+        equal(Math.round(color.getBoundingClientRect().height), 27);
+        color.focus();
+        await key("x");
+        await frames();
+        const reply = await bench.cmd({ cmd: "query", selector: "input[type=color]" }, 700);
+        equal((reply.rect as { value?: unknown } | null)?.value, "#12ab34");
+        equal(color.value, "#12ab34");
+      } finally {
+        color.remove();
+      }
+
       const intrinsic = ["text", "number", "file"].map((type, i) => {
         const input = document.createElement("input");
         input.setAttribute("type", type);

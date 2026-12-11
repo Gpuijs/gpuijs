@@ -388,6 +388,20 @@ test("clicking a file input opens the native picker and selects its reply", asyn
   }
 });
 
+test("color values normalize as #rrggbb and default to black", async () => {
+  let input!: HostElement;
+  const { sent } = setup(h("input", { type: "color", defaultValue: "red", ref: (n) => (input = n) }));
+  await tick();
+  expect(input.value).toBe("#000000");
+  expect(elementOp(commitOps(sent[0]), "input")[2].value).toBe("#000000");
+  input.value = "#AbC123";
+  expect(input.value).toBe("#abc123");
+  input.value = "blue";
+  expect(input.value).toBe("#000000");
+  input.value = "";
+  expect(input.value).toBe("#000000");
+});
+
 test("number values sanitize script writes and typed intermediate input", async () => {
   let input!: HostElement;
   const { r } = setup(h("input", { type: "number", defaultValue: "04", ref: (n) => (input = n) }));

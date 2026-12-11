@@ -207,11 +207,19 @@ export function sanitizeRange(n: Control, raw: unknown) {
   const r = Math.round(v * 1e10) / 1e10;
   return String(Object.is(r, -0) ? 0 : r);
 }
-/** A value written by script or a framework into a control: number and range inputs sanitize
- * it, other controls take its string as-is. */
+/** A color input's scripted/default value: exactly `#rrggbb`, lowercase; anything else is black. */
+export function sanitizeColorValue(raw: unknown) {
+  const text = String(raw);
+  return /^#[0-9a-fA-F]{6}$/.test(text) ? text.toLowerCase() : "#000000";
+}
+export const isColorInput = (n: Control) => n.tag === "input" && inputTypeOf(n) === "color";
+
+/** A value written by script or a framework into a control: number, range and color inputs
+ * sanitize it, other controls take its string as-is. */
 export function controlWriteValue(n: Control, raw: unknown) {
   if (isRangeInput(n)) return sanitizeRange(n, raw);
   if (n.tag === "input" && inputTypeOf(n) === "number") return sanitizeNumberValue(raw);
+  if (isColorInput(n)) return sanitizeColorValue(raw);
   return String(raw);
 }
 

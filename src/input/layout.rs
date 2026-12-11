@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::editing::clamp_range_to_text;
 
-use super::{CONTEXT, TextInput, display_offset_for_content, is_button_input, is_file, is_number, masked_text};
+use super::{CONTEXT, TextInput, display_offset_for_content, is_button_input, is_color, is_file, is_number, masked_text};
 
 /// The label a button input draws. Empty submit/reset values fall back to Chrome's default
 /// labels; `button` has none.
@@ -186,7 +186,9 @@ impl Element for TextElement {
         // (the value keeps the real text; only this display is masked, and offsets into it are
         // mapped by `display_offset_for_content`), else the value itself.
         let masked = input.is_masked();
-        let (display_text, text_color, shown) = if let Some(label) = button_label(input) {
+        let (display_text, text_color, shown) = if is_color(&input.props) {
+            (SharedString::from(""), style.color, style.clone())
+        } else if let Some(label) = button_label(input) {
             (label, style.color, style.clone())
         } else if content.is_empty() && is_file(&input.props) {
             // A file input has no editable placeholder: its empty label is control text.
@@ -297,7 +299,7 @@ impl Element for TextElement {
         let layout = Layout { lines, line_height };
 
         let at = |ix: usize| bounds.origin + layout.position(ix);
-        let (selection, cursor) = if is_file(&input.props) || is_button_input(&input.props) {
+        let (selection, cursor) = if is_file(&input.props) || is_button_input(&input.props) || is_color(&input.props) {
             (Vec::new(), None)
         } else if selected_range.is_empty() {
             let caret = Bounds::new(at(in_display(&(cursor..cursor)).start), size(px(1.), line_height));
@@ -489,10 +491,46 @@ fn resize_grip(input: &TextInput, cx: &mut Context<TextInput>) -> Option<impl In
     )
 }
 
+fn hex_color(text: &str) -> gpui::Rgba {
+    let value = text
+        .strip_prefix('#')
+        .filter(|hex| hex.len() == 6)
+        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+        .unwrap_or(0);
+    gpui::rgb(value)
+}
+
+/// The filled swatch of a color input, inset inside the control as Chrome's is.
+fn color_swatch(input: &TextInput) -> impl IntoElement {
+    let color = hex_color(&input.content);
+    gpui::canvas(
+        |_, _, _, _| {},
+        move |bounds, _, window, _| {
+            let inset = Bounds {
+                origin: bounds.origin + point(px(3.0), px(3.0)),
+                size: size(
+                    (bounds.size.width - px(6.0)).max(px(0.0)),
+                    (bounds.size.height - px(6.0)).max(px(0.0)),
+                ),
+            };
+            window.paint_quad(
+                fill(inset, color)
+                    .border_widths(px(1.0))
+                    .border_color(gpui::rgba(0x00000033)),
+            );
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// Adds the text element and any control-internal chrome. The number trailing padding keeps
 /// the value from painting underneath the spinner buttons.
 fn finish_text_input<E: ParentElement>(el: E, input: &TextInput, spinner_visible: bool, cx: &mut Context<TextInput>) -> E {
     let el = if is_file(&input.props) { el.child(file_chrome()) } else { el };
+    let el = if is_color(&input.props) { el.child(color_swatch(input)) } else { el };
     let el = el.child(TextElement { input: cx.entity() });
     if let Some(grip) = resize_grip(input, cx) {
         return el.child(grip);
@@ -535,7 +573,7 @@ impl Render for TextInput {
         if self.inert.get() {
             return finish_text_input(el, self, spinner_visible, cx);
         }
-        let el = el.cursor(if is_file(&self.props) || is_button_input(&self.props) { CursorStyle::Arrow } else { CursorStyle::IBeam })
+        let el = el.cursor(if is_file(&self.props) || is_button_input(&self.props) || is_color(&self.props) { CursorStyle::Arrow } else { CursorStyle::IBeam })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

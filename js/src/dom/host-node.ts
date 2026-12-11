@@ -6,7 +6,7 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, clampSelectionIndex, inputTypeOf, isDraggableNode, isFileInput, isRangeInput, controlWriteValue, numberValueForReading, on, optionDisabled, sanitizeNumberValue, sanitizeRange, selectionSupported, steppedInputValue } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, inputTypeOf, isColorInput, isDraggableNode, isFileInput, isRangeInput, controlWriteValue, numberValueForReading, on, optionDisabled, sanitizeColorValue, sanitizeNumberValue, sanitizeRange, selectionSupported, steppedInputValue } from "./form-fields.ts";
 import { osFileFromPath } from "./data-transfer.ts";
 import { fileList, GPUiJSFileList } from "./file-list.ts";
 import type { createHead } from "./head.ts";
@@ -369,6 +369,9 @@ export const HostNode = {
     if (isFileInput(this)) {
       const file = this._files?.[0];
       return file ? `C:\\fakepath\\${file.name}` : "";
+    }
+    if (isColorInput(this)) {
+      return sanitizeColorValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "#000000");
     }
     // A range's value is always sanitized (clamped, snapped, the midpoint when unset), as in
     // a browser: `el.value` never reads back what was set out of range.

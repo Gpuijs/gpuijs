@@ -16794,11 +16794,18 @@ function sanitizeRange(n, raw) {
   const r = Math.round(v * 10000000000) / 10000000000;
   return String(Object.is(r, -0) ? 0 : r);
 }
+function sanitizeColorValue(raw) {
+  const text = String(raw);
+  return /^#[0-9a-fA-F]{6}$/.test(text) ? text.toLowerCase() : "#000000";
+}
+var isColorInput = (n) => n.tag === "input" && inputTypeOf(n) === "color";
 function controlWriteValue(n, raw) {
   if (isRangeInput(n))
     return sanitizeRange(n, raw);
   if (n.tag === "input" && inputTypeOf(n) === "number")
     return sanitizeNumberValue(raw);
+  if (isColorInput(n))
+    return sanitizeColorValue(raw);
   return String(raw);
 }
 function clampSelectionIndex(v, len) {
@@ -22632,6 +22639,9 @@ var HostNode = {
     if (isFileInput(this)) {
       const file = this._files?.[0];
       return file ? `C:\\fakepath\\${file.name}` : "";
+    }
+    if (isColorInput(this)) {
+      return sanitizeColorValue(this._value ?? this.props?.value ?? this.props?.defaultValue ?? "#000000");
     }
     if (isRangeInput(this))
       return sanitizeRange(this, this._value ?? this.props?.value ?? this.props?.defaultValue);
