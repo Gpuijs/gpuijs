@@ -5348,6 +5348,17 @@ impl Window {
         None
     }
 
+    /// For testing: the composited groups in the rendered scene.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn composited_group_count(&self) -> usize {
+        self.rendered_frame
+            .scene
+            .paint_operations
+            .iter()
+            .filter(|op| matches!(op, crate::scene::PaintOperation::StartGroup(..)))
+            .count()
+    }
+
     /// For testing: set the current modifier keys state.
     /// This does not generate any events.
     #[cfg(any(test, feature = "test-support"))]
