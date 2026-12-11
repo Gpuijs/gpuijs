@@ -11,7 +11,27 @@ use gpui::{
 
 use crate::editing::clamp_range_to_text;
 
-use super::{CONTEXT, TextInput, display_offset_for_content, is_file, is_number, masked_text};
+use super::{CONTEXT, TextInput, display_offset_for_content, is_button_input, is_file, is_number, masked_text};
+
+/// The label a button input draws. Empty submit/reset values fall back to Chrome's default
+/// labels; `button` has none.
+fn button_label(input: &TextInput) -> Option<SharedString> {
+    if !is_button_input(&input.props) {
+        return None;
+    }
+    let kind = input.props.attrs.get("type")?.trim().to_ascii_lowercase();
+    Some(if !input.content.is_empty() {
+        input.content.clone()
+    } else if input.props.value.is_none() {
+        SharedString::from(match kind.as_str() {
+            "submit" => "Submit",
+            "reset" => "Reset",
+            _ => "",
+        })
+    } else {
+        SharedString::from("")
+    })
+}
 
 /// The shaped text: one wrapped line per `\n`-separated line, with its byte offset and top.
 #[derive(Clone)]
@@ -110,9 +130,23 @@ impl Element for TextElement {
         let rows = attr("rows", 2.0);
         let (multiline, grows) = (input.multiline, input.grows.get());
         let content = input.content.clone();
-        let run = text.to_run(content.len());
+        let measured_content = button_label(input).unwrap_or_else(|| content.clone());
+        let run = text.to_run(measured_content.len());
+        let button = is_button_input(&input.props);
         let layout = window.request_measured_layout(style, move |known, _, window, _| {
-            let width = known.width.unwrap_or(width);
+            let width = known.width.unwrap_or_else(|| {
+                if button {
+                    window
+                        .text_system()
+                        .shape_text(measured_content.clone(), font_size, std::slice::from_ref(&run), None, None)
+                        .ok()
+                        .and_then(|lines| lines.first().map(|line| line.width()))
+                        .unwrap_or(width)
+                        + px(6.0)
+                } else {
+                    width
+                }
+            });
             let height = known.height.unwrap_or_else(|| match (multiline, grows) {
                 (false, _) => line_height,
                 (true, false) => line_height * rows,
@@ -152,7 +186,9 @@ impl Element for TextElement {
         // (the value keeps the real text; only this display is masked, and offsets into it are
         // mapped by `display_offset_for_content`), else the value itself.
         let masked = input.is_masked();
-        let (display_text, text_color, shown) = if content.is_empty() && is_file(&input.props) {
+        let (display_text, text_color, shown) = if let Some(label) = button_label(input) {
+            (label, style.color, style.clone())
+        } else if content.is_empty() && is_file(&input.props) {
             // A file input has no editable placeholder: its empty label is control text.
             (SharedString::from("No file chosen"), style.color, style.clone())
         } else if content.is_empty() {
@@ -261,7 +297,7 @@ impl Element for TextElement {
         let layout = Layout { lines, line_height };
 
         let at = |ix: usize| bounds.origin + layout.position(ix);
-        let (selection, cursor) = if is_file(&input.props) {
+        let (selection, cursor) = if is_file(&input.props) || is_button_input(&input.props) {
             (Vec::new(), None)
         } else if selected_range.is_empty() {
             let caret = Bounds::new(at(in_display(&(cursor..cursor)).start), size(px(1.), line_height));
@@ -332,7 +368,8 @@ impl Element for TextElement {
         let layout = prepaint.layout.take().unwrap();
         for (_, top, line) in &layout.lines {
             let origin = bounds.origin + point(px(0.0), *top);
-            line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx)
+            let align = if is_button_input(&self.input.read(cx).props) { TextAlign::Center } else { TextAlign::Left };
+            line.paint(origin, layout.line_height, align, None, window, cx)
                 .ok();
         }
 
@@ -498,7 +535,7 @@ impl Render for TextInput {
         if self.inert.get() {
             return finish_text_input(el, self, spinner_visible, cx);
         }
-        let el = el.cursor(if is_file(&self.props) { CursorStyle::Arrow } else { CursorStyle::IBeam })
+        let el = el.cursor(if is_file(&self.props) || is_button_input(&self.props) { CursorStyle::Arrow } else { CursorStyle::IBeam })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))

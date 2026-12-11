@@ -20,7 +20,7 @@ function Search() {
 
 In Vue, `v-model` works on text fields, checkboxes, radios and `<select>`. In Solid, pair `value` with `onInput`.
 
-Every `<input>` that isn't a checkbox, radio or range becomes a native single-line text field, and every `<textarea>` becomes a native multiline one.
+Most `<input>` types become a native single-line text field, and every `<textarea>` becomes a native multiline one. Button inputs draw as buttons (below), and `type="hidden"` has no box.
 
 ### Typing never waits on JavaScript
 
@@ -64,6 +64,10 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 ### File fields
 
 `type="file"` opens the native file chooser when clicked, label-clicked, activated from the keyboard, or sent `showPicker()`/`click()`. `multiple` forwards multi-selection and common `accept` extensions/MIME wildcards filter the chooser. Chosen paths become `File` objects in `input.files` (a `FileList`); their bytes read lazily from disk, like files dropped from the OS, and `FormData` serializes them. `input.value` is the browser's fake path (`C:\fakepath\name`) for the first file, assigning anything except `""` throws `InvalidStateError`, and assigning `""` clears the selection. The control draws a browser-style “Choose File” button plus the chosen filename (or “No file chosen”/“N files”).
+
+### Button inputs
+
+`type="submit"`, `type="reset"` and `type="button"` draw as native buttons rather than editable text fields. Empty submit/reset controls use their browser default labels (“Submit”/“Reset”) unless `value=""` is explicit, labels center in the control, and clicks still carry out form submission/reset activation. Typing does not edit the label.
 
 ### Selection
 

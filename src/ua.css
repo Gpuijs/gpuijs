@@ -60,6 +60,7 @@ input, textarea, select { border: 1px solid #767676; border-radius: 2px; backgro
 input, textarea { padding: 1px 2px; }
 textarea { font-family: monospace; }
 button { border: 1px solid #767676; border-radius: 3px; background-color: light-dark(#efefef, #6b6b6b); padding: 1px 6px; }
+input[type=submit], input[type=reset], input[type=button] { border: 1px solid #767676; border-radius: 3px; background-color: light-dark(#efefef, #6b6b6b); padding: 1px 6px; }
 button:disabled, input:disabled, select:disabled, textarea:disabled { color: light-dark(rgba(16, 16, 16, .3), rgba(255, 255, 255, .3)); border-color: rgba(118, 118, 118, .3); }
 button:disabled { background-color: light-dark(rgba(239, 239, 239, .3), rgba(107, 107, 107, .3)); }
 progress, meter { display: inline-block; block-size: 1em; vertical-align: -0.2em; }

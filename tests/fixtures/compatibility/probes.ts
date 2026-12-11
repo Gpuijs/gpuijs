@@ -2355,6 +2355,28 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         slider.remove();
       }
 
+      const buttonInputs = ["submit", "reset", "button"].map((type, i) => {
+        const input = document.createElement("input");
+        input.setAttribute("type", type);
+        if (type === "button") input.value = "Go";
+        input.style.cssText = `position:fixed;left:520px;top:${120 + i * 28}px;z-index:30`;
+        document.body.append(input);
+        return input;
+      });
+      try {
+        await frames();
+        const widths = buttonInputs.map((input) => Math.round(input.getBoundingClientRect().width));
+        equal(widths[0] > widths[1] && widths[1] > widths[2], true);
+        buttonInputs[2].focus();
+        await key("x");
+        await frames();
+        const reply = await bench.cmd({ cmd: "query", selector: "input[type=button]" }, 700);
+        equal((reply.rect as { value?: unknown } | null)?.value, "Go");
+        equal(buttonInputs[2].value, "Go");
+      } finally {
+        buttonInputs.forEach((input) => input.remove());
+      }
+
       const intrinsic = ["text", "number", "file"].map((type, i) => {
         const input = document.createElement("input");
         input.setAttribute("type", type);
