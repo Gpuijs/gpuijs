@@ -125,6 +125,8 @@ pub struct TextInput {
     pub grows: Rc<Cell<bool>>,
     /// `resize`, set likewise; `None` means no author declaration, not `resize: none`.
     pub resize: Rc<Cell<Option<Resize>>>,
+    /// Whether native control chrome survives `appearance` (the number spinner, here).
+    pub native_appearance: Rc<Cell<bool>>,
     resizing: Option<ResizeDrag>,
     /// Set when anything in the page listens for `copy`/`cut`/`paste` (see render): the
     /// clipboard actions then defer their default to JS's answer instead of running at once.
@@ -180,6 +182,7 @@ impl TextInput {
             caret_color: Rc::default(),
             grows: Rc::default(),
             resize: Rc::default(),
+            native_appearance: Rc::new(Cell::new(true)),
             resizing: None,
             clipboard_listening: Rc::default(),
             clipboard_pending: std::collections::HashMap::new(),

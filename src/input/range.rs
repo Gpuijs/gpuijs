@@ -176,6 +176,8 @@ pub struct RangeInput {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// `accent-color`, set by the root as it builds the field's box.
     pub accent: Rc<Cell<Option<Hsla>>>,
+    /// Whether `appearance` leaves the native track visible (the thumb still is).
+    pub native_appearance: Rc<Cell<bool>>,
     /// `pointer-events: none`, set likewise.
     pub inert: Rc<Cell<bool>>,
 }
@@ -193,6 +195,7 @@ impl RangeInput {
             dragging: false,
             bounds: Rc::default(),
             accent: Rc::default(),
+            native_appearance: Rc::new(Cell::new(true)),
             inert: Rc::default(),
         }
     }
@@ -371,7 +374,7 @@ impl Render for RangeInput {
         let drawn = div()
             .relative()
             .size_full()
-            .child(track)
+            .children(self.native_appearance.get().then_some(track))
             .child(knob)
             .child(gpui::canvas(move |b, _, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().size_full());
         if disabled || self.inert.get() {

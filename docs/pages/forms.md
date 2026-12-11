@@ -59,7 +59,7 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 ### Number fields
 
-`type="number"` is a text field with browser-style spinner buttons at its trailing edge. Typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). The spinner buttons, ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. Scripted writes keep valid number spelling exactly and become empty when invalid; while typing, a trailing decimal point reads as its integer and an incomplete exponent reads empty with `validity.badInput`, as in a browser.
+`type="number"` is a text field with browser-style spinner buttons at its trailing edge (`appearance: none` removes them). Typing is restricted to numeric characters in valid positions (digits, one decimal point, one exponent and signs only where a number can use them). The spinner buttons, ArrowUp/ArrowDown and `stepUp()`/`stepDown()` step the value by `step` (default 1) on the `min` lattice and clamp it to the lattice points inside `min`/`max`; an empty or invalid value starts from zero, clamped into the allowed range. Scripted writes keep valid number spelling exactly and become empty when invalid; while typing, a trailing decimal point reads as its integer and an incomplete exponent reads empty with `validity.badInput`, as in a browser.
 
 ### File fields
 
@@ -107,7 +107,7 @@ The text caret follows `caret-color` (inherited as in CSS); `auto` uses the fiel
 
 `type="range"` is a native slider: a track filled to a thumb, in the accent color (`accent-color`, else the link blue). Pressing or dragging along it sets the value, and `onInput`/`onChange` fire with the new value in `e.target.value` (Vue's `v-model` and Solid's `onInput` hear the DOM `input` event, as with text fields). The arrow keys step when it has focus (Left/Right and Up/Down), Home and End jump to the limits, and PageUp/PageDown step by ten.
 
-`min`, `max` and `step` work as in a browser (defaults 0, 100 and 1; `step="any"` disables snapping, and the arrows then move by 1). The value is always sanitized — clamped to `[min, max]` and snapped to the step grid — so `el.value` reads back the snapped value, including the largest in-range step when `max` itself is off the grid, and with no value at all it reads the (snapped) midpoint. A `disabled` range is unfocusable and painted grey; a `readOnly` one takes focus but ignores presses and keys. CSS sizes and styles the box as usual; vertical sliders (`orient`, writing modes) aren't supported.
+`min`, `max` and `step` work as in a browser (defaults 0, 100 and 1; `step="any"` disables snapping, and the arrows then move by 1). The value is always sanitized — clamped to `[min, max]` and snapped to the step grid — so `el.value` reads back the snapped value, including the largest in-range step when `max` itself is off the grid, and with no value at all it reads the (snapped) midpoint. A `disabled` range is unfocusable and painted grey; a `readOnly` one takes focus but ignores presses and keys. CSS sizes and styles the box as usual; `appearance: none` hides the native track while leaving the thumb, as in Chrome. Vertical sliders (`orient`, writing modes) aren't supported.
 
 ## Labels
 

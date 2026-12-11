@@ -2317,6 +2317,23 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         stepping.remove();
       }
 
+      const unspun = document.createElement("input");
+      unspun.setAttribute("type", "number");
+      unspun.value = "5";
+      unspun.style.cssText = "position:fixed;left:280px;top:92px;width:90px;height:26px;z-index:30;appearance:none";
+      document.body.append(unspun);
+      try {
+        unspun.focus();
+        await frames();
+        const box = unspun.getBoundingClientRect();
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x: box.x + box.width - 7, y: box.y + 7 } }, 700);
+        equal(reply.injected, true);
+        await frames();
+        equal(unspun.value, "5", "appearance:none removes the number spinner");
+      } finally {
+        unspun.remove();
+      }
+
       const slider = document.createElement("input");
       slider.setAttribute("type", "range");
       slider.setAttribute("min", "0");
