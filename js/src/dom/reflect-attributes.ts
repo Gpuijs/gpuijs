@@ -61,7 +61,7 @@ export function reflectLibraryAttributes(inst: AttributeNode, type: string) {
 
 function reflectIframeAttributes(inst: AttributeNode, type: string, hasSrc = false) {
   if (type !== "iframe") return;
-  for (const property of hasSrc ? ["srcdoc"] : ["src", "srcdoc"]) Object.defineProperty(inst, property, {
+  for (const property of hasSrc ? ["srcdoc", "width", "height"] : ["src", "srcdoc", "width", "height"]) Object.defineProperty(inst, property, {
     get: () => inst.getAttribute(property) ?? "",
     set: (value: unknown) => inst.setAttribute(property, value),
     configurable: true,

@@ -190,6 +190,10 @@ test("URL policy, browser-only sandbox attributes, detached nodes and window clo
     const child = r.createElement("iframe");
     child.setAttribute("data-gpuijs-iframe-provider", "policy");
     child.setAttribute("src", "https://allowed.invalid/native");
+    const iframe = child as unknown as HTMLIFrameElement;
+    iframe.width = "280";
+    iframe.height = "106";
+    expect([child.getAttribute("width"), child.getAttribute("height")]).toEqual(["280", "106"]);
     child.addEventListener("error", () => errors++);
     container.append(child);
     await tick();
