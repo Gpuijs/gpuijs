@@ -990,6 +990,8 @@ impl Builder<'_> {
             | P::ScrollPaddingInlineEnd(..)
             // Longhands every `background:` shorthand expands into that aren't drawn.
             | P::BackgroundAttachment(..)
+            // Cascade order already applied the reset; the surviving `all` marker itself draws nothing.
+            | P::All(..)
             | P::FontSize(..)
             | P::Color(..)
             | P::Custom(..)
