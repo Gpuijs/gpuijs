@@ -30,6 +30,10 @@ struct BlockItem {
     size: Size<Option<f32>>,
     /// Whether `width` is an intrinsic keyword and therefore must not stretch to the container.
     intrinsic_width: bool,
+    /// Compressible-replaced width caps, with indefinite percentages resolved against zero.
+    is_compressible_replaced: bool,
+    replaced_width_size: Option<f32>,
+    replaced_width_max_size: Option<f32>,
     /// The minimum allowable size of this item
     min_size: Size<Option<f32>>,
     /// The maximum allowable size of this item
@@ -340,6 +344,12 @@ fn generate_item_list(
                         | crate::CompactLength::FIT_CONTENT_PX_TAG
                         | crate::CompactLength::FIT_CONTENT_PERCENT_TAG
                 ),
+                is_compressible_replaced: child_style.is_compressible_replaced(),
+                replaced_width_size: child_style.size().width.maybe_resolve(Some(0.0), |val, basis| tree.calc(val, basis)),
+                replaced_width_max_size: child_style
+                    .max_size()
+                    .width
+                    .maybe_resolve(Some(0.0), |val, basis| tree.calc(val, basis)),
                 size: child_style
                     .size()
                     .maybe_resolve(node_inner_size, |val, basis| tree.calc(val, basis))
@@ -404,6 +414,15 @@ fn determine_content_based_container_width(
                 .size
                 .width
             });
+        // css-sizing-3 §min-content-zero: a compressible replaced element's min-content
+        // contribution is capped by its preferred/maximum size, resolving indefinite percentages
+        // against zero. `width: 100%` therefore does not pin it (or flexible ancestors) at
+        // natural width, while max-content still uses that natural width as the flex basis.
+        let width = if item.is_compressible_replaced && matches!(available_space.width, AvailableSpace::MinContent) {
+            width.maybe_min(item.replaced_width_size).maybe_min(item.replaced_width_max_size)
+        } else {
+            width
+        };
         let width = f32_max(width, item.padding_border_sum.width);
 
         max_child_width = f32_max(max_child_width, width);

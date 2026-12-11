@@ -210,6 +210,8 @@ pub struct Style {
     /// gpuijs patch: a grid laying out a table: free space goes to its columns in proportion to
     /// their content.
     pub grid_table_columns: bool,
+    /// gpuijs patch: a compressible replaced element (`img`, form control, canvas/video).
+    pub item_is_replaced: bool,
 
     // Spacing Properties
     /// How large should the margin be on each side?
@@ -1114,6 +1116,7 @@ impl Default for Style {
             contain_inline_size: false,
             content_box: false,
             grid_table_columns: false,
+            item_is_replaced: false,
             gap: Size::default(),
             // Alignment
             align_items: None,

@@ -568,6 +568,7 @@ impl ToTaffy<taffy::style::Style> for Style {
             aspect_ratio: self.aspect_ratio,
             contain_inline_size: self.contain_inline_size,
             grid_table_columns: self.grid_table_columns,
+            item_is_replaced: self.item_is_replaced,
             box_sizing: match self.content_box {
                 true => taffy::style::BoxSizing::ContentBox,
                 false => taffy::style::BoxSizing::BorderBox,

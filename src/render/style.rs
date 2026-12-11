@@ -297,6 +297,12 @@ impl Root {
         let state = self.states.get(&id);
         let target = self.target(id, c);
         let mut style = target.clone();
+        if matches!(
+            self.tree.get(id).tag.as_str(),
+            "img" | "input" | "textarea" | "select" | "canvas" | "video" | "audio" | "embed" | "object" | "iframe"
+        ) {
+            style.item_is_replaced = Some(true);
+        }
         if let (Some(t), Some((since, from))) = (&c.transition, state.and_then(|s| s.changed.as_ref())) {
             if !t.is_done(since.elapsed()) {
                 Look::mix(

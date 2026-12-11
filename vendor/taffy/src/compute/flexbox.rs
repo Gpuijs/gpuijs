@@ -33,6 +33,10 @@ struct FlexItem {
     min_size: Size<Option<f32>>,
     /// The maximum allowable size of this item
     max_size: Size<Option<f32>>,
+    /// Compressible-replaced size caps, with indefinite percentages resolved against zero.
+    is_compressible_replaced: bool,
+    replaced_size: Size<Option<f32>>,
+    replaced_max_size: Size<Option<f32>>,
     /// The cross-alignment of this item
     align_self: AlignSelf,
 
@@ -533,6 +537,21 @@ fn generate_anonymous_flex_items(
                     .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
                     .maybe_apply_aspect_ratio(aspect_ratio)
                     .maybe_add(box_sizing_adjustment),
+                is_compressible_replaced: child_style.is_compressible_replaced(),
+                replaced_size: child_style.size().maybe_resolve(
+                    Size {
+                        width: Some(0.0),
+                        height: Some(0.0),
+                    },
+                    |val, basis| tree.calc(val, basis),
+                ),
+                replaced_max_size: child_style.max_size().maybe_resolve(
+                    Size {
+                        width: Some(0.0),
+                        height: Some(0.0),
+                    },
+                    |val, basis| tree.calc(val, basis),
+                ),
 
                 inset: child_style
                     .inset()
@@ -819,10 +838,15 @@ fn determine_flex_base_size(
 
             // 4.5. Automatic Minimum Size of Flex Items
             // https://www.w3.org/TR/css-flexbox-1/#min-size-auto
+            let (preferred, maximum) = if child.is_compressible_replaced {
+                (child.replaced_size.main(dir), child.replaced_max_size.main(dir))
+            } else {
+                (child.size.main(dir), child.max_size.main(dir))
+            };
             let clamped_min_content_size = min_content_main_size
                 .maybe_max(transferred_min)
-                .maybe_min(child.size.main(dir))
-                .maybe_min(child.max_size.main(dir));
+                .maybe_min(preferred)
+                .maybe_min(maximum);
             clamped_min_content_size.maybe_max(padding_border_axes_sums.main(dir))
         });
 

@@ -373,6 +373,7 @@ impl Element for Img {
                 cx,
                 |mut style, window, cx| {
                     let mut replacement_id = None;
+                    let mut intrinsic_size = None;
                     let width_auto = style.size.width == Length::Auto;
                     let height_auto = style.size.height == Length::Auto;
                     // A fallback ratio must not transfer a max width into the height
@@ -412,6 +413,7 @@ impl Element for Img {
                             }
 
                             let image_size = data.render_size(frame_index);
+                            intrinsic_size = Some(image_size);
                             let natural_ratio = image_size.width / image_size.height;
                             let ratio = if style.aspect_ratio_from_image {
                                 natural_ratio
@@ -492,7 +494,17 @@ impl Element for Img {
                         }
                     }
 
-                    window.request_layout(style, replacement_id, cx)
+                    if let Some(replacement_id) = replacement_id {
+                        window.request_layout(style, [replacement_id], cx)
+                    } else if let Some(intrinsic_size) = intrinsic_size {
+                        // Taffy only asks the measure callback when the style leaves a dimension
+                        // indefinite. Supplying the natural size there gives percentage-sized
+                        // images a real max-content flex basis without letting that percentage
+                        // pin their min-content size.
+                        window.request_measured_layout(style, move |_, _, _, _| intrinsic_size)
+                    } else {
+                        window.request_layout(style, [], cx)
+                    }
                 },
             );
 

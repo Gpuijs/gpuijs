@@ -1112,6 +1112,65 @@ fn block_width_min_content_uses_the_widest_word() {
 }
 
 #[test]
+fn percentage_widths_do_not_pin_flex_items_to_natural_width() {
+    let mut t: TaffyTree<()> = TaffyTree::new();
+    let mut item = || {
+        let leaf = t
+            .new_leaf_with_context(
+                Style {
+                    size: Size {
+                        width: percent(1.0_f32),
+                        height: length(10.0_f32),
+                    },
+                    item_is_replaced: true,
+                    ..Default::default()
+                },
+                (),
+            )
+            .unwrap();
+        let inner = t
+            .new_with_children(
+                Style {
+                    display: Display::Block,
+                    ..Default::default()
+                },
+                &[leaf],
+            )
+            .unwrap();
+        t.new_with_children(
+            Style {
+                display: Display::Block,
+                ..Default::default()
+            },
+            &[inner],
+        )
+        .unwrap()
+    };
+    let items: Vec<_> = (0..3).map(|_| item()).collect();
+    let root = t
+        .new_with_children(
+            Style {
+                display: Display::Flex,
+                size: Size {
+                    width: length(180.0_f32),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
+            &items,
+        )
+        .unwrap();
+    t.compute_layout_with_measure(root, Size::MAX_CONTENT, |_, _, _, _, _| Size {
+        width: 100.0,
+        height: 10.0,
+    })
+    .unwrap();
+    for item in items {
+        assert_eq!(t.layout(item).unwrap().size.width, 60.0);
+    }
+}
+
+#[test]
 fn auto_fit_repeat_accepts_a_calc_min_track() {
     // min(100%, 30px): a percentage term and a 30px term under the min operator.
     #[repr(align(8))]
