@@ -8,6 +8,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 use std::sync::Mutex;
 
 use anyhow::{Result, anyhow};
@@ -101,7 +102,27 @@ pub struct Env {
     pub dark: bool,
 }
 
-#[derive(Default, Clone)]
+/// What a stylesheet defines by name, for any rule to use. The last definition of a name wins.
+#[derive(Default, Clone, PartialEq)]
+pub struct Named {
+    /// `@property`.
+    pub registered: HashMap<String, Registered>,
+    /// `@keyframes`: (offset in 0..=1, declarations), sorted by offset.
+    pub keyframes: HashMap<String, Vec<(f32, DeclarationBlock<'static>)>>,
+}
+
+/// Where a stylesheet stood before some CSS was added (see `Stylesheet::undo`).
+struct Mark {
+    rules: usize,
+    entries: usize,
+    layers: usize,
+    text_hash: u64,
+    named: Rc<Named>,
+    has_has: bool,
+    reads_siblings: bool,
+}
+
+#[derive(Default)]
 pub struct Stylesheet {
     pub rules: Vec<Rule>,
     pub entries: Vec<Entry>,
@@ -113,14 +134,14 @@ pub struct Stylesheet {
     universal: Vec<usize>,
     /// A hash of all the CSS added so far, in order.
     text_hash: u64,
-    pub registered: HashMap<String, Registered>,
+    pub named: Rc<Named>,
     layers: Vec<String>,
     /// Some rule uses `:has()`, so a change can restyle the changed node's ancestors.
     pub has_has: bool,
     /// Some rule reads siblings (`select::reads_siblings`), so a change can restyle a node's siblings.
     pub reads_siblings: bool,
-    /// `@keyframes` by name: (offset in 0..=1, declarations), sorted by offset.
-    pub keyframes: HashMap<String, Vec<(f32, DeclarationBlock<'static>)>>,
+    /// The `<style>`s in place after the app's CSS, each with what was there before it.
+    injected: Vec<(String, Mark)>,
 }
 
 const UA_CSS: &str = include_str!("../ua.css");
@@ -135,21 +156,93 @@ impl Stylesheet {
         Ok(sheet)
     }
 
-    /// This cascade plus a `<style>` a library added at runtime, which comes after it in source order.
-    pub fn with_injected(&self, text: &str) -> Result<Stylesheet> {
-        let mut sheet = self.clone();
-        sheet.add(text, None)?;
-        Ok(sheet)
+    /// Makes these the `<style>`s libraries added at runtime, which come after the app's CSS in
+    /// source order. Only those from the first that differs on are parsed.
+    pub fn set_injected(&mut self, texts: Vec<String>) {
+        let same = self.injected.iter().zip(&texts).take_while(|((old, _), new)| old == *new).count();
+        let mut texts = texts.into_iter().skip(same).peekable();
+        // Libraries like Emotion append rules as new styles render: of a last `<style>` that only
+        // grew, only what was added is parsed.
+        if same + 1 == self.injected.len()
+            && let Some(text) = texts.next_if(|new| grew(&self.injected[same].0, new))
+        {
+            self.add_injected(&text[self.injected[same].0.len()..]);
+            self.injected[same].0 = text;
+        } else if same < self.injected.len() {
+            let (_, mark) = self.injected.drain(same..).next().unwrap();
+            self.undo(mark);
+        }
+        for text in texts {
+            let mark = Mark {
+                rules: self.rules.len(),
+                entries: self.entries.len(),
+                layers: self.layers.len(),
+                text_hash: self.text_hash,
+                named: self.named.clone(),
+                has_has: self.has_has,
+                reads_siblings: self.reads_siblings,
+            };
+            self.add_injected(&text);
+            self.injected.push((text, mark));
+        }
+    }
+
+    /// How much is in each part, to tell in tests that `undo` leaves nothing behind.
+    #[cfg(test)]
+    fn parts(&self) -> [usize; 10] {
+        let listed = |index: &HashMap<String, Vec<usize>>| index.len() + index.values().map(Vec::len).sum::<usize>();
+        [
+            self.rules.len(),
+            self.entries.len(),
+            self.layers.len(),
+            listed(&self.by_id),
+            listed(&self.by_class),
+            listed(&self.by_tag),
+            listed(&self.by_attr),
+            self.universal.len(),
+            self.has_has.into(),
+            self.reads_siblings.into(),
+        ]
+    }
+
+    pub fn injected(&self) -> Vec<String> {
+        self.injected.iter().map(|(text, _)| text.clone()).collect()
+    }
+
+    /// A bad `<style>` is skipped, not fatal.
+    fn add_injected(&mut self, text: &str) {
+        if let Err(e) = self.add(text, None) {
+            eprintln!("[gpuijs] injected <style> rejected: {e:#}");
+        }
+    }
+
+    /// Takes out all that was added since `mark`.
+    fn undo(&mut self, mark: Mark) {
+        self.rules.truncate(mark.rules);
+        self.entries.truncate(mark.entries);
+        self.layers.truncate(mark.layers);
+        let keep = |list: &mut Vec<usize>| {
+            list.truncate(list.partition_point(|&entry| entry < mark.entries));
+            !list.is_empty()
+        };
+        for index in [&mut self.by_id, &mut self.by_class, &mut self.by_tag, &mut self.by_attr] {
+            index.retain(|_, list| keep(list));
+        }
+        keep(&mut self.universal);
+        self.text_hash = mark.text_hash;
+        self.named = mark.named;
+        self.has_has = mark.has_has;
+        self.reads_siblings = mark.reads_siblings;
     }
 
     fn add(&mut self, text: &str, layer: Option<String>) -> Result<()> {
         // Rules keep owned copies of what they need, so the text is freed with the parse: libraries
         // like Emotion inject a stream of distinct CSS for as long as the app runs.
         let flat = flatten(text)?;
+        let parsed = StyleSheet::parse(&flat, parser_options()).map_err(|e| anyhow!("css: {e}"))?;
         let mut hasher = DefaultHasher::new();
         (self.text_hash, text).hash(&mut hasher);
         self.text_hash = hasher.finish();
-        let parsed = StyleSheet::parse(&flat, parser_options()).map_err(|e| anyhow!("css: {e}"))?;
         self.collect(&parsed.rules, &layer, &[], &[]);
         Ok(())
     }
@@ -225,7 +318,7 @@ impl Stylesheet {
                         .initial_value
                         .as_ref()
                         .and_then(|v| v.to_css_string(PrinterOptions::default()).ok());
-                    self.registered.insert(
+                    Rc::make_mut(&mut self.named).registered.insert(
                         p.name.0.to_string(),
                         Registered {
                             inherits: p.inherits,
@@ -266,8 +359,7 @@ impl Stylesheet {
                         }
                     }
                     frames.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    // The last definition of a name wins, as in CSS.
-                    self.keyframes.insert(name, frames);
+                    Rc::make_mut(&mut self.named).keyframes.insert(name, frames);
                 }
                 CssRule::FontFace(_) => warn_once("@font-face"),
                 _ => {}
@@ -375,6 +467,13 @@ impl Stylesheet {
             .flatten()
             .map(|&i| &self.entries[i])
     }
+}
+
+/// Whether `new` is `old` with whole rules added after it.
+fn grew(old: &str, new: &str) -> bool {
+    // Split between rules only, or the added text would start inside one.
+    let between_rules = old.trim_end().is_empty() || old.trim_end().ends_with('}');
+    between_rules && new.starts_with(old)
 }
 
 fn parser_options<'i>() -> ParserOptions<'i> {

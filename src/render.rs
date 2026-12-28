@@ -253,27 +253,6 @@ fn rasterize_svg(rasterize: &Rasterize, markup: &str) -> Option<Arc<RenderImage>
     rendered.ok().and_then(Arc::into_inner).map(|image| Arc::new(image.once()))
 }
 
-/// The text `new` adds to `old` when it only adds at the end: to the last sheet, or as new sheets.
-fn appended(old: &[String], new: &[String]) -> Option<String> {
-    let (last, before) = old.split_last()?;
-    let grown = new.get(before.len())?;
-    // Split between rules only, or the added text would start inside one.
-    let between_rules = last.trim_end().is_empty() || last.trim_end().ends_with('}');
-    if new.len() < old.len()
-        || before != &new[..before.len()]
-        || !grown.starts_with(last.as_str())
-        || !between_rules
-    {
-        return None;
-    }
-    let mut text = grown[last.len()..].to_owned();
-    for sheet in &new[old.len()..] {
-        text.push('\n');
-        text.push_str(sheet);
-    }
-    Some(text)
-}
-
 /// After each `E` reaches the window: what the host changed for it alone (a scroll) goes to the GPU
 /// now; input JS heard of goes once JS has settled (see `Msg::Settled`).
 fn present_after<E: ui::MouseEvent>(window: &mut Window, bridge: &Bridge) {
@@ -362,9 +341,6 @@ pub struct Root {
     this: WeakEntity<Root>,
     tree: Tree,
     sheet: Stylesheet,
-    /// The app's stylesheet alone, and the `<style>`s libraries injected, which `sheet` combines.
-    app_sheet: Stylesheet,
-    injected: Vec<String>,
     // Shared: style-sharing twins (a list's rows) point at one computed style.
     styles: IdMap<std::rc::Rc<Computed>>,
     /// Cascade results for the current stylesheet and environment.
@@ -757,8 +733,6 @@ impl Root {
             this: cx.weak_entity(),
             tree: Tree::default(),
             sheet: Stylesheet::parse("").expect("UA stylesheet parses"),
-            app_sheet: Stylesheet::parse("").expect("UA stylesheet parses"),
-            injected: Vec::new(),
             styles: IdMap::default(),
             style_cache: StyleCache::default(),
             changes: Changes::default(),
@@ -988,21 +962,10 @@ impl Root {
         self.bridge.event(HTML, "app", json!({ "name": name }));
     }
 
-    /// The cascade is the app's stylesheet followed by injected ones; a bad one is skipped, not fatal.
-    fn restyle_sheets(&mut self) {
-        let mut sheet = self.app_sheet.clone();
-        for text in &self.injected {
-            match sheet.with_injected(text) {
-                Ok(next) => sheet = next,
-                Err(e) => eprintln!("[gpuijs] injected <style> rejected: {e:#}"),
-            }
-        }
-        self.set_sheet(sheet);
-    }
-
-    fn set_sheet(&mut self, sheet: Stylesheet) {
-        self.style_cache.sheet_changed(&self.sheet, &sheet);
-        self.sheet = sheet;
+    fn change_sheet(&mut self, change: impl FnOnce(&mut Stylesheet)) {
+        let named = self.sheet.named.clone();
+        change(&mut self.sheet);
+        self.style_cache.sheet_changed(&named, &self.sheet.named);
         self.changes.all = true;
     }
 
@@ -1010,22 +973,15 @@ impl Root {
         self.applied += 1;
         match msg {
             Msg::Css { text } => match Stylesheet::parse(&text) {
-                Ok(sheet) => {
-                    self.app_sheet = sheet;
-                    self.restyle_sheets();
-                }
+                Ok(mut sheet) => self.change_sheet(|old| {
+                    sheet.set_injected(old.injected());
+                    *old = sheet;
+                }),
                 Err(e) => eprintln!("[gpuijs] stylesheet rejected: {e:#}"),
             },
             Msg::Styles { sheets } => {
                 self.layout_changes += 1;
-                // Libraries like Emotion append rules as new styles render: when only the end grew,
-                // only what was added is parsed, after the rest as in source order.
-                let added = appended(&self.injected, &sheets);
-                self.injected = sheets;
-                match added.map(|text| self.sheet.with_injected(&text)) {
-                    Some(Ok(sheet)) => self.set_sheet(sheet),
-                    _ => self.restyle_sheets(),
-                }
+                self.change_sheet(|sheet| sheet.set_injected(sheets));
             }
             Msg::Sync => {}
             Msg::Settled { .. } => self.bridge.settled(),
@@ -5108,7 +5064,7 @@ fn box_outline(
 
 #[cfg(test)]
 mod tests {
-    use super::{Paragraph, appended, box_outline, counter_value, data_image, decode_base64, fixed_order, layer_z, raised_priority, z_priority, TOP_LAYER};
+    use super::{Paragraph, box_outline, counter_value, data_image, decode_base64, fixed_order, layer_z, raised_priority, z_priority, TOP_LAYER};
     use crate::css::props::Ws;
     use ui::HighlightStyle;
 
@@ -5157,19 +5113,6 @@ mod tests {
         let mut empty = Paragraph::default();
         empty.line_break(None);
         assert!(empty.finish().is_some());
-    }
-
-    #[test]
-    fn only_text_added_at_the_end_is_parsed_alone() {
-        let s = |v: &[&str]| v.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-        let old = s(&[".a{}", ".b{}"]);
-        assert_eq!(appended(&old, &s(&[".a{}", ".b{}.c{}"])).as_deref(), Some(".c{}"));
-        assert_eq!(appended(&old, &s(&[".a{}", ".b{}", ".d{}"])).as_deref(), Some("\n.d{}"));
-        // A rule added to an earlier sheet comes before later ones: everything is parsed again.
-        assert_eq!(appended(&old, &s(&[".a{}.c{}", ".b{}"])), None);
-        assert_eq!(appended(&old, &s(&[".a{}"])), None);
-        assert_eq!(appended(&s(&[".a{color:"]), &s(&[".a{color:red}"])), None);
-        assert_eq!(appended(&[], &s(&[".a{}"])), None);
     }
 
     fn extent(points: &[(f32, f32)]) -> (f32, f32, f32, f32) {

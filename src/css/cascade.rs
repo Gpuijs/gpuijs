@@ -16,7 +16,7 @@ use static_self::IntoOwned;
 
 use super::props::{AppRegion, BgLayer, Builder, Counters, Ctx, Disp, GridAreas, GridTracks, ListStyle, Paint, Placement, REM, TableStyle, TextCase, Ws};
 use super::{
-    ACTIVE, ContainerQuery, Entry, Env, FOCUS, FOCUS_VISIBLE, HOVER, Pseudo, States, Stylesheet, media_matches,
+    ACTIVE, ContainerQuery, Entry, Env, FOCUS, FOCUS_VISIBLE, HOVER, Named, Pseudo, States, Stylesheet, media_matches,
     select, value_text,
 };
 use crate::transition::{Animation, Look, Transition};
@@ -208,13 +208,10 @@ pub struct StyleCache {
 impl StyleCache {
     /// Keeps what still holds under a new stylesheet: a `<style>` a library adds or drops leaves
     /// most elements matching the rules they did. Everything must restyle after this.
-    pub fn sheet_changed(&mut self, old: &Stylesheet, new: &Stylesheet) {
-        // `@property` and `@keyframes` apply by name, whichever rules matched. Results for rules
-        // that are gone aren't told apart, so a large cache starts over rather than pile them up.
-        if old.registered != new.registered
-            || old.keyframes != new.keyframes
-            || self.cascades.get_mut().len() > CACHE_LIMIT / 10
-        {
+    pub fn sheet_changed(&mut self, old: &Named, new: &Named) {
+        // Named definitions apply whichever rules matched. Results for rules that are gone aren't
+        // told apart, so a large cache starts over rather than pile them up.
+        if old != new || self.cascades.get_mut().len() > CACHE_LIMIT / 10 {
             *self = StyleCache::default();
         }
         self.passed.get_mut().clear();
@@ -1033,7 +1030,7 @@ impl Walk<'_> {
                 continue; // An unknown property, not a variable.
             }
             let value = value_text(d);
-            let non_inherited = self.sheet.registered.get(name).is_some_and(|r| !r.inherits);
+            let non_inherited = self.sheet.named.registered.get(name).is_some_and(|r| !r.inherits);
             match value.trim() {
                 // `initial` is the guaranteed-invalid value: `var()` falls back to its fallback or @property initial.
                 "initial" => {
@@ -1059,7 +1056,7 @@ impl Walk<'_> {
                 .get(name)
                 .map(String::as_str)
                 .or_else(|| vars.get(name).map(|v| &**v))
-                .or_else(|| self.sheet.registered.get(name)?.initial.as_deref())
+                .or_else(|| self.sheet.named.registered.get(name)?.initial.as_deref())
         };
 
         let resolved = resolve(decls.iter().map(|(_, d)| *d), &lookup, parent.backdrop);
@@ -1113,7 +1110,7 @@ impl Walk<'_> {
         // Keyframes resolve against this element: its variables (tw-animate-css's
         // `--tw-enter-opacity`...) and its font size and color.
         let animation = animation.and_then(|mut a| {
-            let frames = self.sheet.keyframes.get(&a.name)?;
+            let frames = self.sheet.named.keyframes.get(&a.name)?;
             a.frames = frames
                 .iter()
                 .map(|(offset, block)| {

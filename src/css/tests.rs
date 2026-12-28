@@ -56,17 +56,15 @@ fn inner(css: &str, class: &str) -> Computed {
     std::rc::Rc::unwrap_or_clone(styles(css, "", class, None, WIDE).remove(&3).unwrap())
 }
 
-/// One cache through every kind of stylesheet change gives what styling from scratch does.
+/// One stylesheet and cache through every kind of `<style>` change give what parsing and styling
+/// from scratch does.
 #[test]
-fn cached_styles_follow_the_stylesheet() {
-    let app = Stylesheet::parse(
-        ".x { padding-top: var(--p, 1px); animation: k 1s } .outer { --p: 4px } .outer .x { opacity: .5 }",
-    )
-    .unwrap();
+fn styles_follow_the_stylesheet() {
+    let app = ".x { padding-top: var(--p, 1px); animation: k 1s } .outer { --p: 4px } .outer .x { opacity: .5 }";
     let tree = tree("outer", "x y", None);
     let (red, blue) = (".x { color: red }", ".y { color: blue }");
     let layered = "@layer a { .x { margin-top: 1px } } @layer b { .y { margin-top: 2px } }";
-    let steps: [&[&str]; 14] = [
+    let steps: [&[&str]; 20] = [
         &[],
         &[".unrelated { color: red }"],
         &[],
@@ -74,34 +72,48 @@ fn cached_styles_follow_the_stylesheet() {
         &[red, blue],
         &[blue, red],
         &[red],
+        // The last grows, then an earlier one; one that isn't whole rules can't be added to.
+        &[".x { color: red } .y { color: blue }"],
+        &[".x { color: red } .y { color: blue } .x.y { color: lime }", red],
+        &[".x { color: red } .y { color: blue } .x.y { color: lime } .x.y { color: red }", red],
+        &[".x { color:"],
+        &[".x { color: red }"],
         // The same rules, their layers ranked otherwise.
         &["@layer a, b;", layered],
         &["@layer b, a;", layered],
         // What applies by name, whatever rules match.
         &["@property --p { syntax: '*'; inherits: false; initial-value: 9px }"],
-        &[],
         &["@keyframes k { from { opacity: 0 } }"],
         &["@keyframes k { from { opacity: 1 } }"],
-        &["* { padding-top: 3px !important }"],
+        // Found by tag, attribute or none of them, and what makes siblings and ancestors restyle.
+        &["div, [class], #i, * { padding-top: 3px !important } .outer:has(.y) { top: 1px } .q + .x { top: 2px }"],
+        &[red],
         &[],
+        &[red],
     ];
     let mut cache = StyleCache::default();
-    let mut sheet = app.clone();
+    let mut sheet = Stylesheet::parse(app).unwrap();
     let all = Changes { all: true, ..Default::default() };
     let mut seen = Vec::new();
     for injected in steps {
-        let next = injected.iter().fold(app.clone(), |s, text| s.with_injected(text).unwrap());
-        cache.sheet_changed(&sheet, &next);
-        sheet = next;
+        let texts: Vec<String> = injected.iter().map(|t| t.to_string()).collect();
+        let named = sheet.named.clone();
+        sheet.set_injected(texts.clone());
+        cache.sheet_changed(&named, &sheet.named);
+        let mut fresh = Stylesheet::parse(app).unwrap();
+        fresh.set_injected(texts);
         let styles = restyle(&tree, &sheet, &WIDE, &|_| Some(0.5), &cache, &IdMap::default(), IdMap::default(), &all);
-        assert_eq!(styles, compute(&tree, &sheet, &WIDE, &|_| Some(0.5)), "{injected:?}");
+        assert_eq!(styles, compute(&tree, &fresh, &WIDE, &|_| Some(0.5)), "{injected:?}");
+        assert_eq!(sheet.parts(), fresh.parts(), "{injected:?}");
         seen.push(styles[&3].clone());
     }
-    assert!(std::rc::Rc::ptr_eq(&seen[0], &seen[1]), "an unrelated rule keeps the cached style");
-    assert_ne!(seen[3], seen[4]);
-    assert_ne!(seen[6], seen[7]);
-    assert_ne!(seen[8], seen[9]);
-    assert_ne!(seen[10], seen[11]);
+    let kept = |a: usize, b: usize| std::rc::Rc::ptr_eq(&seen[a], &seen[b]);
+    assert!(kept(0, 1), "an unrelated rule keeps the cached style");
+    assert!(kept(0, 2), "so does taking it out again");
+    assert!(kept(17, 19), "a `<style>` that comes back finds its styles");
+    for (a, b) in [(3, 4), (11, 12), (12, 13), (14, 15)] {
+        assert_ne!(seen[a], seen[b]);
+    }
 }
 
 /// A change still reaches its node in the restyle that finds the cache full and drops it.
@@ -237,11 +249,7 @@ fn layers_and_important() {
 
 #[test]
 fn injected_style_follows_the_app_sheet() {
-    let app = Stylesheet::parse(".x { cursor: pointer }").unwrap();
-    // react-resizable-panels while dragging: every element shows the resize cursor.
-    let dragging = app
-        .with_injected("*{cursor: ew-resize !important;}")
-        .unwrap();
+    let mut sheet = Stylesheet::parse(".x { cursor: pointer }").unwrap();
     let cursor = |sheet: &Stylesheet| {
         let mut c = compute(&tree("", "x", None), sheet, &WIDE, &|_| Some(0.5));
         (
@@ -249,12 +257,15 @@ fn injected_style_follows_the_app_sheet() {
             c.remove(&3).unwrap().base.mouse_cursor,
         )
     };
+    // react-resizable-panels while dragging: every element shows the resize cursor.
+    sheet.set_injected(vec!["*{cursor: ew-resize !important;}".into()]);
     let resize = Some(CursorStyle::ResizeLeftRight);
-    assert_eq!(cursor(&dragging), (resize, resize));
+    assert_eq!(cursor(&sheet), (resize, resize));
+    sheet.set_injected(Vec::new());
     assert_eq!(
-        cursor(&app),
+        cursor(&sheet),
         (None, Some(CursorStyle::PointingHand)),
-        "the app sheet is untouched"
+        "only the app's CSS is left"
     );
 }
 
