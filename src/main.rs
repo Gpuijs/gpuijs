@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use futures::StreamExt;
-use gpui::{AppContext, Application};
+use ui::{AppContext, Application};
 use serde::Deserialize;
 
 use crate::protocol::Msg;
@@ -71,6 +71,16 @@ fn main() -> Result<()> {
         .open(&sync)
         .with_context(|| format!("opening {}", sync.display()))?;
 
+    // JS gives memory back sooner: freed pages at once, and compiled code it stopped running. About
+    // 60 MB less for a big app (Bruno), at the same speed.
+    for (key, value) in [
+        ("MIMALLOC_PURGE_DELAY", "0"),
+        ("BUN_JSC_useEagerCodeBlockJettisonTiming", "1"),
+    ] {
+        if std::env::var_os(key).is_none() {
+            sidecar.env(key, value);
+        }
+    }
     let mut child = sidecar
         .env("GPUIJS_SOCKET", &socket)
         .env("GPUIJS_IN", &input)
@@ -152,7 +162,7 @@ fn main() -> Result<()> {
         // `GPUIJS_BENCH_FLOAT=1`: a benchmarked window floats over the others, as covered it would
         // draw no frames to time. Opt-in: a window always on top gets in the way of other work.
         if std::env::var_os("GPUIJS_BENCH_SOCKET").is_some() && std::env::var_os("GPUIJS_BENCH_FLOAT").is_some() {
-            options.kind = gpui::WindowKind::PopUp;
+            options.kind = ui::WindowKind::PopUp;
         }
         cx.open_window(options, |window, cx| {
             let handle = window.window_handle();
@@ -161,7 +171,7 @@ fn main() -> Result<()> {
                     root.visibility_changed(window)
                 })
                 .detach();
-                // gpui doesn't redraw for it: restyle `prefers-color-scheme` and `light-dark()`.
+                // ui doesn't redraw for it: restyle `prefers-color-scheme` and `light-dark()`.
                 cx.observe_window_appearance(window, |_, _, cx| cx.notify())
                     .detach();
                 // What JS's `Window` reports and emits.

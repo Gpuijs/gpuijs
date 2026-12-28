@@ -2,7 +2,7 @@
 //! content, bottom layer first, each sized, placed and tiled over the box as CSS does, with px
 //! stops and repeating gradients resolved against the tile's gradient line.
 
-use gpui::{
+use ui::{
     Background, Bounds, ContentMask, Corners, Hsla, LinearColorStop, Pixels, Size, Window,
     conic_gradient, fill, linear_color_stop, linear_gradient_stops, point, px, radial_gradient,
     size,
@@ -35,7 +35,7 @@ fn tiles(room: f32, tile: f32, at: Lp, repeat: bool) -> Vec<f32> {
     (0..count.min(MAX_TILES + 1)).map(|i| start + i as f32 * tile).collect()
 }
 
-/// The stops as gpui takes them: positions as fractions of `line` px, and a repeating gradient's
+/// The stops as ui takes them: positions as fractions of `line` px, and a repeating gradient's
 /// period. Fully transparent stops take their neighbors' color, so straight-alpha interpolation
 /// fades the way premultiplied CSS does instead of through gray.
 fn stops(layer: &BgLayer, line: f32) -> (Vec<LinearColorStop>, f32) {
@@ -68,7 +68,7 @@ fn stops(layer: &BgLayer, line: f32) -> (Vec<LinearColorStop>, f32) {
     (out, period)
 }
 
-/// Stops for gpui, which interpolates straight alpha: fully transparent ones take their neighbors'
+/// Stops for ui, which interpolates straight alpha: fully transparent ones take their neighbors'
 /// color, so a fade goes the way premultiplied CSS does instead of through gray.
 pub fn see_through(stops: &[(Hsla, f32)]) -> Vec<LinearColorStop> {
     let mut out = Vec::new();
@@ -123,7 +123,7 @@ pub fn quad(layer: &BgLayer, tile: Bounds<Pixels>) -> (Bounds<Pixels>, Backgroun
             };
             let (rx, ry) = (rx.max(1e-3), ry.max(1e-3));
             let (stops, period) = stops(layer, rx);
-            // gpui's radial gradient reaches t = 1 at its quad's half size × √2 (an ellipse) or at
+            // ui's radial gradient reaches t = 1 at its quad's half size × √2 (an ellipse) or at
             // the length of the half size (a circle): a quad that puts that on the radii.
             let half = (rx / 2f32.sqrt(), ry / 2f32.sqrt());
             (around((cx, cy), half), radial_gradient(circle, &stops).repeating(period).color_space(layer.space))
@@ -183,12 +183,12 @@ mod tests {
     }
 
     fn layer(shape: BgShape, stops: Vec<(Hsla, Option<Lp>)>, repeating: bool) -> BgLayer {
-        BgLayer { shape, stops, repeating, size: [None, None], at: [Lp::Px(0.0); 2], repeat: [true; 2], space: gpui::ColorSpace::Srgb }
+        BgLayer { shape, stops, repeating, size: [None, None], at: [Lp::Px(0.0); 2], repeat: [true; 2], space: ui::ColorSpace::Srgb }
     }
 
     #[test]
     fn px_stops_and_repeats_resolve_against_the_line() {
-        let (black, white) = (gpui::black(), gpui::white());
+        let (black, white) = (ui::black(), ui::white());
         let stripes = layer(
             BgShape::Linear(90.0),
             vec![(black, Some(Lp::Px(0.0))), (black, Some(Lp::Px(5.0))), (white, Some(Lp::Px(5.0))), (white, Some(Lp::Px(10.0)))],
@@ -202,8 +202,8 @@ mod tests {
 
     #[test]
     fn a_transparent_stop_fades_the_neighbor_color() {
-        let blue = gpui::blue();
-        let dot = layer(BgShape::Linear(0.0), vec![(blue, Some(Lp::Px(2.0))), (gpui::transparent_black(), Some(Lp::Px(3.0)))], false);
+        let blue = ui::blue();
+        let dot = layer(BgShape::Linear(0.0), vec![(blue, Some(Lp::Px(2.0))), (ui::transparent_black(), Some(Lp::Px(3.0)))], false);
         let (s, _) = stops(&dot, 10.0);
         assert_eq!(s.len(), 2);
         assert_eq!(s[1].color, Hsla { a: 0.0, ..blue });
@@ -215,11 +215,11 @@ mod tests {
         let tile = Bounds::new(point(px(0.0), px(0.0)), size(px(100.0), px(50.0)));
         let l = layer(
             BgShape::Radial { circle: true, center: [Lp::Px(0.0), Lp::Px(0.0)], size: RadialSize::FarthestCorner },
-            vec![(gpui::black(), None), (gpui::white(), None)],
+            vec![(ui::black(), None), (ui::white(), None)],
             false,
         );
         let (at, _) = quad(&l, tile);
-        // A circle about the top left corner reaching the bottom right one: gpui puts t = 1 at
+        // A circle about the top left corner reaching the bottom right one: ui puts t = 1 at
         // the length of the half size.
         let half = f32::from(at.size.width) / 2.0;
         assert!((half * 2f32.sqrt() - 100f32.hypot(50.0)).abs() < 1e-3);

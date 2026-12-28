@@ -7,7 +7,7 @@ This page takes you from an empty directory to a running app, and then to a pack
 | Tool | Why |
 | --- | --- |
 | **macOS** (Apple silicon or Intel) | The host draws with Metal and uses AppKit for windows, menus and dialogs. |
-| **[Bun](https://bun.sh)** (1.2 or later; gpuijs is developed on 1.4) | Runs the app, bundles it and compiles its CSS. |
+| **[Bun](https://bun.sh)** (1.2 or later; gpuijs is developed on 1.5) | Runs the app, bundles it and compiles its CSS. |
 
 The native host comes prebuilt from npm, so you don't need Rust. To build gpuijs itself, see [From source](#from-source).
 
@@ -180,7 +180,7 @@ bun install     # JS dependencies for the package and every example
 cargo build     # the debug host, at target/debug/gpuijs
 ```
 
-The first `cargo build` compiles GPUI and takes a few minutes. Later builds are fast. Dependencies build with optimizations even in debug builds, because layout, text and SVG work would otherwise make every frame several times slower.
+The first `cargo build` compiles every dependency and takes a few minutes. Later builds are fast. Dependencies build with optimizations even in debug builds, because layout, text and SVG work would otherwise make every frame several times slower.
 
 Run an example:
 

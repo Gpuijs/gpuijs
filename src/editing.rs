@@ -1,13 +1,13 @@
 //! Editable content (`contenteditable`). JS owns the text and the selection
 //! (js/src/editing.js); the host draws the caret and the selected text over the paragraphs that
 //! show them, maps the pointer and vertical caret moves to (node, offset) points, and takes typed
-//! and composed text through gpui's input handler (`Root`'s `EntityInputHandler`). Offsets are
+//! and composed text through ui's input handler (`Root`'s `EntityInputHandler`). Offsets are
 //! UTF-16 code units, as DOM offsets count.
 
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{Bounds, Hsla, Pixels, Point, TextLayout, Window, fill, point, px, rgb, size};
+use ui::{Bounds, Hsla, Pixels, Point, TextLayout, Window, fill, point, px, rgb, size};
 use serde::Deserialize;
 
 /// The selection in the focused editing host, as JS last sent it: the caret (the selection's
@@ -116,7 +116,7 @@ pub fn paint(layout: &TextLayout, marks: &Marks, window: &mut Window) {
         window.paint_quad(fill(Bounds::from_corners(point(x, y), point(b.x, y + line)), rgb(SELECTION)));
     }
     if let Some(at) = marks.caret.and_then(|i| layout.position_for_index(i.min(len))) {
-        let color = marks.caret_color.unwrap_or(gpui::black());
+        let color = marks.caret_color.unwrap_or(ui::black());
         window.paint_quad(fill(Bounds::new(at, size(px(1.5), line)), color));
     }
 }

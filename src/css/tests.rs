@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, px};
+use ui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, px};
 
 use super::cascade::{Changes, Computed, StyleCache, compute, restyle};
 use super::props::{AppRegion, Disp, Paint};
@@ -8,7 +8,7 @@ use super::{Env, Stylesheet};
 use crate::protocol::{Op, Props};
 use crate::transition::Look;
 use crate::tree::{BODY, IdMap, Tree};
-use gpui::StyleRefinement;
+use ui::StyleRefinement;
 
 const WIDE: Env = Env {
     width: 1024.0,
@@ -356,7 +356,7 @@ fn hover_scale_becomes_a_state_style() {
     assert_eq!(c.base.scale, None);
     assert_eq!(
         c.hover.expect("hover style").scale,
-        Some(gpui::point(1.05, 1.05))
+        Some(ui::point(1.05, 1.05))
     );
 }
 
@@ -369,7 +369,7 @@ fn tailwind_hover_scale_in_a_fixed_translated_box() {
     let c = inner(css, "f h");
     assert_eq!(
         c.hover.expect("hover style").scale,
-        Some(gpui::point(1.05, 1.05))
+        Some(ui::point(1.05, 1.05))
     );
 }
 
@@ -408,7 +408,7 @@ const INPUT: &str = "dark:bg-input/30 border-input h-9 w-full min-w-0 rounded-md
 
 fn close(a: Option<Hsla>, b: Hsla) -> bool {
     a.is_some_and(|a| {
-        let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
+        let (a, b) = (ui::Rgba::from(a), ui::Rgba::from(b));
         (a.r - b.r).abs() < 0.01
             && (a.g - b.g).abs() < 0.01
             && (a.b - b.b).abs() < 0.01
@@ -416,9 +416,9 @@ fn close(a: Option<Hsla>, b: Hsla) -> bool {
     })
 }
 
-fn fill_color(fill: &Option<gpui::Fill>) -> Option<Hsla> {
+fn fill_color(fill: &Option<ui::Fill>) -> Option<Hsla> {
     match fill.as_ref()? {
-        gpui::Fill::Color(bg) => bg.solid_color(),
+        ui::Fill::Color(bg) => bg.solid_color(),
     }
 }
 
@@ -453,7 +453,7 @@ fn tailwind_shadcn_button() {
     );
     let text = c.base.text.as_ref().unwrap();
     assert_eq!(text.font_size, Some(AbsoluteLength::Pixels(px(14.0))));
-    assert_eq!(text.font_weight, Some(gpui::FontWeight(500.0)));
+    assert_eq!(text.font_weight, Some(ui::FontWeight(500.0)));
     let hover = c.hover.expect("hover:bg-primary/90");
     let faded = Hsla { a: 0.9, ..primary };
     assert!(
@@ -494,7 +494,7 @@ fn tailwind_shadcn_input_media_dark_and_shadow() {
         Some(AbsoluteLength::Pixels(px(1.0)))
     );
 
-    let visible = |c: &gpui::StyleRefinement| -> Vec<gpui::BoxShadow> {
+    let visible = |c: &ui::StyleRefinement| -> Vec<ui::BoxShadow> {
         let all = c.box_shadow.clone().unwrap_or_default();
         assert_eq!(
             all.len(),
@@ -524,18 +524,8 @@ fn tailwind_shadcn_input_media_dark_and_shadow() {
         t.easing,
         crate::transition::Easing::CubicBezier(0.4, 0.0, 0.2, 1.0)
     );
-    // bg-transparent + shadow-xs: filled with the white page behind it so gpui's shadow stays outside.
-    assert_eq!(fill_color(&wide.base.background), Some(white_hsla()));
-}
-
-fn white_hsla() -> Hsla {
-    Rgba {
-        r: 1.0,
-        g: 1.0,
-        b: 1.0,
-        a: 1.0,
-    }
-    .into()
+    // bg-transparent + shadow-xs stays see-through: ui cuts the box out of its shadow.
+    assert!(fill_color(&wide.base.background).is_none_or(|c| c.a == 0.0));
 }
 
 #[test]
@@ -559,10 +549,9 @@ fn tailwind_dark_variant_follows_root_class() {
     tree.apply(Op::Append(BODY, 2));
     let sheet = Stylesheet::parse(TAILWIND).unwrap();
     let s = compute(&tree, &sheet, &WIDE, &|_| Some(0.5));
-    // .dark --input is oklch(1 0 0 / 15%); dark:bg-input/30 makes it 4.5% white, composited over the
-    // #0a0a0a page because the input has a shadow.
+    // .dark --input is oklch(1 0 0 / 15%); dark:bg-input/30 makes it 4.5% white.
     let bg = fill_color(&s[&2].base.background).expect("dark background");
-    assert!(bg.a == 1.0 && (bg.l - 0.081).abs() < 0.005, "{bg:?}");
+    assert!((bg.a - 0.045).abs() < 0.005 && bg.l > 0.99, "{bg:?}");
     // body picks up bg-background from the .dark variables.
     let body = fill_color(&s[&BODY].base.background).unwrap();
     assert!(
@@ -603,7 +592,7 @@ fn browser_system_font_names_map_to_the_ui_font() {
 
 #[test]
 fn grid_track_lists_are_mapped() {
-    use gpui::GridTrack as T;
+    use ui::GridTrack as T;
     let c = inner(
         ".g { display: grid; grid-template-rows: auto auto; grid-template-columns: 1fr auto repeat(2, minmax(0, 1fr)) 10px; grid-auto-rows: min-content }",
         "g",
@@ -627,7 +616,7 @@ fn grid_track_lists_are_mapped() {
 
 #[test]
 fn auto_repeated_tracks_are_mapped() {
-    use gpui::GridTrack as T;
+    use ui::GridTrack as T;
     let c = inner(".g { display: grid; grid-template-columns: repeat(auto-fill, minmax(30px, 1fr)) }", "g");
     let track = T::MinMax(Box::new(T::Length(AbsoluteLength::Pixels(px(30.0)))), Box::new(T::Fr(1.0)));
     assert_eq!(c.base.grid_template_columns, Some(vec![T::RepeatAuto(false, vec![track.clone()])]));
@@ -636,29 +625,18 @@ fn auto_repeated_tracks_are_mapped() {
 }
 
 #[test]
-fn see_through_boxes_with_shadows_are_filled_with_their_backdrop() {
+fn see_through_boxes_with_shadows_stay_see_through() {
     let css = ".bg { background-color: #f00 } .s { box-shadow: 0 1px 2px #0000000d; background-color: #0000ff80 }";
     let s = styles(css, "bg", "s", None, WIDE);
     let fill = fill_color(&s[&3].base.background).unwrap();
-    // 50% blue over red, made opaque so gpui's under-the-box shadow stays hidden.
-    assert!(
-        close(
-            Some(fill),
-            Rgba {
-                r: 0.5,
-                g: 0.0,
-                b: 0.5,
-                a: 1.0
-            }
-            .into()
-        ),
-        "{fill:?}"
-    );
+    // Filling it with what is behind would cover its neighbors.
+    let blue = Rgba { r: 0.0, g: 0.0, b: 1.0, a: 128.0 / 255.0 };
+    assert!(close(Some(fill), blue.into()), "{fill:?}");
 }
 
 #[test]
 fn grid_areas_place_items_by_name() {
-    use gpui::GridPlacement::{Auto, Line};
+    use ui::GridPlacement::{Auto, Line};
     let css = r#".g { display: grid; grid-template-areas: "toolbar toolbar" "chart legend" "chart ." }
         .chart { grid-area: chart } .nope { grid-area: nope }"#;
     let loc = |inner: &str| styles(css, "g", inner, None, WIDE)[&3].base.grid_location.clone().unwrap();
@@ -699,7 +677,7 @@ fn has_matches_children_descendants_and_siblings() {
 
 #[test]
 fn tailwind_card_header_grid_with_action() {
-    use gpui::GridTrack as T;
+    use ui::GridTrack as T;
     let header = "@container/card-header grid auto-rows-min grid-rows-[auto_auto] items-start gap-2 px-6 has-data-[slot=card-action]:grid-cols-[1fr_auto] [.border-b]:pb-6";
     let action = "col-start-2 row-span-2 row-start-1 self-start justify-self-end";
     let mut tree = Tree::default();
@@ -734,7 +712,7 @@ fn tailwind_card_header_grid_with_action() {
     assert_eq!(s[&2].base.grid_auto_rows, Some(vec![T::MinContent]));
     assert_eq!(
         s[&3].base.justify_self,
-        Some(gpui::AlignItems::FlexEnd),
+        Some(ui::AlignItems::FlexEnd),
         "Tailwind emits flex-end"
     );
 }
@@ -749,7 +727,7 @@ fn fit_content_width_stops_stretching() {
         None,
         WIDE,
     );
-    assert_eq!(in_grid[&3].base.justify_self, Some(gpui::AlignItems::Start));
+    assert_eq!(in_grid[&3].base.justify_self, Some(ui::AlignItems::Start));
     let in_column = styles(
         &format!("{fit} .p {{ display: flex; flex-direction: column }}"),
         "p",
@@ -757,7 +735,7 @@ fn fit_content_width_stops_stretching() {
         None,
         WIDE,
     );
-    assert_eq!(in_column[&3].base.align_self, Some(gpui::AlignItems::Start));
+    assert_eq!(in_column[&3].base.align_self, Some(ui::AlignItems::Start));
     let centered = styles(
         &format!("{fit} .p {{ display: flex; flex-direction: column; align-items: center }}"),
         "p",
@@ -771,10 +749,10 @@ fn fit_content_width_stops_stretching() {
 }
 
 #[test]
-fn gradient_parents_give_shadowed_children_their_midpoint_backdrop() {
-    let css = ".p { background: linear-gradient(to right, #f00, #00f) } .s { box-shadow: 0 1px 2px #0000000d }";
+fn gradient_parents_give_children_their_midpoint_backdrop() {
+    let css = ".p { background: linear-gradient(to right, #f00, #00f) } .s { outline: 2px solid red; outline-offset: 3px }";
     let s = styles(css, "p", "s", None, WIDE);
-    let fill = fill_color(&s[&3].base.background).unwrap();
+    let fill = s[&3].base.box_shadow.as_ref().unwrap()[1].color;
     assert!(
         close(
             Some(fill),
@@ -848,7 +826,7 @@ fn translate_from_property_and_transform() {
     let c = inner(".t { translate: -50% 4px }", "t");
     assert_eq!(
         c.base.translate,
-        Some(gpui::point(
+        Some(ui::point(
             DefiniteLength::Fraction(-0.5),
             pxd(4.0).unwrap()
         ))
@@ -859,7 +837,7 @@ fn translate_from_property_and_transform() {
     );
     assert_eq!(
         c.base.translate,
-        Some(gpui::point(pxd(16.0).unwrap(), pxd(5.0).unwrap()))
+        Some(ui::point(pxd(16.0).unwrap(), pxd(5.0).unwrap()))
     );
 }
 
@@ -911,7 +889,7 @@ fn keyframe_transform_composes_with_the_translate_property() {
         s
     };
     let (from, to) = (look(0.0), look(1.0));
-    let centered = gpui::point(
+    let centered = ui::point(
         DefiniteLength::Fraction(-0.5),
         DefiniteLength::Fraction(-0.5),
     );
@@ -920,7 +898,7 @@ fn keyframe_transform_composes_with_the_translate_property() {
         Some(centered),
         "the keyframe's zero translate must not replace the element's centering"
     );
-    assert_eq!(from.scale, Some(gpui::point(0.95, 0.95)));
+    assert_eq!(from.scale, Some(ui::point(0.95, 0.95)));
     assert_eq!(from.opacity, Some(0.0));
     assert_eq!(to.translate, Some(centered));
 }
@@ -932,7 +910,7 @@ fn static_ignores_insets_and_one_clipped_axis_clips_both() {
         "a s o",
     );
     assert_eq!(c.base.inset.left, None);
-    assert_eq!(c.base.overflow.x, Some(gpui::Overflow::Scroll));
+    assert_eq!(c.base.overflow.x, Some(ui::Overflow::Scroll));
 }
 
 #[test]
@@ -1254,7 +1232,7 @@ fn keyframes_resolve_through_the_elements_variables() {
     let mut start = StyleRefinement::default();
     a.sample(&Look::of(&start), 0.0).unwrap().apply(&mut start);
     assert_eq!(start.opacity, Some(0.0));
-    assert_eq!(start.scale, Some(gpui::point(0.95, 0.95)));
+    assert_eq!(start.scale, Some(ui::point(0.95, 0.95)));
     // `rotate(0)` and a zero translate are no-ops that compose with the element's own
     // `rotate`/`translate` properties, not values that replace them; a real translate stays.
     assert_eq!(start.rotate, None);
@@ -1272,7 +1250,7 @@ fn rotate_scale_z_index_and_svg_paint() {
         "r",
     );
     assert_eq!(c.base.rotate, Some(90.0));
-    assert_eq!(c.base.scale, Some(gpui::point(0.5, 2.0)));
+    assert_eq!(c.base.scale, Some(ui::point(0.5, 2.0)));
     assert_eq!(c.z_index, Some(50));
     assert_eq!(c.fill, Some(Paint::Color(rgb(0.0, 0.0, 1.0).unwrap())));
     assert_eq!(c.stroke, Some(Paint::None));
@@ -1284,9 +1262,9 @@ fn rotate_scale_z_index_and_svg_paint() {
     let link = inner(".u { text-underline-offset: 4px; text-decoration-line: underline }", "u");
     assert_eq!(link.base.text.and_then(|t| t.underline).and_then(|u| u.offset), Some(px(4.0)));
     let dense = inner(".d { grid-auto-flow: dense }", "d");
-    assert_eq!(dense.base.grid_auto_flow, Some(gpui::GridAutoFlow::RowDense));
+    assert_eq!(dense.base.grid_auto_flow, Some(ui::GridAutoFlow::RowDense));
     let wrap = |v: &str| inner(&format!(".t {{ text-wrap: {v} }}"), "t").base.text.unwrap_or_default();
-    assert_eq!((wrap("balance").balance, wrap("nowrap").white_space), (Some(true), Some(gpui::WhiteSpace::Nowrap)));
+    assert_eq!((wrap("balance").balance, wrap("nowrap").white_space), (Some(true), Some(ui::WhiteSpace::Nowrap)));
     let content = |v: &str| inner(&format!(".x::before {{ content: {v} }}"), "x").content;
     assert_eq!(content(r#""a" attr(data-x) " \\201C""#), None, "the element itself has no content");
     let css = r#".x::before { content: "(" counter(step, upper-roman) ") \201C" open-quote / "alt" }"#;
@@ -1294,13 +1272,13 @@ fn rotate_scale_z_index_and_svg_paint() {
     let text = out[&super::cascade::pseudo_id(3, super::Pseudo::Before)].content.clone().unwrap();
     assert_eq!(text, "(\u{E000}counter step upper-roman\u{E001}) \u{201C}\u{201C}");
     let canvas = inner(".s { background-color: Canvas; color: CanvasText }", "s");
-    assert_eq!((fill_color(&canvas.base.background), canvas.color), (Some(gpui::white()), gpui::black()));
+    assert_eq!((fill_color(&canvas.base.background), canvas.color), (Some(ui::white()), ui::black()));
     let k = inner(".k { transform: skew(10deg, 5deg) skewX(5deg) }", "k");
-    assert_eq!(k.base.skew, Some(gpui::point(15.0, 5.0)));
+    assert_eq!(k.base.skew, Some(ui::point(15.0, 5.0)));
     let t = inner(".t { transform: rotate(45deg) scale(2) }", "t");
     assert_eq!(
         (t.base.rotate, t.base.scale),
-        (Some(45.0), Some(gpui::point(2.0, 2.0)))
+        (Some(45.0), Some(ui::point(2.0, 2.0)))
     );
 }
 
@@ -1330,7 +1308,7 @@ fn text_transform_inherits_and_line_clamp_applies() {
 #[test]
 fn sr_only_clip_hides() {
     let c = inner(".sr-only { clip-path: inset(50%) }", "sr-only");
-    assert_eq!(c.base.visibility, Some(gpui::Visibility::Hidden));
+    assert_eq!(c.base.visibility, Some(ui::Visibility::Hidden));
     assert_eq!(inner(".v { clip-path: none }", "v").base.visibility, None);
 }
 
@@ -1355,7 +1333,7 @@ fn tw_animate_css_minified_enter_animation() {
     a.sample(&Look::of(&s), 0.0).unwrap().apply(&mut s);
     assert_eq!(
         (s.opacity, s.scale),
-        (Some(0.0), Some(gpui::point(0.95, 0.95)))
+        (Some(0.0), Some(ui::point(0.95, 0.95)))
     );
 }
 
@@ -1393,8 +1371,8 @@ fn mixed_calc_translate_keeps_both_parts() {
     // shadcn's tooltip arrow: `translate-y-[calc(-50%-2px)]`.
     let c = inner(".a { translate: 0 calc(-50% - 2px) }", "a");
     let f = DefiniteLength::Fraction;
-    assert_eq!(c.base.translate, Some(gpui::point(f(0.0), f(-0.5))));
-    assert_eq!(c.base.translate_px, Some(gpui::point(px(0.0), px(-2.0))));
+    assert_eq!(c.base.translate, Some(ui::point(f(0.0), f(-0.5))));
+    assert_eq!(c.base.translate_px, Some(ui::point(px(0.0), px(-2.0))));
     let plain = inner(".a { translate: 4px 50% }", "a");
     assert_eq!(plain.base.translate_px, None);
 }
@@ -1409,17 +1387,17 @@ fn transform_origin_keywords_lengths_and_percentages() {
     let f = DefiniteLength::Fraction;
     assert_eq!(
         origin("0 0"),
-        Some(gpui::point(pxd(0.0).unwrap(), pxd(0.0).unwrap()))
+        Some(ui::point(pxd(0.0).unwrap(), pxd(0.0).unwrap()))
     );
     assert_eq!(
         origin("100% 0"),
-        Some(gpui::point(f(1.0), pxd(0.0).unwrap()))
+        Some(ui::point(f(1.0), pxd(0.0).unwrap()))
     );
     assert_eq!(
         origin("center 0"),
-        Some(gpui::point(f(0.5), pxd(0.0).unwrap()))
+        Some(ui::point(f(0.5), pxd(0.0).unwrap()))
     );
-    assert_eq!(origin("right bottom"), Some(gpui::point(f(1.0), f(1.0))));
+    assert_eq!(origin("right bottom"), Some(ui::point(f(1.0), f(1.0))));
     assert_eq!(origin("center"), None, "the default");
 }
 
@@ -1440,7 +1418,7 @@ fn tailwind_gradients_survive_their_interpolation_color_space() {
     assert!(bg.contains("LinearGradient(0,") && bg.contains("Oklab"), "{bg}");
     let plain = format!("{:?}", inner(".g { background-image: linear-gradient(red, blue) }", "g").base.background);
     assert!(plain.contains("sRGB"), "{plain}");
-    // Primary at 5% over the white behind it: opaque, so gpui's straight-alpha blend matches a browser's.
+    // Primary at 5% over the white behind it: opaque, so ui's straight-alpha blend matches a browser's.
     assert!(bg.contains("l: 0.953") && bg.contains("a: 1.0"), "{bg}");
     let radial = inner(".g { background-image: radial-gradient(in oklab, red, blue) }", "g");
     assert!(format!("{:?}", radial.base.background).contains("RadialGradient"));
@@ -1504,7 +1482,7 @@ fn before_and_after_boxes_cascade_from_their_element() {
     assert_eq!(out[&3].placeholder, Some(rgb(0.0, 0.0, 1.0).unwrap()));
     assert_eq!(out[&1].placeholder, None);
     assert_eq!(after.content.as_deref(), Some(""));
-    assert_eq!(after.base.position, Some(gpui::Position::Absolute));
+    assert_eq!(after.base.position, Some(ui::Position::Absolute));
     assert_eq!(after.base.size.width, pxl(10.0));
     assert_eq!(
         after.color,
@@ -1519,7 +1497,7 @@ fn before_and_after_boxes_cascade_from_their_element() {
     );
     assert!(!out.contains_key(&pseudo_id(3, Pseudo::Before)));
     // The element itself is untouched.
-    assert_ne!(out[&3].base.position, Some(gpui::Position::Absolute));
+    assert_ne!(out[&3].base.position, Some(ui::Position::Absolute));
 }
 
 #[test]
@@ -1647,7 +1625,7 @@ fn inset_shadows_are_kept_apart_and_leave_see_through_boxes_alone() {
     assert_eq!(inset.len(), 2);
     assert_eq!((inset[0].offset.y, inset[0].spread_radius), (px(1.0), px(1.0)));
     assert_eq!(card.base.box_shadow.as_ref().map(Vec::len), Some(1));
-    // Only an outer shadow needs the box filled to hide what gpui draws under it.
+    // Only an outer shadow needs the box filled to hide what ui draws under it.
     let flat = inner(css, "flat");
     assert_eq!(flat.base.box_shadow, Some(vec![]));
     assert!(flat.base.background.is_none());
@@ -1706,7 +1684,7 @@ fn white_space_inherits() {
 
 #[test]
 fn object_fit_and_background_url_place_images() {
-    use gpui::ObjectFit;
+    use ui::ObjectFit;
     let c = inner(".c { object-fit: cover; object-position: right 25% }", "c");
     assert_eq!((c.image.fit, c.image.at), (ObjectFit::Cover, (1.0, 0.25)));
     let c = inner("", "c");
@@ -1749,7 +1727,7 @@ fn table_properties_are_kept() {
 fn text_shadow_keeps_its_first_shadow() {
     let c = inner(".c { text-shadow: 2px 3px 0 #ff0000, 1px 1px blue }", "c");
     let (color, x, y) = c.text_shadow.flatten().unwrap();
-    assert_eq!((x, y, color.to_rgb()), (2.0, 3.0, gpui::rgb(0xff0000).into()));
+    assert_eq!((x, y, color.to_rgb()), (2.0, 3.0, ui::rgb(0xff0000).into()));
     assert_eq!(inner(".c { text-shadow: none }", "c").text_shadow, Some(None));
 }
 
@@ -1757,7 +1735,7 @@ fn text_shadow_keeps_its_first_shadow() {
 fn border_sides_of_different_colors_are_split() {
     let c = inner(".c { border-style: solid; border-width: 5px 5px 0 5px; border-color: red transparent transparent transparent }", "c");
     let sides = c.border_sides.expect("a triangle's sides differ");
-    assert_eq!(sides[0], gpui::red());
+    assert_eq!(sides[0], ui::red());
     assert!(sides[1].is_transparent() && sides[2].is_transparent());
     assert!(c.base.border_color.is_some_and(|c| c.is_transparent()), "the box's own border is clear");
     let c = inner(".c { border-bottom: 1px solid red }", "c");
@@ -1765,7 +1743,7 @@ fn border_sides_of_different_colors_are_split() {
     // An active tab: open at the bottom into the page's background.
     let c = inner(".c { border: 1px solid red; border-bottom-color: blue; border-radius: 8px 8px 0 0 }", "c");
     let sides = c.border_sides.expect("rounded boxes split too");
-    assert_eq!((sides[0], sides[2]), (gpui::red(), gpui::blue()));
+    assert_eq!((sides[0], sides[2]), (ui::red(), ui::blue()));
 }
 
 #[test]
@@ -1776,7 +1754,7 @@ fn order_is_kept_per_item() {
 
 #[test]
 fn grid_auto_flow_maps_to_taffy_flows() {
-    use gpui::GridAutoFlow;
+    use ui::GridAutoFlow;
     let flow = |css: &str| inner(css, "c").base.grid_auto_flow;
     assert_eq!(flow(".c { grid-auto-flow: column }"), Some(GridAutoFlow::Column));
     assert_eq!(flow(".c { grid-auto-flow: dense }"), Some(GridAutoFlow::RowDense));
@@ -1794,7 +1772,7 @@ fn outline_offset_leaves_a_gap_in_the_backdrop_color() {
 
 #[test]
 fn word_breaking_and_letter_spacing_reach_the_text_style() {
-    use gpui::WordBreak;
+    use ui::WordBreak;
     let text = |css: &str| inner(css, "c").base.text.unwrap();
     assert_eq!(text(".c { overflow-wrap: break-word }").word_break, Some(WordBreak::BreakWord));
     assert_eq!(text(".c { overflow-wrap: anywhere }").word_break, Some(WordBreak::Anywhere));
@@ -1819,11 +1797,11 @@ fn gradient_stop_positions_are_filled_in_as_css_does() {
 #[test]
 fn three_stop_and_radial_gradients_are_drawn() {
     let c = inner(".c { background-image: linear-gradient(to right, red, lime, blue) }", "c");
-    let Some(gpui::Fill::Color(bg)) = c.base.background else { panic!("no gradient") };
+    let Some(ui::Fill::Color(bg)) = c.base.background else { panic!("no gradient") };
     let [from, to] = bg.gradient_stops().unwrap();
     assert_eq!((from.percentage, to.percentage), (0.0, 1.0));
     let c = inner(".c { background-image: radial-gradient(circle, red, blue) }", "c");
-    let Some(gpui::Fill::Color(bg)) = c.base.background else { panic!("no gradient") };
+    let Some(ui::Fill::Color(bg)) = c.base.background else { panic!("no gradient") };
     assert!(bg.gradient_stops().is_some());
 }
 
@@ -1836,18 +1814,18 @@ fn filters_compose_into_one_color_matrix() {
     assert!((g.matrix[0][0] - 0.2126).abs() < 1e-6 && (g.matrix[1][0] - 0.2126).abs() < 1e-6);
     let b = f(".c { filter: blur(4px) brightness(0.5) }");
     assert_eq!((b.blur, b.matrix[0][0], b.matrix[3][3]), (px(4.0), 0.5, 1.0));
-    assert_eq!(f(".c { filter: blur(0) }"), gpui::Filter::IDENTITY, "kept, so it can override");
+    assert_eq!(f(".c { filter: blur(0) }"), ui::Filter::IDENTITY, "kept, so it can override");
     // Applied in order: invert(1) then brightness(0.5) maps black to half gray.
     let i = f(".c { filter: invert(1) brightness(0.5) }");
     assert_eq!((i.matrix[0][0], i.matrix[0][4]), (-0.5, 0.5));
-    assert_eq!(compose(&gpui::Filter::IDENTITY.matrix, &i.matrix), i.matrix);
+    assert_eq!(compose(&ui::Filter::IDENTITY.matrix, &i.matrix), i.matrix);
 }
 
 /// Base UI's progress indicator sets `height: inherit` over `h-full`; it fills its track.
 #[test]
 fn inherited_height_fills_the_parent() {
     let s = styles(".i { height: 0 }", "", "i", Some("height: inherit"), WIDE);
-    assert_eq!(s[&3].base.size.height, Some(gpui::relative(1.).into()));
+    assert_eq!(s[&3].base.size.height, Some(ui::relative(1.).into()));
 }
 
 /// Tailwind's `supports-backdrop-filter:` variant asks with a `var()`, valid for a known property.

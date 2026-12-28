@@ -27,7 +27,7 @@ use lightningcss::values::length::LengthValue;
 use lightningcss::values::string::CowArcStr;
 use static_self::IntoOwned;
 
-/// Pseudo-class states a selector depends on; matched separately so gpui can apply them natively.
+/// Pseudo-class states a selector depends on; matched separately so ui can apply them natively.
 pub type States = u8;
 pub const HOVER: States = 1;
 pub const ACTIVE: States = 2;

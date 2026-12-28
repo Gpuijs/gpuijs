@@ -268,7 +268,13 @@ fn block_child_percent_top_resolves_against_definite_height() {
 /// dashboard grid kept their text laid out at a ~36px measuring width).
 #[test]
 fn measuring_drops_the_cached_final_layout() {
-    use taffy::{Cache, LayoutOutput, RunMode};
+    use taffy::{Cache, LayoutInput, LayoutOutput, RunMode};
+    let input = |known_dimensions, run_mode| LayoutInput {
+        known_dimensions,
+        available_space: Size::MAX_CONTENT,
+        run_mode,
+        ..LayoutInput::HIDDEN
+    };
     let mut cache = Cache::new();
     let wide = Size {
         width: Some(310.0_f32),
@@ -281,14 +287,12 @@ fn measuring_drops_the_cached_final_layout() {
         })
     };
     cache.store(
-        wide,
-        Size::MAX_CONTENT,
-        RunMode::PerformLayout,
+        input(wide, RunMode::PerformLayout),
         output(310.0),
     );
     assert!(
         cache
-            .get(wide, Size::MAX_CONTENT, RunMode::PerformLayout)
+            .get(&input(wide, RunMode::PerformLayout))
             .is_some()
     );
     let narrow = Size {
@@ -296,14 +300,12 @@ fn measuring_drops_the_cached_final_layout() {
         height: None,
     };
     cache.store(
-        narrow,
-        Size::MAX_CONTENT,
-        RunMode::ComputeSize,
+        input(narrow, RunMode::ComputeSize),
         output(36.0),
     );
     assert!(
         cache
-            .get(wide, Size::MAX_CONTENT, RunMode::PerformLayout)
+            .get(&input(wide, RunMode::PerformLayout))
             .is_none()
     );
 }
@@ -987,4 +989,152 @@ fn calc_programs_take_mins_and_maxes() {
     // clamp(10px, 50%, 200px): max(10px, min(50%, 200px)).
     let clamp = [0.0, 0.0, 10.0, 0.0, 0.5, 0.0, 0.0, 0.0, 200.0, 1.0, 2.0, 0.0, 2.0, 2.0, 0.0];
     assert_eq!([10.0, 100.0, 1000.0].map(|b| taffy::eval_calc(&clamp, b)), [10.0, 50.0, 200.0]);
+}
+
+/// A tree kept between passes, changed at random and laid out up to where it comes out as it was,
+/// is laid out as one from scratch each time.
+#[test]
+fn a_settled_tree_is_laid_out_as_from_scratch() {
+    // A leaf's text: a word per 30px of width, 10px a line.
+    fn measure(known: Size<Option<f32>>, space: Size<AvailableSpace>, _: NodeId, text: Option<&mut f32>, _: &Style) -> Size<f32> {
+        let text = text.map_or(0.0, |t| *t);
+        let width = known.width.unwrap_or(match space.width {
+            AvailableSpace::Definite(w) => text.min(w),
+            AvailableSpace::MinContent => text.min(30.0),
+            AvailableSpace::MaxContent => text,
+        });
+        let height = known.height.unwrap_or((text / width.max(30.0)).ceil() * 10.0);
+        Size { width, height }
+    }
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 20) as usize % n
+        }
+        fn style(&mut self) -> Style {
+            let length = |n: usize| match n {
+                0 => length(40.0_f32),
+                1 => length(75.5_f32),
+                2 => percent(0.5_f32),
+                3 => percent(1.0_f32),
+                _ => auto(),
+            };
+            let mut s = Style {
+                display: [Display::Block, Display::Flex, Display::Flex, Display::Grid, Display::None][[0, 0, 0, 1, 1, 2, 3, 3, 4][self.next(9)]],
+                flex_direction: [FlexDirection::Row, FlexDirection::Column][self.next(2)],
+                flex_grow: self.next(2) as f32,
+                size: Size { width: length(self.next(12)), height: length(self.next(12)) },
+                ..Default::default()
+            };
+            match self.next(8) {
+                0 => s.position = Position::Absolute,
+                1 => s.overflow = Point { x: Overflow::Hidden, y: Overflow::Scroll },
+                2 => s.align_items = Some(AlignItems::Baseline),
+                3 => s.margin = Rect { left: auto(), right: auto(), top: LengthPercentageAuto::length(7.0), bottom: LengthPercentageAuto::length(3.3) },
+                4 => s.padding = Rect { left: LengthPercentage::length(5.0), right: LengthPercentage::percent(0.1), top: zero(), bottom: zero() },
+                5 => s.flex_wrap = FlexWrap::Wrap,
+                6 => s.aspect_ratio = Some(1.5),
+                _ => {}
+            }
+            s
+        }
+    }
+    let space = Size { width: AvailableSpace::Definite(400.0), height: AvailableSpace::Definite(300.0) };
+    // The last ones are those that found what a cached layout depended on unnoticed.
+    for seed in (1..=400u64).chain([517, 3973, 4112, 6198, 10092, 11028, 28734, 29150]) {
+        let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        // Each box after those it holds, the last one holding all.
+        let count = 25;
+        let mut kids: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for i in 0..count - 1 {
+            let parent = i + 1 + rng.next((count - 1 - i).min(5));
+            kids[parent].push(i);
+        }
+        let mut styles: Vec<Style> = (0..count).map(|_| rng.style()).collect();
+        let mut texts: Vec<f32> = (0..count).map(|_| rng.next(10) as f32 * 20.0).collect();
+        let build = |styles: &[Style], texts: &[f32], kids: &[Vec<usize>]| {
+            let mut tree = TaffyTree::<f32>::new();
+            let mut ids: Vec<NodeId> = Vec::new();
+            for i in 0..count {
+                let held: Vec<NodeId> = kids[i].iter().map(|&k| ids[k]).collect();
+                ids.push(match held.is_empty() {
+                    true => tree.new_leaf_with_context(styles[i].clone(), texts[i]).unwrap(),
+                    false => tree.new_with_children(styles[i].clone(), &held).unwrap(),
+                });
+            }
+            (tree, ids)
+        };
+        let (mut tree, ids) = build(&styles, &texts, &kids);
+        tree.settle(&ids, measure);
+        tree.compute_layout_with_measure(ids[count - 1], space, measure).unwrap();
+        ids.iter().for_each(|&n| tree.settled(n));
+        for pass in 0..12 {
+            let at = rng.next(count);
+            let mut anew = None;
+            match rng.next(6) {
+                0 => styles[at] = rng.style(),
+                1 => kids[at].reverse(),
+                _ => {
+                    let leaves: Vec<usize> = (0..count).filter(|&i| kids[i].is_empty()).collect();
+                    let leaf = leaves[rng.next(leaves.len())];
+                    texts[leaf] = rng.next(10) as f32 * 20.0;
+                    anew = Some(leaf);
+                }
+            }
+            let mut changed = vec![false; count];
+            for i in 0..count {
+                let held: Vec<NodeId> = kids[i].iter().map(|&k| ids[k]).collect();
+                let holds = kids[i].iter().any(|&k| changed[k]);
+                let text = held.is_empty().then_some(texts[i]);
+                changed[i] = tree.renew(ids[i], styles[i].clone(), &held, text, anew == Some(i), holds);
+            }
+            let unsettled: Vec<NodeId> = (0..count).filter(|&i| changed[i]).map(|i| ids[i]).collect();
+            tree.settle(&unsettled, measure);
+            tree.compute_layout_with_measure(ids[count - 1], space, measure).unwrap();
+            unsettled.iter().for_each(|&n| tree.settled(n));
+            let (mut fresh, fresh_ids) = build(&styles, &texts, &kids);
+            fresh.compute_layout_with_measure(fresh_ids[count - 1], space, measure).unwrap();
+            for i in 0..count {
+                let (a, b) = (tree.layout(ids[i]).unwrap(), fresh.layout(fresh_ids[i]).unwrap());
+                assert_eq!((a.location, a.size, a.content_size), (b.location, b.size, b.content_size), "seed {seed} pass {pass} box {i}");
+            }
+        }
+    }
+}
+
+/// A change that leaves a box as it was lays out nothing above it.
+#[test]
+fn settling_stops_at_a_box_that_comes_out_as_it_was() {
+    let measure = |known: Size<Option<f32>>, _: Size<AvailableSpace>, _: NodeId, h: Option<&mut f32>, _: &Style| Size {
+        width: known.width.unwrap_or(50.0),
+        height: known.height.unwrap_or(h.map_or(0.0, |h| *h)),
+    };
+    // Blocks: a flex box also tells its parent its first baseline, which its content moves.
+    let block = || Style { display: Display::Block, ..Default::default() };
+    // A leaf in a box of the height given, itself in three more; its height changed from 10 to 30.
+    let laid_out_again = |height: Dimension| {
+        let boxed = Style { size: Size { width: length(100.0_f32), height }, ..block() };
+        let mut tree = TaffyTree::<f32>::new();
+        let mut all = vec![tree.new_leaf_with_context(Style::default(), 10.0).unwrap()];
+        for style in [boxed.clone(), block(), block(), block()] {
+            all.push(tree.new_with_children(style, &[all[all.len() - 1]]).unwrap());
+        }
+        tree.settle(&all, measure);
+        tree.compute_layout_with_measure(all[4], Size::MAX_CONTENT, measure).unwrap();
+        all.iter().for_each(|&n| tree.settled(n));
+        tree.renew(all[0], Style::default(), &[], Some(30.0), true, false);
+        for i in 1..5 {
+            let style = if i == 1 { boxed.clone() } else { block() };
+            assert!(tree.renew(all[i], style, &[all[i - 1]], None, false, true));
+        }
+        let again = tree.settle(&all, measure);
+        tree.compute_layout_with_measure(all[4], Size::MAX_CONTENT, measure).unwrap();
+        assert_eq!(tree.layout(all[0]).unwrap().size.height, 30.0);
+        again
+    };
+    assert_eq!(laid_out_again(length(80.0_f32)), 2);
+    assert_eq!(laid_out_again(auto()), 5);
 }

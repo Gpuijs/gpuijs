@@ -1,6 +1,6 @@
 # Layout and measuring
 
-The host lays out the tree with [Taffy](https://github.com/DioxusLabs/taffy), through GPUI. Taffy implements CSS flexbox, grid and block layout. gpuijs adds inline text flow, tables and positioning on top, and carries a few fixes to Taffy (see [Contributing](contributing.html#vendored-dependencies)).
+The host lays out the tree with [Taffy](https://github.com/DioxusLabs/taffy). Taffy implements CSS flexbox, grid and block layout. gpuijs adds inline text flow, tables and positioning on top, and carries a few fixes to Taffy (see [Contributing](contributing.html#vendored-dependencies)).
 
 ## Layout modes
 

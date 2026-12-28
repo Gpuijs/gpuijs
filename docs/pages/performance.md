@@ -7,7 +7,7 @@ gpuijs is built to keep input-to-pixel latency low. Much of what's slow in a bro
 - **Hover, active and focus styles** are matched natively. Moving the pointer over a list restyles it without waking JavaScript.
 - **Transitions and animations** run in the host. No JavaScript runs per frame for CSS animations.
 - **Text fields** draw keystrokes natively, before JavaScript hears about them.
-- **Scrolling** is native, and long lists are culled to what's visible. See [Layout: long lists](layout.html#long-lists).
+- **Scrolling** is native, and long lists are culled to what's visible. See [Layout: long lists](layout.html#long-lists). What's already on screen is moved on the GPU, and only the strip that comes into view is drawn. That strip comes from boxes prepared before they show, so a scroll rebuilds little however long the page is.
 - **Restyles are incremental.** A commit restyles the changed nodes (and, when the stylesheet uses `:has()` or sibling selectors, the nodes those can affect). A change to an element's inline style alone restyles its children only if what they inherit changed. Cascade results are memoized: nodes with the same matched rules, inline style and inherited values share one result, so a 10,000-row table computes a handful of distinct styles.
 - **Layout is incremental.** The host keeps its layout tree from frame to frame. A box whose style, children and text didn't change, holding nothing that did, keeps its layout from the last frame, so a change lays out only the boxes around it.
 - **Forced layouts aren't painted, and rebuild only what changed.** When JavaScript reads geometry after a change (`offsetTop`, `getBoundingClientRect()`), the host lays the window out and answers, without painting a frame nobody will see. Boxes nothing changed under since the last layout keep it: only the changed nodes and their ancestors are built again. An editor's keystroke can force dozens of these. `GPUIJS_NO_REUSE=1` turns the reuse off, to check whether a layout bug comes from it.
@@ -39,7 +39,7 @@ GPUIJS_PROFILE=1 GPUIJS_PRODUCTION=1 bun js/bin/gpuijs.js dev examples/mui-dashb
 [gpuijs profile] gpu 2.15 ms
 ```
 
-- A **draw** line covers a frame's work on the main thread: `restyle` (the cascade over changed nodes), `build` (styles to GPUI elements), `layout`, `prepaint` and `paint`.
+- A **draw** line covers a frame's work on the main thread: `restyle` (the cascade over changed nodes), `build` (styles to elements), `layout`, `prepaint` and `paint`.
 - A **sync** line covers a forced layout that JavaScript waited on: the same spans as a draw, without `paint`.
 - A **present** line covers handing the scene to the GPU: `scene`, `drawable wait` and `encode`.
 - A **gpu** line is printed when the GPU finishes a frame.
@@ -80,7 +80,7 @@ The reply is `"rect": null` when nothing matches. `value` is a text field's cont
 {"id": 2, "ms": 4.2}
 ```
 
-`ms` runs from injecting the input until the GPU finished the first frame drawn after JavaScript handled it, so it covers the whole input-to-pixels path. Inputs enter where macOS input enters GPUI. Input kinds:
+`ms` runs from injecting the input until the GPU finished the first frame drawn after JavaScript handled it, so it covers the whole input-to-pixels path. Inputs enter where macOS input enters the host. Input kinds:
 
 | `kind` | Fields | Notes |
 | --- | --- | --- |
@@ -89,7 +89,7 @@ The reply is `"rect": null` when nothing matches. `value` is a text field's cont
 | `down`, `up` | `x`, `y` | A press or a release alone. Moves between them carry the pressed button, as in a drag |
 | `wheel` | `x`, `y`, `dy` | Scroll. Positive `dy` scrolls down. |
 | `key` | `text` | One key: its key event, then its text into the focused field |
-| `press` | `key` | A keystroke without text, in gpui's notation: `enter`, `backspace`, `shift-up`, `cmd-a` |
+| `press` | `key` | A keystroke without text, in the host's notation: `enter`, `backspace`, `shift-up`, `cmd-a` |
 
 Coordinates are window coordinates in CSS pixels.
 

@@ -1,9 +1,9 @@
-//! Inline `<svg>` subtrees -> SVG markup, which gpui rasterizes like an image file.
+//! Inline `<svg>` subtrees -> SVG markup, which ui rasterizes like an image file.
 
 use std::fmt::Write;
 use std::rc::Rc;
 
-use gpui::{Hsla, Rgba};
+use ui::{Hsla, Rgba};
 use lightningcss::traits::Parse;
 use lightningcss::values::color::CssColor;
 
@@ -27,7 +27,7 @@ pub struct Paints {
     pub hidden: bool,
 }
 
-/// A CSS transform of the `<svg>` box itself: gpui can't transform boxes, so it is drawn into
+/// A CSS transform of the `<svg>` box itself: ui can't transform boxes, so it is drawn into
 /// the image, about the box's center in CSS px as in CSS. The box's background goes along
 /// (shadcn's tooltip arrow is a square background turned into a diamond).
 pub struct BoxTransform {
@@ -334,7 +334,7 @@ fn write_open<'t>(
             .filter(|_| !node.props.attrs.contains_key("font-family"))
         {
             out.push_str(r#" font-family=""#);
-            // gpui's name for the platform UI font; resvg draws nothing with that variable font file.
+            // ui's name for the platform UI font; resvg draws nothing with that variable font file.
             escape(
                 if font == ".SystemUIFont" {
                     "sans-serif"

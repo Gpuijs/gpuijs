@@ -1,6 +1,6 @@
 # CSS support
 
-The host parses CSS with [lightningcss](https://lightningcss.dev), matches selectors against the native tree, and maps computed values onto GPUI styles. This page lists what's supported. Anything not listed is skipped, and the host prints `[gpuijs] unsupported css: …` the first time it meets it.
+The host parses CSS with [lightningcss](https://lightningcss.dev), matches selectors against the native tree, and maps computed values onto the host's styles. This page lists what's supported. Anything not listed is skipped, and the host prints `[gpuijs] unsupported css: …` the first time it meets it.
 
 ## The cascade
 

@@ -91,7 +91,7 @@ impl Cull {
 
     /// The children of `list` (in order) to leave out this draw, given what may not be culled
     /// (`keep`) and which unmeasured children may stand in with an estimate (`estimable`: in-flow
-    /// boxes). A list not laid out at the last draw is taken to show `(0, view)` of itself.
+    /// boxes). A list never laid out is taken to show `(0, view)` of itself.
     pub fn runs(
         &mut self,
         list: u64,
@@ -100,7 +100,7 @@ impl Cull {
         estimable: &dyn Fn(u64) -> bool,
         view: f32,
     ) -> Runs {
-        let (visible, width) = match self.lists.get(&list).filter(|l| l.frame + 1 == self.frame) {
+        let (visible, width) = match self.lists.get(&list) {
             Some(l) => (l.visible, Some(l.width)),
             None => ((0.0, view), None),
         };
@@ -180,6 +180,15 @@ impl Cull {
             y = k.bottom() + gap;
         }
         out
+    }
+
+    /// The lists a scroller has in it (`under`) moved by `dy` with its content: the next draw
+    /// builds what shows there, however far that is.
+    pub fn scrolled(&mut self, dy: f32, under: impl Fn(u64) -> bool) {
+        for (_, l) in self.lists.iter_mut().filter(|(id, _)| under(**id)) {
+            l.origin += dy;
+            l.visible = (l.visible.0 - dy, l.visible.1 - dy);
+        }
     }
 
     /// The extent of a run: (top, height).
@@ -304,12 +313,9 @@ mod tests {
     }
 
     #[test]
-    fn no_culling_without_a_layout_from_the_last_draw_or_at_another_width() {
+    fn no_culling_at_another_width() {
         let rows = [(5, 400.0, 100.0, 4)];
         let mut c = cull(&rows);
-        c.frame = 3;
-        assert!(runs(&mut c, &[5], &|_| false).is_empty());
-        c.frame = 2;
         c.lists.get_mut(&1).unwrap().width = 60.0;
         assert!(runs(&mut c, &[5], &|_| false).is_empty());
     }
@@ -366,6 +372,18 @@ mod tests {
         assert!(c.kids.contains_key(&5));
         c.invalidate(&tree, [5], &|_| false);
         assert!(!c.kids.contains_key(&5));
+    }
+
+    #[test]
+    fn a_list_scrolled_far_builds_what_shows_there() {
+        let rows: Vec<_> = (1..=40u64).map(|i| (i, (i - 1) as f32 * 100.0, 100.0, i - 1)).collect();
+        let mut c = cull(&rows);
+        c.scrolled(-2000.0, |list| list == 1);
+        // A draw that replayed the list measured nothing.
+        c.frame += 3;
+        let kids: Vec<u64> = (1..=40).collect();
+        let left_out = runs(&mut c, &kids, &|_| false).concat();
+        assert!((20..=22).all(|id| !left_out.contains(&id)) && left_out.contains(&1));
     }
 
     #[test]

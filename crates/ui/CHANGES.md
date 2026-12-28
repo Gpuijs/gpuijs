@@ -1,0 +1,41 @@
+# Changes from GPUI 0.2.2
+
+This crate is derived from [GPUI](https://github.com/zed-industries/zed) 0.2.2, Apache-2.0 (`LICENSE-APACHE`). Every file has been changed: the platforms other than macOS, and everything gpuijs does not call, are gone. What was added or changed, with its files:
+
+- drawn through egui on macOS, by a wgpu renderer that redraws only what changed (platform/egui/), in place of its Metal renderer.
+- grid track lists, grid-auto-*, justify-self/justify-items on Style (geometry.rs, style.rs, taffy.rs).
+- SVG images converted to BGRA like other formats (platform.rs).
+- translate (with a px part for mixed calc()), rotate, scale, translate_after and transform_origin on Style (style.rs, taffy.rs).
+- no mid-word line breaks and side-measured intrinsic text sizes (text_system/, elements/text.rs).
+- hover kept while pressed (elements/div.rs).
+- CSS group opacity and transforms, painting a translucent or transformed element with children offscreen and compositing it once, nested up to three deep, on macOS (scene.rs, window.rs, elements/div.rs, platform/egui/renderer.rs, scene.wgsl).
+- scroll containers reach content their children overflow visibly, such as a table's columns (elements/div.rs, window.rs, taffy.rs).
+- CSS `backdrop-filter: blur()` on macOS: what is behind a box is downsampled, blurred and drawn back under its background (style.rs, scene.rs, window.rs, elements/div.rs, platform/egui/renderer.rs, scene.wgsl).
+- window visibility (`is_window_visible`, `observe_window_visibility`) from macOS occlusion (platform.rs, platform/mac/window.rs, window.rs, app/context.rs).
+- `GPUIJS_PROFILE` frame timings (profile.rs and the frame phases).
+- checked and disabled menu items and an About item (platform/app_menu.rs, platform/mac/platform.rs).
+- native context menus, `App::popup_menu` (platform.rs, app.rs, platform/mac/platform.rs).
+- dragging the window from a custom title bar, `start_window_move` on macOS (platform/mac/window.rs).
+- CSS inset box shadows, `Style::inset_shadow`, drawn inside the padding box over the background on macOS (style.rs, window.rs, scene.rs, platform/egui/scene.wgsl).
+- Box shadows are cut out under a box that isn't opaque, as in CSS (style.rs, window.rs, platform/egui/scene.wgsl).
+- an opacity group whose primitives don't overlap is dissolved into faded primitives instead of an offscreen pass (scene.rs).
+- CSS `object-position` on images, and an image larger than its box (`object-fit: cover`) cropped to it, `Window::paint_image_within` (style.rs, elements/img.rs, window.rs).
+- CSS `grid-auto-flow`, `Style::grid_auto_flow` (style.rs, taffy.rs).
+- CSS `letter-spacing` and `overflow-wrap`/`word-break`, `TextStyle::letter_spacing` and `word_break` carried on text and font runs, spacing glyphs after shaping and letting long words break (style.rs, text_system.rs, text_system/line_layout.rs, elements/text.rs).
+- gradients through up to four stops and radial gradients, `linear_gradient_stops`, `radial_gradient` (color.rs, style.rs, platform/egui/scene.wgsl).
+- CSS `filter`, `Style::filter`: the box drawn as a group, blurred by the backdrop passes and recolored by a color matrix as it is composited (style.rs, scene.rs, window.rs, platform/egui/renderer.rs, scene.wgsl).
+- synthetic italic for fonts without an italic face, a skewed copy of the upright one (platform/mac/text_system.rs).
+- line breaks only after spaces or around CJK, never before ASCII punctuation (text_system/line_wrapper.rs, line_layout.rs).
+- `TextOverflow::Clip`, so a box can reset an inherited ellipsis (style.rs, elements/text.rs).
+- `TextLayout::is_prepainted` (elements/text.rs).
+- `ElementId::unique`, whose global id is the path from it, so a node keeps its element state wherever it moves (window.rs, element.rs).
+- hover follows the layout under a still pointer once one has moved over the window, and a press released before a frame painted it doesn't stay `:active` (elements/div.rs, window.rs).
+- eager presents spaced by the last draw's time (window.rs).
+- an element's wheel listeners run before its own scrolling, which a prevented wheel skips (elements/div.rs).
+- a deferred element clipped by the masks outside the innermost few, for a box that escapes its overflow clips (elements/deferred.rs).
+- the layout tree kept from frame to frame, so unchanged nodes keep taffy's cached layouts and a change is laid out only up to the first box that comes out as it was, text measurements keyed by what they depend on (`Window::request_measured_layout_keyed`), and `GPUIJS_CHECK_LAYOUT` to compare with a layout from scratch (taffy.rs, window.rs, elements/text.rs).
+- `Window::layout_settled`, a draw that lays out and prepaints but doesn't paint, for layouts JS waits on (window.rs).
+- a scroll moves the last frame's pixels on the GPU and draws only what that doesn't give, `Window::note_scroller` (platform/egui/scroll.rs, renderer.rs, scene.rs, window.rs).
+- frames without copy passes, which made macOS keep about 70 MB more while drawing: a scroll draws the last frame into a second texture, and instances and glyphs are written straight to memory the GPU shares (platform/egui/renderer.rs, atlas.rs, scene.wgsl).
+- `Window::rest`, letting go of the drawables and textures only drawing needs, and `RenderImage::once`, letting go of pixels the GPU has (platform/egui/renderer.rs, assets.rs, window.rs).
+- what a scroller hides is recorded whole, with its clips from before the scroller cut them (`Clip`, `ClipMove`), so a scroll draws it moved into view instead of building it (clip.rs, scene.rs, window.rs, elements/div.rs, text_system/line.rs).

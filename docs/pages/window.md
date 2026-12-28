@@ -1,6 +1,6 @@
 # Window
 
-The shell API follows [Electron](https://www.electronjs.org/docs/latest/api/browser-window)'s, with `Window` in place of `BrowserWindow`. If you know Electron, you already know it. The host carries out each call with native AppKit windows through GPUI.
+The shell API follows [Electron](https://www.electronjs.org/docs/latest/api/browser-window)'s, with `Window` in place of `BrowserWindow`. If you know Electron, you already know it. The host carries out each call with native AppKit windows.
 
 ```tsx
 import { Window, render } from "@gpuijs/core/react" // or gpuijs/vue, gpuijs/solid

@@ -6,7 +6,10 @@ use slotmap::SparseSecondaryMap as SecondaryMap;
 use slotmap::{DefaultKey, SlotMap};
 
 use crate::geometry::Size;
+#[cfg(feature = "content_size")]
+use crate::style::Overflow;
 use crate::style::{AvailableSpace, Display, Style};
+use crate::tree::cache::measuring_if;
 use crate::sys::DefaultCheapStr;
 use crate::tree::{
     Cache, ClearState, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, NodeId, PrintTree, RoundTree, RunMode,
@@ -108,6 +111,14 @@ struct NodeData {
     /// The cached results of the layout computation
     pub(crate) cache: Cache,
 
+    /// gpuijs patch: whether `unrounded_layout` was set since the node was last rounded, and the
+    /// origin it was rounded from (see `RoundTree::rounded_already`).
+    pub(crate) relaid: bool,
+    pub(crate) rounded_from: (f32, f32),
+
+    /// gpuijs patch: what this pass gave the node (see `renew` and `settle`).
+    pub(crate) state: State,
+
     /// The computation result from layout algorithm
     #[cfg(feature = "detailed_layout_info")]
     pub(crate) detailed_layout_info: DetailedLayoutInfo,
@@ -123,6 +134,9 @@ impl NodeData {
             unrounded_layout: Layout::new(),
             final_layout: Layout::new(),
             has_context: false,
+            relaid: true,
+            rounded_from: (f32::NAN, f32::NAN),
+            state: State::Affects,
             #[cfg(feature = "detailed_layout_info")]
             detailed_layout_info: DetailedLayoutInfo::None,
         }
@@ -136,6 +150,19 @@ impl NodeData {
     pub fn mark_dirty(&mut self) -> ClearState {
         self.cache.clear()
     }
+}
+
+/// gpuijs patch: where a node of a tree kept between layout passes stands in this one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum State {
+    /// As it was: its cached layouts hold.
+    Kept,
+    /// Only something in it may have changed.
+    Holds,
+    /// Its children or what it measures changed, its style didn't.
+    Changed,
+    /// Its parent's layout can't be kept: its style changed, or it comes out differently.
+    Affects,
 }
 
 /// An entire tree of UI nodes. The entry point to Taffy's high-level API.
@@ -208,25 +235,12 @@ impl<NodeContext> TraverseTree for TaffyTree<NodeContext> {}
 
 // CacheTree impl for TaffyTree
 impl<NodeContext> CacheTree for TaffyTree<NodeContext> {
-    fn cache_get(
-        &self,
-        node_id: NodeId,
-        known_dimensions: Size<Option<f32>>,
-        available_space: Size<AvailableSpace>,
-        run_mode: RunMode,
-    ) -> Option<LayoutOutput> {
-        self.nodes[node_id.into()].cache.get(known_dimensions, available_space, run_mode)
+    fn cache_get(&self, node_id: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
+        self.nodes[node_id.into()].cache.get(input)
     }
 
-    fn cache_store(
-        &mut self,
-        node_id: NodeId,
-        known_dimensions: Size<Option<f32>>,
-        available_space: Size<AvailableSpace>,
-        run_mode: RunMode,
-        layout_output: LayoutOutput,
-    ) {
-        self.nodes[node_id.into()].cache.store(known_dimensions, available_space, run_mode, layout_output)
+    fn cache_store(&mut self, node_id: NodeId, input: LayoutInput, layout_output: LayoutOutput) {
+        self.nodes[node_id.into()].cache.store(input, layout_output)
     }
 
     fn cache_clear(&mut self, node_id: NodeId) {
@@ -338,7 +352,9 @@ where
 
     #[inline(always)]
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        self.taffy.nodes[node_id.into()].unrounded_layout = *layout;
+        let data = &mut self.taffy.nodes[node_id.into()];
+        data.unrounded_layout = *layout;
+        data.relaid = true;
     }
 
     /// gpuijs patch: a calc handle points at a count of ops followed by them, a program for
@@ -425,30 +441,72 @@ where
     }
 }
 
+impl<NodeContext, MeasureFunction> TaffyView<'_, NodeContext, MeasureFunction>
+where
+    MeasureFunction:
+        FnMut(Size<Option<f32>>, Size<AvailableSpace>, NodeId, Option<&mut NodeContext>, &Style) -> Size<f32>,
+{
+    /// gpuijs patch: lays `node` out again for everything its cache answered, the final layout
+    /// last (its children are left where that puts them); whether it answers all of it the same.
+    /// False too when that can't be told.
+    fn answers_the_same(&mut self, node: NodeId) -> bool {
+        let data = &mut self.taffy.nodes[node.into()];
+        let old = core::mem::take(&mut data.cache);
+        let overflow = data.style.overflow;
+        let Some(last) = old.final_layout_entry.filter(|_| !old.lost) else {
+            return false;
+        };
+        for e in &old.measure_entries {
+            if measuring_if(e.measuring, || self.compute_child_layout(node, e.input)).size != e.content {
+                return false;
+            }
+        }
+        let finals = old.sized_layout_entries.iter().filter(|e| e.input != last.input);
+        for e in finals.chain([&last]) {
+            let new = measuring_if(e.measuring, || self.compute_child_layout(node, e.input));
+            #[allow(unused_mut)]
+            let mut seen = new;
+            // How far its content reaches is seen by a parent only past the box, and not if clipped.
+            // A grid places it at the size it gave, whatever size it answers.
+            #[cfg(feature = "content_size")]
+            {
+                let had = e.content.content_size;
+                let size = e.input.known_dimensions.unwrap_or(new.size).f32_min(new.size);
+                if overflow.x != Overflow::Visible || had.width.max(new.content_size.width) <= size.width {
+                    seen.content_size.width = had.width;
+                }
+                if overflow.y != Overflow::Visible || had.height.max(new.content_size.height) <= size.height {
+                    seen.content_size.height = had.height;
+                }
+            }
+            if seen != e.content {
+                return false;
+            }
+            #[cfg(feature = "content_size")]
+            {
+                self.taffy.nodes[node.into()].unrounded_layout.content_size = new.content_size;
+            }
+        }
+        // Each answer is there for the next time (a hidden box drops them as it is laid out).
+        let cache = &self.taffy.nodes[node.into()].cache;
+        !cache.lost
+            && cache.final_layout_entry.is_some()
+            && cache.measure_entries.len() >= old.measure_entries.len()
+            && cache.sized_layout_entries.len() >= old.sized_layout_entries.len()
+    }
+}
+
 impl<NodeContext, MeasureFunction> CacheTree for TaffyView<'_, NodeContext, MeasureFunction>
 where
     MeasureFunction:
         FnMut(Size<Option<f32>>, Size<AvailableSpace>, NodeId, Option<&mut NodeContext>, &Style) -> Size<f32>,
 {
-    fn cache_get(
-        &self,
-        node_id: NodeId,
-        known_dimensions: Size<Option<f32>>,
-        available_space: Size<AvailableSpace>,
-        run_mode: RunMode,
-    ) -> Option<LayoutOutput> {
-        self.taffy.nodes[node_id.into()].cache.get(known_dimensions, available_space, run_mode)
+    fn cache_get(&self, node_id: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
+        self.taffy.nodes[node_id.into()].cache.get(input)
     }
 
-    fn cache_store(
-        &mut self,
-        node_id: NodeId,
-        known_dimensions: Size<Option<f32>>,
-        available_space: Size<AvailableSpace>,
-        run_mode: RunMode,
-        layout_output: LayoutOutput,
-    ) {
-        self.taffy.nodes[node_id.into()].cache.store(known_dimensions, available_space, run_mode, layout_output)
+    fn cache_store(&mut self, node_id: NodeId, input: LayoutInput, layout_output: LayoutOutput) {
+        self.taffy.nodes[node_id.into()].cache.store(input, layout_output)
     }
 
     fn cache_clear(&mut self, node_id: NodeId) {
@@ -554,6 +612,15 @@ where
     #[inline(always)]
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
         self.taffy.nodes[node_id.into()].final_layout = *layout;
+    }
+
+    #[inline(always)]
+    fn rounded_already(&mut self, node_id: NodeId, at: (f32, f32)) -> bool {
+        let data = &mut self.taffy.nodes[node_id.into()];
+        let same = !data.relaid && data.rounded_from == at;
+        data.relaid = false;
+        data.rounded_from = at;
+        same
     }
 }
 
@@ -673,20 +740,29 @@ impl<NodeContext> TaffyTree<NodeContext> {
     }
 
     /// gpuijs patch: gives a node of a tree kept between layout passes its style, children and
-    /// context for this pass, and clears its cached layouts if any changed or `dirty` says what it
-    /// holds did (the caller passes that up, rebuilding the tree from the leaves; ancestors aren't
-    /// walked). Its children's parent is set to it, wherever they were. Whether it must be laid out
-    /// again.
-    pub fn renew(&mut self, node: NodeId, style: Style, children: &[NodeId], context: Option<NodeContext>, mut dirty: bool) -> bool {
+    /// context for this pass; `measures_anew` when what its context measures changed, `holds` when
+    /// a child is one this returned true for. The tree is rebuilt from the leaves, so the caller
+    /// passes that up; ancestors aren't walked. Its children's parent is set to it, wherever they
+    /// were. Whether its cached layouts may not hold: it must be in the next `settle`.
+    pub fn renew(
+        &mut self,
+        node: NodeId,
+        style: Style,
+        children: &[NodeId],
+        context: Option<NodeContext>,
+        measures_anew: bool,
+        holds: bool,
+    ) -> bool {
         let key = node.into();
         let data = &mut self.nodes[key];
-        if data.style != style {
-            data.style = style;
-            dirty = true;
-        }
+        let mut state = match (measures_anew, holds) {
+            (true, _) => State::Changed,
+            (_, true) => State::Holds,
+            _ => State::Kept,
+        };
         if data.has_context != context.is_some() {
             data.has_context = context.is_some();
-            dirty = true;
+            state = State::Changed;
         }
         match context {
             Some(context) => drop(self.node_context_data.insert(key, context)),
@@ -696,15 +772,70 @@ impl<NodeContext> TaffyTree<NodeContext> {
             let kids = &mut self.children[key];
             kids.clear();
             kids.extend(children.iter().copied());
-            dirty = true;
+            state = State::Changed;
         }
         for &child in children {
             self.parents[child.into()] = Some(node);
         }
-        if dirty {
-            self.nodes[key].cache.clear();
+        let data = &mut self.nodes[key];
+        if data.style != style {
+            data.style = style;
+            state = State::Affects;
         }
-        dirty
+        data.state = state;
+        state != State::Kept
+    }
+
+    /// gpuijs patch: finds which of `nodes` (those `renew` returned true for and new ones, children
+    /// before their parents) leave their parents' layouts as they are, so a change in a deep tree
+    /// lays out only up to the first box that comes out as it was. A node only reaches its parent
+    /// by its style and by what it answered when sized or laid out, which its cache holds: one that
+    /// answers all of that the same again leaves what its parent made of it standing, and its
+    /// parent's parent, and so on. The others are laid out anew by the next
+    /// `compute_layout`. `measure_function` as for `compute_layout_with_measure`.
+    /// How many had to be laid out again, or will be.
+    pub fn settle<MeasureFunction>(&mut self, nodes: &[NodeId], measure_function: MeasureFunction) -> usize
+    where
+        MeasureFunction:
+            FnMut(Size<Option<f32>>, Size<AvailableSpace>, NodeId, Option<&mut NodeContext>, &Style) -> Size<f32>,
+    {
+        let mut view = TaffyView { taffy: self, measure_function };
+        let mut again = 0;
+        for &node in nodes {
+            let key = node.into();
+            let Some(data) = view.taffy.nodes.get_mut(key) else { continue };
+            // Something in it may be laid out again, for `round_layout` to find.
+            data.relaid = true;
+            let state = data.state;
+            let affected =
+                |taffy: &Self, n: &NodeId| taffy.nodes.get((*n).into()).is_some_and(|d| d.state == State::Affects);
+            if state == State::Kept
+                || state == State::Holds && !view.taffy.children[key].iter().any(|n| affected(view.taffy, n))
+            {
+                view.taffy.nodes[key].state = State::Kept;
+                continue;
+            }
+            again += 1;
+            if state == State::Affects {
+                view.taffy.nodes[key].cache.clear();
+            } else {
+                // One that answers differently has its new answers cached.
+                let same = view.answers_the_same(node);
+                view.taffy.nodes[key].state = if same { State::Kept } else { State::Affects };
+            }
+        }
+        again
+    }
+
+    /// gpuijs patch: ends a pass for `node`: its parent's next layout is from it as it is.
+    pub fn settled(&mut self, node: NodeId) {
+        if let Some(data) = self.nodes.get_mut(node.into()) {
+            // Never settled: nothing says its cached layouts hold.
+            if matches!(data.state, State::Holds | State::Changed) {
+                data.cache.clear();
+            }
+            data.state = State::Kept;
+        }
     }
 
     /// gpuijs patch: clears every node's cached layouts (for checking incremental layout).
@@ -712,6 +843,11 @@ impl<NodeContext> TaffyTree<NodeContext> {
         for (_, data) in self.nodes.iter_mut() {
             data.cache.clear();
         }
+    }
+
+    /// gpuijs patch: whether `node` is in the tree (not removed).
+    pub fn contains(&self, node: NodeId) -> bool {
+        self.nodes.contains_key(node.into())
     }
 
     /// gpuijs patch: a node's children, without copying them.

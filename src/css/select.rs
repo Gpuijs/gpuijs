@@ -287,6 +287,7 @@ pub fn matches_entry(
         None => MatchingMode::Normal,
     };
     matches_in(mode, &e.selector, tree, id, states, group)
+        && (e.has.is_empty() || note_has(id, id))
         && e.has.iter().all(|group| {
             group.iter().any(|(rel, sel)| {
                 let scope = (*rel == Relation::Scoped).then_some(id);
@@ -343,8 +344,8 @@ thread_local! {
     /// their text (a restyled sheet reuses its numbers).
     static HAS_GROUPS: RefCell<(Vec<Vec<(Relation, Selector<'static>)>>, HashMap<String, usize>)> =
         RefCell::default();
-    /// Elements styled by a `:-gpuijs-has-N` evaluated on another element, by that element: when
-    /// something under it changes, they restyle too.
+    /// Elements whose style read a `:has()`, by the element it was evaluated on (itself or a box
+    /// around it): when something under that changes, they restyle too.
     static HAS_DEPENDENTS: RefCell<IdMap<IdSet>> = RefCell::default();
 }
 
@@ -396,7 +397,18 @@ pub fn has_reads_siblings() -> bool {
     })
 }
 
-/// The elements whose style read a rewritten `:has()` on `anchor`.
+/// Remembers that `subject`'s style read a `:has()` on `anchor`, itself or a box around it.
+fn note_has(anchor: u64, subject: u64) -> bool {
+    HAS_DEPENDENTS.with(|d| d.borrow_mut().entry(anchor).or_default().insert(subject));
+    true
+}
+
+/// Drops what `anchor`'s `:has()`s styled, once it left the document.
+pub fn forget_has(anchor: u64) {
+    HAS_DEPENDENTS.with(|d| d.borrow_mut().remove(&anchor));
+}
+
+/// The elements whose style read a `:has()` on `anchor`, itself among them.
 pub fn has_dependents(anchor: u64) -> Vec<u64> {
     HAS_DEPENDENTS.with(|d| d.borrow().get(&anchor).map(|s| s.iter().copied().collect()).unwrap_or_default())
 }
@@ -670,9 +682,7 @@ impl<'a, 'i> Element<'i> for El<'a> {
             PseudoClass::Dir { direction } => self.direction() == *direction,
             PseudoClass::Custom { name } => match name.strip_prefix(HAS_PLACEHOLDER).and_then(|n| n.parse().ok()) {
                 Some(n) => {
-                    if self.id != self.subject {
-                        HAS_DEPENDENTS.with(|d| d.borrow_mut().entry(self.id).or_default().insert(self.subject));
-                    }
+                    note_has(self.id, self.subject);
                     matches_has_group(self.tree, self.id, n)
                 }
                 None => false,

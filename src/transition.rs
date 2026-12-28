@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui::{
+use ui::{
     AbsoluteLength, BoxShadow, DefiniteLength, Fill, Hsla, Length, Pixels, Point, Rgba,
     StyleRefinement, point,
 };
@@ -396,7 +396,7 @@ fn mix_translate(
 ) -> Option<Point<DefiniteLength>> {
     let zero_like = |l: DefiniteLength| match l {
         DefiniteLength::Fraction(_) => DefiniteLength::Fraction(0.0),
-        _ => DefiniteLength::Absolute(AbsoluteLength::Pixels(gpui::px(0.0))),
+        _ => DefiniteLength::Absolute(AbsoluteLength::Pixels(ui::px(0.0))),
     };
     let (a, b) = match (a, b) {
         (Some(a), Some(b)) => (a, b),
@@ -414,17 +414,17 @@ fn mix_translate(
         ) => DefiniteLength::Absolute(AbsoluteLength::Pixels(a + (b - a) * t)),
         // A zero on one side takes the other side's kind.
         (DefiniteLength::Absolute(AbsoluteLength::Pixels(z)), DefiniteLength::Fraction(b))
-            if z == gpui::px(0.0) =>
+            if z == ui::px(0.0) =>
         {
             DefiniteLength::Fraction(b * t)
         }
         (DefiniteLength::Fraction(a), DefiniteLength::Absolute(AbsoluteLength::Pixels(z)))
-            if z == gpui::px(0.0) && a == 0.0 =>
+            if z == ui::px(0.0) && a == 0.0 =>
         {
             DefiniteLength::Absolute(AbsoluteLength::Pixels(z))
         }
         (DefiniteLength::Fraction(a), DefiniteLength::Absolute(AbsoluteLength::Pixels(z)))
-            if z == gpui::px(0.0) =>
+            if z == ui::px(0.0) =>
         {
             DefiniteLength::Fraction(a * (1.0 - t))
         }
@@ -465,7 +465,7 @@ fn mix_color(a: Option<Hsla>, b: Option<Hsla>, t: f32) -> Option<Hsla> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, px};
+    use ui::{point, px};
 
     fn tr(properties: &[&str]) -> Transition {
         Transition {

@@ -90,7 +90,7 @@ export function App({ setDark }: { setDark: (dark: boolean) => void }) {
         <Card className="w-full max-w-md" onContextMenu={contextMenu}>
           <CardHeader>
             <CardTitle>Account settings</CardTitle>
-            <CardDescription>Rendered by gpui, styled by Tailwind and shadcn/ui.</CardDescription>
+            <CardDescription>Rendered by egui, styled by Tailwind and shadcn/ui.</CardDescription>
             <CardAction>
               <Badge variant="secondary">Beta</Badge>
             </CardAction>

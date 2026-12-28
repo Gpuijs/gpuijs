@@ -1,7 +1,7 @@
 //! Boxes drawn again unchanged. A full draw records what each box it builds adds to the frame as
 //! it prepaints and paints (`Recorder`); the next full draw, a box nothing under it changed since
 //! is replayed from that record (`Retained`) instead of being built, laid out and painted again,
-//! as gpui replays its cached views. Hovering a row or typing a key changes a few boxes of
+//! as ui replays its cached views. Hovering a row or typing a key changes a few boxes of
 //! thousands, and a full rebuild took ~15 ms.
 //!
 //! A replay is only right where the box is drawn as before: same size, clip and inherited text
@@ -14,8 +14,8 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId,
+use ui::{
+    AnyElement, App, Bounds, Clip, ClipMove, ContentMask, Element, ElementId, GlobalElementId, 
     IntoElement, LayoutId, PaintIndex, Pixels, Point, PrepaintStateIndex, TextStyle, Window,
 };
 
@@ -29,7 +29,7 @@ pub struct Record {
     prepaint: Range<PrepaintStateIndex>,
     paint: Range<PaintIndex>,
     bounds: Bounds<Pixels>,
-    mask: ContentMask<Pixels>,
+    clip: Clip,
     text: TextStyle,
     /// Boxes recorded while this one was, whose ranges lie inside its own.
     kids: Vec<u64>,
@@ -38,7 +38,7 @@ pub struct Record {
     pub svgs: Rc<[String]>,
     pub editables: Rc<[Para]>,
     pub measured: Rc<[(u64, Measure)]>,
-    /// `gpui::assets_loaded()` when built, if it shows images (one loading paints nothing yet).
+    /// `ui::assets_loaded()` when built, if it shows images (one loading paints nothing yet).
     pub assets: Option<u64>,
     /// Nothing in it is built from where it is: a culled list (what shows of it), editable or
     /// inline measured text (hit-tested and reported where it was laid out).
@@ -59,13 +59,6 @@ pub struct Records {
     pub moved: RefCell<Vec<(Rc<[(u64, Measure)]>, Point<Pixels>)>>,
 }
 
-/// How a replayed record's insides moved: by `offset`, from inside the clip `from` to `to`.
-struct Move {
-    offset: Point<Pixels>,
-    from: ContentMask<Pixels>,
-    to: ContentMask<Pixels>,
-}
-
 impl Records {
     /// Whether `id` has a record this draw can replay.
     pub fn replayable(&self, id: u64) -> Option<std::cell::Ref<'_, Record>> {
@@ -80,21 +73,48 @@ impl Records {
     }
 
     /// The records inside the scroller `id`, recorded the draw before, that can't be drawn moved as
-    /// it scrolls by `offset` (see `unmovable`), into `out`. `children` are a box's in the document.
+    /// it scrolls by `offset` (see `unmovable`), into `out`. `drawn` is `drawn_children`.
     pub fn unmovable_scrolled(
         &self,
         window: &Window,
         id: u64,
+        bounds: Bounds<Pixels>,
         offset: Point<Pixels>,
         out: &mut impl Extend<u64>,
-        children: &dyn Fn(u64) -> Option<Vec<u64>>,
+        drawn: &IdMap<Vec<u64>>,
     ) {
         let map = self.map.borrow();
-        let Some(r) = map.get(&id).filter(|r| r.frame + 1 == self.frame.get()) else { return };
-        // The scroller's clip stays where it is, around what it scrolls.
-        let Some(clip) = r.kids.iter().find_map(|k| Some(map.get(k)?.mask.clone())) else { return };
-        let inside = children(id).unwrap_or_default().into_iter().map(|k| (k, clip.clone())).collect();
-        unmovable(window, &map, r.frame, inside, offset, out, children);
+        let frame = self.frame.get().wrapping_sub(1);
+        let inside = drawn.get(&id).cloned().unwrap_or_default();
+        // The scroller's clip stays where it is, around what it scrolls. One built every draw (the
+        // page's root, or with a `<select>` inside) has no record; its `bounds` are at least its clip.
+        let clip = map
+            .get(&id)
+            .filter(|r| r.frame == frame)
+            .and_then(|r| r.kids.iter().find_map(|k| Some(map.get(k)?.clip.mask.clone())))
+            .unwrap_or(ContentMask { bounds, ..Default::default() });
+        let inside = inside.into_iter().map(|k| (k, clip.clone())).collect();
+        let scroller = Some(ui::layout_place_for(&ElementId::unique(id)));
+        unmovable(window, &map, frame, inside, offset, scroller, out, Some(drawn));
+    }
+
+    /// The boxes the draw before recorded and those around them, by the box each is in in the
+    /// document (`parent`). A long list's children left out of the draw aren't in it: walking
+    /// those, a scroll took longer the longer the document.
+    pub fn drawn_children(&self, parent: &dyn Fn(u64) -> Option<u64>) -> IdMap<Vec<u64>> {
+        let frame = self.frame.get().wrapping_sub(1);
+        let mut drawn: IdMap<Vec<u64>> = IdMap::default();
+        let mut seen = IdSet::default();
+        for (&id, _) in self.map.borrow().iter().filter(|(_, r)| r.frame == frame) {
+            let mut at = id;
+            while seen.insert(at)
+                && let Some(p) = parent(at)
+            {
+                drawn.entry(p).or_default().push(at);
+                at = p;
+            }
+        }
+        drawn
     }
 
     fn open(&self, id: u64) {
@@ -119,7 +139,8 @@ impl Records {
         kids: Vec<u64>,
         from: (&Range<PrepaintStateIndex>, &Range<PaintIndex>),
         to: (&PrepaintStateIndex, &PaintIndex),
-        moved: Option<&Move>,
+        moved: Option<&ClipMove>,
+        scale: f32,
     ) {
         let frame = self.frame.get();
         let mut map = self.map.borrow_mut();
@@ -139,9 +160,9 @@ impl Records {
             r.frame = frame;
             if let Some(m) = moved {
                 r.bounds.origin = r.bounds.origin + m.offset;
-                // shortcut: a clip inside that reached past the moved box's isn't recovered
-                // exactly; the box then misses its next replay and is built.
-                r.mask = gpui::moved_mask(&r.mask, m.offset, &m.from, &m.to);
+                // shortcut: a clip inside that reached past the moved box's, and wasn't kept, isn't
+                // recovered exactly; the box then misses its next replay and is built.
+                r.clip = m.clip(&r.clip, scale);
             }
             stack.extend_from_slice(&r.kids);
         }
@@ -165,7 +186,7 @@ pub struct Prepainted {
     range: Range<PrepaintStateIndex>,
     kids: Vec<u64>,
     bounds: Bounds<Pixels>,
-    mask: ContentMask<Pixels>,
+    clip: Clip,
     text: TextStyle,
 }
 
@@ -185,14 +206,9 @@ impl Element for Recorder {
         None
     }
 
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -202,7 +218,6 @@ impl Element for Recorder {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
@@ -216,7 +231,7 @@ impl Element for Recorder {
             range: start..window.prepaint_index(),
             kids,
             bounds,
-            mask: window.content_mask(),
+            clip: window.clip(),
             text: window.text_style(),
         }
     }
@@ -224,7 +239,6 @@ impl Element for Recorder {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
         prepainted: &mut Prepainted,
@@ -239,7 +253,7 @@ impl Element for Recorder {
             prepaint: p.range,
             paint: start..window.paint_index(),
             bounds: p.bounds,
-            mask: p.mask,
+            clip: p.clip,
             text: p.text,
             kids: p.kids,
             svgs: self.svgs.clone(),
@@ -263,12 +277,12 @@ pub struct Replay {
     /// The record's prepaint range, and where the replay of it started.
     old: Range<PrepaintStateIndex>,
     start: PrepaintStateIndex,
-    moved: Option<Move>,
+    moved: Option<ClipMove>,
 }
 
 /// The records of `boxes` (current in draw `frame`) that can't be drawn moved by `offset`, and the
 /// ones inside those that can't either, into `out`. Each box comes with at most what any clip
-/// inside it becomes once moved. Inside a box are its `children` in the document if known (one
+/// inside it becomes once moved. `scroller` scrolled them (its layout place), if known. Inside a box are its children in the document, if `drawn` (one
 /// recorded apart from it, as CodeMirror's absolutely placed line numbers are, missed its replay
 /// otherwise), else the boxes recorded inside it.
 pub fn unmovable(
@@ -277,32 +291,35 @@ pub fn unmovable(
     frame: u64,
     mut boxes: Vec<(u64, ContentMask<Pixels>)>,
     offset: Point<Pixels>,
+    scroller: Option<u64>,
     out: &mut impl Extend<u64>,
-    children: &dyn Fn(u64) -> Option<Vec<u64>>,
+    drawn: Option<&IdMap<Vec<u64>>>,
 ) {
     while let Some((id, most)) = boxes.pop() {
         let record = map.get(&id).filter(|k| k.frame == frame);
-        if record.is_some_and(|k| movable(window, k, offset, &most)) {
+        let by = |k: &Record| scroller.filter(|&s| k.clip.in_scroller(s));
+        if record.is_some_and(|k| movable(window, k, offset, by(k), &most)) {
             continue;
         }
         if record.is_some() {
             out.extend([id]);
         }
-        let inside = children(id).or_else(|| record.map(|k| k.kids.clone())).unwrap_or_default();
+        let inside = drawn.and_then(|d| d.get(&id).cloned()).or_else(|| record.map(|k| k.kids.clone())).unwrap_or_default();
         boxes.extend(inside.into_iter().map(|k| (k, most.clone())));
     }
 }
 
 /// Whether `r` can be drawn moved by `offset`, into a clip that is at most `most`: by whole device
 /// pixels, its clips move with it (see `Window::movable`), and nothing it left out as cut by its
-/// clip moves into view (a box taller than its scroller is drawn moved too).
-fn movable(window: &Window, r: &Record, offset: Point<Pixels>, most: &ContentMask<Pixels>) -> bool {
+/// clip moves into view (a box taller than its scroller is drawn moved too). What `scroller`, the
+/// one that scrolled it, hid of it was kept to come into view.
+fn movable(window: &Window, r: &Record, offset: Point<Pixels>, scroller: Option<u64>, most: &ContentMask<Pixels>) -> bool {
     let scale = window.scale_factor();
     let whole = |v: Pixels| (f32::from(v) * scale).fract() == 0.0;
     r.movable
         && whole(offset.x)
         && whole(offset.y)
-        && window.movable(&r.prepaint, &r.paint, &r.mask, offset, |cut| {
+        && window.movable(&r.prepaint, &r.paint, &r.clip.mask, offset, scroller, |cut| {
             most.bounds.intersect(&Bounds { origin: cut.origin + offset, size: cut.size }).is_empty()
         })
 }
@@ -324,20 +341,15 @@ impl Element for Retained {
         None
     }
 
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let layout = window.reuse_layout(&ElementId::unique(self.id)).unwrap_or_else(|| {
             self.records.missed.borrow_mut().insert(self.id);
-            window.request_layout(gpui::Style::default(), [], cx)
+            window.request_layout(ui::Style::default(), [], cx)
         });
         (layout, ())
     }
@@ -345,13 +357,12 @@ impl Element for Retained {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         _: &mut App,
     ) -> Self::PrepaintState {
-        let mask = window.content_mask();
+        let clip = window.clip();
         let (old, moved) = {
             let map = self.records.map.borrow();
             let r = map.get(&self.id)?;
@@ -359,12 +370,13 @@ impl Element for Retained {
                 && r.bounds.size == bounds.size
                 && r.text == window.text_style();
             let offset = bounds.origin - r.bounds.origin;
-            let replay = match (same, offset == Point::default() && r.mask == mask) {
+            let scroller = r.clip.scrolled(&clip, offset);
+            let replay = match (same, offset == Point::default() && r.clip.mask == clip.mask) {
                 (true, true) => Some((r.prepaint.clone(), None)),
                 // Moved, or its clip changed (a clip above it moved).
-                (true, false) if movable(window, r, offset, &mask) => Some((
+                (true, false) if movable(window, r, offset, scroller, &clip.mask) => Some((
                     r.prepaint.clone(),
-                    Some(Move { offset, from: r.mask.clone(), to: mask.clone() }),
+                    Some(ClipMove::new(offset, r.clip.clone(), clip.clone())),
                 )),
                 _ => None,
             };
@@ -376,8 +388,8 @@ impl Element for Retained {
                 // The boxes inside one that can't move can't either when they too cross a clip's
                 // edge: built in the same redo, not found a level per redo.
                 if same {
-                    let inside = r.kids.iter().map(|&k| (k, mask.clone())).collect();
-                    unmovable(window, &map, r.frame, inside, offset, &mut *missed, &|_| None);
+                    let inside = r.kids.iter().map(|&k| (k, clip.mask.clone())).collect();
+                    unmovable(window, &map, r.frame, inside, offset, scroller, &mut *missed, None);
                 } else {
                     // What changed size with it (rows whose rounded height flips as a list moves by
                     // a fraction) would miss too, a level per redo, and after two the whole window
@@ -396,7 +408,7 @@ impl Element for Retained {
         };
         let start = window.prepaint_index();
         match &moved {
-            Some(m) => window.replay_prepaint_moved(old.clone(), m.offset, &m.from, &m.to),
+            Some(m) => window.replay_prepaint_moved(old.clone(), m),
             None => window.replay_prepaint(old.clone()),
         }
         // It joins its parent's record, as a recorded box does.
@@ -408,7 +420,6 @@ impl Element for Retained {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
         replayed: &mut Self::PrepaintState,
@@ -421,14 +432,14 @@ impl Element for Retained {
         };
         let paint_start = window.paint_index();
         match &moved {
-            Some(m) => window.replay_paint_moved(paint.clone(), m.offset, &m.from, &m.to),
+            Some(m) => window.replay_paint_moved(paint.clone(), m),
             None => window.replay_paint(paint.clone()),
         }
         let (kids, measured) = match self.records.map.borrow_mut().get_mut(&self.id) {
             Some(r) => (std::mem::take(&mut r.kids), r.measured.clone()),
             None => return,
         };
-        self.records.rebase(kids.clone(), (&old, &paint), (&start, &paint_start), moved.as_ref());
+        self.records.rebase(kids.clone(), (&old, &paint), (&start, &paint_start), moved.as_ref(), window.scale_factor());
         if let Some(m) = &moved
             && !measured.is_empty()
         {
@@ -441,6 +452,7 @@ impl Element for Retained {
             r.frame = self.records.frame.get();
             if let Some(m) = &moved {
                 r.bounds.origin = r.bounds.origin + m.offset;
+                r.clip = m.clip(&r.clip, window.scale_factor());
             }
         }
     }

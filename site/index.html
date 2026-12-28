@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>gpuijs</title>
-<meta name="description" content="React, Vue and Solid apps as native desktop apps, drawn on the GPU by GPUI. No browser engine, no WebView.">
+<meta name="description" content="React, Vue and Solid apps as native desktop apps, drawn on the GPU through egui. No browser engine, no WebView.">
 <script>try{const t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch{}</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" defer></script>
 <style>
@@ -441,7 +441,7 @@ footer { margin-top: 96px; border-top: 1px solid var(--border); }
   <div class="hero wrap">
     <a class="badge rise" href="#platforms"><b>Preview</b>macOS today · Windows and Linux in progress</a>
     <h1 class="rise">Your web app, drawn <span class="grad">natively on the GPU.</span></h1>
-    <p class="lead rise">gpuijs runs React, Vue and Solid apps as native desktop apps through <a href="https://gpui.rs">GPUI</a>, the UI framework behind the Zed editor. Keep your components and your CSS. Ship no browser engine and no WebView.</p>
+    <p class="lead rise">gpuijs runs React, Vue and Solid apps as native desktop apps, drawn on the GPU through <a href="https://github.com/emilk/egui">egui</a>. Keep your components and your CSS. Ship no browser engine and no WebView.</p>
     <div class="actions rise">
       <a class="button primary" href="https://docs.gpuijs.dev/quick-start.html">Get started <svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
       <a class="button" href="https://docs.gpuijs.dev/">Read the docs</a>
@@ -558,8 +558,8 @@ render(() =&gt; &lt;App /&gt;)</code></pre>
       <div class="option us">
         <div class="label">gpuijs</div>
         <h3>No web engine at all</h3>
-        <p>Your framework runs under Bun. A Rust host built on GPUI runs your CSS and draws every frame with Metal.</p>
-        <div class="stack"><span>your app, under Bun</span><span class="native">native CSS + layout (Rust)</span><span class="native">GPUI · Metal</span></div>
+        <p>Your framework runs under Bun. A Rust host runs your CSS and draws every frame on the GPU.</p>
+        <div class="stack"><span>your app, under Bun</span><span class="native">native CSS + layout (Rust)</span><span class="native">egui · Metal</span></div>
       </div>
     </div>
   </section>
@@ -588,7 +588,7 @@ render(() =&gt; &lt;App /&gt;)</code></pre>
         <ol start="4">
           <li><h4>CSS cascade</h4><p>Your stylesheet, run over a mirror of the tree.</p></li>
           <li><h4>Layout</h4><p>Flexbox, grid and block layout.</p></li>
-          <li><h4>Pixels</h4><p>Drawn with Metal through GPUI.</p></li>
+          <li><h4>Pixels</h4><p>Drawn with Metal through egui.</p></li>
         </ol>
       </div>
     </div>
@@ -608,7 +608,7 @@ render(() =&gt; &lt;App /&gt;)</code></pre>
       <div class="feature">
         <div class="ico"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="2"/><path d="M7 12h.01M7 10v4"/></svg></div>
         <h3>Native text fields</h3>
-        <p>Inputs are native GPUI fields with IME and dead keys, so typing never waits on JavaScript.</p>
+        <p>Inputs are native fields with IME and dead keys, so typing never waits on JavaScript.</p>
       </div>
       <div class="feature">
         <div class="ico"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M7 6.5h.01M10 6.5h.01"/></svg></div>
@@ -638,7 +638,7 @@ render(() =&gt; &lt;App /&gt;)</code></pre>
       <div class="copy-text">
         <p class="kicker">Native shell</p>
         <h2>The desktop APIs you know from Electron</h2>
-        <p>Windows, menus, dialogs and the Dock use Electron's names and shapes, carried out with native AppKit through GPUI.</p>
+        <p>Windows, menus, dialogs and the Dock use Electron's names and shapes, carried out with native AppKit.</p>
         <ul class="checks">
           <li><svg class="icon" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>Hidden title bars with placed traffic lights</li>
           <li><svg class="icon" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>Application, Dock and context menus with accelerators</li>
@@ -762,7 +762,7 @@ for (const tab of tabs) {
 
 // The window's todo list, working.
 const todos = [
-  { text: "Render with GPUI", done: true },
+  { text: "Render with egui", done: true },
   { text: "Try a scoped style", done: false },
   { text: "Ship the .app", done: false },
 ]

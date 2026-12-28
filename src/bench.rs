@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
-use gpui::{
+use ui::{
     App, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
     point, px,
@@ -80,7 +80,7 @@ pub enum Input {
     Key {
         text: String,
     },
-    /// A keystroke without text, in gpui's notation (`enter`, `backspace`, `shift-up`, `cmd-a`).
+    /// A keystroke without text, in ui's notation (`enter`, `backspace`, `shift-up`, `cmd-a`).
     Press {
         key: String,
     },
@@ -151,7 +151,7 @@ thread_local! {
 /// at the release, as a browser's `click` event.
 pub fn inject(
     input: &Input,
-    focused: Option<gpui::Entity<TextInput>>,
+    focused: Option<ui::Entity<TextInput>>,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(Instant, &mut Window, &mut App) + 'static,
@@ -227,7 +227,7 @@ pub fn inject(
             window.simulate_platform_input(
                 PlatformInput::ScrollWheel(ScrollWheelEvent {
                     position: point(px(x), px(y)),
-                    // gpui's deltas move the content: down the page is negative.
+                    // ui's deltas move the content: down the page is negative.
                     delta: ScrollDelta::Pixels(point(px(0.), px(-dy))),
                     modifiers,
                     touch_phase: TouchPhase::Moved,

@@ -1,4 +1,4 @@
-//! Tree + computed styles -> gpui elements, rebuilt on every render.
+//! Tree + computed styles -> ui elements, rebuilt on every render.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui::{
+use ui::{
     AbsoluteLength, AnyElement, AnyWindowHandle, AppContext, Bounds, Context, DefiniteLength, Div,
     Entity, FocusHandle, Focusable, HighlightStyle, Image, ImageFormat, ImageSource,
     InteractiveElement, IntoElement, Length, MouseButton, ParentElement, Pixels, Refineable,
@@ -20,7 +20,7 @@ use gpui::{
     Styled, StyledImage, StyledText, Subscription, TextStyleRefinement, WeakEntity, Window,
     WindowAppearance, canvas, div, img, point, px, ScrollDelta, ScrollHandle,
 };
-use gpui::{DispatchPhase, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent};
+use ui::{DispatchPhase, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent};
 use serde_json::json;
 
 use crate::bench::{self, Replies};
@@ -108,7 +108,7 @@ const NOT_INPUT: [&str; 14] = [
 ];
 
 /// A scroll container's handle before its offset first went to JS.
-fn unreported() -> (ScrollHandle, gpui::Point<Pixels>) {
+fn unreported() -> (ScrollHandle, ui::Point<Pixels>) {
     (ScrollHandle::new(), point(px(f32::NAN), px(f32::NAN)))
 }
 
@@ -232,10 +232,10 @@ thread_local! {
 /// As in Chrome, only a gesture's first does, and the rest if that one was cancelled (or JS hasn't
 /// said yet): the others scroll at once, and JS hears them as it gets to them, uncancellable.
 /// CodeMirror's listener redraws its lines, and a trackpad scroll waited on that every step.
-fn wheel_blocks(phase: gpui::TouchPhase) -> bool {
+fn wheel_blocks(phase: ui::TouchPhase) -> bool {
     WHEEL_GESTURE.with(|g| {
         let now = Instant::now();
-        let ongoing = g.get().filter(|&(at, _)| !matches!(phase, gpui::TouchPhase::Started) && now - at < Duration::from_millis(300));
+        let ongoing = g.get().filter(|&(at, _)| !matches!(phase, ui::TouchPhase::Started) && now - at < Duration::from_millis(300));
         let prevented = ongoing.and_then(|(_, p)| p);
         g.set(Some((now, prevented)));
         prevented != Some(false)
@@ -249,7 +249,8 @@ fn rasterize_svg(rasterize: &Rasterize, markup: &str) -> Option<Arc<RenderImage>
     if let Err(e) = &rendered {
         warn_once(&format!("svg that cannot be drawn: {e}"));
     }
-    rendered.ok()
+    // (Only its window draws it, from the atlas; `Root::svgs` drops both.)
+    rendered.ok().and_then(Arc::into_inner).map(|image| Arc::new(image.once()))
 }
 
 /// The text `new` adds to `old` when it only adds at the end: to the last sheet, or as new sheets.
@@ -275,7 +276,7 @@ fn appended(old: &[String], new: &[String]) -> Option<String> {
 
 /// After each `E` reaches the window: what the host changed for it alone (a scroll) goes to the GPU
 /// now; input JS heard of goes once JS has settled (see `Msg::Settled`).
-fn present_after<E: gpui::MouseEvent>(window: &mut Window, bridge: &Bridge) {
+fn present_after<E: ui::MouseEvent>(window: &mut Window, bridge: &Bridge) {
     let bridge = bridge.clone();
     window.on_mouse_event(move |_: &E, phase, window, cx| {
         if phase == DispatchPhase::Capture {
@@ -291,12 +292,12 @@ fn present_after<E: gpui::MouseEvent>(window: &mut Window, bridge: &Bridge) {
 
 /// Advance widths of printable ASCII in the UI font, in ems, regular and bold: JS measures text
 /// synchronously from them (Recharts sizes axis labels that way), so they go out before anything.
-fn text_metrics(cx: &gpui::App) -> serde_json::Value {
+fn text_metrics(cx: &ui::App) -> serde_json::Value {
     let text = cx.text_system();
     let widths = |weight| {
-        let id = text.resolve_font(&gpui::Font {
+        let id = text.resolve_font(&ui::Font {
             weight,
-            ..gpui::font(".SystemUIFont")
+            ..ui::font(".SystemUIFont")
         });
         (' '..='~')
             .map(|c| {
@@ -305,7 +306,7 @@ fn text_metrics(cx: &gpui::App) -> serde_json::Value {
             })
             .collect::<Vec<f32>>()
     };
-    json!({ "t": "metrics", "regular": widths(gpui::FontWeight::NORMAL), "bold": widths(gpui::FontWeight::BOLD) })
+    json!({ "t": "metrics", "regular": widths(ui::FontWeight::NORMAL), "bold": widths(ui::FontWeight::BOLD) })
 }
 
 /// Per-press flags: whether this mouse event already went to JS (see `Root::boxed`).
@@ -337,7 +338,7 @@ struct Reported {
     keyboard: Cell<bool>,
 }
 
-/// Pointer and focus state, tracked here rather than by gpui so state styles can be combined and animated.
+/// Pointer and focus state, tracked here rather than by ui so state styles can be combined and animated.
 #[derive(Default)]
 struct UiState {
     hovered: bool,
@@ -351,7 +352,7 @@ struct Input {
     focus: FocusHandle,
     /// The field's `inert` (see `TextInput`).
     inert: Rc<Cell<bool>>,
-    placeholder_color: Rc<Cell<Option<gpui::Hsla>>>,
+    placeholder_color: Rc<Cell<Option<ui::Hsla>>>,
     grows: Rc<Cell<bool>>,
     _subscriptions: [Subscription; 3],
 }
@@ -394,10 +395,10 @@ pub struct Root {
     stale_images: Vec<Arc<RenderImage>>,
     /// `<video>` and `<audio>` elements, with a player once they have a source.
     media: IdMap<Option<Player>>,
-    /// Rasterizable SVG images by markup; gpui caches their pixels by the image's hash.
+    /// Rasterizable SVG images by markup; ui caches their pixels by the image's hash.
     /// Rasterized SVGs by markup, with the frame that last drew each; others are freed after a frame.
     svgs: RefCell<HashMap<String, RasterizedSvg>>,
-    /// gpui's SVG rasterizer (its type isn't exported, so it's held by this closure).
+    /// ui's SVG rasterizer (its type isn't exported, so it's held by this closure).
     rasterize: Rasterize,
     /// The markup of the layers each `<svg>` last showed, in `svgs`: what it keeps showing while
     /// its new picture is drawn off the UI thread.
@@ -426,7 +427,7 @@ pub struct Root {
     measured: Rc<RefCell<IdMap<Bounds<Pixels>>>>,
     /// Scroll containers' offsets, which JS sets (`scrollTop`) and hears change (`scroll`), with
     /// the offset last reported.
-    scrolls: Rc<RefCell<IdMap<(ScrollHandle, gpui::Point<Pixels>)>>>,
+    scrolls: Rc<RefCell<IdMap<(ScrollHandle, ui::Point<Pixels>)>>>,
     /// Those changed since the last sync, as JS sees them (rect, padding, border): the answer
     /// carries them. JS has the others already (each change is also sent as a `resize` event).
     rects: Rc<RefCell<IdMap<serde_json::Value>>>,
@@ -445,8 +446,10 @@ pub struct Root {
     layout_touched: IdSet,
     /// Measured boxes under each topmost box nothing changed under, for `reused`, and each
     /// unchanged box's topmost one.
-    measured_under: RefCell<IdMap<Vec<u64>>>,
-    measured_top: RefCell<IdMap<u64>>,
+    /// What `reused` found for a box, kept while nothing under it changes (it is stale then), and
+    /// where it last reported its boxes from (see `Reused::prepaint`).
+    reused_lists: RefCell<IdMap<ReusedList>>,
+    reused_seen: Rc<RefCell<IdMap<ReusedAt>>>,
     sync_pipe: Rc<RefCell<std::fs::File>>,
     /// Query containers' laid-out sizes, which `@container` rules read.
     container_sizes: Rc<RefCell<IdMap<(f32, f32)>>>,
@@ -469,7 +472,7 @@ pub struct Root {
     editables: RefCell<Vec<editing::Para>>,
     /// The selection JS last sent, which the editable paragraphs draw.
     edit: editing::Selection,
-    /// gpui's focus while an editing host has it, so typed and composed text comes to `Root`.
+    /// ui's focus while an editing host has it, so typed and composed text comes to `Root`.
     edit_focus: FocusHandle,
     /// The IME's text being composed, as a UTF-16 range in the caret's text node.
     marked: Option<Range<usize>>,
@@ -479,7 +482,7 @@ pub struct Root {
     bench: Option<BenchState>,
     /// Long lists' off-screen children, measured and left out of the build (see `cull`).
     cull: Rc<RefCell<Cull>>,
-    /// Elements gpui reports hovered: they stay built until it reports them left.
+    /// Elements ui reports hovered: they stay built until it reports them left.
     hovered: Rc<RefCell<IdSet>>,
     /// Elements mid-transition or animation in the last build: they stay built, as their size may change.
     animated: RefCell<IdSet>,
@@ -497,6 +500,8 @@ pub struct Root {
     unpainted: IdSet,
     /// SVG pictures this build showed, which a box's record keeps for its replays.
     frame_svgs: RefCell<Vec<String>>,
+    /// Waiting for the window to stop drawing for a while (see `Window::rest`).
+    tiring: Cell<bool>,
     /// Counts what this build made that must be built every draw (a field, a video), and images
     /// (which load): a box whose build changed the first isn't recorded.
     unretainable: Cell<u64>,
@@ -512,10 +517,11 @@ pub struct Root {
     repaint_all: bool,
     /// Boxes replayed this draw.
     replayed: Cell<usize>,
-    /// The page's fixed boxes in paint order with their z-index (see `fixed_order`), and every
-    /// styled fixed box, until the next commit or restyle.
+    /// The page's fixed boxes in paint order with their z-index (see `fixed_order`), until the
+    /// next commit or restyle.
     fixed_cache: RefCell<Option<Vec<(u64, i32)>>>,
-    fixed_styled: RefCell<Option<Vec<u64>>>,
+    /// Every `position: fixed` box with a style, shown or not.
+    fixed_boxes: IdSet,
     /// The innermost box under the last press, rebuilt as the press starts and ends.
     pressed: Option<u64>,
     /// The field focused when last drawn (see the stale set).
@@ -599,7 +605,7 @@ impl Root {
                 // scrolls then: CodeMirror's has drawn the lines it brings into view.
                 let settled = matches!(msg, Msg::Settled { .. } | Msg::Wheeled { prevented: false });
                 let bench_reply = matches!(msg, Msg::Bench { .. });
-                if gpui::profile::enabled() {
+                if ui::profile::enabled() {
                     let kind = match &msg {
                         Msg::Commit { ops } => format!("commit ({} ops)", ops.len()),
                         Msg::Sync => "sync".into(),
@@ -609,7 +615,7 @@ impl Root {
                         Msg::Styles { .. } | Msg::Css { .. } => "styles".into(),
                         _ => "other".into(),
                     };
-                    eprintln!("[gpuijs profile] {:>9.1} msg {kind}", gpui::profile::clock().as_secs_f64() * 1000.);
+                    eprintln!("[gpuijs profile] {:>9.1} msg {kind}", ui::profile::clock().as_secs_f64() * 1000.);
                 }
                 // JS's animation callbacks run as the display's next frame begins, as a browser
                 // runs them, whether or not anything is redrawn then; what they change is drawn in
@@ -645,7 +651,7 @@ impl Root {
                         .detach();
                     }
                     // Between frames: `*` keeps it out of the next frame's total.
-                    gpui::profile::time("apply*", || root.handle(msg));
+                    ui::profile::time("apply*", || root.handle(msg));
                     if sync {
                         cx.notify();
                     }
@@ -713,7 +719,7 @@ impl Root {
         })
         .detach();
         let bench = bench::listen().map(|(mut commands, replies)| {
-            gpui::profile::track_frames();
+            ui::profile::track_frames();
             let this = cx.weak_entity();
             cx.spawn(async move |_, cx| {
                 while let Some(command) = commands.next().await {
@@ -808,8 +814,8 @@ impl Root {
             reusable: RefCell::default(),
             state_changed: IdSet::default(),
             layout_touched: IdSet::default(),
-            measured_under: RefCell::default(),
-            measured_top: RefCell::default(),
+            reused_lists: RefCell::default(),
+            reused_seen: Rc::default(),
             sync_pipe: Rc::new(RefCell::new(sync_pipe)),
             container_sizes: Rc::default(),
             containing_blocks: Rc::default(),
@@ -838,6 +844,7 @@ impl Root {
             replay: Cell::new(false),
             unpainted: IdSet::default(),
             frame_svgs: RefCell::default(),
+            tiring: Cell::new(false),
             unretainable: Cell::new(0),
             images: Cell::new(0),
             frame_measured: RefCell::default(),
@@ -847,7 +854,7 @@ impl Root {
             repaint_all: false,
             replayed: Cell::new(0),
             fixed_cache: RefCell::default(),
-            fixed_styled: RefCell::default(),
+            fixed_boxes: IdSet::default(),
             pressed: None,
             focused_input: None,
             check: None,
@@ -866,7 +873,7 @@ impl Root {
         this: &WeakEntity<Root>,
         command: bench::Command,
         window: &mut Window,
-        cx: &mut gpui::App,
+        cx: &mut ui::App,
     ) {
         let Some(root) = this.upgrade() else {
             return;
@@ -898,15 +905,15 @@ impl Root {
                     (bench::Input::Key { text }, false) => Some(text.clone()),
                     _ => None,
                 };
-                if gpui::profile::enabled() {
-                    eprintln!("[gpuijs profile] {:>9.1} inject {input:?}", gpui::profile::clock().as_secs_f64() * 1000.);
+                if ui::profile::enabled() {
+                    eprintln!("[gpuijs profile] {:>9.1} inject {input:?}", ui::profile::clock().as_secs_f64() * 1000.);
                 }
                 bench::inject(&input, focused, window, cx, move |start, window, cx| {
                     // Typed into focused editable content as the platform's input handler would.
                     if let Some(text) = typed {
                         root.update(cx, |root, cx| {
                             if root.edit.host.is_some() {
-                                gpui::EntityInputHandler::replace_text_in_range(root, None, &text, window, cx);
+                                ui::EntityInputHandler::replace_text_in_range(root, None, &text, window, cx);
                             }
                         });
                     }
@@ -945,7 +952,7 @@ impl Root {
             cx.spawn(async move |_, cx| {
                 let deadline = Instant::now() + Duration::from_secs(2);
                 let ms = loop {
-                    if let Some(done) = gpui::profile::frame_completed_at(frame) {
+                    if let Some(done) = ui::profile::frame_completed_at(frame) {
                         break Some(done.duration_since(start).as_secs_f64() * 1000.);
                     }
                     if Instant::now() > deadline {
@@ -1134,7 +1141,7 @@ impl Root {
                             self.layout_touched.insert(*id);
                             let mut scrolls = self.scrolls.borrow_mut();
                             let (handle, _) = scrolls.entry(*id).or_insert_with(unreported);
-                            // gpui's offsets move the content: scrolled down is negative.
+                            // ui's offsets move the content: scrolled down is negative.
                             handle.set_offset(point(px(-(*x as f32)), px(-(*y as f32))));
                             continue;
                         }
@@ -1151,7 +1158,10 @@ impl Root {
                         Op::Set(id, props) => {
                             let old = self.tree.nodes.get(id).map(|n| &n.props);
                             if old.is_some_and(|old| same_but_style(old, props)) {
-                                self.changes.styled.push(*id);
+                                match old.is_some_and(|old| old.style == props.style) {
+                                    true => self.changes.touched.push(*id),
+                                    false => self.changes.styled.push(*id),
+                                }
                             } else {
                                 self.changes.props.push(*id);
                             }
@@ -1194,6 +1204,8 @@ impl Root {
                     self.media.remove(id);
                     self.stale_images.extend(self.canvases.remove(id));
                     self.measured.borrow_mut().remove(id);
+                    self.reused_lists.get_mut().remove(id);
+                    self.reused_seen.borrow_mut().remove(id);
                 }
                 self.changes.gone.extend(freed);
                 self.layout_touched.extend(touched.iter().copied());
@@ -1353,7 +1365,7 @@ impl Root {
         }
         let el = self.build_box(id)?;
         Some(match self.raised(id, c) {
-            Some(priority) => gpui::deferred(el)
+            Some(priority) => ui::deferred(el)
                 .with_priority(priority)
                 .clipped_outside(self.clips_escaped(id, c))
                 .into_any_element(),
@@ -1366,7 +1378,7 @@ impl Root {
     /// Bruno's menus beside their trigger, in a tab row that clips its overflow.
     /// shortcut: only raised boxes (see `raised`) escape; others stay clipped by every ancestor.
     fn clips_escaped(&self, id: u64, c: &Computed) -> usize {
-        if c.base.position != Some(gpui::Position::Absolute) {
+        if c.base.position != Some(ui::Position::Absolute) {
             return 0;
         }
         let mut clips = 0;
@@ -1377,7 +1389,7 @@ impl Root {
             if a == HTML || b.position.is_some() || transformed {
                 break;
             }
-            let clipping = |o: Option<gpui::Overflow>| o.is_some_and(|o| o != gpui::Overflow::Visible);
+            let clipping = |o: Option<ui::Overflow>| o.is_some_and(|o| o != ui::Overflow::Visible);
             if clipping(b.overflow.x) || clipping(b.overflow.y) {
                 clips += 1;
             }
@@ -1424,18 +1436,27 @@ impl Root {
 
     /// `id` kept as its last layout left it (see `Reused`), with the measured boxes under it.
     fn reused(&self, id: u64) -> Reused {
+        let measured = self.reused_lists.borrow_mut().entry(id).or_insert_with(|| self.reused_list(id)).clone();
+        Reused { id, measured, bridge: self.bridge.clone(), last: self.measured.clone(), rects: self.rects.clone(), seen: self.reused_seen.clone() }
+    }
+
+    /// The measured boxes in `id`'s subtree (see `Reused::measured`).
+    fn reused_list(&self, id: u64) -> ReusedList {
         let mut measured = Vec::new();
         let scrolls = self.scrolls.borrow();
-        let under = self.measured_under.borrow();
         let own = self.tree.get(id).props.measure.then_some(id);
-        // Not a topmost unchanged box (one above it couldn't be reused): those of its top
-        // that are inside it.
-        let inside = |m: u64| std::iter::successors(Some(m), |&a| self.tree.get(a).parent).any(|a| a == id);
-        let listed: Vec<u64> = match (under.get(&id), self.measured_top.borrow().get(&id)) {
-            (Some(list), _) => list.clone(),
-            (None, Some(t)) => under.get(t).into_iter().flatten().copied().filter(|&m| m != id && inside(m)).collect(),
-            (None, None) => Vec::new(),
-        };
+        let mut listed = Vec::new();
+        let mut stack: Vec<u64> = self.tree.get(id).children.clone();
+        let known = self.measured.borrow();
+        while let Some(n) = stack.pop() {
+            if known.contains_key(&n) {
+                listed.push(n);
+            }
+            if let Some(node) = self.tree.nodes.get(&n) {
+                stack.extend(&node.children);
+            }
+        }
+        drop(known);
         for &m in listed.iter().chain(&own) {
             let Some(c) = self.styles.get(&m).filter(|c| c.disp != Disp::None) else { continue };
             // The scroll containers between the box and it, whose offsets move it.
@@ -1443,7 +1464,7 @@ impl Root {
             let mut next = self.tree.get(m).parent.filter(|_| m != id);
             while let Some(a) = next.filter(|&a| a != id) {
                 if let Some(s) = self.styles.get(&a)
-                    && [s.base.overflow.x, s.base.overflow.y].contains(&Some(gpui::Overflow::Scroll))
+                    && [s.base.overflow.x, s.base.overflow.y].contains(&Some(ui::Overflow::Scroll))
                     && let Some((handle, _)) = scrolls.get(&a)
                 {
                     handles.push(handle.clone());
@@ -1452,7 +1473,7 @@ impl Root {
             }
             measured.push((m, handles, Measure::of(c)));
         }
-        Reused { id, measured, bridge: self.bridge.clone(), last: self.measured.clone(), rects: self.rects.clone() }
+        Rc::new(measured)
     }
 
     fn build_box(&self, id: u64) -> Option<AnyElement> {
@@ -1463,10 +1484,10 @@ impl Root {
         if self.reuse.get()
             && id != HTML
             && !self.stale.borrow().contains(&id)
-            && self.reusable.borrow().contains(&gpui::layout_place_for(&gpui::ElementId::unique(id)))
+            && self.reusable.borrow().contains(&ui::layout_place_for(&ui::ElementId::unique(id)))
         {
             self.in_list.take();
-            return Some(gpui::profile::time("reused", || self.reused(id)).into_any_element());
+            return Some(ui::profile::time("reused", || self.reused(id)).into_any_element());
         }
         if let Some(el) = self.retained(id) {
             return Some(el);
@@ -1493,7 +1514,7 @@ impl Root {
                 records: self.records.clone(),
                 svgs: self.frame_svgs.borrow()[marks.2..].into(),
                 editables: self.editables.borrow()[marks.3..].iter().map(|p| p.clone()).collect(),
-                assets: (self.images.get() != marks.1).then(gpui::assets_loaded),
+                assets: (self.images.get() != marks.1).then(ui::assets_loaded),
                 measured: self.frame_measured.borrow()[marks.4..].into(),
                 movable: self.unmovable.get() == marks.5,
             }
@@ -1520,8 +1541,8 @@ impl Root {
             return None;
         }
         let record = self.records.replayable(id)?;
-        if record.assets.is_some_and(|a| a != gpui::assets_loaded())
-            || !self.reusable.borrow().contains(&gpui::layout_place_for(&gpui::ElementId::unique(id)))
+        if record.assets.is_some_and(|a| a != ui::assets_loaded())
+            || !self.reusable.borrow().contains(&ui::layout_place_for(&ui::ElementId::unique(id)))
         {
             return None;
         }
@@ -1557,7 +1578,7 @@ impl Root {
                 return Some(el.into_any_element());
             }
             // Clicking anywhere in the box focuses the field, and shows the focus style on this press
-            // rather than after gpui reports the focus change at the end of the next frame.
+            // rather than after ui reports the focus change at the end of the next frame.
             let (focus, this, reported) = (input.focus.clone(), self.this.clone(), self.reported.clone());
             let el = el.on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&focus);
@@ -1601,13 +1622,13 @@ impl Root {
                 return None;
             };
             self.images.set(self.images.get() + 1);
-            // shortcut: local file paths and data: URLs only; URLs need an http client registered with gpui.
+            // shortcut: local file paths and data: URLs only.
             let source = data_image(src).map_or_else(|| PathBuf::from(src).into(), ImageSource::from);
             let mut image = img(source)
                 .object_fit(c.image.fit)
                 .object_position(point(c.image.at.0, c.image.at.1));
             *image.style() = c.base.clone();
-            // gpui clips overflow to rectangles, so an image takes the rounded corners of the box
+            // ui clips overflow to rectangles, so an image takes the rounded corners of the box
             // clipping it (an avatar's `overflow-hidden rounded-full`) unless it has its own.
             let own = &image.style().corner_radii;
             let unrounded = [
@@ -1620,7 +1641,7 @@ impl Root {
             .all(Option::is_none);
             if unrounded
                 && let Some(parent) = node.parent.and_then(|p| self.styles.get(&p))
-                && parent.base.overflow.x == Some(gpui::Overflow::Hidden)
+                && parent.base.overflow.x == Some(ui::Overflow::Hidden)
             {
                 image.style().corner_radii = parent.base.corner_radii.clone();
             }
@@ -1637,7 +1658,7 @@ impl Root {
             // An inside marker leads the item's content, which keeps to its right.
             // shortcut: wrapped lines hang under the content, not back under the marker.
             Some((marker, true)) => {
-                el.style().display = Some(gpui::Display::Flex);
+                el.style().display = Some(ui::Display::Flex);
                 let content = self.children(div().id(("list-item", id)).flex_1().min_w_0(), id, c.disp);
                 el.items_baseline()
                     .child(div().flex_none().whitespace_nowrap().child(marker))
@@ -1733,9 +1754,13 @@ impl Root {
         };
         let z_of = |id: u64| self.styles.get(&id).and_then(|c| c.z_index);
         let children_of = |id: u64| self.tree.get(id).children.clone();
-        // A walk of the whole page: done again only after a commit or restyle.
+        // Done again only after a commit or restyle, and only down to the fixed boxes: JS forces
+        // dozens of layouts while it opens a view, each after a commit.
         let order = self.fixed_cache.borrow_mut().get_or_insert_with(|| {
             let mut order = Vec::new();
+            let boxes = self.fixed_boxes.iter().filter(|id| self.tree.nodes.contains_key(id));
+            let on_path = cull::with_ancestors(&self.tree, boxes.copied());
+            let fixed = |id: u64| on_path.contains(&id).then(|| fixed(id)).flatten();
             fixed_order(HTML, None, &fixed, &z_of, &children_of, &mut order);
             order
         }).clone();
@@ -1781,13 +1806,13 @@ impl Root {
                 }
                 let mut layer = layer.child(el);
                 layer.style().text = Some(text);
-                // Higher z-index paints later, equal ones in `fixed_order` (gpui's sort is stable),
+                // Higher z-index paints later, equal ones in `fixed_order` (ui's sort is stable),
                 // among the page's raised boxes too (a z-99999 modal over a z-99999 header).
                 let priority = match modal {
                     true => TOP_LAYER,
                     false => z_priority(z),
                 };
-                Some(gpui::deferred(layer).with_priority(priority).into_any_element())
+                Some(ui::deferred(layer).with_priority(priority).into_any_element())
             })
             .collect()
     }
@@ -1849,7 +1874,7 @@ impl Root {
                 }
             }
         };
-        let bar = div().h_full().w(gpui::relative((value - min) / (max - min))).bg(gpui::rgb(color));
+        let bar = div().h_full().w(ui::relative((value - min) / (max - min))).bg(ui::rgb(color));
         el.child(gauge_track(if meter { 0.3 } else { 0.4 }).child(bar)).into_any_element()
     }
 
@@ -1893,10 +1918,10 @@ impl Root {
         if let Some(frame) = player.and_then(|p| p.frame.clone()) {
             // CSS's initial `fill` would stretch it; a video keeps its shape unless styled to.
             let fit = match c.image.fit {
-                gpui::ObjectFit::Fill => gpui::ObjectFit::Contain,
+                ui::ObjectFit::Fill => ui::ObjectFit::Contain,
                 fit => fit,
             };
-            el = el.child(gpui::surface(frame).object_fit(fit).size_full());
+            el = el.child(ui::surface(frame).object_fit(fit).size_full());
         }
         if node.props.attrs.contains_key("controls") {
             el = el.child(self.media_controls(id, player, video));
@@ -1912,8 +1937,8 @@ impl Root {
         let (now, total) = player.map_or((0.0, f64::NAN), |p| (p.current_time(), p.duration()));
         let played = if total > 0.0 { (now / total).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let (ink, track) = match video {
-            true => (gpui::rgb(0xffffff), gpui::rgba(0xffffff66)),
-            false => (gpui::rgb(0x000000), gpui::rgba(0x0000004d)),
+            true => (ui::rgb(0xffffff), ui::rgba(0xffffff66)),
+            false => (ui::rgb(0x000000), ui::rgba(0x0000004d)),
         };
         let this = self.this.clone();
         let toggle = div()
@@ -1932,10 +1957,10 @@ impl Root {
             .text_color(ink)
             .child(toggle)
             .child(format!("{} / {}", media::clock(now), media::clock(total)))
-            .child(div().flex_1().h(px(4.0)).rounded_full().bg(track).child(div().h_full().rounded_full().w(gpui::relative(played)).bg(ink)));
+            .child(div().flex_1().h(px(4.0)).rounded_full().bg(track).child(div().h_full().rounded_full().w(ui::relative(played)).bg(ink)));
         match video {
-            true => bar.absolute().left_0().right_0().bottom_0().h(px(36.0)).bg(gpui::rgba(0x00000080)),
-            false => bar.size_full().rounded_full().bg(gpui::rgb(0xf1f3f4)),
+            true => bar.absolute().left_0().right_0().bottom_0().h(px(36.0)).bg(ui::rgba(0x00000080)),
+            false => bar.size_full().rounded_full().bg(ui::rgb(0xf1f3f4)),
         }
     }
 
@@ -1949,15 +1974,15 @@ impl Root {
         let step = num("step").filter(|s| *s > 0.0).unwrap_or(1.0);
         let value = node.props.value.as_deref().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or((min + max) / 2.0);
         let at = ((value - min) / (max - min)).clamp(0.0, 1.0);
-        let blue = gpui::rgb(0x0075ff);
+        let blue = ui::rgb(0x0075ff);
         let thumb = px(14.5);
-        let track = gauge_track(0.47).child(div().h_full().w(gpui::relative(at)).bg(blue));
+        let track = gauge_track(0.47).child(div().h_full().w(ui::relative(at)).bg(blue));
         // The thumb's center travels the track less its own width.
         let knob = div()
             .absolute()
-            .top(gpui::relative(0.5))
+            .top(ui::relative(0.5))
             .mt(-thumb / 2.0)
-            .left(gpui::relative(at))
+            .left(ui::relative(at))
             .ml(-thumb * at)
             .size(thumb)
             .rounded_full()
@@ -1978,7 +2003,7 @@ impl Root {
         let dragging = Rc::new(Cell::new(false));
         let measure = bounds.clone();
         el = el
-            .child(gpui::canvas(move |b, _, _| measure.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
+            .child(ui::canvas(move |b, _, _| measure.set(Some(b)), |_, _, _, _| {}).absolute().size_full())
             .on_mouse_down(MouseButton::Left, {
                 let (bridge, last, bounds, dragging) = (bridge.clone(), last.clone(), bounds.clone(), dragging.clone());
                 move |e, _, _| {
@@ -2039,7 +2064,7 @@ impl Root {
         }
         let mut el = el.child(StyledText::new(chosen));
         // A select's own box lays out its label like a browser does: at the start, not as flex content.
-        el.style().justify_content = Some(gpui::JustifyContent::FlexStart);
+        el.style().justify_content = Some(ui::JustifyContent::FlexStart);
         if !node.props.disabled {
             // Tells the root this press is the select's own, so it doesn't close the list first.
             let reported = self.reported.clone();
@@ -2090,7 +2115,7 @@ impl Root {
                 );
             }
             // Anchored at the select's bottom-left corner, drawn above everything, kept inside the window.
-            let popup = gpui::deferred(gpui::anchored().child(div().mt_1().child(list)))
+            let popup = ui::deferred(ui::anchored().child(div().mt_1().child(list)))
                 .with_priority(usize::MAX);
             el = el.child(div().absolute().left_0().top_full().child(popup));
         }
@@ -2103,7 +2128,7 @@ impl Root {
     /// own: their border and background go on each cell.
     /// shortcut: no rowspan, and row hover styles don't apply; revisit if a table needs them.
     fn table(&self, id: u64, c: &Computed) -> AnyElement {
-        use gpui::{GridLocation, GridPlacement, GridTrack};
+        use ui::{GridLocation, GridPlacement, GridTrack};
         let shown = |id: &u64| self.styles.get(id).is_some_and(|c| c.disp != Disp::None);
         let kids = |id: u64| self.tree.get(id).children.iter().copied().filter(shown);
         // By tag, or by `display` (a `display: table` div's `table-row`s).
@@ -2195,14 +2220,14 @@ impl Root {
         }
         let mut el = self.boxed(id, c);
         let s = el.style();
-        s.display = Some(gpui::Display::Grid);
+        s.display = Some(ui::Display::Grid);
         s.grid_template_columns = Some(tracks);
         s.grid_table_columns = Some(true);
         if spacing != (0.0, 0.0) {
             // shortcut: the spacing replaces any padding of the table's own.
             let (h, v) = (px(spacing.0), px(spacing.1));
-            s.gap = gpui::SizeRefinement { width: Some(h.into()), height: Some(v.into()) };
-            s.padding = gpui::EdgesRefinement { top: Some(v.into()), bottom: Some(v.into()), left: Some(h.into()), right: Some(h.into()) };
+            s.gap = ui::SizeRefinement { width: Some(h.into()), height: Some(v.into()) };
+            s.padding = ui::EdgesRefinement { top: Some(v.into()), bottom: Some(v.into()), left: Some(h.into()), right: Some(h.into()) };
         }
         // A caption spans the table above its rows (MUI X Charts' tooltip titles its rows so).
         // shortcut: `caption-side: bottom` is drawn on top too.
@@ -2283,12 +2308,12 @@ impl Root {
         s.min_size.width = None;
         s.max_size.width = None;
         s.flex_grow = Some(1.0);
-        s.display = Some(gpui::Display::Flex);
-        s.flex_direction = Some(gpui::FlexDirection::Column);
+        s.display = Some(ui::Display::Flex);
+        s.flex_direction = Some(ui::FlexDirection::Column);
         s.justify_content = Some(match valign {
-            VAlign::Middle => gpui::JustifyContent::Center,
-            VAlign::Bottom => gpui::JustifyContent::FlexEnd,
-            _ => gpui::JustifyContent::FlexStart,
+            VAlign::Middle => ui::JustifyContent::Center,
+            VAlign::Bottom => ui::JustifyContent::FlexEnd,
+            _ => ui::JustifyContent::FlexStart,
         });
         let content = self.children(div().id(("cell", id)), id, Disp::Block);
         Some(el.child(content).into_any_element())
@@ -2339,17 +2364,17 @@ impl Root {
                     }
                     p
                 },
-                hidden: c.disp == Disp::None || c.base.visibility == Some(gpui::Visibility::Hidden),
+                hidden: c.disp == Disp::None || c.base.visibility == Some(ui::Visibility::Hidden),
             })
         };
-        // gpui can't rotate or scale a box; an SVG box is turned inside its own image instead.
+        // ui can't rotate or scale a box; an SVG box is turned inside its own image instead.
         let mut style = self.shown(id, c);
         let transform = (style.rotate.is_some() || style.scale.is_some()).then(|| {
-            let scale = style.scale.unwrap_or(gpui::point(1.0, 1.0));
+            let scale = style.scale.unwrap_or(ui::point(1.0, 1.0));
             let background = style
                 .background
                 .take()
-                .and_then(|gpui::Fill::Color(b)| b.solid_color())
+                .and_then(|ui::Fill::Color(b)| b.solid_color())
                 .map(|color| {
                     let radius = match style.corner_radii.top_left {
                         Some(AbsoluteLength::Pixels(r)) => f32::from(r),
@@ -2542,7 +2567,7 @@ impl Root {
         layers
     }
 
-    /// gpui can't rotate or scale a box. A plain one (no content or border, a solid background:
+    /// ui can't rotate or scale a box. A plain one (no content or border, a solid background:
     /// sonner's spinner bars) is painted as a transformed path instead, taking `style`'s background.
     fn transformed_fill(&self, id: u64, style: &mut StyleRefinement) -> Option<AnyElement> {
         if style.rotate.is_none() && style.scale.is_none() {
@@ -2561,7 +2586,7 @@ impl Root {
         if !self.tree.get(id).children.is_empty() || (bordered && radius > 0.0) {
             return None;
         }
-        let Some(gpui::Fill::Color(background)) = &style.background else {
+        let Some(ui::Fill::Color(background)) = &style.background else {
             return None;
         };
         let color = background.solid_color()?;
@@ -2583,9 +2608,9 @@ impl Root {
                 let center = bounds.center();
                 let points: Vec<_> = box_outline(size, radius, rotate, scale, offset)
                     .into_iter()
-                    .map(|(x, y)| gpui::point(center.x + px(x), center.y + px(y)))
+                    .map(|(x, y)| ui::point(center.x + px(x), center.y + px(y)))
                     .collect();
-                let mut path = gpui::PathBuilder::fill();
+                let mut path = ui::PathBuilder::fill();
                 path.add_polygon(&points, true);
                 if let Ok(path) = path.build() {
                     window.paint_path(path, color);
@@ -2593,7 +2618,7 @@ impl Root {
                 // Square corners: each corner is one run of identical points, sides between them.
                 let corner = |i: usize| points[(i % 4) * points.len() / 4];
                 for (side, &w) in widths.iter().enumerate().filter(|(_, w)| **w > 0.0) {
-                    let mut edge = gpui::PathBuilder::stroke(px(w));
+                    let mut edge = ui::PathBuilder::stroke(px(w));
                     edge.move_to(corner(side));
                     edge.line_to(corner(side + 1));
                     if let Ok(edge) = edge.build() {
@@ -2701,7 +2726,7 @@ impl Root {
         let state = self.states.entry(id).or_default();
         let before = (state.hovered, state.focused);
         update(state);
-        // gpui reports focus a frame after we already applied it; a repeat must not restart the transition.
+        // ui reports focus a frame after we already applied it; a repeat must not restart the transition.
         if before == (state.hovered, state.focused) {
             return;
         }
@@ -2735,7 +2760,7 @@ impl Root {
     }
 
     /// An editing host's presses place the caret (a double press a word, a triple its block),
-    /// Shift and drags extend the selection; while focused it holds gpui's focus for typing.
+    /// Shift and drags extend the selection; while focused it holds ui's focus for typing.
     fn editing_events(&self, id: u64, mut el: Stateful<Div>) -> Stateful<Div> {
         let (this, reported) = (self.this.clone(), self.reported.clone());
         el = el.on_mouse_down(MouseButton::Left, move |e, _, cx| {
@@ -2786,7 +2811,7 @@ impl Root {
     fn boxed(&self, id: u64, c: &Computed) -> Stateful<Div> {
         self.built.set(self.built.get() + 1);
         let props = &self.tree.get(id).props;
-        let mut el = div().id(gpui::ElementId::unique(id));
+        let mut el = div().id(ui::ElementId::unique(id));
         *el.style() = visible_shadows(self.shown(id, c));
         // A `display: contents` parent has no box to pass its text style down through.
         // shortcut: text directly inside one doesn't get it; only its elements do.
@@ -2807,7 +2832,7 @@ impl Root {
         }
         // `text-overflow` isn't inherited: it truncates this box's own text only.
         let text = el.style().text.get_or_insert_with(Default::default);
-        text.text_overflow.get_or_insert(gpui::TextOverflow::Clip);
+        text.text_overflow.get_or_insert(ui::TextOverflow::Clip);
         // A fixed box (a modal's overlay, a drawer, a popover) takes the pointer where it is, as
         // the topmost box does in a browser: what it covers gets no hover or press. Its own
         // contents are in front of it and stay interactive; `document` listens at window level.
@@ -2843,11 +2868,11 @@ impl Root {
                     .get(&BODY)
                     .and_then(|b| b.base.background.clone())
                     // A browser's canvas is white when the page paints nothing.
-                    .or(Some(gpui::white().into()));
+                    .or(Some(ui::white().into()));
             }
         }
         // A scroll container's offset goes to JS as it changes: `scroll` events and `scrollTop`.
-        let scroller = [el.style().overflow.x, el.style().overflow.y].contains(&Some(gpui::Overflow::Scroll));
+        let scroller = [el.style().overflow.x, el.style().overflow.y].contains(&Some(ui::Overflow::Scroll));
         if scroller {
             let handle = self.scrolls.borrow_mut().entry(id).or_insert_with(unreported).0.clone();
             el = el.track_scroll(&handle);
@@ -2873,7 +2898,7 @@ impl Root {
         // block), not its height: a centered `top-1/2` 404 sat above the window in a 0px body.
         // shortcut: a body taller than the window still places them against its own height.
         if id == BODY && c.base.position.is_none() && el.style().min_size.height.is_none() {
-            el.style().min_size.height = Some(gpui::relative(1.).into());
+            el.style().min_size.height = Some(ui::relative(1.).into());
         }
         if c.fixed {
             let mut reveal = self.reveal.borrow_mut();
@@ -2882,7 +2907,7 @@ impl Root {
             let (first, ready) = *reveal.entry(id).or_insert((Instant::now(), false));
             // shortcut: 100 ms cap in case JS never answers (its position didn't change).
             if props.measure && !ready && first.elapsed() < Duration::from_millis(100) {
-                el.style().visibility = Some(gpui::Visibility::Hidden);
+                el.style().visibility = Some(ui::Visibility::Hidden);
                 self.animating.set(true);
             }
         }
@@ -2917,13 +2942,13 @@ impl Root {
             });
         }
         // JS bubbles events itself, so for each press only the innermost listener reports; the root
-        // resets these flags as each event starts. Propagation is never stopped, so ancestors' gpui
+        // resets these flags as each event starts. Propagation is never stopped, so ancestors' ui
         // clicks and the root's blur still see the press.
         if props.listens("click") && !props.disabled && !no_pointer {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             let up_too = props.listens("mouseup");
             el = el.on_click(move |_, window, _| {
-                // gpui runs click before mouse-up listeners; browsers send pointerup first.
+                // ui runs click before mouse-up listeners; browsers send pointerup first.
                 if !reported.up.replace(true) {
                     match up_too {
                         true => bridge.event(id, "mouseup", pressed_at(window, &reported)),
@@ -2939,7 +2964,7 @@ impl Root {
                 }
             });
         }
-        // gpui counts clicks: the second of a pair is a double-click.
+        // ui counts clicks: the second of a pair is a double-click.
         if props.listens("dblclick") && !props.disabled && !no_pointer {
             let (bridge, reported) = (self.bridge.clone(), self.reported.clone());
             el = el.on_click(move |e, window, _| {
@@ -2948,7 +2973,7 @@ impl Root {
                 }
             });
         }
-        // A DOM wheel event's deltas: positive scrolls down and right, the opposite of gpui's.
+        // A DOM wheel event's deltas: positive scrolls down and right, the opposite of ui's.
         // A listener that may cancel it (`wheelblock`) leaves the scrolling to JS, after it ran.
         // shortcut: others can't cancel it; `preventDefault` doesn't stop the host's scrolling.
         if props.listens("wheel") && !no_pointer {
@@ -3096,7 +3121,7 @@ impl Root {
     /// For a long list laid out as a vertical stack: adds the probe that measures it and returns
     /// which of its children to leave out of this build (see `cull`).
     fn list_runs(&self, el: &mut Stateful<Div>, id: u64, disp: Disp, kids: &[u64]) -> Option<Runs> {
-        use gpui::{FlexDirection, FlexWrap, JustifyContent};
+        use ui::{FlexDirection, FlexWrap, JustifyContent};
         let s = &self.styles.get(&id)?.base;
         let vertical = match disp {
             // Free space shared out between items would change if a run became one item.
@@ -3129,6 +3154,7 @@ impl Root {
                 .runs(id, kids, &|k| self.keep.contains(&k), &estimable, view);
         let cull = self.cull.clone();
         let guessed = found.guessed;
+        let records = self.records.clone();
         let probe = canvas(
             move |bounds, window, _| {
                 let mask = window.content_mask().bounds;
@@ -3146,6 +3172,7 @@ impl Root {
                 c.lists.insert(id, list);
                 // Rows left out at a guessed height: lay out again with the built ones' measured.
                 if guessed {
+                    records.missed.borrow_mut().insert(id);
                     window.redraw_before_present();
                 }
             },
@@ -3198,7 +3225,7 @@ impl Root {
     ) -> Stateful<Div> {
         // Moved off its place in flow, it isn't where a spacer for it would be.
         let i = &c.base.inset;
-        let offset = c.base.position == Some(gpui::Position::Relative)
+        let offset = c.base.position == Some(ui::Position::Relative)
             && [i.top, i.right, i.bottom, i.left]
                 .iter()
                 .any(Option::is_some);
@@ -3233,7 +3260,7 @@ impl Root {
     /// A box in its parent's flow, which a list's spacer can stand in for.
     fn flows(&self, id: u64) -> bool {
         self.styles.get(&id).is_some_and(|c| {
-            c.disp != Disp::None && !c.fixed && c.base.position != Some(gpui::Position::Absolute)
+            c.disp != Disp::None && !c.fixed && c.base.position != Some(ui::Position::Absolute)
         })
     }
 
@@ -3263,6 +3290,7 @@ impl Root {
         el.style().margin.top = first.and_then(|m| m.top);
         el.style().margin.bottom = last.and_then(|m| m.bottom);
         let cull = self.cull.clone();
+        let records = self.records.clone();
         let probe = canvas(
             move |bounds, window, _| {
                 let mut c = cull.borrow_mut();
@@ -3270,6 +3298,8 @@ impl Root {
                     c.moved(&run, f32::from(bounds.origin.y) - l.origin);
                 }
                 if bounds.intersects(&window.content_mask().bounds) {
+                    // (Replayed, the list would show the spacer again.)
+                    records.missed.borrow_mut().insert(list);
                     window.redraw_before_present();
                 }
             },
@@ -3294,7 +3324,7 @@ impl Root {
         if let Some((marker, false)) = self.marker(id) {
             // An outside marker ends where the item's box begins.
             let mut m = div().absolute().top_0().whitespace_nowrap().child(marker);
-            m.style().inset.right = Some(gpui::relative(1.).into());
+            m.style().inset.right = Some(ui::relative(1.).into());
             el = el.child(m);
         }
         // Border sides of different colors, mitred at the corners as CSS draws them.
@@ -3309,24 +3339,24 @@ impl Root {
                 |_, _, _| {},
                 move |bounds, _, window, _| {
                     let rad = |l: Option<AbsoluteLength>| l.map_or(px(0.0), |l| l.to_pixels(window.rem_size()));
-                    let radii = gpui::Corners {
+                    let radii = ui::Corners {
                         top_left: rad(radii.top_left),
                         top_right: rad(radii.top_right),
                         bottom_right: rad(radii.bottom_right),
                         bottom_left: rad(radii.bottom_left),
                     };
-                    if radii != gpui::Corners::default() {
+                    if radii != ui::Corners::default() {
                         // Rounded: one quad per color, drawing that color's sides (where colors
                         // meet at a corner the join is square rather than mitred).
-                        let mut done: Vec<gpui::Hsla> = Vec::new();
+                        let mut done: Vec<ui::Hsla> = Vec::new();
                         for color in colors {
                             if color.is_transparent() || done.contains(&color) {
                                 continue;
                             }
                             done.push(color);
                             let side = |i: usize, w: f32| px(if colors[i] == color { w } else { 0.0 });
-                            let widths = gpui::Edges { top: side(0, t), right: side(1, r), bottom: side(2, bm), left: side(3, l) };
-                            window.paint_quad(gpui::quad(bounds, radii, gpui::transparent_black(), widths, color, gpui::BorderStyle::Solid));
+                            let widths = ui::Edges { top: side(0, t), right: side(1, r), bottom: side(2, bm), left: side(3, l) };
+                            window.paint_quad(ui::quad(bounds, radii, ui::transparent_black(), widths, color, ui::BorderStyle::Solid));
                         }
                         return;
                     }
@@ -3343,7 +3373,7 @@ impl Root {
                         if color.is_transparent() {
                             continue;
                         }
-                        let mut path = gpui::PathBuilder::fill();
+                        let mut path = ui::PathBuilder::fill();
                         path.move_to(quad[0]);
                         for p in &quad[1..] {
                             path.line_to(*p);
@@ -3374,7 +3404,7 @@ impl Root {
                 move |bounds, _, window, _| {
                     let rem = window.rem_size();
                     let r = |l: Option<AbsoluteLength>| l.map_or(px(0.0), |l| l.to_pixels(rem));
-                    let radii = gpui::Corners {
+                    let radii = ui::Corners {
                         top_left: r(radii.top_left),
                         top_right: r(radii.top_right),
                         bottom_right: r(radii.bottom_right),
@@ -3412,7 +3442,7 @@ impl Root {
             let absolute = self
                 .styles
                 .get(&c)
-                .is_some_and(|s| s.base.position == Some(gpui::Position::Absolute));
+                .is_some_and(|s| s.base.position == Some(ui::Position::Absolute));
             if absolute {
                 let s = &self.styles[&c];
                 let auto = |l: Option<Length>| matches!(l, None | Some(Length::Auto));
@@ -3436,7 +3466,7 @@ impl Root {
                 // z-indexed above it (tree order, as in CSS: a `relative` label over an
                 // `absolute` divider line).
                 if let Some(s) = self.styles.get(&c)
-                    && s.base.position == Some(gpui::Position::Relative)
+                    && s.base.position == Some(ui::Position::Relative)
                 {
                     let z = s.z_index.unwrap_or(0);
                     out_of_flow.sort_by_key(|(z, _)| *z);
@@ -3502,6 +3532,12 @@ impl Root {
         for kind in [Pseudo::Before, Pseudo::After] {
             self.sync_pseudo_box(pseudo_id(id, kind));
         }
+        for id in [id, pseudo_id(id, Pseudo::Before), pseudo_id(id, Pseudo::After)] {
+            match self.styles.get(&id).is_some_and(|c| c.fixed) {
+                true => self.fixed_boxes.insert(id),
+                false => self.fixed_boxes.remove(&id),
+            };
+        }
     }
 
     /// `track_style` for every node, after a full restyle.
@@ -3509,6 +3545,7 @@ impl Root {
         self.groups.clear();
         self.group_of.clear();
         self.transitioning.clear();
+        self.fixed_boxes.clear();
         let ids: Vec<u64> = self
             .styles
             .keys()
@@ -3667,7 +3704,7 @@ impl Root {
                 _ => p.into_any_element(),
             };
             let p = self.marked(p, layout, marks);
-            // gpui's runs share one font size, the block's; a line that is one span of its own size
+            // ui's runs share one font size, the block's; a line that is one span of its own size
             // (the 404 page's `text-[10rem]` digits) takes the span's.
             // shortcut: a span of another size among other text still shows at the block's size.
             if let [only] = ids
@@ -3754,7 +3791,7 @@ impl Root {
     }
 
     /// Where a press at `at` puts the caret in `host`'s text.
-    fn caret_at(&self, host: u64, at: gpui::Point<Pixels>) -> Option<(u64, usize)> {
+    fn caret_at(&self, host: u64, at: ui::Point<Pixels>) -> Option<(u64, usize)> {
         editing::hit(&self.editables.borrow(), host, at)
     }
 
@@ -3846,13 +3883,13 @@ impl Root {
                     trailing_space = false;
                     let position = self.styles.get(&id).and_then(|s| s.base.position);
                     let z = self.styles.get(&id).and_then(|s| s.z_index).unwrap_or(0);
-                    if position == Some(gpui::Position::Absolute) {
+                    if position == Some(ui::Position::Absolute) {
                         // Out of flow: painted over the in-flow items, in z-index order, as in
                         // block flow (an input's icon before it in the tree, `z-10`).
                         out_of_flow.extend(self.build(id).map(|el| (z, el)));
                         continue;
                     }
-                    if position == Some(gpui::Position::Relative) {
+                    if position == Some(ui::Position::Relative) {
                         out_of_flow.sort_by_key(|(z, _)| *z);
                         let below = out_of_flow.partition_point(|(oz, _)| *oz <= z);
                         items.extend(out_of_flow.drain(..below).map(|(_, el)| el));
@@ -3876,7 +3913,7 @@ impl Root {
     /// `text` reporting the rects of the measured inline elements in it (`marks`), from where
     /// their text was laid out: they have no boxes of their own (CodeMirror sizes a character
     /// from a span of ten).
-    fn marked(&self, text: AnyElement, layout: gpui::TextLayout, marks: Vec<(u64, Range<usize>)>) -> AnyElement {
+    fn marked(&self, text: AnyElement, layout: ui::TextLayout, marks: Vec<(u64, Range<usize>)>) -> AnyElement {
         if marks.is_empty() {
             return text;
         }
@@ -3945,7 +3982,7 @@ impl Root {
         c.disp == Disp::None
             || (c.disp == Disp::Inline
                 // Out-of-flow boxes (e.g. `sr-only`) aren't part of the line's text.
-                && c.base.position != Some(gpui::Position::Absolute)
+                && c.base.position != Some(ui::Position::Absolute)
                 && !node.props.listens("click")
                 && !matches!(node.tag.as_str(), "input" | "textarea" | "img")
                 && c.hover.is_none()
@@ -3968,7 +4005,7 @@ impl Root {
     fn wraps(&self, id: u64) -> bool {
         let nowrap = std::iter::successors(self.tree.get(id).parent, |&n| self.tree.get(n).parent)
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.white_space);
-        self.ws(id) == Ws::Collapse && nowrap != Some(gpui::WhiteSpace::Nowrap)
+        self.ws(id) == Ws::Collapse && nowrap != Some(ui::WhiteSpace::Nowrap)
     }
 
     fn runs(&self, id: u64, style: HighlightStyle, p: &mut Paragraph) {
@@ -4030,7 +4067,7 @@ impl Root {
         Some((marker.label(value.unwrap_or(start + before))?, inside))
     }
 
-    /// Inline text in `id` that one gpui text can't draw: another font size, raised or lowered
+    /// Inline text in `id` that one ui text can't draw: another font size, raised or lowered
     /// (`sub`, `super`), or in a span with a box of its own (a background, padding or border).
     fn needs_words(&self, id: u64) -> bool {
         use crate::css::props::VAlign;
@@ -4048,7 +4085,7 @@ impl Root {
             || self.kids(id).into_iter().any(|k| self.needs_words(k))
     }
 
-    /// Phrasing that one gpui text can't draw (see `needs_words`): each word is its own box in a
+    /// Phrasing that one ui text can't draw (see `needs_words`): each word is its own box in a
     /// wrapping row, on a shared baseline, so lines still break between words. A span's box
     /// paints behind its words, its start and end edges on its first and last.
     fn word_boxes(&self, ids: &[u64]) -> AnyElement {
@@ -4155,7 +4192,7 @@ impl Root {
             }
         }
         // Each word's layout, for where its characters landed (see `marked`).
-        let mut layouts: Vec<Option<gpui::TextLayout>> = Vec::new();
+        let mut layouts: Vec<Option<ui::TextLayout>> = Vec::new();
         let items = words.into_iter().enumerate().map(|(i, w)| {
             // A full-width empty box ends the row.
             let Some(w) = w else {
@@ -4204,8 +4241,8 @@ impl Root {
             .find_map(|n| self.styles.get(&n)?.base.text.as_ref()?.text_align);
         let mut row = div().flex().flex_row().flex_wrap().items_baseline();
         row = match align {
-            Some(gpui::TextAlign::Center) => row.justify_center(),
-            Some(gpui::TextAlign::Right) => row.justify_end(),
+            Some(ui::TextAlign::Center) => row.justify_center(),
+            Some(ui::TextAlign::Right) => row.justify_end(),
             _ => row,
         };
         // A measured element's box: around its words (CodeMirror places its cursor by its tokens').
@@ -4264,7 +4301,7 @@ impl Root {
 
 /// Typing into editable content: the IME reads the caret's text node, and what it inserts goes to
 /// JS (`textinput`, `composition`), which edits the DOM and sends the new selection back.
-impl gpui::EntityInputHandler for Root {
+impl ui::EntityInputHandler for Root {
     fn text_for_range(
         &mut self,
         range: Range<usize>,
@@ -4278,14 +4315,14 @@ impl gpui::EntityInputHandler for Root {
         Some(String::from_utf16_lossy(&units[range]))
     }
 
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<gpui::UTF16Selection> {
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<ui::UTF16Selection> {
         let (node, offset) = self.edit.caret?;
         // What is selected in the caret's node, when the selection is all in it.
         let range = match self.edit.ranges.as_slice() {
             [(n, a, b)] if *n == node => *a..*b,
             _ => offset..offset,
         };
-        Some(gpui::UTF16Selection { range, reversed: false })
+        Some(ui::UTF16Selection { range, reversed: false })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -4325,7 +4362,7 @@ impl gpui::EntityInputHandler for Root {
         editing::caret_bounds(&self.editables.borrow(), self.edit.caret?)
     }
 
-    fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+    fn character_index_for_point(&mut self, _: ui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         None
     }
 }
@@ -4339,7 +4376,7 @@ impl Render for Root {
         if let Some(bench) = &mut self.bench {
             bench
                 .draws
-                .push_back((Instant::now(), gpui::profile::frames_submitted() + 1));
+                .push_back((Instant::now(), ui::profile::frames_submitted() + 1));
             if bench.draws.len() > 32 {
                 bench.draws.pop_front();
             }
@@ -4375,7 +4412,6 @@ impl Render for Root {
             let changes = std::mem::take(&mut self.changes);
             if !changes.is_empty() {
                 *self.fixed_cache.get_mut() = None;
-                *self.fixed_styled.get_mut() = None;
                 // What transitioning elements show now, so a restyle that changes them (a class
                 // or attribute flip, the theme) transitions from there, as in a browser. Elements
                 // whose props changed too: a transition can arrive with the change it animates
@@ -4411,11 +4447,11 @@ impl Render for Root {
                 // up front took ~450ms of launch.
                 let fonts = &|f: &str| {
                     *cache.borrow_mut().entry(f.to_owned()).or_insert_with(|| {
-                        let id = text.font_id(&gpui::font(f.to_owned())).ok()?;
+                        let id = text.font_id(&ui::font(f.to_owned())).ok()?;
                         Some(text.advance(id, px(100.0), '0').map_or(0.5, |s| f32::from(s.width) / 100.0))
                     })
                 };
-                let restyled = gpui::profile::time("restyle", || {
+                let restyled = ui::profile::time("restyle", || {
                     restyle_in_place(
                         &self.tree,
                         &self.sheet,
@@ -4430,7 +4466,7 @@ impl Render for Root {
                 rebuild_all |= changes.all;
                 stale_seed.extend(restyled.changed.iter().copied());
                 stale_seed.extend(
-                    (changes.props.iter().chain(&changes.styled).chain(&changes.children).chain(&changes.attached)).copied(),
+                    (changes.props.iter().chain(&changes.styled).chain(&changes.touched).chain(&changes.children).chain(&changes.attached)).copied(),
                 );
                 let mut cull = self.cull.borrow_mut();
                 if changes.all {
@@ -4536,11 +4572,10 @@ impl Render for Root {
         self.replayed_ids.borrow_mut().clear();
         self.record.set(!layout_only && retain);
         self.replay.set(replay);
-        gpui::profile::time("stale", || {
+        ui::profile::time("stale", || {
             stale_seed.extend(self.layout_touched.drain());
             stale_seed.extend(self.state_changed.drain());
             stale_seed.extend(self.animated.borrow().iter().copied());
-            stale_seed.extend(self.animation_clocks.borrow().keys().copied());
             stale_seed.extend(self.containing_blocks.borrow().keys().copied());
             // What a press is over shows `:active` styles until released.
             if window.take_pressed() {
@@ -4559,12 +4594,12 @@ impl Render for Root {
                     stale_seed.extend(self.group_of.iter().filter(|(_, g)| groups.contains(g)).map(|(&n, _)| n));
                 }
                 stale_seed.extend(self.states.iter().filter(|(_, s)| s.focused).map(|(&id, _)| id));
-                // A field paints its caret while focused, which gpui reports a frame late.
+                // A field paints its caret while focused, which ui reports a frame late.
                 let focused = self.inputs.iter().find(|(_, i)| i.focus.is_focused(window)).map(|(&id, _)| id);
                 stale_seed.extend(focused.into_iter().chain(std::mem::replace(&mut self.focused_input, focused)));
                 // Content is drawn at the offsets in whole device pixels (see `snap_scroll_offset`).
                 let scale = window.scale_factor();
-                let shown = |o: gpui::Point<Pixels>| gpui::snap_scroll_offset(o, scale);
+                let shown = |o: ui::Point<Pixels>| ui::snap_scroll_offset(o, scale);
                 let scrolled: IdSet = self
                     .scrolls
                     .borrow()
@@ -4574,14 +4609,23 @@ impl Render for Root {
                     .collect();
                 // What crosses a scroller's edges as it scrolls is built in this draw: found by
                 // its replay, it would be built in a draw redoing this one (see `retain`).
-                if replay {
-                    for (&id, (h, last)) in self.scrolls.borrow().iter() {
-                        let offset = shown(h.offset()) - shown(*last);
-                        // (Unreported, `last` is NaN.)
-                        if offset != gpui::Point::default() && f32::from(offset.x).is_finite() && f32::from(offset.y).is_finite() {
-                            let children = |n: u64| self.tree.nodes.get(&n).map(|node| node.children.clone());
-                            self.records.unmovable_scrolled(window, id, offset, &mut stale_seed, &children);
-                        }
+                let mut drawn = None;
+                for (&id, (h, last)) in self.scrolls.borrow().iter() {
+                    let offset = shown(h.offset()) - shown(*last);
+                    // (Unreported, `last` is NaN.)
+                    if offset == ui::Point::default() || !f32::from(offset.x).is_finite() || !f32::from(offset.y).is_finite() {
+                        continue;
+                    }
+                    let under = |n: u64| std::iter::successors(Some(n), |a| self.tree.nodes.get(a)?.parent).any(|a| a == id);
+                    self.cull.borrow_mut().scrolled(f32::from(offset.y), under);
+                    if replay {
+                        // (A pseudo-element's is its box.)
+                        let parent = |n: u64| match n & (PSEUDO_TEXT - 1) {
+                            node if node == n => self.tree.nodes.get(&n)?.parent,
+                            node => Some(node),
+                        };
+                        let drawn = drawn.get_or_insert_with(|| self.records.drawn_children(&parent));
+                        self.records.unmovable_scrolled(window, id, h.bounds(), offset, &mut stale_seed, drawn);
                     }
                 }
                 // What is drawn from where it is, inside them, is built again (the rest moves).
@@ -4595,6 +4639,10 @@ impl Render for Root {
                 stale_seed.extend(self.canvases.keys().copied());
                 stale_seed.extend(self.media.keys().copied());
             }
+            if !(reuse || replay) {
+                self.reused_lists.borrow_mut().clear();
+                self.reused_seen.borrow_mut().clear();
+            }
             if reuse || replay {
                 let mut stale = IdSet::default();
                 for &id in &stale_seed {
@@ -4607,38 +4655,17 @@ impl Render for Root {
                         next = self.tree.nodes.get(&id).and_then(|node| node.parent);
                     }
                 }
-                *self.stale.borrow_mut() = stale;
-                *self.reusable.borrow_mut() = window.reusable_layout_places().into_iter().collect();
-            }
-            if reuse {
-                // Each measured box under the topmost box above it nothing changed under: the
-                // boxes `Reused` stands in for (see `reused`). Memoized, as they share ancestors.
-                let stale = self.stale.borrow();
-                let mut under = self.measured_under.borrow_mut();
-                let mut top = self.measured_top.borrow_mut();
-                under.clear();
-                top.clear();
-                let mut path = Vec::new();
-                for &m in self.measured.borrow().keys() {
-                    if stale.contains(&m) {
-                        continue;
-                    }
-                    let mut n = m;
-                    let t = loop {
-                        if let Some(&t) = top.get(&n) {
-                            break t;
-                        }
-                        path.push(n);
-                        match self.tree.nodes.get(&n).and_then(|node| node.parent) {
-                            Some(p) if !stale.contains(&p) => n = p,
-                            _ => break n,
-                        }
-                    };
-                    for p in path.drain(..) {
-                        top.insert(p, t);
-                    }
-                    under.entry(t).or_default().push(m);
+                // Every change makes its box and those above it stale: what `reused` found for the
+                // others still holds.
+                let mut lists = self.reused_lists.borrow_mut();
+                let mut seen = self.reused_seen.borrow_mut();
+                for id in &stale {
+                    lists.remove(id);
+                    seen.remove(id);
                 }
+                drop((lists, seen));
+                *self.stale.borrow_mut() = stale;
+                *self.reusable.borrow_mut() = window.reusable_layout_places().iter().copied().collect();
             }
         });
         self.animating.set(false);
@@ -4650,8 +4677,8 @@ impl Render for Root {
             .iter()
             .filter(|(_, s)| s.focused)
             .map(|(&id, _)| id);
-        // gpui reports focus a frame late; an input it has focused already must stay rendered,
-        // or gpui finds the focus gone and blurs it.
+        // ui reports focus a frame late; an input it has focused already must stay rendered,
+        // or ui finds the focus gone and blurs it.
         let native = self
             .inputs
             .iter()
@@ -4668,10 +4695,8 @@ impl Render for Root {
         self.keep = cull::with_ancestors(&self.tree, keep);
         // Containing blocks to measure this draw: the fixed boxes' transformed ancestors.
         {
-            let fixed = self.fixed_styled.borrow_mut().get_or_insert_with(|| {
-                self.styles.iter().filter(|(_, c)| c.fixed && c.disp != Disp::None).map(|(&id, _)| id).collect()
-            }).clone();
-            let wanted: IdSet = fixed.into_iter().filter_map(|id| self.fixed_containing_block(id)).collect();
+            let shown = |id: &&u64| self.tree.nodes.contains_key(id) && self.styles.get(id).is_some_and(|c| c.disp != Disp::None);
+            let wanted: IdSet = self.fixed_boxes.iter().filter(shown).filter_map(|&id| self.fixed_containing_block(id)).collect();
             let mut blocks = self.containing_blocks.borrow_mut();
             blocks.retain(|id, _| wanted.contains(id));
             for id in wanted {
@@ -4682,10 +4707,10 @@ impl Render for Root {
         self.frame_svgs.borrow_mut().clear();
         self.frame_measured.borrow_mut().clear();
         self.built.set(0);
-        let page = gpui::profile::time("build", || self.build(HTML))
+        let page = ui::profile::time("build", || self.build(HTML))
             .unwrap_or_else(|| div().into_any_element());
-        let layers = gpui::profile::time("build", || self.fixed_layers());
-        if gpui::profile::enabled() {
+        let layers = ui::profile::time("build", || self.fixed_layers());
+        if ui::profile::enabled() {
             eprintln!(
                 "[gpuijs profile] nodes: {} in the tree, {} boxes built, {} replayable, {} measured, {} stale, {} reusable",
                 self.tree.nodes.len(),
@@ -4695,6 +4720,24 @@ impl Render for Root {
                 self.stale.borrow().len(),
                 self.reusable.borrow().len()
             );
+        }
+        if !self.tiring.replace(true) {
+            let (mut frame, handle) = (self.frame.get(), window.window_handle());
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                    let Ok(now) = this.update(cx, |root, _| root.frame.get()) else {
+                        return;
+                    };
+                    if now == frame {
+                        break;
+                    }
+                    frame = now;
+                }
+                let _ = this.update(cx, |root, _| root.tiring.set(false));
+                let _ = cx.update_window(handle, |_, window, _| window.rest());
+            })
+            .detach();
         }
         // Images this frame didn't draw (an animation's past frames) give back their GPU memory.
         let frame = self.frame.get();
@@ -4759,11 +4802,16 @@ impl Render for Root {
             .filter(|&id| self.is_editing_host(id))
             .and_then(|_| self.this.upgrade())
             .map(|root| (self.edit_focus.clone(), root));
+        let scrolls = self.scrolls.clone();
         let document = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
+                let scale = window.scale_factor();
+                for (&id, (h, _)) in scrolls.borrow().iter() {
+                    window.note_scroller(id, h.bounds(), ui::snap_scroll_offset(h.offset(), scale));
+                }
                 if let Some((focus, root)) = typing {
-                    window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, root), cx);
+                    window.handle_input(&focus, ui::ElementInputHandler::new(bounds, root), cx);
                 }
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| match phase {
                     DispatchPhase::Capture => {
@@ -4868,7 +4916,7 @@ impl Render for Root {
             // Prepaints after every probe above, raised boxes' included, so a sync gets this layout's rects.
             .child({
                 let this = self.this.clone();
-                gpui::deferred(canvas(
+                ui::deferred(canvas(
                     move |_, window, cx| {
                         // A draw to be redone has stale rects; the redraw answers.
                         if window.redraw_pending() {
@@ -4926,7 +4974,7 @@ fn natural_size(style: &mut StyleRefinement, (width, height): (f32, f32)) {
     }
 }
 
-/// gpui's key name -> the DOM's `KeyboardEvent.key`.
+/// ui's key name -> the DOM's `KeyboardEvent.key`.
 pub(crate) fn dom_key(key: &str, typed: Option<&str>) -> String {
     let named = match key {
         "escape" => "Escape",
@@ -5062,7 +5110,7 @@ fn box_outline(
 mod tests {
     use super::{Paragraph, appended, box_outline, counter_value, data_image, decode_base64, fixed_order, layer_z, raised_priority, z_priority, TOP_LAYER};
     use crate::css::props::Ws;
-    use gpui::HighlightStyle;
+    use ui::HighlightStyle;
 
     #[test]
     fn paragraphs_keep_whitespace_as_white_space_says() {
@@ -5212,10 +5260,10 @@ mod tests {
         assert_eq!(decode_base64("YWJj").unwrap(), b"abc");
         // @tailwindcss/forms' checkbox tick.
         let tick = data_image("data:image/svg+xml,%3csvg viewBox='0 0 16 16' fill='white'%3e%3c/svg%3e").unwrap();
-        assert_eq!(tick.format, gpui::ImageFormat::Svg);
+        assert_eq!(tick.format, ui::ImageFormat::Svg);
         assert_eq!(tick.bytes, b"<svg viewBox='0 0 16 16' fill='white'></svg>");
         let png = data_image("data:image/png;base64,YWJj").unwrap();
-        assert_eq!((png.format, png.bytes.as_slice()), (gpui::ImageFormat::Png, &b"abc"[..]));
+        assert_eq!((png.format, png.bytes.as_slice()), (ui::ImageFormat::Png, &b"abc"[..]));
         assert!(data_image("data:text/plain,hi").is_none());
     }
 
@@ -5237,7 +5285,7 @@ mod tests {
         }
         let env = crate::css::Env { width: 800.0, height: 600.0, dark: false };
         let styles = crate::css::cascade::compute(&tree, &crate::css::Stylesheet::parse(&css).unwrap(), &env, &|_| Some(0.5));
-        let color = |id| super::squiggle(&styles[&id]).map(|u| (u.wavy, gpui::Rgba::from(u.color.unwrap())));
+        let color = |id| super::squiggle(&styles[&id]).map(|u| (u.wavy, ui::Rgba::from(u.color.unwrap())));
         let (wavy, png) = color(2).unwrap();
         assert!(wavy && png.r > 0.9 && png.g < 0.1 && png.a == 1.0, "{png:?}");
         let (wavy, grad) = color(3).unwrap();
@@ -5307,7 +5355,7 @@ fn counter_value(tree: &Tree, styles: &IdMap<std::rc::Rc<Computed>>, owner: u64,
 }
 
 /// A background image as a layer under the content, over the background color.
-fn bg_image(c: &Computed) -> Option<gpui::Img> {
+fn bg_image(c: &Computed) -> Option<ui::Img> {
     let (url, at) = c.bg_image.as_ref()?;
     let mut layer = img(css_image(url)?)
         .absolute()
@@ -5327,13 +5375,13 @@ fn gauge_track(height: f32) -> Div {
         .absolute()
         .left_0()
         .right_0()
-        .top(gpui::relative((1.0 - height) / 2.0))
-        .h(gpui::relative(height))
+        .top(ui::relative((1.0 - height) / 2.0))
+        .h(ui::relative(height))
         .rounded_full()
         .overflow_hidden()
-        .bg(gpui::rgb(0xefefef))
+        .bg(ui::rgb(0xefefef))
         .border(px(0.5))
-        .border_color(gpui::rgb(0xb2b2b2))
+        .border_color(ui::rgb(0xb2b2b2))
 }
 
 /// An inline box's background image as a wavy underline in its color: text runs draw no images,
@@ -5341,15 +5389,15 @@ fn gauge_track(height: f32) -> Div {
 /// along the bottom of the text in error; GraphiQL's draw one with gradients 3px tall).
 /// shortcut: any `data:` PNG at most 4px tall, or gradients tiled along x at most 4px tall, as their
 /// most opaque color; other images none.
-fn squiggle(c: &Computed) -> Option<gpui::UnderlineStyle> {
+fn squiggle(c: &Computed) -> Option<ui::UnderlineStyle> {
     thread_local! {
-        static COLORS: RefCell<HashMap<String, Option<gpui::Hsla>>> = RefCell::default();
+        static COLORS: RefCell<HashMap<String, Option<ui::Hsla>>> = RefCell::default();
     }
-    let underline = |color| gpui::UnderlineStyle { thickness: px(1.0), color: Some(color), wavy: true, offset: None };
+    let underline = |color| ui::UnderlineStyle { thickness: px(1.0), color: Some(color), wavy: true, offset: None };
     let thin = |l: &crate::css::props::BgLayer| l.repeat[0] && matches!(l.size[1], Some(crate::css::props::Lp::Px(h)) if h <= 4.0);
     if !c.bg_layers.is_empty() && c.bg_layers.iter().all(thin) {
         let color = c.bg_layers.iter().flat_map(|l| &l.stops).map(|s| s.0).max_by(|a, b| a.a.total_cmp(&b.a))?;
-        return (color.a > 0.0).then(|| underline(gpui::Hsla { a: 1.0, ..color }));
+        return (color.a > 0.0).then(|| underline(ui::Hsla { a: 1.0, ..color }));
     }
     let (url, _) = c.bg_image.as_ref()?;
     let color = COLORS.with_borrow_mut(|colors| {
@@ -5357,7 +5405,7 @@ fn squiggle(c: &Computed) -> Option<gpui::UnderlineStyle> {
             let body = url.strip_prefix("data:image/png;base64,")?;
             let png = image::load_from_memory_with_format(&decode_base64(body)?, image::ImageFormat::Png).ok()?.to_rgba8();
             let [r, g, b, a] = png.pixels().max_by_key(|p| p.0[3])?.0;
-            (png.height() <= 4 && a > 0).then(|| gpui::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }.into())
+            (png.height() <= 4 && a > 0).then(|| ui::Rgba { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }.into())
         })
     })?;
     Some(underline(color))
@@ -5371,7 +5419,7 @@ fn css_image(url: &str) -> Option<ImageSource> {
     }
 }
 
-/// A `data:` URL's image, percent-encoded or base64; `None` (warned about) if gpui can't decode it.
+/// A `data:` URL's image, percent-encoded or base64; `None` (warned about) if ui can't decode it.
 fn data_image(url: &str) -> Option<Arc<Image>> {
     let (head, body) = url.strip_prefix("data:")?.split_once(',')?;
     let (head, base64) = match head.strip_suffix(";base64") {
@@ -5557,7 +5605,7 @@ fn inline_box(s: &StyleRefinement) -> bool {
 fn negate(l: DefiniteLength) -> DefiniteLength {
     match l {
         DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => DefiniteLength::Absolute(AbsoluteLength::Pixels(-p)),
-        DefiniteLength::Absolute(AbsoluteLength::Rems(r)) => DefiniteLength::Absolute(AbsoluteLength::Rems(gpui::Rems(-r.0))),
+        DefiniteLength::Absolute(AbsoluteLength::Rems(r)) => DefiniteLength::Absolute(AbsoluteLength::Rems(ui::Rems(-r.0))),
         // shortcut: percent padding moves the line.
         _ => DefiniteLength::Absolute(AbsoluteLength::Pixels(px(0.0))),
     }
@@ -5584,6 +5632,8 @@ pub(crate) struct Measure {
     border: [f32; 4],
     overflow: [&'static str; 2],
     oof: bool,
+    /// A plain block in the flow: in one like it, only what precedes it moves it.
+    block: bool,
 }
 
 impl Measure {
@@ -5591,19 +5641,20 @@ impl Measure {
         let (padding, border) = box_edges(&c.base);
         // `getComputedStyle`'s overflow: Bruno's tables look up for the box that scrolls them.
         // shortcut: `auto` and `scroll` both read "auto"; the cascade keeps them as one.
-        let name = |o: Option<gpui::Overflow>| match o {
-            Some(gpui::Overflow::Scroll) => "auto",
-            Some(gpui::Overflow::Hidden | gpui::Overflow::Clip) => "hidden",
+        let name = |o: Option<ui::Overflow>| match o {
+            Some(ui::Overflow::Scroll) => "auto",
+            Some(ui::Overflow::Hidden | ui::Overflow::Clip) => "hidden",
             _ => "visible",
         };
         let overflow = [name(c.base.overflow.x), name(c.base.overflow.y)];
         // Out of flow: what changes inside it moves nothing outside it (JS skips forced layouts so).
-        let oof = c.fixed || c.base.position == Some(gpui::Position::Absolute);
-        Measure { padding, border, overflow, oof }
+        let oof = c.fixed || c.base.position == Some(ui::Position::Absolute);
+        let block = !oof && c.disp == Disp::Block && !c.fit_block;
+        Measure { padding, border, overflow, oof, block }
     }
 
     pub(crate) fn json(&self) -> serde_json::Value {
-        json!({ "padding": self.padding, "border": self.border, "overflow": self.overflow, "oof": self.oof })
+        json!({ "padding": self.padding, "border": self.border, "overflow": self.overflow, "oof": self.oof, "block": self.block })
     }
 }
 
@@ -5611,14 +5662,19 @@ impl Measure {
 /// its elements aren't built again (the layout engine keeps its nodes, see `Window::reuse_layout`),
 /// and the measured boxes inside report where they are now, since what changed above may have
 /// moved them. An editor's keystroke forces dozens of layouts, each changing a few nodes.
+/// Measured boxes inside a reused one, each with the scroll handles between the box and it, and
+/// what JS reads of it besides the rect.
+type ReusedList = Rc<Vec<(u64, Vec<ScrollHandle>, Measure)>>;
+/// Where a reused box was, and the offsets of the scrollers inside it, when it reported its boxes.
+type ReusedAt = (Bounds<Pixels>, Vec<ui::Point<Pixels>>);
+
 struct Reused {
     id: u64,
-    /// Measured boxes inside, each with the scroll handles between the box and it, and what JS
-    /// reads of it besides the rect.
-    measured: Vec<(u64, Vec<ScrollHandle>, Measure)>,
+    measured: ReusedList,
     bridge: Bridge,
     last: Rc<RefCell<IdMap<Bounds<Pixels>>>>,
     rects: Rc<RefCell<IdMap<serde_json::Value>>>,
+    seen: Rc<RefCell<IdMap<ReusedAt>>>,
 }
 
 impl IntoElement for Reused {
@@ -5629,50 +5685,54 @@ impl IntoElement for Reused {
     }
 }
 
-impl gpui::Element for Reused {
+impl ui::Element for Reused {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
-    fn id(&self) -> Option<gpui::ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+    fn id(&self) -> Option<ui::ElementId> {
         None
     }
 
     fn request_layout(
         &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
+        _: Option<&ui::GlobalElementId>,
         window: &mut Window,
-        cx: &mut gpui::App,
-    ) -> (gpui::LayoutId, ()) {
-        let layout = window.reuse_layout(&gpui::ElementId::unique(self.id)).unwrap_or_else(|| {
+        cx: &mut ui::App,
+    ) -> (ui::LayoutId, ()) {
+        let layout = window.reuse_layout(&ui::ElementId::unique(self.id)).unwrap_or_else(|| {
             eprintln!("[gpuijs] no layout to keep for node {}", self.id);
-            window.request_layout(gpui::Style::default(), [], cx)
+            window.request_layout(ui::Style::default(), [], cx)
         });
         (layout, ())
     }
 
     fn prepaint(
         &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: Bounds<Pixels>,
+        _: Option<&ui::GlobalElementId>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
-        _: &mut gpui::App,
+        _: &mut ui::App,
     ) {
+        // Nothing under it changed: where it is and how far what scrolls in it has scrolled
+        // place all its boxes, as they were when last reported.
+        let scale = window.scale_factor();
+        let offsets = self.measured.iter().flat_map(|(_, s, _)| s).map(|h| ui::snap_scroll_offset(h.offset(), scale)).collect();
+        let at = (bounds, offsets);
+        if self.seen.borrow().get(&self.id) == Some(&at) {
+            return;
+        }
+        self.seen.borrow_mut().insert(self.id, at);
         // Layout bounds are from the layout root; the offset here is what scrolled above the box.
         let base = window.element_offset();
-        for (id, scrollers, extra) in std::mem::take(&mut self.measured) {
-            let Some(mut bounds) = window.reused_layout_bounds(&gpui::ElementId::unique(id)) else {
+        for (id, scrollers, extra) in self.measured.iter() {
+            let (id, extra) = (*id, *extra);
+            let Some(mut bounds) = window.reused_layout_bounds(&ui::ElementId::unique(id)) else {
                 continue;
             };
             bounds.origin = bounds.origin + base;
-            for handle in &scrollers {
-                bounds.origin = bounds.origin + gpui::snap_scroll_offset(handle.offset(), window.scale_factor());
+            for handle in scrollers {
+                bounds.origin = bounds.origin + ui::snap_scroll_offset(handle.offset(), scale);
             }
             report_rect(&self.bridge, &self.last, &self.rects, id, bounds, || extra.json());
         }
@@ -5680,13 +5740,12 @@ impl gpui::Element for Reused {
 
     fn paint(
         &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
+        _: Option<&ui::GlobalElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
         _: &mut (),
         _: &mut Window,
-        _: &mut gpui::App,
+        _: &mut ui::App,
     ) {
     }
 }

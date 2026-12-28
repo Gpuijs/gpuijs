@@ -18,7 +18,7 @@ function DetailsCard() {
       <h2 className="text-base font-semibold">Details</h2>
       <details onToggle={(e) => note(`alone: ${e.currentTarget.open ? "open" : "closed"}`)}>
         <summary>What is gpuijs?</summary>
-        <p className="mt-2 text-neutral-600">React apps rendered natively by GPUI.</p>
+        <p className="mt-2 text-neutral-600">React apps rendered natively, drawn by egui.</p>
       </details>
       {["Shipping", "Returns", "Warranty"].map((title) => (
         <details key={title} name="faq" className="rounded border border-neutral-200 px-3 py-2" onToggle={(e) => e.currentTarget.open && note(`faq: ${title}`)}>

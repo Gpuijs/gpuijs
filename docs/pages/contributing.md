@@ -16,10 +16,10 @@ gpuijs/
 │   │   ├── mod.rs          stylesheet parsing, at-rules, rule index, media evaluation
 │   │   ├── select.rs       selector matching against the tree
 │   │   ├── cascade.rs      the cascade, inheritance, var(), memoization, incremental restyle
-│   │   ├── props.rs        computed declarations → GPUI styles
+│   │   ├── props.rs        computed declarations → ui styles
 │   │   └── tests.rs        CSS tests
 │   ├── ua.css              the UA stylesheet
-│   ├── render.rs           tree + styles → GPUI elements, events, layout reporting
+│   ├── render.rs           tree + styles → ui elements, events, layout reporting
 │   ├── input.rs            native text fields
 │   ├── native.rs           window options, menus, dialogs
 │   ├── svg.rs              inline SVG → markup for rasterizing
@@ -44,8 +44,10 @@ gpuijs/
 │       ├── storage.js      localStorage
 │       ├── style.js        React style objects → CSS text
 │       └── text.js         measureText
+├── crates/
+│   ├── ui/                 window, input, elements, text, layout, painting (from GPUI 0.2.2)
+│   └── ui-derive/          its `Refineable` derive
 ├── vendor/
-│   ├── gpui/               patched GPUI 0.2.2
 │   └── taffy/              patched Taffy 0.9.0
 ├── tests/                  integration tests (taffy patch guards, fixtures)
 ├── examples/               example apps
@@ -79,13 +81,13 @@ The code follows a few habits worth keeping.
 
 ## Vendored dependencies
 
-GPUI and Taffy are vendored in `vendor/` and patched through `[patch.crates-io]` in `Cargo.toml`. Every change is marked in the source with a `gpuijs patch` comment, and `Cargo.toml` summarizes each patch and the files it touches. When you change a vendored crate:
+Taffy is vendored in `vendor/` and patched through `[patch.crates-io]` in `Cargo.toml`. Every change is marked in the source with a `gpuijs patch` comment, and `Cargo.toml` summarizes each patch and the files it touches. When you change it:
 
 1. Mark the change with a `gpuijs patch:` comment explaining it.
 2. Add or update its line in the comment above `[patch.crates-io]` in `Cargo.toml`.
-3. For Taffy layout fixes, add a guard test in `tests/taffy_patch.rs`.
+3. Add a guard test in `tests/taffy_patch.rs`.
 
-Several GPUI patches change Metal shaders (`platform/mac/shaders.metal`). Linux's `shaders.wgsl` hasn't been updated to match, which is one reason gpuijs is macOS only.
+`crates/ui` is ordinary project code: change it freely. Its `CHANGES.md` lists how it differs from GPUI 0.2.2, whose license (Apache-2.0) asks for that. Its shaders are in `platform/egui/scene.wgsl`.
 
 Dependencies build with `opt-level = 3` even in debug builds. CSS parsing, layout, text and SVG are otherwise too slow to iterate on, while gpuijs's own crate stays at `opt-level = 1` for quick rebuilds.
 
@@ -98,7 +100,7 @@ Most "library X doesn't work" problems are a missing global or DOM method.
 3. Write the comment: which library needs it, and what it does with it.
 4. Add a test in `js/src/renderer.test.js` (or the relevant `*.test.js`).
 
-For CSS a library needs, add the property in `src/css/props.rs` and a test in `src/css/tests.rs`. Tests there build a small tree, run the cascade and check the computed GPUI style.
+For CSS a library needs, add the property in `src/css/props.rs` and a test in `src/css/tests.rs`. Tests there build a small tree, run the cascade and check the computed style.
 
 ## Working on the docs
 

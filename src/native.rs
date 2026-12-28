@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{
+use ui::{
     Action, AnyWindowHandle, App, Bounds, DummyKeyboardMapper, KeyBinding, Keystroke, Menu,
     MenuItem, OsAction, PathPromptOptions, PromptLevel, SystemMenuType, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, point, px, size,
+    WindowBounds, WindowOptions, impl_action, point, px, size,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -123,18 +123,19 @@ pub enum Call {
 }
 
 /// A menu item JS made: JS runs its `click`.
-#[derive(Clone, PartialEq, Debug, Action)]
-#[action(namespace = gpuijs, no_json)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct MenuClick {
     pub id: u64,
 }
 
 /// An Electron `role` the host carries out (`quit`, `minimize`...).
-#[derive(Clone, PartialEq, Debug, Action)]
-#[action(namespace = gpuijs, no_json)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct MenuRole {
     pub role: String,
 }
+
+impl_action!(MenuClick, "gpuijs::MenuClick");
+impl_action!(MenuRole, "gpuijs::MenuRole");
 
 const HOST_ROLES: [&str; 9] = [
     "quit",
@@ -299,8 +300,8 @@ fn menu_item(item: &Item, keys: &mut Vec<KeyBinding>) -> MenuItem {
     made.checked(item.checked).disabled(!item.enabled)
 }
 
-/// An Electron accelerator (`CmdOrCtrl+Shift+S`) as a gpui keystroke (`cmd-shift-s`), or `None`
-/// for one gpui can't bind.
+/// An Electron accelerator (`CmdOrCtrl+Shift+S`) as a ui keystroke (`cmd-shift-s`), or `None`
+/// for one ui can't bind.
 pub fn keystroke(accelerator: &str) -> Option<String> {
     let parts: Vec<&str> = accelerator.split('+').collect();
     let (key, modifiers) = parts.split_last()?;
@@ -405,7 +406,7 @@ fn dialog(
             let detail = text("detail");
             let answer = window.update(cx, |_, window, cx| {
                 let buttons: Vec<&str> = buttons.iter().map(String::as_str).collect();
-                window.prompt(level, &message, detail.as_deref(), &buttons, cx)
+                window.prompt(level, &message, detail.as_deref(), &buttons)
             });
             cx.spawn(async move |_| {
                 let response = match answer {

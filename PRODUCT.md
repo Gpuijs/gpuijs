@@ -12,10 +12,10 @@ Plain static HTML and CSS (user's choice: no React or other framework), hosted a
 ## Users
 Web developers who build UIs in React, Vue or Solid and want to ship a native macOS desktop app without Electron's bundled Chromium or a WebView. They are evaluating gpuijs against Electron and Tauri: they want to know whether their existing components, CSS (Tailwind included) and libraries carry over, and how to try it.
 
-Secondary: contributors who would work on the Rust host (GPUI, the CSS cascade, layout).
+Secondary: contributors who would work on the Rust host (`crates/ui`, the CSS cascade, layout).
 
 ## Product Purpose
-gpuijs runs an ordinary React, Vue or Solid app as a native macOS app. The app runs under Bun; a Rust host built on GPUI (the UI framework behind the Zed editor) mirrors the node tree, runs the CSS cascade with the app's stylesheet, lays it out (flexbox, grid, block) and draws it with Metal. Success for a visitor: they understand it is not a browser and not a WebView, believe their code carries over, and start the quick start.
+gpuijs runs an ordinary React, Vue or Solid app as a native macOS app. The app runs under Bun; a Rust host mirrors the node tree, runs the CSS cascade with the app's stylesheet, lays it out (flexbox, grid, block) and draws it on the GPU through egui. Success for a visitor: they understand it is not a browser and not a WebView, believe their code carries over, and start the quick start.
 
 ## Positioning
 No browser engine and no WebView: the app's own CSS is cascaded and laid out by a native host and drawn on the GPU, while the app keeps its stock framework runtime and its libraries (Radix, shadcn/ui, MUI, Recharts…). Electron ships Chromium; Tauri ships the system WebView; gpuijs ships neither.

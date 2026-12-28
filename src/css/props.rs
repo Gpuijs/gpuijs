@@ -1,6 +1,6 @@
-//! Resolved CSS longhands -> gpui `StyleRefinement`.
+//! Resolved CSS longhands -> ui `StyleRefinement`.
 
-use gpui::{
+use ui::{
     AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, BoxShadow, CursorStyle,
     DefiniteLength, Display, Fill, Filter as GpuiFilter, FlexDirection, FontFeatures, GridAutoFlow, FlexWrap, FontStyle, FontWeight, GridLocation,
     GridPlacement, GridTrack, Hsla, JustifyContent, Length, ObjectFit, Overflow, Point, Position, Rgba,
@@ -73,7 +73,7 @@ use super::cascade::over;
 use super::warn_once;
 use crate::transition::{Animation, Direction, Easing, Transition};
 
-/// How an element participates in layout; gpui only knows block/flex/grid, so inline-ness is tracked here.
+/// How an element participates in layout; ui only knows block/flex/grid, so inline-ness is tracked here.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Disp {
     None,
@@ -182,7 +182,7 @@ pub struct Builder<'f> {
     /// Border colors by side (top, right, bottom, left) in the order the cascade set them.
     border_colors: Vec<(usize, Option<Hsla>)>,
     fonts: &'f dyn Fn(&str) -> Option<f32>,
-    /// The solid `background-color`, if any; gpui's `Fill` does not expose it.
+    /// The solid `background-color`, if any; ui's `Fill` does not expose it.
     pub bg: Option<Hsla>,
     /// The midpoint color of a gradient background, standing in for it as a backdrop.
     pub gradient_mid: Option<Hsla>,
@@ -212,7 +212,7 @@ pub struct Builder<'f> {
     pub contain_inline: bool,
     /// `container-name`.
     pub container_names: Vec<String>,
-    /// gpui has no static positioning; a relative box with insets ignored behaves the same.
+    /// ui has no static positioning; a relative box with insets ignored behaves the same.
     position_static: bool,
     pub z_index: Option<i32>,
     /// `app-region` (Electron's `-webkit-app-region`).
@@ -362,7 +362,7 @@ pub fn counter_style(name: &str) -> Marker {
     }
 }
 
-/// A calc() as `min()`s and `max()`s of `fraction * size + px` terms: what `gpui::CalcExpr` runs.
+/// A calc() as `min()`s and `max()`s of `fraction * size + px` terms: what `ui::CalcExpr` runs.
 #[derive(Clone, Debug, PartialEq)]
 enum CalcTree {
     Linear(f32, f32),
@@ -429,7 +429,7 @@ impl CalcTree {
     }
 }
 
-/// A gradient layer of `background-image` that one gpui `Fill` can't draw: one of several layers,
+/// A gradient layer of `background-image` that one ui `Fill` can't draw: one of several layers,
 /// sized, placed or tiled, with px stops, repeating, conic, or a radial one off the center.
 /// `crate::background` paints these.
 #[derive(Clone, Debug, PartialEq)]
@@ -444,7 +444,7 @@ pub struct BgLayer {
     pub at: [Lp; 2],
     pub repeat: [bool; 2],
     /// What the stops interpolate in (`in oklab`).
-    pub space: gpui::ColorSpace,
+    pub space: ui::ColorSpace,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -730,7 +730,7 @@ impl<'f> Builder<'f> {
             }
             self.text().font_features = Some(FontFeatures(std::sync::Arc::new(all)));
         }
-        // gpui has no outlines; one looks like a solid ring shadow around the border box. An
+        // ui has no outlines; one looks like a solid ring shadow around the border box. An
         // offset one leaves a gap showing what is behind the box, painted over the ring.
         // shortcut: the gap is the backdrop color, as if what is behind were one color; a negative
         // offset (an outline inside the box) is drawn at 0.
@@ -749,7 +749,7 @@ impl<'f> Builder<'f> {
                 shadows.push(ring(self.ctx.backdrop, offset));
             }
         }
-        // gpui has one border color per element: the last one set on a side that draws, so a hidden
+        // ui has one border color per element: the last one set on a side that draws, so a hidden
         // side (`border-left: 0` resets its color to currentColor) leaves the others' color alone.
         let draws = |i: usize| !self.border_none[i] && self.widths[i].is_some_and(|w| w > 0.0);
         let colors = self.border_colors.iter().rev();
@@ -761,7 +761,7 @@ impl<'f> Builder<'f> {
             self.s.border_color = color;
         }
         if self.split_border {
-            self.s.border_color = Some(gpui::transparent_black());
+            self.s.border_color = Some(ui::transparent_black());
         }
         for (i, w) in self.widths.iter().enumerate() {
             let w = if self.border_none[i] {
@@ -1150,7 +1150,7 @@ impl<'f> Builder<'f> {
                     }
                 }
                 // Kept even when it changes nothing: a state's `filter: none` must replace the
-                // base's filter (`grayscale hover:grayscale-0`); gpui skips identity filters.
+                // base's filter (`grayscale hover:grayscale-0`); ui skips identity filters.
                 self.s.filter = Some(out);
             }
             // `blur()` blurs what is behind the box (on macOS); other functions are skipped.
@@ -1201,7 +1201,7 @@ impl<'f> Builder<'f> {
                 })
             }
             // shortcut: `normal` and `keep-all` leave `overflow-wrap`'s choice alone; CJK text
-            // breaks as gpui breaks it either way.
+            // breaks as ui breaks it either way.
             P::WordBreak(w) => {
                 if matches!(w, CssWordBreak::BreakAll | CssWordBreak::BreakWord) {
                     self.text().word_break = Some(WordBreak::Anywhere);
@@ -1357,7 +1357,7 @@ impl<'f> Builder<'f> {
                 self.outline_offset = CssLength::parse_string(text.trim()).ok().and_then(|l| self.length(&l)).unwrap_or(0.0);
             }
 
-            // Effectively always true here, or purely cosmetic hints with no gpui equivalent.
+            // Effectively always true here, or purely cosmetic hints with no ui equivalent.
             P::Translate(t) => {
                 (self.s.translate, self.s.translate_px) = match t {
                     Translate::None => (None, None),
@@ -1463,7 +1463,7 @@ impl<'f> Builder<'f> {
                     ContainerNameList::None => Vec::new(),
                 }
             }
-            // What `font: inherit` expands to; other values have no gpui equivalent.
+            // What `font: inherit` expands to; other values have no ui equivalent.
             P::FontStretch(..) | P::FontVariantCaps(..)
                 if matches!(super::value_text(p).as_str(), "normal" | "100%") => {}
             // shortcut: text is laid out without extra word spacing, which is right for 0.
@@ -1668,7 +1668,7 @@ impl<'f> Builder<'f> {
                         return None;
                     }
                 };
-                Some(gpui::rgb(if self.ctx.dark { dark } else { light }).into())
+                Some(ui::rgb(if self.ctx.dark { dark } else { light }).into())
             }
             c => match c.to_rgb() {
                 Ok(CssColor::RGBA(rgba)) => Some(
@@ -1765,7 +1765,7 @@ impl<'f> Builder<'f> {
         }
     }
 
-    /// Only calc() that reduces to a single absolute length is expressible in gpui.
+    /// Only calc() that reduces to a single absolute length is expressible in ui.
     fn calc_px<V>(&self, c: &Calc<V>, value: &dyn Fn(&V) -> Option<f32>) -> Option<f32> {
         let r = self.calc_eval(c, value);
         if r.is_none() {
@@ -1826,7 +1826,7 @@ impl<'f> Builder<'f> {
         &self,
         x: &LengthPercentage,
         y: &LengthPercentage,
-    ) -> (Option<Point<DefiniteLength>>, Option<Point<gpui::Pixels>>) {
+    ) -> (Option<Point<DefiniteLength>>, Option<Point<ui::Pixels>>) {
         if let (Some(x), Some(y)) = (self.lp_exact(x), self.lp_exact(y)) {
             return (Some(point(x.into(), y.into())), None);
         }
@@ -1867,8 +1867,8 @@ impl<'f> Builder<'f> {
             && let Some(e) = self.calc_expr(c)
         {
             let mut ops = Vec::new();
-            if e.flatten(&mut ops) <= gpui::CalcExpr::DEPTH {
-                return Some(DefiniteLength::Expr(gpui::CalcExpr::new(&ops)));
+            if e.flatten(&mut ops) <= ui::CalcExpr::DEPTH {
+                return Some(DefiniteLength::Expr(ui::CalcExpr::new(&ops)));
             }
         }
         self.lp(l).map(Into::into)
@@ -1962,7 +1962,7 @@ impl<'f> Builder<'f> {
 
     fn border_style(&mut self, side: usize, s: &LineStyle) {
         self.border_none[side] = matches!(s, LineStyle::None | LineStyle::Hidden);
-        // shortcut: one style for all sides (gpui's), the last side's that has one.
+        // shortcut: one style for all sides (ui's), the last side's that has one.
         match s {
             LineStyle::Dashed => self.s.border_style = Some(BorderStyle::Dashed),
             LineStyle::Dotted => self.s.border_style = Some(BorderStyle::Dotted),
@@ -2046,8 +2046,8 @@ impl<'f> Builder<'f> {
         self.bg_url = None;
         self.bg_layers.clear();
         let space = match std::mem::take(&mut self.bg_oklab) {
-            true => gpui::ColorSpace::Oklab,
-            false => gpui::ColorSpace::Srgb,
+            true => ui::ColorSpace::Oklab,
+            false => ui::ColorSpace::Srgb,
         };
         for image in images {
             let layer = match image {
@@ -2162,11 +2162,11 @@ impl<'f> Builder<'f> {
             size: [None, None],
             at: [Lp::Px(0.0), Lp::Px(0.0)],
             repeat: [true, true],
-            space: gpui::ColorSpace::Srgb,
+            space: ui::ColorSpace::Srgb,
         })
     }
 
-    /// A gradient's stops for one gpui `Fill`, at the positions CSS gives them. gpui interpolates
+    /// A gradient's stops for one ui `Fill`, at the positions CSS gives them. ui interpolates
     /// straight alpha, so a faint stop (`from-primary/5`) would gray the middle; browsers
     /// premultiply. Fully transparent stops have an exact fix (see `see_through`), which keeps a
     /// fade over text see-through; faint ones are composited over what is behind, so both agree.
@@ -2194,7 +2194,7 @@ impl<'f> Builder<'f> {
     }
 
     /// Each side's border color (top, right, bottom, left; clear where it doesn't draw) when the
-    /// sides that draw differ, which gpui's one border color can't show: `render` paints them.
+    /// sides that draw differ, which ui's one border color can't show: `render` paints them.
     pub fn border_sides(&mut self) -> Option<[Hsla; 4]> {
         let draws = |i: usize| !self.border_none[i] && self.widths[i].is_some_and(|w| w > 0.0);
         let mut sides = [None; 4];
@@ -2203,7 +2203,7 @@ impl<'f> Builder<'f> {
         }
         let sides = std::array::from_fn(|i| match draws(i) {
             true => sides[i].unwrap_or(self.ctx.color),
-            false => gpui::transparent_black(),
+            false => ui::transparent_black(),
         });
         let drawn: Vec<Hsla> = (0..4).filter(|&i| draws(i)).map(|i| sides[i]).collect();
         // A box drawing only some sides in one color is a plain border (`border-b`).
@@ -2321,7 +2321,7 @@ impl<'f> Builder<'f> {
                 Some(Lp::Fraction(f)) => GridTrack::Percent(f),
                 None => match self.definite(l) {
                     Some(DefiniteLength::Expr(e)) => GridTrack::Calc(e),
-                    Some(DefiniteLength::Calc(f, p)) => GridTrack::Calc(gpui::CalcExpr::new(&[0.0, f, f32::from(p)])),
+                    Some(DefiniteLength::Calc(f, p)) => GridTrack::Calc(ui::CalcExpr::new(&[0.0, f, f32::from(p)])),
                     _ => GridTrack::Auto,
                 },
             },
@@ -2570,7 +2570,7 @@ fn cursor(k: CursorKeyword) -> Option<CursorStyle> {
         }
         CursorKeyword::ColResize => CursorStyle::ResizeColumn,
         CursorKeyword::RowResize => CursorStyle::ResizeRow,
-        // help, wait, progress, cell, move, all-scroll, zoom-in/out: no native gpui cursor.
+        // help, wait, progress, cell, move, all-scroll, zoom-in/out: no native ui cursor.
         _ => {
             warn_once(
                 "cursor keywords without a native cursor (help, wait, move...) show the arrow",

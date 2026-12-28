@@ -522,10 +522,10 @@ function createTreeWalker(root, _show, filter) {
 // Everything in the document a selector matches: <html>, <body> and what is under it, and <head>
 // for `"head"` (style-loader finds where to add its <style>s that way).
 // shortcut: <head> matches only that bare selector; widen it if a library queries head's children.
-const queryAll = (selector) =>
+const queryAll = (selector, most) =>
   String(selector).trim() === "head"
     ? [head()]
-    : [html(), body()].filter((n) => n.matches(selector)).concat(body().querySelectorAll(selector));
+    : [html(), body()].filter((n) => n.matches(selector)).concat(body().querySelectorAll(selector, most));
 const createRange = () => new Range();
 // "loading" while the app's modules run, then DOMContentLoaded and load, as a page's scripts see it.
 let readyState = "loading";
@@ -603,8 +603,8 @@ g.document = target({
   },
   // The document is its own root, as in a browser: MUI X charts listen for pointer events there.
   getRootNode: () => g.document,
-  querySelector: (selector) => queryAll(selector)[0] ?? null,
-  querySelectorAll: queryAll,
+  querySelector: (selector) => queryAll(selector, 1)[0] ?? null,
+  querySelectorAll: (selector) => queryAll(selector),
   contains: (node) => html().contains(node),
   // Injected <style>s (ApexCharts checks for its own before adding it) and elements by id.
   getElementById: (id) => head().children.find((s) => s.id === id) ?? body().querySelector(`[id="${id}"]`),

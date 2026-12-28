@@ -1,4 +1,4 @@
-use gpui::{Bounds, ContentMask, Corners, point, px, size};
+use ui::{Bounds, ContentMask, Corners, point, px, size};
 
 #[test]
 fn a_rounded_mask_keeps_the_corners_it_shares() {

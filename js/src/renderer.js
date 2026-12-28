@@ -700,27 +700,35 @@ const HostNode = {
     return null;
   },
   querySelector(selector) {
-    return this.querySelectorAll(selector)[0] ?? null;
+    return this.querySelectorAll(selector, 1)[0] ?? null;
   },
-  querySelectorAll(selector) {
+  // The first `most` matches, in document order.
+  querySelectorAll(selector, most = Infinity) {
     const list = parseSelector(selector);
     const out = [];
     const walk = (n) => {
       for (const k of n.kids ?? []) {
         if (!k.type) continue;
-        if (list.some((complex) => matchComplex(k, complex))) out.push(k);
+        for (const complex of list) {
+          if (!matchComplex(k, complex)) continue;
+          out.push(k);
+          break;
+        }
+        if (out.length >= most) return;
         walk(k);
+        if (out.length >= most) return;
       }
     };
     walk(this);
     return out;
   },
   getAttribute(name) {
-    const prop = { class: "className", for: "htmlFor", colspan: "colSpan", tabindex: "tabIndex" }[name] ?? name;
+    const prop = Object.hasOwn(ATTRIBUTE_PROPS, name) ? ATTRIBUTE_PROPS[name] : name;
     const v = this.props?.[prop];
+    if (v == null) return null;
     // react-dom drops `false` attributes, except data-*/aria-* which it writes as "false".
     const absent = v === false && !/^(data|aria)-/.test(prop);
-    return v == null || absent || typeof v === "object" || typeof v === "function" ? null : String(v);
+    return absent || typeof v === "object" || typeof v === "function" ? null : String(v);
   },
   hasAttribute(name) {
     return this.getAttribute(name) != null;
@@ -857,6 +865,7 @@ const HostNode = {
     return this.laidOut().border?.[0] ?? 0;
   },
   get offsetTop() {
+    if (this.dom?.staysPut(this)) return this.rect.y - this.parent.rect.y;
     return (this.laidOut().y ?? 0) - (this.parent?.rect?.y ?? 0);
   },
   get offsetLeft() {
@@ -1049,7 +1058,7 @@ function parseCompound(text) {
     const [, tag, id, cls, attr, op, v1, v2, v3, not, child] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
     if (tag) tag !== "*" && tests.push((n) => n.type.toLowerCase() === tag.toLowerCase());
     else if (id) tests.push((n) => n.getAttribute("id") === id);
-    else if (cls) tests.push((n) => String(n.props.className ?? "").split(/\s+/).includes(cls));
+    else if (cls) tests.push((n) => !!n.props.className && String(n.props.className).includes(cls) && String(n.props.className).split(/\s+/).includes(cls));
     else if (attr) {
       const want = v1 ?? v2 ?? v3;
       tests.push((n) => {
@@ -1069,7 +1078,8 @@ function parseCompound(text) {
     }
   }
   if (re.lastIndex !== text.length) tests.push(() => false); // unsupported syntax matches nothing
-  return (n) => tests.every((t) => t(n));
+  // A page-wide query asks this of every node.
+  return tests.length === 1 ? tests[0] : (n) => tests.every((t) => t(n));
 }
 // The last compound matches `node`, the others the nodes their combinators lead to. As in the
 // DOM, `el.querySelectorAll` checks ancestors above `el` too.
@@ -1285,6 +1295,10 @@ function sameEntries(a, b) {
 const ROW_PARTS = new Set(["tr", "thead", "tbody", "tfoot"]);
 // How many of a node's neighbours a forced layout measures along with it (see `measure`).
 const MEASURE_AROUND = 512;
+// Attributes whose React prop has another name.
+const ATTRIBUTE_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", tabindex: "tabIndex" };
+// Inline styles that size and place their own box, and pass nothing down.
+const BOX_STYLE = /^(margin|padding|border|position$|top$|right$|bottom$|left$|(min|max)?(width|height)$|overflow)/i;
 // A key's legacy `keyCode`, as browsers give it on a US layout: CodeMirror 5 binds keys by it.
 const KEY_CODES = { Backspace: 8, Tab: 9, Enter: 13, Shift: 16, Control: 17, Alt: 18, CapsLock: 20, Escape: 27, " ": 32, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Insert: 45, Delete: 46, Meta: 91 };
 for (const [keys, code] of [[";:", 186], ["=+", 187], [",<", 188], ["-_", 189], [".>", 190], ["/?", 191], ["`~", 192], ["[{", 219], ["\\|", 220], ["]}", 221], ["'\"", 222]]) for (const k of keys) KEY_CODES[k] = code;
@@ -1395,6 +1409,29 @@ export function createRenderer(send, sheets) {
   };
   // Out-of-flow boxes' last few layouts, by what they held (see `dom.recall`).
   const laidOutBefore = new WeakMap();
+  // The same for boxes alike in different places, by what they held and what surrounded them: Bruno
+  // builds its editors anew for each request it opens, each measuring the same text again.
+  const laidOutAlike = new Map();
+  // What a box around `at` passes down to it, for `laidOutAlike`.
+  // shortcut: not what selectors read of their siblings, nor an ancestor's hover or focus.
+  function surroundings(at) {
+    const parts = [at.parent?.rect?.height];
+    for (let n = at.parent; n; n = n.parent) {
+      parts.push(
+        described(n, "passes", () => {
+          const style = Object.entries({ ...n.props?.style, ...n.styleWrites }).filter(([k]) => !BOX_STYLE.test(k));
+          return `${n.type} ${className(n)} ${JSON.stringify(attrsOf(n))} ${JSON.stringify(style)}`;
+        }),
+      );
+    }
+    return parts.join(" ");
+  }
+  // `make()`, a description of `n` under `name`, made again only once its props or what JS wrote on
+  // it change: every forced layout compares hundreds of nodes.
+  function described(n, name, make) {
+    if (n.told?.props !== n.props || n.told.writes !== n.writes) n.told = { props: n.props, writes: n.writes };
+    return (n.told[name] ??= make());
+  }
   // The out-of-flow box holding every pending change that could move `x`, its nodes in order and
   // a key for what decides their layout; null when there is no such box or it holds too much.
   function recallable(x) {
@@ -1412,6 +1449,41 @@ export function createRenderer(send, sheets) {
     // or sized in percent of a container that only changed height gets its old box.
     return box && { at, nodes: box.nodes, key: `${sheets?.version ?? 0} ${at.parent?.rect?.width} ${at.parent?.parent?.rect?.width} ${box.key}` };
   }
+  // Whether nothing pending can move `x` inside its parent: both are plain blocks, and what precedes
+  // `x` there takes no height and won't. CodeMirror asks where its lines start each time it draws them.
+  // shortcut: a margin on `x` or padding on its parent in percent of a width that changes too, a new
+  // first child's margin reaching out through `x`, and a sibling selector restyling what precedes
+  // it, show at the next layout.
+  function staysPut(x) {
+    const p = x.parent;
+    if (!x.rect?.block || !p?.rect?.block || !settled()) return false;
+    const ahead = p.kids.slice(0, p.kids.indexOf(x));
+    if (!ahead.every((k) => k.rect && (k.rect.oof || !k.rect.height))) return false;
+    // The box ahead of `x` in the flow that `n` is or is in.
+    const before = (n) => ahead.find((k) => !k.rect.oof && within(n, k));
+    for (const n of restyled) {
+      if (n === x || n === p || before(n)) return false;
+      const around = within(p, n);
+      if (around && !Object.keys(n.styleWrites ?? {}).every((k) => BOX_STYLE.test(k))) return false;
+      // Its class or attributes, not its style alone.
+      if (reshaped.has(n) && (around || ahead.includes(n)) && !sameWire({ ...wire(n), style: n.wired?.style }, n.wired)) return false;
+    }
+    for (const op of ops) {
+      const [kind, args] = Object.entries(op)[0];
+      if (kind === "el" || kind === "txt" || kind === "scroll") continue;
+      const n = instances.get(args[0]);
+      // Freed since: nothing of it is on the page.
+      if (!n) continue;
+      const removed = kind === "remove" || kind === "detach";
+      if (removed || kind === "append" || kind === "insert") {
+        if (removed ? n === p : before(n)) return false;
+      } else if (kind === "settext" || kind === "set") {
+        if (within(p, n) || n === x || before(n)) return false;
+      } else return false;
+    }
+    return true;
+  }
+  const attrsOf = (n) => Object.entries(n.props ?? {}).filter(([k, v]) => k !== "children" && v != null && typeof v !== "object" && typeof v !== "function");
   // A box's nodes in order and a key for what decides their layout inside it; null past `limit` nodes.
   function contents(at, limit) {
     const nodes = [];
@@ -1419,8 +1491,7 @@ export function createRenderer(send, sheets) {
     const visit = (n) => {
       if (nodes.push(n) > limit) return false;
       if (!n.type) return parts.push(JSON.stringify(n.text));
-      const attrs = Object.entries(n.props ?? {}).filter(([k, v]) => k !== "children" && v != null && typeof v !== "object" && typeof v !== "function");
-      parts.push(`<${n.type} ${n.classEdits?.size ? className(n) : ""} ${JSON.stringify(attrs)} ${JSON.stringify(n.props?.style ?? null)} ${JSON.stringify(n.styleWrites ?? null)}`);
+      parts.push(described(n, "own", () => `<${n.type} ${n.classEdits?.size ? className(n) : ""} ${JSON.stringify(attrsOf(n))} ${JSON.stringify(n.props?.style ?? null)} ${JSON.stringify(n.styleWrites ?? null)}`));
       for (const k of n.kids ?? []) if (!visit(k)) return false;
       return parts.push(">");
     };
@@ -1489,6 +1560,8 @@ export function createRenderer(send, sheets) {
       heldBefore.set(at, [{ key, width: at.rect.width, height: at.rect.height, rects, measured }, ...(heldBefore.get(at) ?? []).filter((s) => s.key !== key)].slice(0, 8));
     }
   }
+  // Whether the last layout JS knows of had every commit sent: the boxes are where the host has them.
+  const settled = () => [laidOutAt, hostLaid].includes(commits + (sheets?.version ?? 0));
   let commits = 0;
   let laidOutAt = -1;
   // The commits and stylesheet updates the host's last layout had, as of the last rects JS read.
@@ -1510,6 +1583,7 @@ export function createRenderer(send, sheets) {
     writes = 0;
     add(n) {
       this.writes++;
+      n.writes = (n.writes ?? 0) + 1;
       return super.add(n);
     }
   })();
@@ -1544,13 +1618,20 @@ export function createRenderer(send, sheets) {
     // with the same text on every refresh, and reads it several times). `box` is `recallable`'s;
     // `remember` keeps what a forced layout gave it. Whether `x` got its box back.
     recall(box, x) {
-      const seen = laidOutBefore.get(box.at)?.find((s) => s.key === box.key);
+      const seen = laidOutBefore.get(box.at)?.find((s) => s.key === box.key) ?? (settled() ? laidOutAlike.get((box.alike = `${box.key} ${surroundings(box.at)}`)) : null);
       const origin = box.at.parent?.rect;
       if (!seen?.rects[box.nodes.indexOf(x)] || !origin) return false;
-      box.nodes.forEach((n, i) => seen.rects[i] && (n.rect = { ...seen.rects[i], x: seen.rects[i].x + origin.x, y: seen.rects[i].y + origin.y }));
+      box.nodes.forEach((n, i) => {
+        if (!seen.rects[i]) return;
+        n.rect = { ...seen.rects[i], x: seen.rects[i].x + origin.x, y: seen.rects[i].y + origin.y };
+        // The host tells when it moves from now on.
+        if (!n.measured) (n.measured = true), restyled.add(n);
+      });
+      if (restyled.size) later();
       return true;
     },
     recallable,
+    staysPut,
     // A forced layout one before already did for every pending change: each box holding them holds
     // what it held at an earlier one, and is the size it was then, so nothing around it moves and
     // its insides are as they were (CodeMirror redraws the lines it shows on every refresh, which
@@ -1585,6 +1666,9 @@ export function createRenderer(send, sheets) {
       if (!origin) return;
       const rects = box.nodes.map((n) => n.rect && { ...n.rect, x: n.rect.x - origin.x, y: n.rect.y - origin.y });
       laidOutBefore.set(box.at, [{ key: box.key, rects }, ...(laidOutBefore.get(box.at) ?? []).filter((s) => s.key !== box.key)].slice(0, 4));
+      if (box.alike == null) return;
+      laidOutAlike.set(box.alike, { rects });
+      if (laidOutAlike.size > 64) laidOutAlike.delete(laidOutAlike.keys().next().value);
     },
     // Commits or stylesheet updates since the last forced layout, or the host's last layout: with
     // nothing held back, a rects read (no layout) tells whether the host has laid it all out
@@ -1985,7 +2069,9 @@ export function createRenderer(send, sheets) {
     let style = inst.styleWrites ? styleToCss({ ...props.style, ...inst.styleWrites }) : props.style ? styleToCss(props.style) : "";
     if (inst.suspended) style += ";display:none";
     if (style) out.style = style;
-    for (const [prop, type] of EVENT_ENTRIES) {
+    let handles = false;
+    for (const k in props) handles ||= k.startsWith("on");
+    if (handles) for (const [prop, type] of EVENT_ENTRIES) {
       if (typeof props[prop] === "function" && !out.events.includes(type)) out.events.push(type);
     }
     // An <svg> is one image to the host: it reports what its elements listen for, and JS finds

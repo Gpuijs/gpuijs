@@ -1,11 +1,11 @@
-//! Per-node cascade: matched rules + inline style -> resolved gpui styles, walking the tree top-down.
+//! Per-node cascade: matched rules + inline style -> resolved ui styles, walking the tree top-down.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::rc::Rc;
 
-use gpui::{AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, black, white};
+use ui::{AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, black, white};
 use lightningcss::declaration::DeclarationBlock;
 use lightningcss::properties::custom::{CustomProperty, CustomPropertyName, Token, TokenList, TokenOrValue};
 use lightningcss::properties::{Property, PropertyId};
@@ -20,7 +20,7 @@ use super::{
     select, value_text,
 };
 use crate::transition::{Animation, Look, Transition};
-use crate::tree::{HTML, IdMap, IdSet, Tree};
+use crate::tree::{HTML, IdHasher, IdMap, IdSet, Tree};
 
 /// Custom properties in scope. The text is shared: an element that sets one copies its parent's
 /// map (MUI's components each set a few, under a theme of hundreds), and a copy that copied every
@@ -43,7 +43,7 @@ pub struct Computed {
     pub backdrop: Hsla,
     /// The element's font size in px: what `em` means in its SVG attributes.
     pub font_px: f32,
-    /// Full styles with the state applied; gpui refines `base` with them while the state holds.
+    /// Full styles with the state applied; ui refines `base` with them while the state holds.
     /// Boxed: most elements have none, and an inline one would make every node several KB.
     pub hover: Option<Box<StyleRefinement>>,
     pub active: Option<Box<StyleRefinement>>,
@@ -55,7 +55,7 @@ pub struct Computed {
     /// The ancestor whose hover restyles this element (`group-hover:`), and the style it gives.
     pub group: Option<(u64, Box<StyleRefinement>)>,
     pub transition: Option<Transition>,
-    /// A block-level `width: fit-content` box in block flow; gpui's block layout always stretches,
+    /// A block-level `width: fit-content` box in block flow; ui's block layout always stretches,
     /// so the renderer wraps it in a row that lets it shrink to its content.
     pub fit_block: bool,
     /// `position: fixed`: placed against the window, outside the scrolling page.
@@ -193,7 +193,8 @@ struct Inherited {
 pub struct StyleCache {
     /// Kept so the root's variables, and so every key built on them, stay the same between restyles.
     root_vars: Rc<Vars>,
-    cascades: RefCell<HashMap<MemoKey, Cascaded>>,
+    /// (Boxed: the table's free slots are as large as its values.)
+    cascades: RefCell<HashMap<MemoKey, Box<Cascaded>, BuildHasherDefault<IdHasher>>>,
     inline: RefCell<HashMap<String, Rc<DeclarationBlock<'static>>>>,
     /// What each node passed down to its children last time, so an unchanged node can be skipped.
     passed: RefCell<IdMap<Inherited>>,
@@ -212,6 +213,8 @@ pub struct Changes {
     pub props: Vec<u64>,
     /// Nodes whose inline style (and nothing selectors read) changed.
     pub styled: Vec<u64>,
+    /// Nodes of which only what no style reads changed (listeners, whether JS measures them).
+    pub touched: Vec<u64>,
     /// Nodes that gained, lost or reordered children.
     pub children: Vec<u64>,
     /// Nodes appended or inserted (maybe moved from elsewhere); their subtrees restyle.
@@ -225,6 +228,7 @@ impl Changes {
         !self.all
             && self.props.is_empty()
             && self.styled.is_empty()
+            && self.touched.is_empty()
             && self.children.is_empty()
             && self.attached.is_empty()
             && self.gone.is_empty()
@@ -332,7 +336,7 @@ pub struct Restyled {
 ///   only if what it passes down changes,
 /// - a sibling's props or its parent's children changed (`:last-child`, `+`, `~`), for the node
 ///   itself; its subtree follows only if what it passes down changes,
-/// - with `:has()` rules in the sheet, a descendant changed,
+/// - its style read a `:has()` on itself or on an ancestor, and a descendant of that changed,
 /// - what its parent passes down changed.
 pub fn restyle_in_place(
     tree: &Tree,
@@ -377,19 +381,24 @@ pub fn restyle_in_place(
         if sheet.reads_siblings {
             nodes.extend(tree.get(id).children.iter().copied());
         }
-        if sheet.has_has {
-            nodes.extend(ancestors(id));
-        }
     }
     nodes.extend(&reparented);
     // No selector reads an inline style: below the node, only what it passes down can change
     // (CodeMirror sets its sizer's height on every update, over a few thousand nodes).
     nodes.extend(changes.styled.iter().filter(alive));
     if sheet.has_has {
-        // A changed node's own ancestors start at its parent.
-        nodes.extend(&sibling_parents);
-        // And what a `:has()` on one of them styles further down (`.a:has(> b) > input`).
-        let anchors: Vec<u64> = nodes.iter().copied().collect();
+        // Every box a change is in: those whose style read a `:has()` on them, and what one on
+        // them styles further down (`.a:has(> b) > input`). Rarely any: an editor's every forced
+        // layout would otherwise restyle all it is in.
+        let mut anchors = IdSet::default();
+        for &id in sibling_parents.iter().chain(&reparented) {
+            for a in std::iter::once(id).chain(ancestors(id)) {
+                if !anchors.insert(a) {
+                    break;
+                }
+            }
+        }
+        anchors.extend(&nodes);
         for anchor in anchors {
             nodes.extend(super::select::has_dependents(anchor).iter().filter(alive));
         }
@@ -448,6 +457,7 @@ pub fn restyle_in_place(
             styles.remove(&key);
         }
         cache.passed.borrow_mut().remove(&id);
+        super::select::forget_has(id);
     }
     // Grown once, not rehashed step by step while a big mount inserts thousands of nodes.
     styles.reserve(tree.nodes.len().saturating_sub(styles.len()));
@@ -955,14 +965,14 @@ impl Walk<'_> {
             grid_tracks: parent.grid_tracks.as_ref().map_or(0, |t| Rc::as_ptr(t) as *const () as usize),
         };
         if let Some(hit) = self.cache.cascades.borrow().get(&key) {
-            return hit.clone();
+            return (**hit).clone();
         }
         let empty = DeclarationBlock::default();
         let cascaded = self.cascade(matched, inline.as_deref().unwrap_or(&empty), parent);
         self.cache
             .cascades
             .borrow_mut()
-            .insert(key, cascaded.clone());
+            .insert(key, Box::new(cascaded.clone()));
         cascaded
     }
 
@@ -1118,13 +1128,6 @@ impl Walk<'_> {
         let backdrop = gradient_mid
             .or(bg)
             .map_or(parent.backdrop, |c| over(c, parent.backdrop));
-        // gpui paints a box-shadow under the whole box, so a see-through box would show it inside.
-        // Filling it with what is behind it looks the same and keeps the shadow outside, as in CSS.
-        let see_through =
-            style.background.is_none() || (gradient_mid.is_none() && bg.is_some_and(|c| c.a < 1.0));
-        if see_through && style.box_shadow.as_ref().is_some_and(|s| !s.is_empty()) {
-            style.background = Some(backdrop.into());
-        }
         Cascaded {
             fixed,
             sticky,

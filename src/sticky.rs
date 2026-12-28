@@ -1,9 +1,9 @@
 //! `position: sticky` with `top`: the box keeps its place in flow and, once its scroll container
-//! has scrolled it above `top`, is drawn and hit-tested that much lower, the way gpui moves
+//! has scrolled it above `top`, is drawn and hit-tested that much lower, the way ui moves
 //! scrolled content: by an element offset while it is prepainted.
 
-use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
+use ui::{
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, IntoElement,
     LayoutId, Pixels, Window, point, px,
 };
 
@@ -41,14 +41,9 @@ impl Element for Sticky {
         None
     }
 
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
@@ -58,7 +53,6 @@ impl Element for Sticky {
     fn prepaint(
         &mut self,
         _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
@@ -75,7 +69,6 @@ impl Element for Sticky {
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         _prepaint: &mut Self::PrepaintState,

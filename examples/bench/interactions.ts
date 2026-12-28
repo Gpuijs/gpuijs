@@ -2,7 +2,7 @@
 // with `--app bruno` Bruno (test_apps/bruno) in gpuijs and in Electron, at a 1440×900 viewport,
 // production builds (`--dev` for development ones). Each sample runs from an input entering the app
 // to the frame showing its result being drawn:
-// - gpuijs: injected where macOS input enters gpui; until the GPU finished the first frame drawn
+// - gpuijs: injected where macOS input enters ui; until the GPU finished the first frame drawn
 //   after JS handled it (the host's `bench`).
 // - Chrome: injected with DevTools' `Input.dispatch*`, the browser's own input path; until the GPU
 //   process swapped the first frame with its result (`LatchToSwapEnd` in a trace: Chrome's own
@@ -461,7 +461,8 @@ function swapLatency(events: any[], kind: string): number | null {
       if (stage) stage.end = e.ts
     }
   }
-  const swap = (t: Tree) => t.stages.get("LatchToSwapEnd")?.end
+  // Newer Chromes leave out `LatchToSwapEnd`; the stage after it starts as it ends.
+  const swap = (t: Tree) => t.stages.get("LatchToSwapEnd")?.end ?? t.stages.get("SwapEndToPresentationCompositorFrame")?.start
   const input = trees.find((t) => t.name === "EventLatency" && t.type === latencyType[kind])
   if (!input) return null
   const ms = (end: number) => (end - input.start) / 1000

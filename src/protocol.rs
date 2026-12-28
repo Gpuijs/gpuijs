@@ -55,7 +55,7 @@ pub enum Msg {
     /// A key's default text in a field, once its `keydown` listeners let it: what was typed, or
     /// the newline of an Enter (see `TextInput::defers_keys`).
     Insert { id: u64, text: String },
-    /// Any other key's default in such a field (`backspace`, `shift-left`), as gpui writes it.
+    /// Any other key's default in such a field (`backspace`, `shift-left`), as ui writes it.
     Key { id: u64, keystroke: String },
     /// The caret and selected text in the focused editing host, which the host draws (see `editing`).
     Selection(crate::editing::Selection),
@@ -63,7 +63,7 @@ pub enum Msg {
     #[serde(skip)]
     Pixels {
         id: u64,
-        image: Arc<gpui::RenderImage>,
+        image: Arc<ui::RenderImage>,
     },
     /// Menus, window and app calls, dialogs (see `native`).
     #[serde(untagged)]
@@ -85,7 +85,7 @@ pub enum Op {
     Detach(u64, u64),
     /// JS moved focus (`el.focus()`), or cleared it with `null`.
     Focus(Option<u64>),
-    /// The SVG shape under the pointer (JS hit-tests inside drawings; gpui only sees the box), or none.
+    /// The SVG shape under the pointer (JS hit-tests inside drawings; ui only sees the box), or none.
     Hover(Option<u64>),
     /// JS scrolled a scroll container (`scrollTop = y`, `scrollTo(x, y)`), in whole px.
     Scroll(u64, u32, u32),
@@ -145,12 +145,12 @@ pub fn decode_pixels(bytes: &[u8]) -> Result<Msg> {
     if r.at != bytes.len() {
         bail!("{} bytes after a {width}x{height} canvas", bytes.len() - r.at);
     }
-    // gpui's images are BGRA.
+    // ui's images are BGRA.
     for pixel in rgba.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
     let buffer = image::RgbaImage::from_raw(width, height, rgba).context("canvas size")?;
-    let image = gpui::RenderImage::new(vec![image::Frame::new(buffer)]);
+    let image = ui::RenderImage::new(vec![image::Frame::new(buffer)]);
     Ok(Msg::Pixels { id, image: Arc::new(image) })
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "@gpuijs/core",
   "version": "0.1.0",
-  "description": "React, Vue and Solid apps rendered natively by GPUI",
+  "description": "React, Vue and Solid apps rendered natively, drawn through egui",
   "license": "MIT",
   "homepage": "https://gpuijs.dev",
   "repository": {
@@ -11,7 +11,7 @@
   },
   "bugs": "https://github.com/Gpuijs/gpuijs/issues",
   "keywords": [
-    "gpui",
+    "egui",
     "react",
     "vue",
     "solid",

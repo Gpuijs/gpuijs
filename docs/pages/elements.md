@@ -17,7 +17,7 @@ The UA stylesheet sits in the lowest cascade layer, so any rule of yours (Tailwi
 
 ## Text
 
-Text children are drawn by GPUI's text system, with system fonts.
+Text children are drawn by the host's text system, with system fonts.
 
 **Paragraphs.** A run of text and plain inline elements (`span`, `strong`, `em`, `a`, `code` and so on) becomes one wrapped paragraph. Inline elements inside it can change `color`, `font-weight`, `font-style` and `text-decoration` (underline, line-through), and those changes become styled runs within the paragraph.
 

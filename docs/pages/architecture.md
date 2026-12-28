@@ -17,7 +17,7 @@ gpuijs splits an app between a JavaScript process that runs the UI framework (Re
 │                                   │                                     │
 │  stylesheet + cascade (src/css/) ─► computed styles                     │
 │                                   │                                     │
-│  render (src/render.rs) ─► GPUI elements ─► Taffy layout ─► Metal       │
+│  render (src/render.rs) ─► ui elements ─► Taffy layout ─► egui          │
 │  input.rs (text fields) · native.rs (window, menus, dialogs) · svg.rs   │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
@@ -32,7 +32,7 @@ At startup, the host:
 2. Spawns the app under Bun, passing their paths as `GPUIJS_SOCKET`, `GPUIJS_IN` and `GPUIJS_SYNC`.
 3. Starts reading the input pipe on a thread, because the app writes its first messages (the stylesheet) as soon as it starts.
 4. Waits for the app to connect, failing fast if the app exits first.
-5. Waits for the app's first message, which is always `window` with the options of `new Window(...)` (or the defaults), and opens the GPUI window with them.
+5. Waits for the app's first message, which is always `window` with the options of `new Window(...)` (or the defaults), and opens the window with them.
 
 **The app** connects to the socket, sends `window`, then its stylesheet, and waits for the host's font metrics before its first render.
 
@@ -87,19 +87,19 @@ When code reads a geometry property of a node without a fresh rect, the renderer
 `src/css/` is the style engine:
 
 - `mod.rs` parses author CSS with lightningcss, lowering nesting and media range syntax so the cascade only sees flat rules. It flattens `@media`, `@supports`, `@container` and `@layer` into an indexed rule list (by id, class, tag and universal), and collects `@keyframes` and `@property`.
-- `select.rs` lets lightningcss's selector engine match against the tree. It handles `:hover`/`:active`/`:focus` as state bits (so GPUI can apply them natively), group hover, `:has()` and sibling-sensitive selectors.
+- `select.rs` lets lightningcss's selector engine match against the tree. It handles `:hover`/`:active`/`:focus` as state bits (so `ui` can apply them natively), group hover, `:has()` and sibling-sensitive selectors.
 - `cascade.rs` runs the cascade: matching, specificity, layers, `!important`, inheritance, custom properties and `var()` substitution. It memoizes results by (matched rules, inline style, inherited input), so repeated rows share one computation, and it restyles only what a commit changed.
-- `props.rs` maps each computed declaration onto a GPUI `StyleRefinement`, plus gpuijs's own extras (display mode, text transform, white-space, app region, SVG paints, transitions).
+- `props.rs` maps each computed declaration onto a `ui::StyleRefinement`, plus gpuijs's own extras (display mode, text transform, white-space, app region, SVG paints, transitions).
 
 A UA stylesheet (`src/ua.css`) sits in the lowest layer.
 
 ### Render
 
-`src/render.rs` rebuilds GPUI elements from the tree and computed styles every frame. GPUI is an immediate-mode framework, so this is its normal model. It handles:
+`src/render.rs` rebuilds `ui` elements from the tree and computed styles every frame. `ui` is an immediate-mode framework, so this is its normal model. It handles:
 
 - block flow with inline line boxes, and paragraphs with styled text runs;
-- flex and grid items (via GPUI's Taffy integration), tables as grids, and `position: fixed` layers above the scrolling page;
-- state styles for hover, active and focus, applied by GPUI without a round trip;
+- flex and grid items (via `ui`'s Taffy integration), tables as grids, and `position: fixed` layers above the scrolling page;
+- state styles for hover, active and focus, applied by `ui` without a round trip;
 - transitions and keyframe animations (`src/transition.rs`), requesting animation frames while any run;
 - native text fields (`src/input.rs`), `<select>` lists, images, and SVG rasterization (`src/svg.rs`);
 - culling of long lists (`src/cull.rs`);
@@ -107,8 +107,12 @@ A UA stylesheet (`src/ua.css`) sits in the lowest layer.
 
 ### Native shell
 
-`src/native.rs` carries out the Electron-style API: window options and operations, the application and Dock menus (with accelerators as GPUI key bindings), context menus, and dialogs. Results go back to JavaScript as events tagged with the request id.
+`src/native.rs` carries out the Electron-style API: window options and operations, the application and Dock menus (with accelerators as key bindings), context menus, and dialogs. Results go back to JavaScript as events tagged with the request id.
 
-### Vendored GPUI and Taffy
+### The `ui` crate and Taffy
 
-gpuijs builds against patched copies of GPUI and Taffy in `vendor/`. The patches add CSS features GPUI doesn't have: grid track lists, transforms, group opacity and filters, backdrop blur, inset shadows, multi-stop and radial gradients, letter spacing, `object-fit`, and window drag regions. They also carry layout fixes for Taffy. [Contributing](contributing.html#vendored-dependencies) explains how they're marked.
+`crates/ui` is the window, input, elements, layout, text and painting under the host. It started as a copy of GPUI 0.2.2, cut down to what gpuijs uses on macOS, with the CSS features GPUI doesn't have: grid track lists, transforms, group opacity and filters, backdrop blur, inset shadows, multi-stop and radial gradients, letter spacing, `object-fit`, and window drag regions.
+
+Painting goes through egui (`crates/ui/src/platform/egui/`). A wgpu renderer keeps the window's picture in a texture, redraws only the parts that changed since the last frame, and an egui paint callback puts the texture on the window.
+
+Taffy is a patched copy in `vendor/`. [Contributing](contributing.html#vendored-dependencies) explains how its changes are marked.

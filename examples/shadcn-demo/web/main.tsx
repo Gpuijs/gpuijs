@@ -1,4 +1,4 @@
-// The same App rendered by react-dom, as a visual reference for the gpui window.
+// The same App rendered by react-dom, as a visual reference for the gpuijs window.
 import { createRoot } from "react-dom/client"
 
 import { App } from "../src/App"

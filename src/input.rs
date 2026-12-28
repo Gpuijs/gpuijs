@@ -1,4 +1,4 @@
-//! Native text field (`<input>`, and `<textarea>` with wrapped lines), adapted from gpui's
+//! Native text field (`<input>`, and `<textarea>` with wrapped lines), adapted from ui's
 //! `examples/input.rs`.
 //!
 //! The native side owns the text so typing never waits on JS, unless the field has key listeners
@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{
+use ui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, KeyDownEvent, Keystroke, Modifiers,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
@@ -86,7 +86,7 @@ pub struct TextInput {
     /// `pointer-events: none`, set by the root as it builds the field's box: presses pass through.
     pub inert: Rc<Cell<bool>>,
     /// The `::placeholder` color, set by the root as it builds the field's box.
-    pub placeholder_color: Rc<Cell<Option<gpui::Hsla>>>,
+    pub placeholder_color: Rc<Cell<Option<ui::Hsla>>>,
     /// `field-sizing: content`, set likewise.
     pub grows: Rc<Cell<bool>>,
     /// The modifiers of the key whose text the input method inserts next.
@@ -207,7 +207,7 @@ impl TextInput {
         }
     }
 
-    /// What a key does to the field's text and selection (`keystroke` as gpui writes it).
+    /// What a key does to the field's text and selection (`keystroke` as ui writes it).
     pub fn key_default(&mut self, keystroke: &str, cx: &mut Context<Self>) {
         let cursor = self.cursor_offset();
         match keystroke {
@@ -593,7 +593,7 @@ impl EntityInputHandler for TextInput {
 
     fn character_index_for_point(
         &mut self,
-        point: gpui::Point<Pixels>,
+        point: ui::Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
@@ -671,14 +671,9 @@ impl Element for TextElement {
         None
     }
 
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
@@ -727,7 +722,6 @@ impl Element for TextElement {
     fn prepaint(
         &mut self,
         _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
@@ -823,7 +817,7 @@ impl Element for TextElement {
         } else {
             let (a, b) = (at(selected_range.start), at(selected_range.end));
             let row = |y: Pixels, from: Pixels, to: Pixels| {
-                fill(Bounds::from_corners(point(from, y), point(to, y + line_height)), gpui::rgba(0x3b82f640))
+                fill(Bounds::from_corners(point(from, y), point(to, y + line_height)), ui::rgba(0x3b82f640))
             };
             let mut rows = vec![];
             if a.y == b.y {
@@ -850,7 +844,6 @@ impl Element for TextElement {
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,

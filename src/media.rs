@@ -1,5 +1,5 @@
 //! `<video>` and `<audio>`, played by AVFoundation's `AVPlayer`. A video's frames come from an
-//! `AVPlayerItemVideoOutput` as the YCbCr pixel buffers gpui's `surface` draws.
+//! `AVPlayerItemVideoOutput` as the YCbCr pixel buffers ui's `surface` draws.
 
 // objc 0.2's macros test a `cargo-clippy` feature this crate doesn't declare.
 #![allow(unexpected_cfgs)]
@@ -95,7 +95,7 @@ impl Player {
             let item: *mut Object = msg_send![class!(AVPlayerItem), playerItemWithURL: url];
             let _: *mut Object = msg_send![item, retain];
             let output = video.then(|| {
-                // The format gpui's surface pipeline draws, in buffers Metal can read.
+                // The format ui's surface pipeline draws, in buffers Metal can read.
                 let keys: [*mut Object; 2] = [
                     kCVPixelBufferPixelFormatTypeKey as *mut Object,
                     kCVPixelBufferMetalCompatibilityKey as *mut Object,

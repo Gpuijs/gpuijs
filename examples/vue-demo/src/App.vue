@@ -5,7 +5,7 @@ type Todo = { id: number; text: string; done: boolean }
 
 let next = 3
 const todos = ref<Todo[]>([
-  { id: 1, text: "Render Vue with GPUI", done: true },
+  { id: 1, text: "Render Vue with egui", done: true },
   { id: 2, text: "Try a scoped style", done: false },
 ])
 const draft = ref("")

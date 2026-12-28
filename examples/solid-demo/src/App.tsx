@@ -5,7 +5,7 @@ type Todo = { id: number; text: string; done: boolean }
 export function App() {
   let next = 3
   const [todos, setTodos] = createSignal<Todo[]>([
-    { id: 1, text: "Render Solid with GPUI", done: true },
+    { id: 1, text: "Render Solid with egui", done: true },
     { id: 2, text: "Toggle one", done: false },
   ])
   const [draft, setDraft] = createSignal("")
