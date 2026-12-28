@@ -997,8 +997,12 @@ impl Root {
                 Err(e) => eprintln!("[gpuijs] injected <style> rejected: {e:#}"),
             }
         }
+        self.set_sheet(sheet);
+    }
+
+    fn set_sheet(&mut self, sheet: Stylesheet) {
+        self.style_cache.sheet_changed(&self.sheet, &sheet);
         self.sheet = sheet;
-        self.style_cache = StyleCache::default();
         self.changes.all = true;
     }
 
@@ -1019,11 +1023,7 @@ impl Root {
                 let added = appended(&self.injected, &sheets);
                 self.injected = sheets;
                 match added.map(|text| self.sheet.with_injected(&text)) {
-                    Some(Ok(sheet)) => {
-                        self.sheet = sheet;
-                        self.style_cache = StyleCache::default();
-                        self.changes.all = true;
-                    }
+                    Some(Ok(sheet)) => self.set_sheet(sheet),
                     _ => self.restyle_sheets(),
                 }
             }

@@ -188,7 +188,8 @@ struct Inherited {
 /// Cascade results kept between restyles. A cascade depends only on the rules that matched, the
 /// inline style and what the parent passes down, so equal inputs give equal results; most nodes
 /// (rows, list items, chart parts) repeat their neighbours' or their own previous inputs exactly.
-/// Valid for one stylesheet and environment: `Root` makes a new one when either changes.
+/// Valid for one environment: `Root` makes a new one when it changes, and calls `sheet_changed`
+/// when the stylesheet does.
 #[derive(Default)]
 pub struct StyleCache {
     /// Kept so the root's variables, and so every key built on them, stay the same between restyles.
@@ -202,6 +203,22 @@ pub struct StyleCache {
     /// past which the ones no node uses are dropped.
     shared: RefCell<HashMap<u64, Rc<Computed>>>,
     shared_limit: Cell<usize>,
+}
+
+impl StyleCache {
+    /// Keeps what still holds under a new stylesheet: a `<style>` a library adds or drops leaves
+    /// most elements matching the rules they did. Everything must restyle after this.
+    pub fn sheet_changed(&mut self, old: &Stylesheet, new: &Stylesheet) {
+        // `@property` and `@keyframes` apply by name, whichever rules matched. Results for rules
+        // that are gone aren't told apart, so a large cache starts over rather than pile them up.
+        if old.registered != new.registered
+            || old.keyframes != new.keyframes
+            || self.cascades.get_mut().len() > CACHE_LIMIT / 10
+        {
+            *self = StyleCache::default();
+        }
+        self.passed.get_mut().clear();
+    }
 }
 
 /// What changed in the tree since the last restyle, as reported by the ops that changed it.
@@ -256,8 +273,8 @@ impl Inherited {
 /// `Rc` for the same inputs, so unchanged ancestors keep their children's keys stable.
 #[derive(PartialEq, Eq, Hash)]
 struct MemoKey {
-    /// Matched entries by address; entries live as long as the stylesheet, which outlives the cache.
-    entries: Vec<usize>,
+    /// Matched entries by `Entry::id`.
+    entries: Vec<u64>,
     /// Inline styles are interned by text in the cache, so identity is equality here too.
     inline: usize,
     vars: usize,
@@ -276,8 +293,8 @@ struct MemoKey {
 }
 
 /// Bound on remembered cascades; dropped wholesale when exceeded (e.g. a long animation of
-/// changing inline styles), which only costs the next restyle its hits.
-const CACHE_LIMIT: usize = 50_000;
+/// changing inline styles), which makes the next restyle a full one.
+const CACHE_LIMIT: usize = if cfg!(test) { 500 } else { 50_000 };
 
 /// A full restyle from scratch.
 #[cfg(test)]
@@ -348,7 +365,10 @@ pub fn restyle_in_place(
     styles: &mut IdMap<Rc<Computed>>,
     changes: &Changes,
 ) -> Restyled {
-    if cache.cascades.borrow().len() > CACHE_LIMIT || cache.inline.borrow().len() > CACHE_LIMIT {
+    let overflowed = cache.cascades.borrow().len() > CACHE_LIMIT || cache.inline.borrow().len() > CACHE_LIMIT;
+    // Without `passed`, a changed node can't be restyled from its parent.
+    let all = changes.all || overflowed;
+    if overflowed {
         // The variables in `passed` point into dropped cascades' keys' world; start over cleanly.
         cache.cascades.borrow_mut().clear();
         cache.inline.borrow_mut().clear();
@@ -425,7 +445,7 @@ pub fn restyle_in_place(
         fonts,
         cache,
         sizes,
-        all: changes.all,
+        all,
         subtrees: &subtrees,
         nodes: &nodes,
         done: RefCell::default(),
@@ -442,7 +462,7 @@ pub fn restyle_in_place(
         }
         (at == HTML).then_some(n)
     };
-    if changes.all {
+    if all {
         styles.clear();
         walk.visit(HTML, &root, false, false, styles);
         cache.passed.borrow_mut().retain(|id, _| styles.contains_key(id));
@@ -898,7 +918,7 @@ impl Walk<'_> {
         for entries in [base, stateful] {
             entries.len().hash(&mut hasher);
             for &e in entries {
-                std::ptr::from_ref(e).hash(&mut hasher);
+                e.id.hash(&mut hasher);
             }
         }
         inline.as_ref().map(Rc::as_ptr).hash(&mut hasher);
@@ -947,10 +967,7 @@ impl Walk<'_> {
         parent: &Inherited,
     ) -> Cascaded {
         let key = MemoKey {
-            entries: matched
-                .iter()
-                .map(|&e| std::ptr::from_ref(e) as usize)
-                .collect(),
+            entries: matched.iter().map(|e| e.id).collect(),
             inline: inline.as_ref().map_or(0, |b| Rc::as_ptr(b) as usize),
             vars: Rc::as_ptr(&parent.vars) as usize,
             color: hsla_bits(parent.color),

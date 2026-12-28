@@ -56,6 +56,75 @@ fn inner(css: &str, class: &str) -> Computed {
     std::rc::Rc::unwrap_or_clone(styles(css, "", class, None, WIDE).remove(&3).unwrap())
 }
 
+/// One cache through every kind of stylesheet change gives what styling from scratch does.
+#[test]
+fn cached_styles_follow_the_stylesheet() {
+    let app = Stylesheet::parse(
+        ".x { padding-top: var(--p, 1px); animation: k 1s } .outer { --p: 4px } .outer .x { opacity: .5 }",
+    )
+    .unwrap();
+    let tree = tree("outer", "x y", None);
+    let (red, blue) = (".x { color: red }", ".y { color: blue }");
+    let layered = "@layer a { .x { margin-top: 1px } } @layer b { .y { margin-top: 2px } }";
+    let steps: [&[&str]; 14] = [
+        &[],
+        &[".unrelated { color: red }"],
+        &[],
+        // The same rules in another order.
+        &[red, blue],
+        &[blue, red],
+        &[red],
+        // The same rules, their layers ranked otherwise.
+        &["@layer a, b;", layered],
+        &["@layer b, a;", layered],
+        // What applies by name, whatever rules match.
+        &["@property --p { syntax: '*'; inherits: false; initial-value: 9px }"],
+        &[],
+        &["@keyframes k { from { opacity: 0 } }"],
+        &["@keyframes k { from { opacity: 1 } }"],
+        &["* { padding-top: 3px !important }"],
+        &[],
+    ];
+    let mut cache = StyleCache::default();
+    let mut sheet = app.clone();
+    let all = Changes { all: true, ..Default::default() };
+    let mut seen = Vec::new();
+    for injected in steps {
+        let next = injected.iter().fold(app.clone(), |s, text| s.with_injected(text).unwrap());
+        cache.sheet_changed(&sheet, &next);
+        sheet = next;
+        let styles = restyle(&tree, &sheet, &WIDE, &|_| Some(0.5), &cache, &IdMap::default(), IdMap::default(), &all);
+        assert_eq!(styles, compute(&tree, &sheet, &WIDE, &|_| Some(0.5)), "{injected:?}");
+        seen.push(styles[&3].clone());
+    }
+    assert!(std::rc::Rc::ptr_eq(&seen[0], &seen[1]), "an unrelated rule keeps the cached style");
+    assert_ne!(seen[3], seen[4]);
+    assert_ne!(seen[6], seen[7]);
+    assert_ne!(seen[8], seen[9]);
+    assert_ne!(seen[10], seen[11]);
+}
+
+/// A change still reaches its node in the restyle that finds the cache full and drops it.
+#[test]
+fn a_full_cache_does_not_lose_a_change() {
+    use super::cascade::restyle_in_place;
+    let style = |width: u64| Props { style: Some(format!("width: {width}px").into()), ..Default::default() };
+    let mut tree = Tree::default();
+    for id in 2..600 {
+        tree.apply(Op::El(id, "div".into(), style(id)));
+        tree.apply(Op::Append(BODY, id));
+    }
+    let sheet = Stylesheet::parse("").unwrap();
+    let (cache, mut styles) = (StyleCache::default(), IdMap::default());
+    let mut restyle = |tree: &Tree, changes: Changes| {
+        restyle_in_place(tree, &sheet, &WIDE, &|_| Some(0.5), &cache, &IdMap::default(), &mut styles, &changes);
+        styles[&2].base.size.width
+    };
+    assert_eq!(restyle(&tree, Changes { all: true, ..Default::default() }), pxl(2.0));
+    tree.apply(Op::Set(2, style(7)));
+    assert_eq!(restyle(&tree, Changes { styled: vec![2], ..Default::default() }), pxl(7.0));
+}
+
 /// Nodes that take a twin's style get exactly what styling them alone gives.
 #[test]
 fn shared_styles_match_styling_each_node() {

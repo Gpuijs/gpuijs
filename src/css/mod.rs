@@ -7,6 +7,7 @@ pub mod select;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Mutex;
 
 use anyhow::{Result, anyhow};
@@ -58,6 +59,9 @@ pub struct ContainerQuery {
 
 #[derive(Clone)]
 pub struct Entry {
+    /// Equal in two stylesheets only if both are the same up to and including this entry, so its
+    /// rule, layer rank and place in the source order are too (see `StyleCache`).
+    pub id: u64,
     pub selector: Selector<'static>,
     pub specificity: u32,
     pub rule: usize,
@@ -83,7 +87,7 @@ pub enum Pseudo {
     Backdrop,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Registered {
     pub inherits: bool,
     pub initial: Option<String>,
@@ -107,6 +111,8 @@ pub struct Stylesheet {
     /// By an attribute the rightmost compound requires (`[data-state]`), when it has no id, class or tag.
     by_attr: HashMap<String, Vec<usize>>,
     universal: Vec<usize>,
+    /// A hash of all the CSS added so far, in order.
+    text_hash: u64,
     pub registered: HashMap<String, Registered>,
     layers: Vec<String>,
     /// Some rule uses `:has()`, so a change can restyle the changed node's ancestors.
@@ -140,6 +146,9 @@ impl Stylesheet {
         // Rules keep owned copies of what they need, so the text is freed with the parse: libraries
         // like Emotion inject a stream of distinct CSS for as long as the app runs.
         let flat = flatten(text)?;
+        let mut hasher = DefaultHasher::new();
+        (self.text_hash, text).hash(&mut hasher);
+        self.text_hash = hasher.finish();
         let parsed = StyleSheet::parse(&flat, parser_options()).map_err(|e| anyhow!("css: {e}"))?;
         self.collect(&parsed.rules, &layer, &[], &[]);
         Ok(())
@@ -329,6 +338,7 @@ impl Stylesheet {
         self.reads_siblings |=
             select::reads_siblings(&selector) || (rewritten_has && select::has_reads_siblings());
         self.entries.push(Entry {
+            id: self.text_hash.wrapping_add(entry as u64),
             ancestors: select::ancestor_keys(&selector),
             specificity,
             selector,
