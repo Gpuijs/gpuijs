@@ -121,7 +121,8 @@ Everything the CLI generates goes in `<app>/.gpuijs/`:
 
 | File | What it is |
 | --- | --- |
-| `app.js` | The bundled app, run by the host under Bun |
+| `entry.js` | The generated entry: gpuijs, then `src/main.*` |
+| `app.js`, `chunk-*.js` | The bundled app, run by the host under Bun |
 | `entry.css` | The generated Tailwind entry: one `@import` per stylesheet |
 | `app.css` | The compiled stylesheet the host loads |
 | `<Name>.app` | The packaged app, after `gpuijs build` |

@@ -23,6 +23,7 @@ gpuijs is built to keep input-to-pixel latency low. Much of what's slow in a bro
 - **Avoid `onMouseMove` on many nodes.** Each listening node is measured after every layout, because pointer-tracking code reads rects on every move.
 - **Don't interleave style writes and geometry reads.** Each read after a write forces a round trip to the host for layout. Batch the reads, then the writes.
 - **Don't virtualize long lists.** gpuijs culls off-screen children natively. Render the list.
+- **Load big pages with `import()`.** `React.lazy`, Vue's async components and lazy routes keep a page's code out of startup until it opens.
 - **Keep keys stable.** Keyed reorders are cheap, while remounts rebuild host nodes.
 
 ## Frame profiling

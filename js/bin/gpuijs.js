@@ -42,8 +42,14 @@ if (!entry) {
 const production = Boolean(build || start || process.env.GPUIJS_PRODUCTION);
 // Last build's chunks, which have other hashes.
 for (const f of existsSync(out) ? readdirSync(out) : []) if (f.startsWith("chunk-")) rmSync(path.join(out, f));
+// What main imports from gpuijs loads before the rest of the app. With splitting, modules shared with a
+// lazy page move to a chunk that runs before main's own imports: before `window` and `location` exist.
+const imports = new Bun.Transpiler({ loader: path.extname(entry).slice(1) }).scanImports(await Bun.file(entry).text());
+const gpuijs = imports.filter((i) => /^@gpuijs\/core(\/|$)/.test(i.path)).map((i) => `import ${JSON.stringify(i.path)};\n`);
+const first = path.join(out, "entry.js");
+await Bun.write(first, `${gpuijs.join("")}await import(${JSON.stringify(entry)});\n`);
 const result = await Bun.build({
-  entrypoints: [entry],
+  entrypoints: [first],
   outdir: out,
   // Dynamic imports load real chunks: inlined, `import()` gives a plain object instead of a module
   // namespace, and Vue's async components and vue-router's lazy routes miss its `default`.
@@ -212,7 +218,8 @@ async function packageApp() {
   mkdirSync(path.join(app, "Contents/MacOS"), { recursive: true });
   mkdirSync(resources, { recursive: true });
   cpSync(host, path.join(app, "Contents/MacOS", name));
-  run([process.execPath, "build", "--compile", "--splitting", path.join(out, "app.js"), "--outfile", path.join(resources, "app")]);
+  // Bytecode: JS is parsed here instead of at each launch. With splitting it needs the format spelled out.
+  run([process.execPath, "build", "--compile", "--splitting", "--bytecode", "--format=esm", path.join(out, "app.js"), "--outfile", path.join(resources, "app")]);
   // Native addons the bundle loads (Skia, for <canvas>) aren't embedded by this second compile: they
   // ship beside it, and js/src/media.js finds Skia's there.
   const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));

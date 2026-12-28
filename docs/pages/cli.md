@@ -24,6 +24,7 @@ gpuijs dev examples/shadcn-demo
 
 - **Target `bun`, with the `browser` export condition.** Packages resolve to their browser builds, because the app is a client UI. Their "node" builds are often server renderers (react-resizable-panels' has no layout effects, for example).
 - **Dynamic `import()`s load real chunks,** written beside it as `.gpuijs/chunk-*.js`. They resolve to module namespaces, which Vue's async components and vue-router's lazy routes need.
+- **gpuijs loads first.** The bundle starts from a generated `.gpuijs/entry.js`, which imports what `src/main.*` imports from `@gpuijs/core`, then `src/main.*` itself. A module shared with a lazy page can then use `window` as it loads.
 - **CSS imports are dropped from the bundle.** Step 2 compiles them instead.
 - **`*.svg?react` imports become components,** as with `vite-plugin-svgr` (see [SVG as components](assets.html#svg-files-as-components)).
 - **Development builds by default.** Set `GPUIJS_PRODUCTION=1` to bundle production builds (`NODE_ENV=production` for React, Vue and Solid) and minify, as `build` does. Use it for benchmarks.
@@ -71,7 +72,7 @@ gpuijs build examples/shadcn-demo --sign "Developer ID Application: Jane Doe (TE
 
 1. Takes the release host: `GPUIJS_HOST` if set, else the installed `@gpuijs/darwin-*` package's. In a gpuijs checkout it runs `cargo build --release` and takes `target/release/gpuijs`.
 2. Creates `.gpuijs/<Name>.app`, with the host as its executable.
-3. Compiles the bundle into a standalone Bun executable at `Contents/Resources/app`, so the user doesn't need Bun installed.
+3. Compiles the bundle into a standalone Bun executable at `Contents/Resources/app`, so the user doesn't need Bun installed. It holds the JavaScript as bytecode, so launching the app doesn't parse it.
 4. Copies `app.css`, `public/` and a small `gpuijs.json` (name and bundle id) into `Contents/Resources`.
 5. Writes `Info.plist` from `package.json`.
 6. With `--sign`, signs the sidecar and then the bundle with the hardened runtime and the JIT entitlements Bun needs.
